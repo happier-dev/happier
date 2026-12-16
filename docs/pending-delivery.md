@@ -251,23 +251,23 @@ unavailability, and lost socket acknowledgements through the same exact-`localId
 operation while its session/runtime authority remains current. This retries only
 the idempotent server settlement, never provider input. Existing server-directed
 delays and the acknowledgement-loss retry cadence govern retry waits; reconnect,
-runtime replacement, and close retain their existing cancellation fences.
+runtime replacement, and close use the existing Session lifecycle.
 
-The relay orders the transcript by commit sequence. A runtime that queues its own
-transcript rows passes that queue to the session client as its producer's
-`transcriptCommitOrder`. An accepted input's settlement takes its place in that queue
-when the input is accepted, so it commits after the rows the runtime produced before
-accepting the input. The runtime's later rows wait through transient settlement
-failures and reconnection. A disconnect ends the old transport's retry wait. The
-queued settlement resumes on the new transport and the general re-offer skips
-that reserved local ID. Runtime replacement and termination end the old operation.
-Close keeps the accepted delivery for exact reconciliation. A request already
-sent may still commit on the server after the client stops processing the result.
-The Agent SDK,
-legacy remote runner, and Unified Terminal launched in remote mode share the
-launcher's message queue. Standalone Unified Terminal projects its own transcript.
-A producer without an order, and any other settlement re-offered after
-reconnection, commits as soon as it can.
+The relay assigns the committed transcript sequence. Claude's Agent SDK, legacy
+remote runner, and Unified Terminal admit transcript observations and exact
+accepted Pending settlements to the same Session mutation outbox. A settlement
+enters after the transcript rows already admitted and depends on its exact Turn
+begin when a Turn is present. Later output stays behind a retryable settlement.
+On reconnect in the same process, the outbox resumes delivery using the current
+transport. Ending the Session client ends this live custody. A process exit or
+downgrade before settlement uses the existing delivery-uncertain recovery.
+
+A current publisher can include exact live acceptance for a held Pending row in
+its next claim. The relay can then select a different eligible explicit Send Now
+while the earlier accepted row awaits settlement. Ordinary delivery keeps its
+existing FIFO behavior. A held row with unknown or inherited custody follows the
+existing rejoin rule. The claim returns held-row statuses and the selected body
+through the same transaction.
 
 The Agent SDK runner publishes buffered tool calls and results before an SDK echo
 or attributed result reports acceptance. Publishing these rows enters the launcher

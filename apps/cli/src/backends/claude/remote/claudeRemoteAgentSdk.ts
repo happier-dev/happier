@@ -980,6 +980,11 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         }
     };
 
+    // The launcher writer settles at Session journal admission.
+    const admitStreamedOutputBeforeAcceptance = streamedTranscriptWriter
+        ? () => flushStreamedTranscriptWriter('tool-call-boundary')
+        : undefined;
+
 	    let didRequestTurnInterrupt = false;
 	    const repairTranscriptAfterAbort = async () => {
 	        if (!didRequestTurnInterrupt && !abortSignal.aborted) return;
@@ -1970,7 +1975,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 }
             }
 
-            const isAcceptedPromptEcho = promptSettlements.observeProviderMessage(message);
+            const promptAcceptance = promptSettlements.observeProviderMessage(message, admitStreamedOutputBeforeAcceptance);
+            const isAcceptedPromptEcho = typeof promptAcceptance === 'boolean' ? promptAcceptance : await promptAcceptance;
             const inboundType = (() => {
                 if (!message || typeof message !== 'object') return 'unknown';
                 const raw = (message as any).type;

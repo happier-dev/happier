@@ -2357,6 +2357,28 @@ describe('ApiSessionClient connection handling', () => {
         });
     });
 
+    it('makes admitted Claude reply text available to the active turn before relay acknowledgement', async () => {
+        replaceSocketPair({ sessionSocket: createConfiguredSocket({ connected: false }) });
+        const client = createClient('fake-token', mockSession);
+        const turnToken = client.beginTurnAssistantTextSnapshot({ startSeqExclusive: 42 });
+
+        await client.enqueueClaudeTranscriptMessages([{
+            message: {
+                type: 'assistant',
+                uuid: 'local-ready-preview',
+                message: {
+                    role: 'assistant',
+                    content: [{ type: 'text', text: 'Ready from Claude before reconnect' }],
+                },
+            },
+        }]);
+
+        expect(client.getTurnAssistantTextSnapshot({ turnToken, startSeqExclusive: 42 })).toMatchObject({
+            text: 'Ready from Claude before reconnect',
+            seq: null,
+        });
+    });
+
     it('merges optional meta into outbound Claude session messages', async () => {
         replaceSocketPair({
             sessionSocket: createConfiguredSocket({

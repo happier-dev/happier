@@ -214,7 +214,7 @@ export class DeferredApiSessionClient {
     return this.forwardCommittedCall((target) => {
       if (!target.enqueueSessionEvent) throw new Error('Attached session does not support session event admission');
       return target.enqueueSessionEvent(event, id);
-    }, 'enqueueSessionEvent');
+    }, 'enqueueSessionEvent', { required: true });
   }
 
   sendClaudeSessionMessage(_message: unknown, _meta?: unknown): void {
@@ -237,7 +237,7 @@ export class DeferredApiSessionClient {
       const admit = target.enqueueClaudeTranscriptMessages;
       if (!admit) throw new Error('Attached session client does not support Claude transcript admission');
       await admit.call(target, observations);
-    }, 'enqueueClaudeTranscriptMessages');
+    }, 'enqueueClaudeTranscriptMessages', { required: true });
   }
 
   sendRecoveredClaudeTranscriptMessages(
@@ -370,6 +370,7 @@ export class DeferredApiSessionClient {
     return this.forwardCommittedCall(
       (target) => target.sendAgentMessageCommitted(_provider, _body, _opts),
       'sendAgentMessageCommitted',
+      { result: undefined },
     );
   }
 
@@ -378,7 +379,7 @@ export class DeferredApiSessionClient {
       (target) => target.enqueueAgentMessageCommitted?.(provider, body, opts)
         ?? Promise.resolve({ persisted: false, delivered: false }),
       'enqueueAgentMessageCommitted',
-      { persisted: false, delivered: false },
+      { result: { persisted: false, delivered: false } },
     );
 
   sendCodexMessage(_body: unknown): void {
@@ -403,6 +404,7 @@ export class DeferredApiSessionClient {
         return target.sendCodexMessageCommitted(_body, _opts);
       },
       'sendCodexMessageCommitted',
+      { result: undefined },
     );
   }
 
@@ -431,6 +433,7 @@ export class DeferredApiSessionClient {
         return target.sendUserTextMessageCommitted(_text, _opts);
       },
       'sendUserTextMessageCommitted',
+      { result: undefined },
     );
   }
 
@@ -443,6 +446,7 @@ export class DeferredApiSessionClient {
         return target.sendSessionEventCommitted(_event, _opts);
       },
       'sendSessionEventCommitted',
+      { result: undefined },
     );
   }
 
@@ -878,10 +882,10 @@ export class DeferredApiSessionClient {
     return await Promise.resolve(fn(after));
   }
 
-  private forwardCommittedCall<TResult>(
+  private async forwardCommittedCall<TResult>(
     call: (target: DeferredApiSessionTarget) => Promise<TResult>,
     hint: string,
-    droppedResult: TResult = undefined as TResult,
+    drop: Readonly<{ result: TResult } | { required: true }>,
   ): Promise<TResult> {
     const target = this.target;
     if (target && !this.flushInFlight) {
@@ -889,8 +893,15 @@ export class DeferredApiSessionClient {
     }
 
     const deferred = createDeferredPromise<TResult>();
+    const onDrop = (reason: DeferredSessionBufferDropReason) => {
+      if ('required' in drop) {
+        deferred.reject(new Error(`Session startup dropped ${hint}: ${reason}`));
+      } else {
+        deferred.resolve(drop.result);
+      }
+    };
     if (this.cancelled) {
-      deferred.resolve(droppedResult);
+      onDrop('cancelled');
       return deferred.promise;
     }
 
@@ -900,7 +911,7 @@ export class DeferredApiSessionClient {
       },
       { hint },
       {
-        onDrop: () => deferred.resolve(droppedResult),
+        onDrop,
         onError: (error) => deferred.reject(error),
       },
     );

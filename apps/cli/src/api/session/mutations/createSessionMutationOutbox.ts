@@ -893,16 +893,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
         if (!deadLetterRecoveryPending) return;
         const recovered = await recoverAuthoritativeSessionMutationDeadLetters(
             persistenceContext,
-            async (candidateMutations) => {
-                const previousMutations = mutations;
-                setMutations(mergeOutboxMutations(mutations, candidateMutations));
-                try {
-                    await persist();
-                } catch (error) {
-                    setMutations(previousMutations);
-                    throw error;
-                }
-            },
+            persist,
         );
         deadLetterRecoveryPending = recovered.length >= SESSION_MUTATION_DEAD_LETTER_RECOVERY_BATCH_LIMIT;
         if (recovered.length === 0) return;
@@ -963,13 +954,18 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             throw error;
         });
 
-    async function persist(): Promise<void> {
+    async function persist(recovered?: readonly QueuedSessionMutation[]): Promise<void> {
         const runPersist = async () => {
+            const queued = recovered ? mergeOutboxMutations(mutations, recovered) : mutations;
             const inFlight = readInFlightMutations();
             const persistedMutations = inFlight.length === 0
-                ? [...mutations]
-                : mergeOutboxMutations(inFlight, mutations);
+                ? queued
+                : mergeOutboxMutations(inFlight, queued);
             await saveSessionMutationOutbox(persistenceContext, persistedMutations.filter(isDurableMutation));
+            if (recovered) {
+                // Admission can add live entries while the disk write is in flight.
+                setMutations(mergeOutboxMutations(mutations, recovered));
+            }
         };
         const persistPromise = persistTail.then(runPersist, runPersist);
         persistTail = persistPromise.catch(() => {});

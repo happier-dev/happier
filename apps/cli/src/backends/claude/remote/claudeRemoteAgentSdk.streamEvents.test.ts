@@ -2922,16 +2922,16 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
     });
 
     const runClaude = (params: {
-        stream: () => AsyncGenerator<unknown>;
+        stream: (prompt: AsyncIterable<SDKUserMessage>) => AsyncGenerator<unknown>;
         writer: StreamedTranscriptWriter;
         onMessage: (message: any) => void;
         setTurnInterrupt?: (next: (() => Promise<void>) | null) => void;
         onReady?: (outcome?: 'interrupted') => void;
+        onPromptAcceptedByProvider?: () => void;
     }) => {
         let didSendPrompt = false;
         // The external Agent SDK query is the boundary; the runner, writer and queue are real.
         const query = {
-            [Symbol.asyncIterator]: params.stream,
             interrupt: async () => {},
             close: () => {},
             setPermissionMode: async () => {},
@@ -2950,14 +2950,17 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
             nextMessage: async () => {
                 if (didSendPrompt) return null;
                 didSendPrompt = true;
-                return { message: 'hello', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
+                return { message: 'hello', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }), userMessageLocalIds: ['pending-input'] };
             },
             onReady: params.onReady ?? (() => {}),
             onSessionFound: () => {},
             onMessage: params.onMessage,
+            onPromptAcceptedByProvider: params.onPromptAcceptedByProvider,
             setTurnInterrupt: params.setTurnInterrupt,
             streamedTranscriptWriter: params.writer,
-            createQuery: () => query as unknown as Query,
+            createQuery: ({ prompt }: { prompt: AsyncIterable<SDKUserMessage> }) => ({
+                ...query, [Symbol.asyncIterator]: () => params.stream(prompt),
+            }) as unknown as Query,
         } as any);
     };
 
@@ -3005,6 +3008,26 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
         }
 
         expect(admittedRows.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:I will inspect that.', 'sdk:tool-row']);
+    });
+
+    it('admits dirty streamed output before an attributed result settles the next Pending input', async () => {
+        const { admittedRows, messageQueue, writer } = createClaudeTranscript();
+        await runClaude({
+            writer,
+            onMessage: (message) => messageQueue.enqueue(message),
+            onPromptAcceptedByProvider: () => {
+                void messageQueue.runInOrder(async () => { admittedRows.push('settled:pending-input'); });
+            },
+            stream: async function* (prompt) {
+                const submitted = (await prompt[Symbol.asyncIterator]().next()).value;
+                yield rootTextDelta('Output before acceptance');
+                yield { type: 'result', subtype: 'success', session_id: 'sess_1', user_message_uuid: submitted?.uuid };
+            },
+        }).finally(() => messageQueue.flush());
+        messageQueue.destroy();
+        expect(admittedRows.slice(0, 3)).toEqual([
+            'sdk:earlier-row', 'text:Output before acceptance', 'settled:pending-input',
+        ]);
     });
 
     it('admits interrupted text ahead of the interruption marker and settles the turn', async () => {

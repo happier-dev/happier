@@ -7,6 +7,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import {
   type ApiSessionSocketStub,
   createApiSessionSocketStub,
+  resolveApiSessionSocketDefaultAck,
   resolveApiSessionTranscriptObservationAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -400,6 +401,11 @@ describe('ApiSessionClient message commit queue', () => {
     sessionSocketStub = createApiSessionSocketStub({
       connected: true,
       emit: (event, args) => {
+        const callback = args.at(-1);
+        if (event === 'ping' && typeof callback === 'function') {
+          callback(resolveApiSessionSocketDefaultAck(event, args[0]));
+          return;
+        }
         if (event !== 'usage-report') return;
         const report = args[0] as UsageReportV1;
         stored.set(JSON.stringify([report.sessionId, report.key]), report);

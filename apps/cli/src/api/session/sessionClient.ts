@@ -4213,19 +4213,13 @@ export class ApiSessionClient extends EventEmitter {
         };
     }
 
-    private createClaudeTranscriptCommitObserver(
-        body: RawJSONLines,
-        text: ReturnType<typeof extractTurnAssistantTextFromSessionContent>,
-        localId: string,
-        sidechainId: string | null,
-    ): ((seq: number) => void) | undefined {
+    private createClaudeTranscriptCommitObserver(body: RawJSONLines): (() => void) | undefined {
         const usage = body.type === 'assistant' ? body.message?.usage : undefined;
         const inferenceId = usage && body.type === 'assistant' ? readNonBlankOpaqueIdentifier(body.message?.id) : null;
         const model = body.type === 'assistant' ? body.message?.model : undefined;
         const summary = body.type === 'summary' ? body.summary : undefined;
-        if (!text && !inferenceId && summary === undefined) return undefined;
-        return (seq) => {
-            this.observeExtractedTurnAssistantText(text, { source: 'committed', seq, localId, sidechainId, provider: 'claude' });
+        if (!inferenceId && summary === undefined) return undefined;
+        return () => {
             if (usage && inferenceId) this.sendUsageData(usage, inferenceId, model);
             if (summary === undefined) return;
             updateMetadataBestEffort(
@@ -4269,12 +4263,13 @@ export class ApiSessionClient extends EventEmitter {
                     if (isToolTraceEnabled()) recordClaudeToolTraceEvents({ sessionId: this.sessionId, body: message });
                     const localId = requireExactCommitLocalId(buildClaudeJsonlLocalId(message));
                     const { body, content, sidechainId } = await this.prepareClaudeSessionMessage(message, meta);
-                    const observeCommit = this.createClaudeTranscriptCommitObserver(
-                        body, extractTurnAssistantTextFromSessionContent(content), localId, sidechainId,
-                    );
+                    const text = extractTurnAssistantTextFromSessionContent(content);
+                    const observeCommit = this.createClaudeTranscriptCommitObserver(body);
                     this.logSendWhileDisconnected('Claude session message', { type: message.type });
                     admitted.push({
                         localId,
+                        sidechainId,
+                        text,
                         observeCommit,
                         mutation: createTranscriptMessageAppendMutation({
                             sessionId: this.sessionId,
@@ -4296,9 +4291,12 @@ export class ApiSessionClient extends EventEmitter {
             const commits = await this.sessionMutationOutbox.enqueueLiveTranscriptMessages(admitted);
             if (!commits) throw new Error('Claude transcript observations did not reach durable custody');
             for (const [index, commit] of commits.entries()) {
-                const { localId, observeCommit } = admitted[index];
+                const { localId, sidechainId, text, observeCommit } = admitted[index];
+                this.observeExtractedTurnAssistantText(text, {
+                    source: 'ephemeral', observedAtMs: observedAt, localId, sidechainId, provider: 'claude',
+                });
                 void commit?.then((receipt) => {
-                    if (receipt) observeCommit?.(receipt.committedSequence);
+                    if (receipt) observeCommit?.();
                 }).catch((error) => {
                     logger.warnFile('[SOCKET] Failed to apply committed Claude transcript observation', {
                         localId, error: serializeAxiosErrorForLog(error),

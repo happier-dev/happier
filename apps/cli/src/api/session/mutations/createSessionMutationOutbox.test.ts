@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -18,7 +18,7 @@ vi.mock('axios');
 // Fault injection stays at the filesystem boundary; other operations use real files.
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...actual, readFile: vi.fn(actual.readFile) };
+    return { ...actual, readFile: vi.fn(actual.readFile), rename: vi.fn(actual.rename) };
 });
 
 let tempHomeDir: string | null = null;
@@ -3112,6 +3112,55 @@ describe('createSessionMutationOutbox', () => {
         await outbox.close();
     });
 
+    it('keeps a concurrently admitted Pending settlement when the dead-letter recovery save fails', async () => {
+        const sessionId = 's-recovery-save-failure';
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createSessionTurnMutation } = await import('./sessionMutationTypes');
+        const context = await createRuntimePersistenceContext(sessionId);
+        const socket = createObservationSocket();
+        const outbox = createSessionMutationOutbox({
+            token: 'tok', sessionId, getSocket: () => socket, requestReconnect: () => {},
+        });
+        await outbox.flush('startup');
+        const turn = createSessionTurnMutation({
+            sessionId, action: 'complete', turnId: 'earlier-turn', provider: 'claude',
+            mutationId: 'recovered-turn', observedAt: 1_100,
+        });
+        await writeDeadLetterEntries(sessionId, [{
+            v: 1, kind: 'session_turn', sessionId, mutationId: turn.mutationId, reason: 'retry_exhausted',
+            attempts: 12, createdAt: 1_100, deadLetteredAt: 1_300,
+            queuedMutation: { kind: 'session_turn', mutationId: turn.mutationId, payload: turn,
+                attempts: 12, createdAt: 1_100, nextAttemptAt: 0 },
+        }]);
+        const started = createDeferred();
+        const release = createDeferred();
+        const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+        vi.mocked(rename).mockImplementation(async (source, destination) => {
+            if (destination !== context.paths.queuePath) return await fs.rename(source, destination);
+            vi.mocked(rename).mockImplementation(fs.rename);
+            started.resolve();
+            await release.promise;
+            throw Object.assign(new Error('recovery queue save failed'), { code: 'EIO' });
+        });
+
+        const reconnect = outbox.flush('connect');
+        try {
+            await started.promise;
+            const finish = vi.fn();
+            await outbox.enqueueAcceptedPendingSettlement({
+                localId: 'live-pending', signal: new AbortController().signal,
+                readPrerequisite: () => null, deliver: async () => ({ status: 'finished' }), finish,
+            });
+            release.resolve();
+            await reconnect;
+            expect(finish).toHaveBeenCalledOnce();
+        } finally {
+            release.resolve();
+            await reconnect;
+            await outbox.close();
+        }
+    });
+
     it('rewrites quarantined startup rows before offering surviving mutations to transport', async () => {
         const sessionId = 's-startup-quarantine-order';
         const persistedAtDelivery: unknown[][] = [];
@@ -3592,7 +3641,10 @@ describe('createSessionMutationOutbox', () => {
         });
 
         try {
-            await outbox.flush('connect');
+            await expect.poll(async () => (
+                (await readPersistedOutboxMutations('s1')).map((mutation) => (mutation as { mutationId: string }).mutationId)
+            )).toEqual([secondTranscript.mutationId, turn.mutationId]);
+            expect(delivered).toEqual(['segment-1']);
             await outbox.flush('flush');
             expect(delivered).toEqual(['segment-1', 'segment-2', 'turn-independent']);
         } finally {

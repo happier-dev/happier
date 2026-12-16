@@ -76,6 +76,27 @@ describe('DeferredApiSessionClient', () => {
     expect(commit).toHaveBeenCalledExactlyOnceWith(observations);
   });
 
+  it('rejects required transcript writes when startup drops them or the attached target cannot admit them', async () => {
+    const deferred = new DeferredApiSessionClient({
+      placeholderSessionId: 'PID-required-admission', limits: { maxEntries: 1, maxBytes: 10_000 },
+    });
+    const notice = expect(deferred.enqueueSessionEvent({ type: 'notice' })).rejects.toThrow('overflow');
+    const transcript = expect(deferred.enqueueClaudeTranscriptMessages([
+      { message: { type: 'assistant', uuid: 'local-observation' } },
+    ])).rejects.toThrow('cancelled');
+    deferred.cancel();
+    await Promise.all([notice, transcript]);
+
+    const attached = new DeferredApiSessionClient({
+      placeholderSessionId: 'PID-attached-admission', limits: { maxEntries: 1, maxBytes: 10_000 },
+    });
+    await attached.attach({
+      sessionId: 'session-required-admission',
+      rpcHandlerManager: { registerHandler: vi.fn(), invokeLocal: vi.fn(async () => ({})) },
+    } as unknown as DeferredApiSessionTarget);
+    await expect(attached.enqueueSessionEvent({ type: 'notice' })).rejects.toThrow('does not support');
+  });
+
   it('leaves recovered Claude history with its producer until an attached client can admit it', async () => {
     const deferred = new DeferredApiSessionClient({
       placeholderSessionId: 'PID-claude-recovered-history',

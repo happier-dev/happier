@@ -142,7 +142,13 @@ export function createApiSessionSocketStub(options: {
             handlers.clear();
             return socket;
         }),
-        emit: vi.fn((event: string, ...args: unknown[]) => options.emit?.(event, args, socket)),
+        emit: vi.fn((event: string, ...args: unknown[]) => {
+            if (options.emit) return options.emit(event, args, socket);
+            const callback = args.at(-1);
+            if (event === 'ping' && typeof callback === 'function') {
+                callback(resolveApiSessionSocketDefaultAck(event, args[0]));
+            }
+        }),
         timeout: vi.fn(() => socket),
         emitWithAck: vi.fn(async (event: string, payload: unknown) => {
             if (options.emitWithAck) {
