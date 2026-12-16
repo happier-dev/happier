@@ -1203,10 +1203,7 @@ function readCollectionProjectionField(
 }
 
 export function materializeDirectCollectionRow(input: Readonly<{
-    current: Readonly<{
-        account: AccountQueryCurrentness;
-        contract: NormalizedPluginAccountCollectionContractV1;
-    }>;
+    current: CurrentCollectionQuery;
     row: Readonly<{
         rowId: string;
         revision: number;
