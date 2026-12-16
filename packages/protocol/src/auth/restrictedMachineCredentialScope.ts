@@ -17,13 +17,21 @@ export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachin
 /** Why a request about a Session was refused on a Machine that runs this person's Sessions without their sign-in. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without_requester_sign_in';
 
-/** Nothing was sent: the request would have carried the person's sign-in to that Machine. */
-export function refuseActionOnSessionWithoutRequesterSignInV1() {
-  const errorCode = 'requester_account_material_unavailable';
+function refuseSessionWithoutRequesterSignInV1<Code extends string>(errorCode: Code) {
   return { ok: false, errorCode, error: errorCode, effectAttempted: false, failureCause: {
     phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null,
     nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
   } } as const satisfies ActionExecuteFailure;
+}
+
+/** Nothing was sent: the request would have carried the person's sign-in to that Machine. */
+export function refuseActionOnSessionWithoutRequesterSignInV1() {
+  return refuseSessionWithoutRequesterSignInV1('requester_account_material_unavailable');
+}
+
+/** A stopped scoped Session has no admitted requester custody for reopening it. */
+export function refuseScopedSessionReopenV1() {
+  return refuseSessionWithoutRequesterSignInV1('requester_session_custody_unavailable');
 }
 
 export function isActionRefusedWithoutRequesterSignInV1(result: ActionExecuteResult): boolean {

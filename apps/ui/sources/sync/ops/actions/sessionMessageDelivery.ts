@@ -7,9 +7,10 @@ import { buildUnavailableSessionInputTargetFailureV1, rejectUnavailableSessionIn
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1, refuseScopedSessionReopenV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { storage } from '@/sync/domains/state/storage';
@@ -35,6 +36,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
     ?? (metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null);
   return { sessionId: session.id, machineId, archived: session.archivedAt != null,
     stopped: session.active === false,
+    stoppedByPerson: session.active === false && isSessionHeldByPersonStop(session),
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
       typeof processFingerprint === 'string' ? processFingerprint : null] as const };
@@ -139,6 +141,10 @@ export function createSessionMessageDelivery(params: Readonly<{
       const pendingWithoutSignIn = isMachineStartedByWaitingInput(machine) && args.requestedAction?.kind !== 'reset_start';
       const hiddenByHome = currentPreparation?.hiddenByHome === true;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
+      // A committed Stop distinguishes a closed runtime from a new Session waiting to start.
+      const reopensStoppedSession = target.stoppedByPerson && args.requestedAction?.kind !== 'reset_start'
+        && (args.requestedAction?.kind !== 'enqueue' || offlineResumeWhenAvailable === true);
+      if (pendingWithoutSignIn && !hiddenByHome && reopensStoppedSession) return refuseScopedSessionReopenV1();
       const canWaitAtHome = account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
         && args.context.authority !== 'account_automation'
@@ -267,8 +273,10 @@ export function createSessionMessageDelivery(params: Readonly<{
       const result = await execute({ actionId: 'session.message.send', input, context, ...(signal ? { signal } : {}) });
       const failure = ActionExecuteFailureSchema.safeParse(result);
       // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
-      if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data) && canWaitAtHome
-        && args.requestedAction?.kind !== 'reset_start') return await waitAtHome(offlineResumeWhenAvailable);
+      if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
+        if (reopensStoppedSession) return refuseScopedSessionReopenV1();
+        if (canWaitAtHome && args.requestedAction?.kind !== 'reset_start') return await waitAtHome(offlineResumeWhenAvailable);
+      }
       if (failure.success && failure.data.errorCode === 'session_attachment_upload_checkpoint_stale'
         && composerSubmission?.legacyAttachments && localId && 'message' in input) {
         composerSubmission.legacyAttachments.onUploadedDraftCheckpointStale({

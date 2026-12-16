@@ -39,6 +39,10 @@ Removing Machine access refuses the next request, scheduled occurrence, or recon
 
 Open a person, Team, or Group grant and choose **Account access**. Starting work can send your Account-wide sign-in credential to a **Full** Machine. **Restricted** keeps that credential off the Machine and allows supported work with scoped Session material and secrets the recipient chooses. On another person's Machine, a Restricted Session never uses that person's Agent sign-in, connected accounts or Settings: choose a saved secret for the Agent when you start. Other variables set on that Machine aren't passed to the Agent either. Your own connected accounts and launch profiles don't work there yet. Some Actions require Full access. Existing grants without a class start as Full.
 
+While a Session created without your Account sign-in is running, you can send it
+messages through Home. If you stop the Session, **Send** explains when Happier
+can't reopen it on that Machine and keeps your draft.
+
 On a shared Machine, open **Your access** and turn on **Restricted for me** to narrow your own access. Turning it off returns to the grant defaults. A Restricted Machine or any applicable Restricted grant takes precedence, including when a separate Full grant gives you a stronger Machine role. In the app, the first Full Session launch asks whether to continue with Full access and offers **Restrict for me** when the Home supports that choice for your grants.
 
 Happier shows the first-use notice once per Account and Machine. It appears in the app or CLI where you start work, or in the app when an agent starts it.

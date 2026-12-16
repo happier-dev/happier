@@ -7690,7 +7690,8 @@ export function useSessionComposerController({
                                                 } else if (outcome?.kind === 'approval_pending') {
                                                     Modal.alert(t('session.participants.talk.approvalTitle'), t('session.participants.talk.approvalBody'));
                                                 } else {
-                                                    Modal.alert(t('common.error'), !result.ok ? result.error : t('common.unavailable'));
+                                                    if (result.ok) Modal.alert(t('common.error'), t('common.unavailable'));
+                                                    else alertComposerActionResultFailure(result);
                                                 }
                                                 return { status: 'rejected' };
                                             }

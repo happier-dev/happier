@@ -999,9 +999,10 @@ export function resolveRequesterAccountMaterialCauseCopy(
     if (code === PQ_ACCOUNT_FOREIGN_MACHINE || cause?.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE) {
         return t('errors.pqAccountForeignMachine');
     }
-    if (code !== 'requester_account_material_unavailable' || !cause || 'kind' in cause
-        || cause.phase !== 'execution_authorization') return null;
-    if (cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return t('errors.sessionOnOthersMachineUnavailable');
+    if (!cause || 'kind' in cause || cause.phase !== 'execution_authorization') return null;
+    if ((code === 'requester_account_material_unavailable' || code === 'requester_session_custody_unavailable')
+        && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return t('errors.sessionOnOthersMachineUnavailable');
+    if (code !== 'requester_account_material_unavailable') return null;
     if (cause.nativeErrorReason === 'requester_settings_changed') return t('errors.requesterSettingsChanged');
     // A foreign Session spawn requires Home to affirm the requester's effective Machine class.
     if (cause.nativeErrorReason !== 'effective_machine_access_class_unavailable') return null;

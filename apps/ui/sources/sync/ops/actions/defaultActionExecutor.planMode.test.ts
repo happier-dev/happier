@@ -579,16 +579,26 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
   });
 
-  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'reply', 'files', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
-    const sessionId = 'session-without-sign-in';
-    const isText = kind.startsWith('text');
-    installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude',
-      ...(kind === 'text, managed folder' ? { path: undefined, sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) });
+  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text queued after Stop', 'reply', 'files', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
+    const sessionId = `session-without-sign-in-${kind.replaceAll(/[^a-z]+/g, '-')}`;
+    const composer = kind === 'composer Send after Stop';
+    const isText = kind.startsWith('text') || composer;
+    const afterStop = kind.startsWith('text after Stop') || kind === 'text queued after Stop' || composer;
+    const queued = kind === 'text queued after Stop';
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    if (afterStop || kind === 'text while starting') {
+      installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId,
+        active: false, metadata: afterStop ? writeSessionExplicitStopV1ToMetadata(metadata,
+          { v: 1, cause: 'explicit_stop', requestId: 'stop-before-send', requestedAtMs: 1 }) : metadata }));
+    } else {
+      installSession(sessionId, { ...metadata,
+        ...(kind === 'text, managed folder' ? { path: undefined, sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) });
+    }
     await answerSessionSendInputSchema();
     const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const;
     await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
       machine: { activeAt: Date.now(), access: { ...access,
-        ...(kind === 'text, Machine list not settled' ? {} : { sessionStart: 'scoped' as const }) } } })]);
+        ...(kind.endsWith('Machine list not settled') ? {} : { sessionStart: 'scoped' as const }) } } })]);
     // The Home's exact read, which the app makes before it sends anything to that Machine.
     homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
       ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'restricted',
@@ -600,15 +610,13 @@ describe('default Action executor mode and catalog contracts', () => {
       session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 1 } } } });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-    const waiting: unknown[] = [];
-    homes.answer(serverId, `/v2/sessions/${sessionId}/pending`, { select: body => {
-      waiting.push(body);
-      return { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'without-sign-in' } } };
-    } });
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'without-sign-in' } } });
     homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
     // Text goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
     if (isText) storage.setState({ sessions: {} });
-    const send = { sessionId, message: 'Go on', localId: 'without-sign-in', requestedAction: { v: 1, kind: 'send_now' } };
+    const send = { sessionId, message: 'Go on', localId: 'without-sign-in',
+      ...(afterStop && !queued && !composer ? {} : { requestedAction: { v: 1, kind: queued ? 'enqueue' : 'send_now' } }) };
     const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     let execute = createFrontDoorActionExecute(createDefaultActionExecutor());
     if (kind === 'files') {
@@ -622,10 +630,18 @@ describe('default Action executor mode and catalog contracts', () => {
     const result = kind === 'delete' ? await execute('session.delete', { sessionId }, context())
       : await execute('session.message.send', { ...send, ...(kind === 'reply' ? { reply: 'wait', timeoutSeconds: 30 } : { reply: 'none' }),
         ...(kind === 'files' ? { structuredInput: { v: 1, sessionAttachments: [] } } : {}) }, context());
-    expect(result, JSON.stringify(result)).toMatchObject(isText || kind === 'delete' ? { ok: true } : { ok: false, effectAttempted: false,
-      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
-    // Only the Home hears of it: ordinary text waits there and a delete ends there. Nothing is uploaded or sent on.
-    expect(waiting).toHaveLength(isText ? 1 : 0);
+    if (afterStop && !queued) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable', effectAttempted: false,
+        failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+      const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+      const { t } = await import('@/text');
+      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.sessionOnOthersMachineUnavailable'));
+    } else {
+      expect(result, JSON.stringify(result)).toMatchObject(isText || kind === 'delete' ? { ok: true } : { ok: false, effectAttempted: false,
+        failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    }
+    expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST'))
+      .toHaveLength(isText && (!afterStop || queued) ? 1 : 0);
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
   });
