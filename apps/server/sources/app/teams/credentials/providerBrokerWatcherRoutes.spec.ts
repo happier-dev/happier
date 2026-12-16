@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import type { z } from 'zod/mini';
 
 import { AutomationSourceSelectorIdV1Schema, AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1,
     ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -13,6 +14,7 @@ import {
     PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
     ProviderBrokerWatcherOpenRequestV1Schema,
     ProviderBrokerWatcherOpenResponseV1Schema,
+    type ProviderBrokerWatcherRefreshRequestV1Schema,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -144,7 +146,9 @@ it('renews ordinary watchers and opens finite preview reads under the original r
             keyPair, machineId: initiatorMachineId, installationId, path: PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
             body: payload, nonce: crypto.randomUUID(),
         });
-        const open = <Payload extends typeof body>(payload: Payload, header = proof(payload)) => app.inject({
+        type WatcherRequest = z.input<typeof ProviderBrokerWatcherOpenRequestV1Schema>
+            | z.input<typeof ProviderBrokerWatcherRefreshRequestV1Schema>;
+        const open = (payload: WatcherRequest, header = proof(payload)) => app.inject({
             method: 'POST', url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
             headers: { 'x-test-user-id': requester.id, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header },
             payload,
