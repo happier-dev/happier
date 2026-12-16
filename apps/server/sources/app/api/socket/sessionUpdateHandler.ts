@@ -49,9 +49,14 @@ import {
     applySessionTurnMutation,
     applySessionReadCursorOperation,
     createSessionMessage,
+    toEnvelopeTupleCurrentViewSource,
+    updateAdmittedSessionMetadataEnvelopeTuple,
     updateSessionAgentState,
     updateSessionMetadata,
 } from "@/app/session/sessionWriteService";
+import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { isRestrictedRuntimeSessionPatchAllowed } from "@/app/session/metadata/restrictedRuntimeSessionPatch";
+import type { RestrictedSocketAdmission } from "./restrictedSocketAdmission";
 import { publishSessionReadyProjectionUpdate } from "@/app/session/ready/publishSessionReadyProjectionUpdate";
 import { publishSessionTurnMutationAfterCommit } from "@/app/session/turns/publishSessionTurnMutationUpdate";
 import { publishSessionAfterCommit } from "@/app/session/publishSessionAfterCommit";
@@ -101,6 +106,8 @@ import type { SessionEndAckResponse } from "@happier-dev/protocol/updates";
 import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { canTargetSessionFromSocket } from "./sessionScopedBinding";
+
+type RestrictedSessionSocketAdmission = Extract<RestrictedSocketAdmission, Readonly<{ kind: "restricted-session" }>>;
 import { admitCurrentSessionPublication } from './currentSessionPublicationAdmission';
 import { hasExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema, SessionMessageReplyMutationResultV1Schema,
@@ -163,6 +170,12 @@ function isReleasedUiV020DirectUserMessagePayload(data: unknown): boolean {
 function resolveSocketSuppliedMessageRole(data: unknown): unknown {
     if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
     return "messageRole" in data ? (data as { messageRole?: unknown }).messageRole : undefined;
+}
+
+function readSocketPayloadField(data: unknown, field: string): unknown {
+    return typeof data === "object" && data !== null && !Array.isArray(data) && Object.hasOwn(data, field)
+        ? (data as Readonly<Record<string, unknown>>)[field]
+        : undefined;
 }
 
 function readSocketPayloadRecordField(data: unknown, field: string): Readonly<Record<string, unknown>> | null {
@@ -1395,8 +1408,83 @@ export function sessionUpdateHandler(
         }
     });
 
+    // A restricted Session process runs another person's Session on this
+    // Machine: it holds the Session key, not the owner's Account credentials.
+    // Its socket writes Agent state as one layout-1 owner tuple for the Session
+    // the socket is bound to, as that Session's owner, through the tuple owner;
+    // the owner leaves must stay exactly as stored.
+    const socketAdmission = (socket.data as { ephemeralRunnerAdmission?: RestrictedSocketAdmission }).ephemeralRunnerAdmission;
+    const restrictedSession = socketAdmission?.kind === "restricted-session" ? socketAdmission : null;
+    const updateRestrictedSessionAgentStateTuple = async (
+        session: RestrictedSessionSocketAdmission,
+        data: unknown,
+        callback?: (response: unknown) => void,
+    ): Promise<void> => {
+        const sid = readSocketPayloadField(data, "sid");
+        if (sid !== session.sessionId) {
+            callback?.({ error: "forbidden" });
+            return;
+        }
+        const parsed = SessionMetadataTuplePatchV1Schema.safeParse(readSocketPayloadField(data, "patch"));
+        if (!parsed.success) {
+            callback?.({ error: "invalid-params" });
+            return;
+        }
+        const patch = parsed.data;
+        if (patch.mode !== "owner" || !isRestrictedRuntimeSessionPatchAllowed("restricted_session", patch)) {
+            callback?.({ error: "forbidden" });
+            return;
+        }
+        const result = await updateAdmittedSessionMetadataEnvelopeTuple(
+            { ...patch, actorUserId: session.scope.accountId, sessionId: session.sessionId },
+            { publishCurrentView: true },
+            undefined,
+            { requireUnchangedOwnerLeaves: true },
+        );
+        if (!result.ok) {
+            if (result.error === "metadata_privacy_upgrade_required"
+                || (result.error === "version-mismatch" && result.current
+                    && result.current.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1)) {
+                callback?.({ code: "metadata_privacy_upgrade_required" });
+                return;
+            }
+            if (result.error === "version-mismatch" && result.current) {
+                callback?.({
+                    code: "session_metadata_version_conflict",
+                    metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                    sharedMetadata: { version: result.current.sharedMetadata.version },
+                    ...(result.current.agentState ? { agentState: { version: result.current.agentState.version } } : {}),
+                });
+                return;
+            }
+            callback?.({ error: result.error === "version-mismatch" ? "internal" : result.error });
+            return;
+        }
+        callback?.({
+            success: true,
+            metadataLayoutVersion: result.metadataLayoutVersion,
+            sharedMetadata: { version: result.sharedMetadata.version },
+            agentState: { version: result.agentState.version },
+        });
+        try {
+            await publishSessionCurrentViewUpdates({
+                sessionId: session.sessionId,
+                recipientCursors: result.recipientCursors,
+                source: toEnvelopeTupleCurrentViewSource(result),
+                skipSenderConnection: connection,
+            });
+        } catch {
+            log({ module: "session-metadata", level: "warn", sessionId: session.sessionId, mode: "owner", phase: "publication_failed" },
+                "Failed to publish committed Session metadata");
+        }
+    };
+
     registerSessionEvent('update-state', async (data: any, callback: (response: any) => void) => {
         try {
+            if (restrictedSession) {
+                await updateRestrictedSessionAgentStateTuple(restrictedSession, data, callback);
+                return;
+            }
             const { sid, agentState, expectedVersion } = data;
             const activitySummaryV1 = readSocketPayloadRecordField(data, "activitySummaryV1");
             const pendingPermissionRequestCount =

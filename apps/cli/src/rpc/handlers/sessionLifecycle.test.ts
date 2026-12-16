@@ -15,6 +15,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
+import { MACHINE_SESSION_STOP_RPC_SCOPES } from './actionSpecRpcRegistration';
+import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/sessionLifecycleActions';
 import { createSessionLifecycleRpcActionExecutor } from './sessionLifecycleActionExecutor';
 import {
     registerPrivateSpawnSessionRpcHandlers,
@@ -108,6 +110,43 @@ describe('session lifecycle RPC handlers', () => {
                 kind: 'launch_error', code: 'requester_session_runtime_owner_unavailable',
             } });
         expect(launched).toEqual([]);
+    });
+    it('lets the person its process record names stop a guest Session through a Home-signed Stop with no sign-in on this Machine', async () => {
+        const { handlers, rpcHandlerManager } = createRpcHarness();
+        const stopped: string[] = [];
+        registerSessionLifecycleRpcHandlers({ rpcHandlerManager, scopes: MACHINE_SESSION_STOP_RPC_SCOPES,
+            // Ending the Session's process is the OS boundary; admission and the Stop owner stay real.
+            actionExecutor: createMachineSessionStopLifecycleActionExecutor({ stopSession: async sessionId => {
+                stopped.push(sessionId);
+                return { status: 'stopped' };
+            } }),
+            requesterSessionRuntime: { serverId: 'srv_home',
+                // A post-quantum guest's start leaves no saved sign-in on another person's Machine.
+                resolve: async () => null, release: async () => {},
+                readSessionRequester: id => id === 'guest-session'
+                    ? { accountId: 'guest', serverId: 'srv_home', machineId: 'machine', installationId: 'installation' } : undefined },
+        });
+        const homeSignedStop = (actorAccountId: string) => ({ v: 1 as const, token: 'verified-home-root', binding: {
+            accountId: actorAccountId, authentication: { kind: 'account' as const, tokenEpoch: 7 }, serverIdentityId: 'srv_home',
+            machineId: 'machine', custodianAccountId: 'owner', installationId: 'installation',
+            actionId: 'session.stop', requestId: `stop-${actorAccountId}`, requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine' as const, machineId: 'machine' } } });
+        const stopAs = async (actorAccountId: string, signed: boolean) => await handlers.get(RPC_METHODS.STOP_SESSION)!(
+            { sessionId: 'guest-session' }, { signal: new AbortController().signal, callerAuthority: 'present_user',
+                verifyMachineAdmissionCurrent: async () => true,
+                ...(signed ? { callerInputAuthorization: homeSignedStop(actorAccountId) } : {}),
+                machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'machine',
+                    installationId: 'installation', role: 'use', encryptionMode: 'plain' } });
+        // Someone else's Stop, signed or not, still needs their own admission and gets a typed refusal.
+        for (const signed of [true, false]) {
+            expect(await stopAs('another-guest', signed)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+                failureCause: { phase: 'session.lifecycle.requester_runtime' } });
+        }
+        expect(stopped).toEqual([]);
+        for (const signed of [true, false]) {
+            expect(await stopAs('guest', signed), signed ? 'Home-signed Stop' : 'unsigned Stop').toMatchObject({ status: 'stopped' });
+        }
+        expect(stopped).toEqual(['guest-session', 'guest-session']);
     });
     it('accepts an already-committed Session attach while still requiring birth settlement for fresh creation', async () => {
         const { handlers, rpcHandlerManager } = createRpcHarness();

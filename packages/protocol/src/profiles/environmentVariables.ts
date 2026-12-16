@@ -4,6 +4,9 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 
 const ENVIRONMENT_VARIABLE_NAME_REGEX = /^[A-Z_][A-Z0-9_]*$/;
 
+/** A variable with such a name is a secret unless the person marked it otherwise. */
+export const SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN = /TOKEN|KEY|SECRET|AUTH|PASS|PASSWORD|COOKIE/i;
+
 export const EnvironmentVariableSchema = lazyZodSchema(() => z.strictObject({
   name: z.string().check(z.regex(ENVIRONMENT_VARIABLE_NAME_REGEX, 'Invalid environment variable name')),
   value: z.string(),

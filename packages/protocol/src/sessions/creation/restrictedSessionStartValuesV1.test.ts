@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from 'vitest';
+import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
+import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
+import type { AiLaunchProfile } from '../../profiles/read.js';
+import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
+import { prepareRestrictedSessionStartV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+
+const shared = formatSharedSavedSecretRefV1('resource-1');
+const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
+
+const agentEntry = (env: Record<string, unknown> = {}) => AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+  id: 'my-agent', name: 'my-agent', title: 'My Agent', launch: { kind: 'command', command: 'my-agent' }, env,
+  createdAt: 1, updatedAt: 1,
+}] }).definitions[0]!;
+const profile = (fields: Record<string, unknown> = {}, source: Partial<AiLaunchProfile> = {}): AiLaunchProfile => ({
+  ...LaunchProfileV2Schema.parse({ v: 2, id: 'profile-1', name: 'Work', createdAt: 1, updatedAt: 1, ...fields }), ...source });
+
+function prepare(input: Readonly<{
+  agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null;
+  spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
+}>) {
+  const reads = { readAgentDefinition: vi.fn(async () => input.agent ?? null), readLaunchProfile: vi.fn(async () => input.profile ?? null),
+    readSavedSecretRevision: vi.fn(async () => input.revision === undefined ? 4 : input.revision) };
+  return { reads, result: prepareRestrictedSessionStartV1({ ...reads, spawnInput: {
+    ...(input.agent !== undefined ? { agentTarget } : {}), ...(input.profile !== undefined ? { profileId: 'profile-1' } : {}), ...input.spawnInput } }) };
+}
+
+describe('start values for another person\'s Machine', () => {
+  it('reads no catalog and adds nothing when the start selected neither an Agent entry nor a profile', async () => {
+    const { reads, result } = prepare({});
+    await expect(result).resolves.toEqual({ ok: true });
+    for (const read of Object.values(reads)) expect(read).not.toHaveBeenCalled();
+  });
+
+  it('sends the selected entry and profile body, and turns their default secrets into grants', async () => {
+    const { result } = prepare({
+      agent: agentEntry({ MODE: { t: 'literal', v: 'fast' }, AGENT_TOKEN: { t: 'savedSecret', secretId: shared } }),
+      profile: profile({ extraEnvironmentVariables: [{ name: 'REGION', value: 'eu' }, { name: 'PROFILE_TOKEN', value: '${PROFILE_TOKEN}' }],
+        envVarRequirements: [{ name: 'PROFILE_TOKEN' }] },
+      { secretBindings: { PROFILE_TOKEN: shared }, artifactId: 'artifact-1', enabled: true, shared: true, profileRecordRevision: 3 }),
+    });
+    const prepared = await result;
+    expect(prepared).toEqual({ ok: true,
+      startValues: { agent: agentEntry({ MODE: { t: 'literal', v: 'fast' } }),
+        launchProfile: profile({ extraEnvironmentVariables: [{ name: 'REGION', value: 'eu' }, { name: 'PROFILE_TOKEN', value: '${PROFILE_TOKEN}' }],
+          envVarRequirements: [{ name: 'PROFILE_TOKEN' }] }) },
+      secretReferenceOverlay: { v: 1, bindings: { AGENT_TOKEN: { ref: shared, revision: 4 }, PROFILE_TOKEN: { ref: shared, revision: 4 } } } });
+    expect(JSON.stringify(prepared.ok && prepared.startValues)).not.toContain(shared);
+  });
+
+  it('keeps the secret the person picked for this start over the default', async () => {
+    const picked = { ref: formatSharedSavedSecretRefV1('picked'), revision: 9 };
+    const { reads, result } = prepare({ profile: profile({ envVarRequirements: [{ name: 'PROFILE_TOKEN' }] }, { secretBindings: { PROFILE_TOKEN: shared } }),
+      spawnInput: { secretReferenceOverlay: { v: 1, bindings: { PROFILE_TOKEN: picked } } } });
+    await expect(result).resolves.toMatchObject({ ok: true, secretReferenceOverlay: { bindings: { PROFILE_TOKEN: picked } } });
+    expect(reads.readSavedSecretRevision).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { refused: 'a personal secret picked for the start', name: 'MY_TOKEN', reason: 'not_shareable', input: { spawnInput: { secretReferenceOverlay: { v: 1 as const, bindings: { MY_TOKEN: { ref: 'personal-1' } } } } } },
+    { refused: 'a secret inside a longer value', name: 'AGENT_HEADER', reason: 'not_shareable', input: { agent: agentEntry({ AGENT_HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: shared } } } }) } },
+    { refused: 'a deleted secret', name: 'AGENT_TOKEN', reason: 'unavailable', input: { revision: null, agent: agentEntry({ AGENT_TOKEN: { t: 'savedSecret', secretId: shared } }) } },
+    { refused: 'a secret typed into the Agent entry', name: 'AGENT_API_KEY', reason: 'literal', input: { agent: agentEntry({ AGENT_API_KEY: { t: 'literal', v: 'sk-typed' } }) } },
+    { refused: 'a marked secret typed into the profile', name: 'PLAIN_NAME', reason: 'literal', input: { profile: profile({ extraEnvironmentVariables: [{ name: 'PLAIN_NAME', value: 'sk-typed', isSecret: true }] }) } },
+    { refused: 'an unmarked secret typed into the profile', name: 'MY_API_KEY', reason: 'literal', input: { profile: profile({ extraEnvironmentVariables: [{ name: 'MY_API_KEY', value: 'sk-typed' }] }) } },
+    { refused: 'a required secret nobody selected', name: 'PROFILE_TOKEN', reason: 'missing', input: { profile: profile({ envVarRequirements: [{ name: 'PROFILE_TOKEN' }] }) } },
+  ])('names the variable when it refuses $refused', async ({ name, reason, input }) => {
+    const refusal = await prepare(input).result;
+    expect(refusal).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', effectAttempted: false, details: { name, reason } });
+    expect(JSON.stringify(refusal)).not.toContain('sk-typed');
+  });
+
+  it('sends a value the person marked as not secret', async () => {
+    const launchProfile = profile({ extraEnvironmentVariables: [{ name: 'KEYBOARD', value: 'azerty', isSecret: false }] });
+    await expect(prepare({ profile: launchProfile }).result).resolves.toEqual({ ok: true, startValues: { launchProfile } });
+  });
+
+  it.each([
+    { source: { skillSeeds: ['skill-1'] }, missing: 'skills' },
+    { source: { promptStack: [{ id: 'entry-1', ref: { kind: 'doc', artifactId: 'doc-1' }, enabled: true, placement: 'system_append' }] }, missing: 'instructions' },
+  ])('refuses a profile whose library $missing would be dropped', async ({ source, missing }) => {
+    const refusal = await prepare({ profile: profile({}, source as unknown as Partial<AiLaunchProfile>) }).result;
+    expect(refusal).toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable', details: { profileId: 'profile-1' } });
+    expect(!refusal.ok && refusal.error).toContain(missing);
+  });
+
+  it('refuses an Agent entry or profile that is gone', async () => {
+    await expect(prepare({ agent: null }).result).resolves.toMatchObject({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE' });
+    await expect(prepare({ profile: null }).result).resolves.toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable' });
+  });
+
+  it('opens no packet that carries a secret reference, a typed secret or catalog facts', () => {
+    const accepts = (value: unknown) => RestrictedSessionStartValuesV1Schema.safeParse(value).success;
+    expect(accepts({ agent: agentEntry(), launchProfile: profile() })).toBe(true);
+    expect(accepts({ agent: agentEntry({ AGENT_TOKEN: { t: 'savedSecret', secretId: shared } }) })).toBe(false);
+    expect(accepts({ agent: agentEntry({ AGENT_TOKEN: { t: 'literal', v: 'sk-typed' } }) })).toBe(false);
+    expect(accepts({ launchProfile: profile({ extraEnvironmentVariables: [{ name: 'MY_API_KEY', value: 'sk-typed' }] }) })).toBe(false);
+    expect(accepts({ launchProfile: profile({}, { secretBindings: { PROFILE_TOKEN: shared } }) })).toBe(false);
+  });
+});

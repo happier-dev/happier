@@ -172,7 +172,7 @@ type ExecutionRunRpcActionDepsParams = Readonly<{
   approvalDeps?: Partial<ExecutionRunRpcApprovalDeps>;
 }>;
 
-type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machineId' | 'readHomeServerIdentityId'> & Readonly<{
+type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machineId' | 'readHomeServerIdentityId' | 'guestSession'> & Readonly<{
   /** Installed host Account whose Review ports this registration holds. */
   runtimeAccountId?: string;
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
@@ -1358,6 +1358,13 @@ export function createExecutionRunRpcActionExecutor(
   const defaultExecutor = createActionExecutor(deps);
   return {
     execute: async (actionId, input, callerContext) => {
+      // Decided once, before any Account read: a guest's Session has no sign-in here to start Runs with.
+      if (params.context.guestSession
+        && (isAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1)) return {
+        ok: false, errorCode: 'execution_run_not_allowed',
+        error: "Runs aren't available in a shared Session yet; start the Run from a Session on your own Machine.",
+        details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
+      };
       const { readProtectedRunSettings } = params.context;
       let protectedSettings: RunInvocation['protectedSettings'];
       if (readProtectedRunSettings && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)) {

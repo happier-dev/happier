@@ -189,6 +189,8 @@ export type ResolveEngineRegistryParams = Readonly<{
     agentTarget?: import('@happier-dev/protocol/agents/executionTargetV1').AgentExecutionTargetV1;
     startupRuntimeDescriptorV1?: AgentSessionOpenRequest['runtimeDescriptorV1'];
     savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
+    /** The custom Agent a person sent with their start. The installed Account doesn't have it; only the daemon reads it. */
+    suppliedAcpDefinition?: import('./accountConfiguredAcp').SessionSuppliedAcpDefinition;
     happyHomeDir?: string;
     backendId?: string;
     contributes?: ResolvedContributionRegistry;

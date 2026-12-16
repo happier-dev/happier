@@ -1,0 +1,394 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { expect, it, onTestFinished } from 'vitest';
+import { connectUiActionClient, installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema,
+  ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
+import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
+import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
+import { rotateTestAccountRecoveryKey } from '../../src/testkit/rotateTestAccountRecoveryKey';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { waitFor } from '../../src/testkit/timing';
+import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
+
+const START_MINT = bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new');
+const START_PATH = '/v1/actions/session.spawn_new';
+const ACTION_PATH = /^\/v1\/actions\/([^/?]+)$/u;
+const AUTOMATIONS = { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+
+type EnrolledMachine = Readonly<{ target: Readonly<{ machineId: string }>; homeDir: string }>;
+
+/** The sealed authorization a socket message carries, however deeply its frame nests it as JSON text. */
+function findSealedAuthorization(value: unknown): unknown {
+  if (typeof value === 'string') {
+    try { return findSealedAuthorization(JSON.parse(value)); } catch { return undefined; }
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  if (!Array.isArray(value) && 'requesterAccountContext' in value && 'binding' in value) return value;
+  for (const child of Object.values(value)) {
+    const found = findSealedAuthorization(child);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Whether a socket message is a person's read of an operation whose sealed field holds only a one-use transport key. It opens
+ *  that field the way the receiving Machine does, with that Machine's own installation keys. It opens only as the strict
+ *  managed codec, whose shape has no place for a sign-in, and the opened packet must hold none of the given sign-in either. */
+async function isOperationReadTransportKey(message: string, machines: readonly EnrolledMachine[], serverIdentityId: string, signIn: string) {
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(findSealedAuthorization(message.replace(/^\d+/u, '')));
+  if (!authorization.success || authorization.data.binding.requesterOperationRead !== true) return false;
+  const recipient = machines.find(enrolled => enrolled.target.machineId === authorization.data.binding.machineId);
+  if (!recipient) return false;
+  const { xWingSeed, ...identity } = JSON.parse(await readFile(join(recipient.homeDir, 'installation-identity.json'), 'utf8')) as { xWingSeed?: string };
+  const installation = MachineInstallationIdentityV1Schema.parse(identity);
+  const opened = openManagedControllerActionCodecV1({ authorization: authorization.data, machineId: recipient.target.machineId,
+    installationId: installation.installationId, serverIdentityId, installationPrivateKey: decodeBase64(installation.privateKey, 'base64url'),
+    includeInvocation: true, ...(xWingSeed ? { installationXWing: {
+      recipient: await createXWingDraft11Recipient(decodeBase64(xWingSeed, 'base64url')), kem: await loadXWingDraft11() } } : {}) });
+  return opened !== null && !JSON.stringify(opened).includes(signIn);
+}
+
+/** A Team member and the Machine another member shares with them, on one real Home. */
+async function shareMachineWithMember(onStartMint: () => void = () => {}) {
+  const testDir = createRunDirs({ runLabel: 'core' }).testDir(`restricted-app-start-${randomUUID()}`);
+  const workspace = await createTempDirHandle({ prefix: 'restricted-app-start-' });
+  onTestFinished(() => workspace.cleanup());
+  const suppliedDatabaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+  const database = suppliedDatabaseUrl ? undefined : await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+  if (database) onTestFinished(() => database.stop());
+  const fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres',
+    serverEnv: { ...AUTOMATIONS, DATABASE_URL: suppliedDatabaseUrl ?? database!.homeDatabaseUrl },
+    observeActionRequests: true, advertiseRequestObservationEndpoint: true, captureUpgradedMessages: true, captureRequestBody: request => request.method === 'POST' && ACTION_PATH.test(request.path),
+    captureResponseBody: request => request.path === START_MINT,
+    beforeHttpRequest: request => { if (request.path === START_MINT) onStartMint(); } });
+  onTestFinished(() => fixture.stop());
+  const vendor = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true });
+
+  type Person = Awaited<ReturnType<typeof fixture.createAccount>>;
+  const accountIdOf = (person: Person) => {
+    const accountId = readAccountIdFromToken(person.credentials.token);
+    if (!accountId) throw new Error('Fixture credential omitted its Account');
+    return accountId;
+  };
+  const accept = async (pending: ReturnType<Person['executeAsPerson']>, label: string) => {
+    const settled = await pending;
+    if (!settled.ok) throw new Error(`${label} refused: ${JSON.stringify(settled)}`);
+    return settled.result;
+  };
+
+  const owner = await fixture.createAccount('owner');
+  const member = await fixture.createAccount('member', { encryption: 'predecessor' });
+  await enrollAtAppSignIn(fixture.server.baseUrl, member);
+  onTestFinished(installPersonFirstUseAnswerBoundary());
+  await fixture.claimHomeOwner(owner);
+  const team = TeamSummaryV1Schema.parse(await accept(owner.executeAsPerson('teams.create', { v: 1, name: 'Restricted start',
+    initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
+  await accept(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(member),
+    role: 'member', historyAccess: 'all_existing' }), 'Team join');
+  const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path,
+    env: { ...AUTOMATIONS, HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+
+  const grantAs = async (accessClass: 'full' | 'restricted') => {
+    await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
+      principal: { kind: 'account', accountId: accountIdOf(member) }, level: 'view', accessClass }), `${accessClass} share`);
+    await accept(owner.executeAsPerson('machines.access.prepareKeys', machine.target), 'Machine key delivery');
+  };
+  const shareAs = async (accessClass: 'full' | 'restricted') => {
+    await grantAs(accessClass);
+    expect(MachineAccessGrantsListResponseV1Schema.parse(
+      await accept(member.executeAsPerson('machines.access.grants.list', { ...machine.target, includeAccessClass: true }), `${accessClass} access`)).access)
+      .toMatchObject({ accessState: 'ready', resourceMode: 'e2ee', effectiveAccessClass: accessClass });
+  };
+  // That Machine never lends its own sign-in, so the member selects a key of theirs.
+  let ownKey: ReturnType<typeof selectOwnAgentKey> | undefined;
+  const start = async (transport: 'app' | 'cli' = 'app') => {
+    const selectedKey = await (ownKey ??= selectOwnAgentKey(member, `${SYNTHETIC_CREDENTIAL_MARKER}member`));
+    const updatedAtMs = Date.now();
+    // The person's app, or a CLI signed in with their own Account.
+    const execute = transport === 'cli' ? (await member.actionsFromAccountCli()).execute : member.executeAsPerson;
+    const started = await execute('session.spawn_new', {
+      ...selectedKey,
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      permissionMode: 'read-only', approvalProfileId: null,
+      configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
+        permissionIntent: { value: 'read-only', updatedAtMs }, options: {} },
+      connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+    });
+    return joinSessionStart(member, machine.target.serverId, started);
+  };
+
+  /** Whether an Action request or socket message hands over the person's sign-in. A start's sealed packet travels in the same
+   *  field; the signed start names it, and the last journey opens one to show that it holds no sign-in. A person's read of
+   *  their start's operation seals a one-use transport key in that field too; the first journey opens each of those. */
+  const carriesSignIn = (text: string) => /requesterAccountContext\\*":\s*\{/u.test(text) && !/restrictedSessionSpawnCodec\\*":\s*true/u.test(text);
+  let operationReads = 0;
+  /** The Actions sent through the Home since the last call, by the person's app and by their own Machine. */
+  const takeSentActions = () => {
+    const sent = fixture.requestProxy!.entries().flatMap(request => {
+      const actionId = request.method === 'POST' ? ACTION_PATH.exec(request.path)?.[1] : undefined;
+      if (!actionId) return [];
+      if (!request.body?.complete) throw new Error(`The ${actionId} request was not captured`);
+      return [{ actionId, carriesSignIn: carriesSignIn(request.body.text) }];
+    });
+    fixture.takeRequestObservations();
+    operationReads += sent.filter(action => action.actionId === 'action.operations.get').length;
+    return sent;
+  };
+  /** Every socket message the Home delivered to a Machine or an app so far. */
+  const socketMessages = () => fixture.requestProxy!.upgradedMessages();
+  return { fixture, owner, member, machine, accept, grantAs, shareAs, start, takeSentActions, socketMessages, carriesSignIn, accountIdOf, workspace, testDir,
+    operationReads: () => operationReads };
+}
+
+it('uses a Session on another person\'s Machine without ever handing over a post-quantum Account\'s sign-in', async () => {
+  const { fixture, owner, member, machine, accept, shareAs, start, takeSentActions, socketMessages, carriesSignIn, testDir, operationReads } =
+    await shareMachineWithMember();
+  // A Machine paired the ordinary way: its owner never signed its keys.
+  const registration = JSON.parse(await readFile(join(machine.homeDir, 'servers', machine.cliServerId, 'machine-registration.json'), 'utf8')) as {
+    confirmedByServer?: boolean; installationBindingByMachineId?: Record<string, unknown> };
+  expect([registration.confirmedByServer, registration.installationBindingByMachineId?.[machine.target.machineId]]).toEqual([true, undefined]);
+  // Full access, so the encryption is the only reason left to refuse.
+  await shareAs('full');
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Session start'));
+  if (started.type !== 'success') throw new Error(`Session start failed: ${JSON.stringify(started)}`);
+  const { sessionId } = started;
+  // The start itself proves that both observers see what is sent: its sealed packet travels in the sign-in's field.
+  expect(takeSentActions()).toContainEqual({ actionId: 'session.spawn_new', carriesSignIn: false });
+  expect(socketMessages().filter(message => /requesterAccountContext/u.test(message)).length).toBeGreaterThan(0);
+
+  // Ordinary text needs nothing from that Machine: the Home keeps it for the Session, and its Agent answers.
+  await accept(member.executeAsPerson('session.message.send', { sessionId, message: 'hello' }), 'Text');
+  await fixture.assertSessionAgentOutput(member, sessionId);
+
+  // Every other kind of work on that Machine is refused.
+  const workflowRunId = randomUUID();
+  const refused = {
+    'execution.run.start': await member.executeAsPerson('execution.run.start', { sessionId, intent: 'delegate',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Report ready.', permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }),
+    'workflow.run.start': await member.executeAsPerson('workflow.run.start', { runId: workflowRunId, executionTarget: { kind: 'session' },
+      source: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [
+        { kind: 'action', id: 'list', actionId: 'machines.list', input: {} }] } } },
+    { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+      project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } }),
+  };
+  console.info('REFUSED work', JSON.stringify(refused).slice(0, 2000));
+  expect(refused).toMatchObject({
+    // The Machine decides once, before any Account read, that this Session starts no Run, and says where the person can.
+    'execution.run.start': { ok: false, errorCode: 'execution_run_not_allowed', error: expect.stringMatching(/your own Machine/u),
+      details: { executionRunStart: { runCreation: 'noRunCreated' } } },
+    // Refused, but its typed cause doesn't reach the person yet (blocker 4 follow-up).
+    'workflow.run.start': { ok: false },
+  });
+  // And no Workflow Run exists for it, for the member or for the Machine's owner, whose Account an inline Run admitted here would belong to.
+  for (const person of [member, owner]) {
+    const workflowRun = await person.executeAsPerson('workflow.run.get', { runId: workflowRunId });
+    expect(workflowRun, JSON.stringify(workflowRun)).toMatchObject({ ok: false, errorCode: 'run_not_found' });
+  }
+
+  const outcomes: string[] = [];
+  const record = (label: string, result: Readonly<{ ok: boolean; errorCode?: string }>) =>
+    outcomes.push(`${label}: ${result.ok ? 'ok' : result.errorCode}`);
+  // The member's own Agent on their own Machine asks for the same Session.
+  const ownAgentDir = join(testDir, 'member-agent');
+  await mkdir(ownAgentDir, { recursive: true });
+  const ownAgent = await createIsolatedFakeClaudeControlShim({ testDir: ownAgentDir, captureEnvironmentKeys: [], logFullStdin: true });
+  const own = await fixture.enrollDaemon(member, { env: { ...AUTOMATIONS, HAPPIER_CLAUDE_PATH: ownAgent.executablePath } });
+  // Starting a Session on their own Machine takes the member's sign-in to their own installation, which is not a handover.
+  // Set that one start aside, and check every Action and socket message before and after it.
+  expect(takeSentActions().filter(action => action.carriesSignIn).map(action => action.actionId)).toEqual([]);
+  // Socket messages are grouped by stream, not time, so the own start's messages are what it added, counted as a multiset.
+  const beforeOwnStart = new Map<string, number>();
+  for (const message of socketMessages()) beforeOwnStart.set(message, (beforeOwnStart.get(message) ?? 0) + 1);
+  const ownSession = await fixture.assertKnownGoodSessionControl(member, own);
+  expect(takeSentActions().filter(action => action.carriesSignIn).map(action => action.actionId)).toEqual(['session.spawn_new']);
+  const ownStartMessages = socketMessages().filter(message => {
+    const seen = beforeOwnStart.get(message) ?? 0;
+    if (seen === 0) return true;
+    beforeOwnStart.set(message, seen - 1);
+    return false;
+  });
+  // That sign-in went to the member's own Machine, and none of it to the owner's.
+  const ownStartSignIns = ownStartMessages.filter(carriesSignIn);
+  expect(ownStartSignIns.length).toBeGreaterThan(0);
+  for (const message of ownStartSignIns) {
+    expect(message.includes(own.target.machineId), message.slice(0, 200)).toBe(true);
+    expect(message.includes(machine.target.machineId), message.slice(0, 200)).toBe(false);
+  }
+  for (const [actionId, input] of [['execution.run.list', { sessionId }], ['session.message.send', { sessionId, message: 'from my Agent' }]] as const) {
+    record(`Agent ${actionId}`, await fixture.executeSessionMcpAction(member,
+      { sessionId: ownSession.sessionId, logPath: ownAgent.logPath }, actionId, input, { waitForTerminal: false }));
+  }
+
+  // One Action of each kind, from an app that stays open. Some may be refused; none may hand over the sign-in.
+  const kinds: readonly (readonly [ActionId, Record<string, unknown>])[] = [
+    ['session.message.send', { sessionId, message: 'hello again' }],
+    ['session.message.send', { sessionId, message: 'answer me', reply: 'wait', timeoutSeconds: 30 }],
+    ['session.events.get', { sessionId }],
+    ['execution.run.list', { sessionId }],
+    ['session.goal.set', { sessionId, objective: 'Ship it' }],
+    ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }],
+    ['session.fork', { sessionId }],
+    ['session.open', { sessionId, intent: 'resume' }],
+    ['session.stop', { sessionId }],
+  ];
+  await member.withPersonActionClient(async execute => {
+    for (const [actionId, input] of kinds) record(actionId, await execute(actionId, input));
+  });
+  // The last one comes from an app opened afresh.
+  record('session.delete', await member.executeAsPerson('session.delete', { sessionId }));
+
+  expect(outcomes, outcomes.join('\n')).toContain('session.message.send: ok');
+  expect(takeSentActions().filter(action => action.carriesSignIn).map(action => action.actionId), outcomes.join('\n')).toEqual([]);
+  const delivered = [...socketMessages()];
+  for (const message of ownStartMessages) {
+    const index = delivered.indexOf(message);
+    expect(index).toBeGreaterThanOrEqual(0);
+    delivered.splice(index, 1);
+  }
+  // Each operation read the member's app sent leaves one message in that field, which the receiving Machine opens as a transport
+  // key and nothing else. Anything else in that field is a sign-in.
+  const signIns: string[] = [];
+  let openedReads = 0;
+  for (const message of delivered.filter(carriesSignIn)) {
+    if (await isOperationReadTransportKey(message, [machine, own], fixture.serverId, member.credentials.token)) openedReads += 1;
+    else signIns.push(message.slice(0, 200));
+  }
+  const context = [...outcomes, `own Machine ${own.target.machineId}`, `owner's Machine ${machine.target.machineId}`,
+    `operation reads sent ${operationReads()}, opened ${openedReads}`].join('\n');
+  expect(signIns, context).toEqual([]);
+  expect(openedReads, context).toBe(operationReads());
+}, 0);
+
+it('runs the member\'s own Before check once, before the Restricted start reaches the Home, and signs that rule into it', async () => {
+  let checkFile: string | undefined;
+  const checkedAtMint: boolean[] = [];
+  const { fixture, member, machine, accept, shareAs, start } = await shareMachineWithMember(() => {
+    if (checkFile) checkedAtMint.push(existsSync(checkFile));
+  });
+  await shareAs('restricted');
+  // The rule and its check belong to the member and run on the member's own Machine.
+  const own = await fixture.enrollDaemon(member, { env: AUTOMATIONS });
+  checkFile = join(own.workspaceDir, 'start-check.txt');
+  const rule = WorkflowTriggerWriteResultV1Schema.parse(await accept(member.executeAsPerson('workflow.trigger.add', {
+    actionApproval: 'automatic', project: { machineId: own.target.machineId, directory: own.workspaceDir },
+    target: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [
+      { kind: 'action', id: 'check', actionId: 'machines.command.run',
+        input: { command: { kind: 'literal', value: 'echo CHECKED >> start-check.txt' } } },
+    ] } },
+    trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'refuse', enabled: true, actionIds: ['session.spawn_new'] },
+  }), 'Before rule'));
+
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Checked Restricted start'));
+  expect(started).toMatchObject({ type: 'success' });
+
+  // One start was signed, only after the check had written its file, and it names exactly this rule.
+  expect(checkedAtMint).toEqual([true]);
+  // The Machine doesn't run the rule again: the check appends a line each time it runs.
+  expect((await readFile(checkFile, 'utf8')).trim().split(/\r?\n/u)).toEqual(['CHECKED']);
+  const signed = fixture.requestProxy!.entries().filter(request => request.path === START_MINT)
+    .map(request => ExternalActionExecutionAuthorizationV1Schema.parse(JSON.parse(request.responseBody?.text ?? 'null')).binding);
+  expect(signed).toMatchObject([{ machineId: machine.target.machineId, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [
+    { automationId: rule.set.automationId, triggerId: rule.triggerId, triggerRevision: rule.triggerRevision },
+  ] }]);
+}, 0);
+
+it('starts a member\'s own Agent and launch profile on that Machine after the member replaced their recovery key', async () => {
+  const { fixture, workspace, member, machine, accept, grantAs, accountIdOf } = await shareMachineWithMember();
+  const memberAccountId = accountIdOf(member);
+  const rotated = await rotateTestAccountRecoveryKey({ serverUrl: fixture.server.baseUrl, serverId: fixture.serverId,
+    accountId: memberAccountId, token: member.auth.token, recoverySecret: member.auth.accountSigningSeed });
+  await grantAs('restricted');
+
+  const ui = await connectUiActionClient({ serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
+    credentials: rotated.credentials });
+  onTestFinished(() => ui.close());
+  await waitFor(() => ui.isAccountReady() && ui.isMachineActive(machine.target.machineId), { context: 'rotated member sign-in' });
+  const executeAsPerson = (actionId: ActionId, input: unknown) => ui.executeConfirmed(actionId, input, { surface: 'ui', authority: 'present_user',
+    actionCaller: { kind: 'host' }, serverId: ui.serverId, serverIdentityId: fixture.serverId, actionRequestId: randomUUID() });
+  const act = (actionId: ActionId, input: unknown) => accept(executeAsPerson(actionId, input), actionId);
+
+  // What the member selects lives only in their Account. The Machine's owner has none of it.
+  const saveSecret = async (name: string, value: string) => PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
+    await act('secrets.create', { name, kind: 'token', value }));
+  const selected = await saveSecret('Selected', 'selected-secret-value');
+  await saveSecret('Not selected', 'unselected-secret-value');
+  const observedPath = join(workspace.path, 'agent-environment.json');
+  const agentPath = join(workspace.path, 'member-agent.mjs');
+  const stubPath = fileURLToPath(new URL('../../fixtures/acp-stub-provider/acp-stub-provider.mjs', import.meta.url));
+  await writeFile(agentPath, `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(observedPath)}, JSON.stringify({ mode: process.env.MEMBER_AGENT_MODE, region: process.env.MEMBER_REGION, token: process.env.MEMBER_AGENT_TOKEN }));
+await import(${JSON.stringify(pathToFileURL(stubPath).href)});
+`);
+  const now = Date.now();
+  const agent = AcpBackendDefinitionV1Schema.parse({ id: 'member-agent', name: 'member-agent', title: 'Member Agent',
+    launch: { kind: 'command', command: process.execPath, args: [agentPath] }, createdAt: now, updatedAt: now,
+    env: { MEMBER_AGENT_MODE: { t: 'literal', v: 'from-agent-entry' }, MEMBER_AGENT_TOKEN: { t: 'savedSecret', secretId: selected.secretRef } } });
+  await act('agents.acp.backends.upsert', { backend: agent });
+  const profile = LaunchProfileV2Schema.parse({ v: 2, id: randomUUID(), name: 'Member profile', createdAt: now, updatedAt: now,
+    extraEnvironmentVariables: [{ name: 'MEMBER_REGION', value: 'from-launch-profile' }] });
+  await act('launch_profiles.create', { profile, expectedRevision: 'absent' });
+
+  const updatedAtMs = Date.now();
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(joinSessionStart({ executeAsPerson }, machine.target.serverId, await executeAsPerson('session.spawn_new', {
+    executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+    agentTarget: { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: agent.id }, profileId: profile.id,
+    permissionMode: 'read-only', approvalProfileId: null,
+    configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
+      permissionIntent: { value: 'read-only', updatedAtMs }, options: {} },
+    connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+  })), 'Custom Agent start'));
+  if (started.type !== 'success') throw new Error(`Restricted start failed: ${JSON.stringify(started)}`);
+  expect(await ui.submitSessionMessage(started.sessionId, 'hello')).not.toHaveProperty('errorCode');
+  await waitFor(async () => Boolean(await readFile(observedPath, 'utf8').catch(() => null)), { context: 'the member Agent process' });
+  expect(JSON.parse(await readFile(observedPath, 'utf8'))).toEqual({ mode: 'from-agent-entry', region: 'from-launch-profile', token: 'selected-secret-value' });
+
+  // The packet this start sent through the Home opens only with the installation's post-quantum key.
+  const sent = fixture.requestProxy?.entries().find(entry => entry.path === START_PATH && entry.body?.complete);
+  if (!sent?.body) throw new Error('The app did not send its start through the Home');
+  const { executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(sent.body.text));
+  if (!authorization) throw new Error('The start omitted its signed authorization');
+  const stored = JSON.parse(await readFile(join(machine.homeDir, 'installation-identity.json'), 'utf8')) as { xWingSeed: string };
+  const { xWingSeed, ...identity } = stored;
+  const installation = MachineInstallationIdentityV1Schema.parse(identity);
+  const input = { authorization, machineId: machine.target.machineId, installationId: installation.installationId,
+    serverIdentityId: fixture.serverId, installationPrivateKey: decodeBase64(installation.privateKey, 'base64url'), includeInvocation: true as const };
+  expect(openManagedControllerActionCodecV1(input)).toBeNull();
+  const opened = openManagedControllerActionCodecV1({ ...input, installationXWing: {
+    recipient: await createXWingDraft11Recipient(decodeBase64(xWingSeed, 'base64url')), kem: await loadXWingDraft11() } });
+  expect(opened?.startValues).toMatchObject({ agent: { id: agent.id }, launchProfile: { id: profile.id } });
+  const packet = JSON.stringify(opened);
+  for (const [fact, value] of Object.entries({ 'sign-in': rotated.credentials.token, 'unselected secret': 'unselected-secret-value',
+    'selected secret': 'selected-secret-value', 'secret reference': selected.secretRef })) {
+    expect(packet.includes(value), `the packet holds the ${fact}`).toBe(false);
+  }
+  for (const [fact, value] of Object.entries({ 'recovery key': rotated.secret, 'recovery locator': rotated.locator,
+    'content root': rotated.contentRoot, 'Account content key': member.auth.accountMachineKey })) {
+    for (const encoding of ['base64', 'base64url'] as const) {
+      expect(packet.includes(encodeBase64(value, encoding)), `the packet holds the ${fact}`).toBe(false);
+    }
+  }
+}, 0);

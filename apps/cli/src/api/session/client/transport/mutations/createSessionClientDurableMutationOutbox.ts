@@ -199,6 +199,8 @@ type RegisteredSessionStateFieldDeliveryResult =
 type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     signal?: AbortSignal;
     token: string;
+    /** The daemon-signed proof another person's Session process reads its own Session with. */
+    sessionDetailProof?: Readonly<Record<string, string>>;
     serverUrl?: string;
     sessionId: string;
     persistenceContext?: SessionClientDurableMutationPersistenceContext;
@@ -1104,6 +1106,7 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     token: string;
+    sessionDetailProof?: Readonly<Record<string, string>>;
     serverUrl?: string;
     sessionId: string;
     initialRegisteredSessionStateFieldMutations?: readonly RegisteredSessionStateFieldMutationV1[];
@@ -2215,6 +2218,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 token: params.token,
                 socket: params.getSocket(),
                 mutation: mutation.payload,
+                ...(params.sessionDetailProof ? { sessionDetailProof: params.sessionDetailProof } : {}),
             })),
         };
     }

@@ -473,6 +473,21 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
     };
 }
 
+/**
+ * The private facts of a Session its person starts on another person's Machine. That Machine can't open or extend
+ * them, so they must already name where the Session runs, or the person's own devices can't reach it.
+ */
+export function buildScopedSessionBirthMetadata(
+    machineId: string,
+    start: Parameters<typeof applyInitialSessionCreationFactsToMetadata>[1]
+        & Readonly<{ directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
+) {
+    const { directory } = start;
+    return applyInitialSessionCreationFactsToMetadata({ machineId,
+        ...(directory.kind === 'path' ? { path: directory.path } : { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }),
+    }, start);
+}
+
 export function applySessionConfigOptionOverridesToMetadata<TMetadata extends SessionMetadata>(
     metadata: TMetadata,
     overrides: AcpConfigOptionOverridesV1 | null,

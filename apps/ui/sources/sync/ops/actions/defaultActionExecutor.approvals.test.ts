@@ -2095,7 +2095,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
         const credential = homes.findByServerUrl('https://approval-actions.test')?.token;
         if (!credential) throw new Error('missing_original_account_credential');
-        const foreignMachine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'foreign-owner' }), kind: 'persistent', active: true,
+        const foreignMachine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'foreign-owner' }), kind: 'persistent', active: true, accessClass: 'full',
             installationId, installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null,
             replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'foreign-owner', displayName: 'Owner' }, role: 'manage',

@@ -1,0 +1,197 @@
+import axios from 'axios';
+import nacl from 'tweetnacl';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { sealManagedControllerActionCodecV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import type { startDaemonControlServer } from '@/daemon/controlServer';
+import type { ApiMachineClient } from '@/api/apiMachine';
+import type { RpcHandler } from '@/api/rpc/types';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { configuration } from '@/configuration';
+import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { updateSettings } from '@/persistence';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
+import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
+import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+
+const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
+// The listener and Home HTTP/socket are boundaries. Ingress, installation
+// custody, the CLI Action executor and Session preparation stay real.
+vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (input: Parameters<typeof startDaemonControlServer>[0]) => {
+  boundary.control = input;
+  return { port: 43131, stop: async () => {} };
+} }));
+
+const launchBoundary = 'FIXTURE_LAUNCH_BOUNDARY';
+
+/**
+ * The Machine owner is 'requester' in this fixture; 'member' is the other,
+ * post-quantum person. Their packet is sealed by the production sealer and is
+ * opened by the owner's real ingress.
+ */
+it.each([
+  { origin: 'the app, after the person confirmed', surface: 'ui', receiving: 'Restricted', observe: false },
+  { origin: 'the app, with nothing left to confirm', surface: 'ui', receiving: 'Full', observe: false },
+  { origin: 'their own CLI', surface: 'cli', receiving: 'Restricted', observe: false },
+  { origin: 'their own CLI', surface: 'cli', receiving: 'Full', observe: false },
+  // The person's CLI asks for the committed Session so it can publish and then return the start's final result.
+  { origin: 'their own CLI, waiting for the committed Session', surface: 'cli', receiving: 'Restricted', observe: true },
+  { origin: 'their own CLI, waiting for the committed Session', surface: 'cli', receiving: 'Full', observe: true },
+] as const)("hands another person's sealed start from $origin to the launch on a $receiving Machine whose owner switched starts off",
+  async ({ surface, receiving, observe }) => {
+  onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
+  const homeId = 'srv_scoped_start';
+  const serverUrl = 'https://session-home.test';
+  const ownerCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+  let machine: ApiMachineClient | undefined;
+  const received: unknown[] = [];
+  const launch: SessionLifecycleActionHandler = async (_request, context) => {
+    const authorization = context?.localActionContext?.externalActionExecutionAuthorization;
+    received.push(authorization ? readRestrictedSessionBirthCarrier(authorization) : 'no admitted start');
+    return { type: 'error', errorCode: launchBoundary, errorMessage: launchBoundary };
+  };
+  const transport = createMachineSessionDirectTargetTransport({ machineId: 'machine',
+    readMachineMetadataSnapshot: () => {
+      if (!machine) throw new Error('Missing installed Machine');
+      return machine.getMachineMetadataSnapshot();
+    },
+    spawnLifecycleHandler: launch });
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    requesterCredentials: ownerCredentials, accountActionCredentials: ownerCredentials,
+    externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
+    accountSettings: { actionsSettingsV1: { v: 1, actions: { 'session.spawn_new': { enabled: false } } } },
+    machineRpcMethods: [RPC_METHODS.CAPABILITIES_DETECT],
+    agentIsolationEnabled: false, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
+    resolveSessionSpawnDirectTargetTransport: () => transport,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
+  });
+  machine = h.machine;
+  const serverId = configuration.activeServerId;
+  await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [serverId]: {
+    ...settings.servers?.[serverId], id: serverId, name: 'Session Home', serverUrl, webappUrl: serverUrl,
+    createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+    homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverUrl, revision: 1,
+      endpoints: [{ kind: 'https', url: serverUrl }] },
+  } } }));
+  Reflect.set(h.machine, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
+    if (event !== 'machine-update-metadata' || !payload || typeof payload !== 'object'
+      || !('metadata' in payload) || !('expectedVersion' in payload) || typeof payload.expectedVersion !== 'number')
+      throw new Error(`Unexpected Machine publication ${event}`);
+    return { result: 'success', metadata: payload.metadata, version: payload.expectedVersion + 1 };
+  } }));
+  await h.machine.updateMachineMetadata(metadata => {
+    if (!metadata) throw new Error('Missing installed Machine metadata');
+    return MachinePublishedMetadataV1Schema.parse({ ...metadata, isolationPolicyV1: { agentNativeSandboxEnabled: false, configuredSandboxes: {},
+      workKinds: { sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } } } });
+  });
+  const owner = h.daemon.externalActionIngressOwner;
+  if (!owner) throw new Error('Missing installed external Action ingress');
+  const manager: unknown = Reflect.get(h.machine, 'rpcHandlerManager');
+  if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing installed Machine RPC receiver');
+  registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager: manager });
+  const installationId = h.f.installation.installationId;
+  const admission = { actorAccountId: 'member', custodianAccountId: 'requester',
+    machineId: 'machine', installationId, role: 'use' as const, encryptionMode: 'plain' as const };
+  const invokeNative = (request: Parameters<typeof machineRpc.callExactMachineRpc>[0]) =>
+    // Capability discovery runs in the member's OS context; only its answer crosses the transport.
+    request.method === RPC_METHODS.CAPABILITIES_DETECT
+      ? Promise.resolve({ protocolVersion: 1, results: { 'cli.acme.project-launch/agent': {
+        ok: false, checkedAt: 1, error: { code: 'unknown-capability', message: 'Capability is not registered' } } } })
+      : manager.invokeLocal(request.method, request.prepareRequest ? request.prepareRequest() : request.request, {
+        signal: request.signal, verifiedPeerAuthority: 'present_user',
+        rpcContext: { machineAdmission: admission, verifyMachineAdmissionCurrent: async () => h.f.isHomeCurrent() } });
+  vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(invokeNative);
+  vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(invokeNative);
+  const post = vi.mocked(axios.post).getMockImplementation();
+  if (!post) throw new Error('Missing Home boundary');
+  vi.mocked(axios.post).mockImplementation(async (...args) => {
+    const path = new URL(String(args[0])).pathname;
+    if (path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('session.spawn_new')) return { status: 200, data: { ok: true } };
+    if (path === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
+    if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+    return post(...args);
+  });
+  // The owner has a Before rule on starts. Reading it at all would decide the member's start with it.
+  const ownerRuleReads: string[] = [];
+  const request = vi.spyOn(axios, 'request');
+  const sendRequest = request.getMockImplementation();
+  request.mockImplementation(async config => {
+    if (new URL(String(config.url)).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+      ownerRuleReads.push(String(config.method));
+      return { status: 503, data: { error: 'source_unavailable' } };
+    }
+    if (sendRequest) return await sendRequest(config);
+    throw new Error(`Unexpected Home request ${String(config.url)}`);
+  });
+
+  const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'member-scoped-start',
+    executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: h.cwd },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } }, memoryEnabled: false,
+    ...(observe ? { observeSessionCommit: true } : {}),
+    configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
+      permissionIntent: { value: null, updatedAtMs: 1 }, options: {} } });
+  const target = { kind: 'machine' as const, machineId: 'machine' };
+  const authentication = { kind: 'account' as const, tokenEpoch: 0 };
+  const requestId = 'member-scoped-start';
+  const envelopeBinding = { serverIdentityId: homeId, accountId: 'member', authentication,
+    actionId: 'session.spawn_new' as const, requestId, target };
+  const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+  const envelope = sealExternalActionRequestV2({ binding: envelopeBinding, material, writePolicy: 'invocation', input,
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
+  const contentRoot = nacl.randomBytes(32);
+  const sessionDataKey = nacl.randomBytes(32);
+  const birth: RestrictedSessionBirthV1 = { sessionDataKey: encodeBase64(sessionDataKey),
+    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot,
+      dataKey: sessionDataKey, randomBytes: nacl.randomBytes })),
+    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1 } }) };
+  const invocation = { surface, authority: 'present_user' as const, caller: { kind: 'host' as const } };
+  const authorization = sealManagedControllerActionCodecV1({
+    authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-scoped-start', binding: {
+      ...envelopeBinding, custodianAccountId: 'requester', admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
+      machineId: 'machine', installationId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+      ...(receiving === 'Full' ? { restrictedTarget: true } : {}) } }),
+    material, invocation, restrictedSessionBirth: birth, randomBytes: nacl.randomBytes,
+    installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'),
+    installationXWing: { publicKey: Buffer.from(await readInstallationXWingPublicKey(h.f.installation), 'base64url'),
+      kem: await loadXWingDraft11() } });
+
+  // The same registration the Machine client builds from this ingress owner.
+  const handlers = new Map<string, RpcHandler>();
+  registerExternalActionRpcHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+    ...owner, machineId: 'machine', resolveAccountId: async () => 'requester', resolveInstallationId: () => installationId,
+    resolveRestrictedMachineScope: () => receiving === 'Full' ? undefined
+      : { v: 1, homeId, machineId: 'machine', installationId },
+    verifyExecutionAuthorization: async () => true });
+  const response = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({ actionId: 'session.spawn_new', envelope,
+    principal: { accountId: 'member', authority: 'present_user', authentication },
+    placement: { machineId: 'machine', target }, executionAuthorization: authorization,
+  }, { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission });
+
+  const parsed = parseExternalActionDaemonDispatchResult(response);
+  if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
+  const outcome = openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
+  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [{ birth, invocation, startValues: undefined }], ownerRuleReads: [] });
+  expect(JSON.stringify(outcome)).toContain(launchBoundary);
+}, 120_000);

@@ -29,10 +29,11 @@ describe('createBaseSessionForAttach', () => {
       const { createBaseSessionForAttach } = await import('./createBaseSessionForAttach');
       const { readRestrictedSessionRuntime } = await import('./sessionAttachPayload');
       const { createSessionAttachFile } = await import('@/daemon/sessionAttachFile');
+      const proof = { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' } as const;
       const restrictedSessionRuntime = {
         accountId: 'requester', serverId: 'home', serverUrl: 'http://home.test', sessionId: 'placed', machineId: 'machine',
-        machineBearer: 'machine-bearer', proof: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
-          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' },
+        machineBearer: 'machine-bearer', proof, detailProof: { ...proof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'detail-proof' },
       } as const;
       const attach = async (existingSessionId: string) => {
         const { filePath } = await createSessionAttachFile({ happySessionId: 'placed', payload: {

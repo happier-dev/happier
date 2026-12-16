@@ -8228,6 +8228,7 @@ export const zhHans: TranslationStructure = {
     clientRequired: '请在已登录的设备上打开此操作，然后重试。',
     apiTokenEncryptedContentRefusal: "此 API 令牌无法读取加密内容，请在已登录的 Happier 应用中打开。",
     pqAccountForeignMachine: "这台机器属于其他人，无法打开此账户使用后量子加密的数据。请在你自己的机器上启动。",
+    sessionOnOthersMachineUnavailable: "暂时无法在他人的电脑上使用",
     apiTokenPresentUserRefusal: "此 API 令牌无法完成此请求，请使用已登录的 Happier 应用。",
     secretSaveClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试保存机密信息。',
     secretUseClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试使用机密信息。',

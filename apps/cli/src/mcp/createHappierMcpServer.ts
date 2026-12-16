@@ -366,7 +366,6 @@ function createHappierMcpToolRuntime(
     const executionSignal = readExecutionSignal();
     const policy = await readCurrentRunnerAgentStartPolicyV1(client.sessionId, executionSignal
       ? signal ? AbortSignal.any([executionSignal, signal]) : executionSignal : signal, environment);
-    if (!policy) throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
     return policy;
   };
   const isActionEnabled = createMcpActionEnablementWithServerFeatureAvailability({
@@ -949,6 +948,13 @@ function createHappierMcpToolRuntime(
         || isAgentStartActionInvocationV1(actionId, readRecord(input))
         ? await readAgentStartPolicy(signal)
         : undefined;
+      if (policy === null) {
+        // Another person's Session has no sign-in here to read their policy with, so its Agent is told what to do instead.
+        if (client.hasOwnerMetadataAuthority?.() === false) return { ok: false as const,
+          errorCode: 'native_agent_privileged_effect_authority_unavailable',
+          error: "This Session runs on another person's Machine, so it can't start Agents or use other Machines. Start this from a Session on your own Machine." };
+        throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
+      }
       return await accountExecutor.execute(actionId, input, {
         ...context,
         sourceSessionEncryptionMode: client.getStoredContentEncryptionContext?.()?.mode ?? 'unknown',

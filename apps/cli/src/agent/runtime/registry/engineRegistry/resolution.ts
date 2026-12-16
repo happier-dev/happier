@@ -114,6 +114,7 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
     agentTarget?: ResolveEngineRegistryParams['agentTarget'];
     startupRuntimeDescriptorV1?: ResolveEngineRegistryParams['startupRuntimeDescriptorV1'];
     savedSecretOperationContext?: ResolveEngineRegistryParams['savedSecretOperationContext'];
+    suppliedAcpDefinition?: ResolveEngineRegistryParams['suppliedAcpDefinition'];
     contributions: ResolvedContributionRegistry;
     runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null;
     resolveCurrentPluginMaterializationRef?: NonNullable<
@@ -334,6 +335,8 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
             agentTarget: params.agentTarget,
             startupRuntimeDescriptorV1,
             savedSecretOperationContext: params.savedSecretOperationContext,
+            // The daemon's own resolution of a start that brought its definition (spawn surfaces, terminal presentation).
+            suppliedDefinition: params.suppliedAcpDefinition,
         });
     const engineAdapter = await resolveBackendRuntimeCore({
         backend,

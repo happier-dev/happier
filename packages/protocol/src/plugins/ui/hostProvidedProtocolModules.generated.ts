@@ -2818,6 +2818,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1': () => import('../../sessions/creation/externalActionRequesterInvocationBaseV1.js'),
     '@happier-dev/protocol/sessions/creation/hostOnboardingPresentationV1': () => import('../../sessions/creation/hostOnboardingPresentationV1.js'),
     '@happier-dev/protocol/sessions/creation/index': () => import('../../sessions/creation/index.js'),
+    '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1': () => import('../../sessions/creation/restrictedSessionStartValuesV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1': () => import('../../sessions/creation/sessionAttestedContextV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1': () => import('../../sessions/creation/sessionBirthLaunchWitnessV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1': () => import('../../sessions/creation/sessionCreateOriginV1.js'),

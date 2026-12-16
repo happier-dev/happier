@@ -21,6 +21,67 @@ export function bindRestrictedSessionSocketSigningPathV1(sessionId: string): str
   return `/socket.io/restricted-sessions/${encodeURIComponent(sessionId)}`;
 }
 
+type RestrictedSessionRuntimeCallV1 = Readonly<{
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  route: string;
+  /** A write through a route that carries several tuple modes is admitted for this mode only. */
+  bodyMode?: 'shared_editor';
+}>;
+
+/**
+ * The calls another person's Session process makes to Home for its own Session, with the proof of its live
+ * connection (which names that one Session). Home admits that proof for these calls only, acting as the Session's
+ * owner, and each route's own Session access check still runs. Writes are listed one by one.
+ */
+export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
+  { method: 'GET', route: '/v2/sessions/:sessionId/messages/by-local-id/:localId' },
+  { method: 'GET', route: '/v1/sessions/:sessionId/messages' },
+  { method: 'GET', route: '/v1/sessions/:sessionId/turns' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/pending' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/execution-runs/:runId/pending' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/messages/reply-capability' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/system-records' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/system-records/record' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/system-records/latest' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/permission-mediation-records' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/permission-mediation-records/:turnId/:requestId' },
+  { method: 'PATCH', route: '/v2/sessions/:sessionId', bodyMode: 'shared_editor' },
+  { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/block' },
+  { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/handled' },
+  { method: 'POST', route: '/v2/sessions/:sessionId/pending/materialize-next' },
+  { method: 'POST', route: '/v1/sessions/:sessionId/turns/mutations' },
+  { method: 'PUT', route: '/v2/sessions/:sessionId/system-records' },
+  { method: 'DELETE', route: '/v2/sessions/:sessionId/system-records/record' },
+  { method: 'PUT', route: '/v2/sessions/:sessionId/permission-mediation-records/:turnId/:requestId' },
+  { method: 'DELETE', route: '/v2/sessions/:sessionId/permission-mediation-records/:turnId/:requestId' },
+] as const satisfies readonly RestrictedSessionRuntimeCallV1[];
+
+/** Home matches its own route template; a client matches the path it is about to send, without the query. */
+export function readRestrictedSessionRuntimeCallV1(method: string, route: string): RestrictedSessionRuntimeCallV1 | undefined {
+  return RESTRICTED_SESSION_RUNTIME_CALLS_V1.find(call => call.method === method && call.route === route);
+}
+
+/** The Session a concrete call path belongs to, when the path is one of the declared calls. */
+export function readRestrictedSessionRuntimeCallSessionIdV1(method: string, path: string): string | undefined {
+  const segments = path.split('/');
+  for (const call of RESTRICTED_SESSION_RUNTIME_CALLS_V1) {
+    const template = call.route.split('/');
+    if (call.method !== method || template.length !== segments.length) continue;
+    let sessionId: string | undefined;
+    const matches = template.every((part, index) => {
+      const segment = segments[index]!;
+      if (!part.startsWith(':')) return part === segment;
+      if (segment.length === 0) return false;
+      if (part === ':sessionId') {
+        try { sessionId = decodeURIComponent(segment); } catch { return false; }
+      }
+      return true;
+    });
+    if (matches && sessionId) return sessionId;
+  }
+  return undefined;
+}
+
 /** The foreign spawn and its first installed reads share one Home-owned Session birth identity. */
 export function deriveRestrictedSpawnSessionCreationTagV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
   'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>): string {
@@ -37,17 +98,22 @@ type RestrictedSpawnRecipientInput = Readonly<{
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
 }>;
 
-/** Both the invocation and the Session key use the same verified direct installation recipient. */
+/**
+ * Both the invocation and the Session key use the same direct installation recipient.
+ * A Restricted Machine needs its custodian's signature over these keys. A Full Machine may
+ * have none; one the custodian's current key can check must still match.
+ */
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation }: RestrictedSpawnRecipientInput) {
   const { custodianRecipient, installationBinding } = installation;
   if (binding.actionId !== 'session.spawn_new' || binding.accountEncryptionMode !== 'e2ee'
     || binding.accountId === binding.custodianAccountId || installation.installationId !== binding.installationId
-    || !custodianRecipient || !installationBinding) return null;
+    || installation.accessClass !== 'full' && (!custodianRecipient || !installationBinding)) return null;
   const expected: MachineInstallationBindingPayloadV1 = {
     v: 1, homeId: binding.serverIdentityId, accountId: binding.custodianAccountId,
     machineId: binding.machineId, installationId: binding.installationId,
     installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
   };
+  if (!custodianRecipient || !installationBinding) return { expected };
   const { verifyAccountPqCurrentBinding } = await import('../../crypto/accountPqCurrentBinding.js');
   const custodian = await verifyAccountPqCurrentBinding(custodianRecipient.signedXWingRecipient, {
     homeId: expected.homeId, accountId: expected.accountId, ed25519Pk: custodianRecipient.recipientEd25519Pk,
@@ -56,7 +122,7 @@ export async function verifyRestrictedSpawnSessionRecipientV1({ binding, install
   const { verifyMachineInstallationBindingV1 } = await import('../../machines/identity/machineInstallationBindingV1.js');
   const accountMlDsa65Pk = custodian.binding.mlDsa65Pk;
   if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk })) return null;
-  return { binding: installationBinding, expected, accountMlDsa65Pk };
+  return { expected };
 }
 
 export async function sealRestrictedSpawnSessionDataKeyV1(input: RestrictedSpawnRecipientInput & Readonly<{
@@ -66,9 +132,9 @@ export async function sealRestrictedSpawnSessionDataKeyV1(input: RestrictedSpawn
 }>): Promise<Uint8Array<ArrayBuffer> | null> {
   const verified = await verifyRestrictedSpawnSessionRecipientV1(input);
   if (!verified) return null;
-  const { sealMachineInstallationDataKeyEnvelopeV1 } = await import('../../machines/identity/machineInstallationDataKeyV1.js');
-  return sealMachineInstallationDataKeyEnvelopeV1({
-    ...verified, dataKey: input.dataKey, scope: { purpose: 'session', sessionId: input.sessionId }, randomBytes: input.randomBytes,
+  const { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } = await import('../../machines/identity/machineInstallationDataKeyV1.js');
+  return sealAdmittedMachineInstallationDataKeyEnvelopeV1({
+    installation: verified.expected, dataKey: input.dataKey, scope: { purpose: 'session', sessionId: input.sessionId }, randomBytes: input.randomBytes,
   });
 }
 

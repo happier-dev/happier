@@ -57,9 +57,13 @@ it.each([
   // The turn never settles by itself (it waits for an answer): the guest ends it with Stop.
   { turn: 'stopped', encryptionMode: 'plain' },
   { turn: 'stopped', encryptionMode: 'e2ee' },
+  // This Machine never held the guest's sign-in: the start their Home signed names them.
+  { turn: 'idle', encryptionMode: 'plain', scoped: true },
+  { turn: 'stopped', encryptionMode: 'e2ee', scoped: true },
 ] as const)(
-  'ends a withdrawn guest Session ($turn, $encryptionMode Machine) without the guest authority the withdrawal removed',
-  async ({ turn, encryptionMode }) => {
+  'ends a withdrawn guest Session ($turn, $encryptionMode Machine, scoped $scoped) without the guest authority the withdrawal removed',
+  async ({ turn, encryptionMode, scoped = false }: Readonly<{
+    turn: 'idle' | 'running' | 'stopped'; encryptionMode: 'plain' | 'e2ee'; scoped?: boolean }>) => {
     await withConfiguredDaemonTestHome(
       { prefix: 'access-loss-session-end-' },
       async ({ homeDir }) => {
@@ -175,7 +179,7 @@ it.each([
               await context.dispose();
             },
             readSessionRequester: (id) =>
-              readTrackedSessionRequester(sessions.values(), id),
+              readTrackedSessionRequester(sessions.values(), id, configuration.activeServerId),
           },
         });
         const stopAs = async (actorAccountId: string, saidMode: 'plain' | 'e2ee' = encryptionMode) =>
@@ -232,6 +236,12 @@ it.each([
             metadataVersion: 1,
             metadata: JSON.stringify({ machineId: 'machine', path: homeDir }),
           });
+          const requester = {
+            accountId: 'guest',
+            serverId: configuration.activeServerId,
+            machineId: 'machine',
+            installationId: installation.installationId,
+          };
           const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(pid),
             pid,
@@ -240,12 +250,8 @@ it.each([
             startedBy: 'daemon',
             processStartTimeMs: identity.processStartTimeMs,
             processCommandHash: hashProcessCommand(identity.command),
-            requesterWorkAttributionV1: {
-              accountId: 'guest',
-              serverId: configuration.activeServerId,
-              machineId: 'machine',
-              installationId: installation.installationId,
-            },
+            ...(scoped ? { scopedSessionRequester: { homeServerIdentityId: 'home-identity',
+              attribution: { ...requester, serverId: 'home-identity' } } } : { requesterWorkAttributionV1: requester }),
             spawnOptions: { directory: homeDir },
           };
           sessions.set(tracked.trackingKey, tracked);
@@ -260,13 +266,13 @@ it.each([
           await push(turn === 'idle' ? idle : working);
           if (turn === 'stopped') {
             // No record of who started it: nothing proves this Stop, whoever asks.
-            sessions.set(tracked.trackingKey, { ...tracked, requesterWorkAttributionV1: undefined });
+            sessions.set(tracked.trackingKey, { ...tracked, requesterWorkAttributionV1: undefined, scopedSessionRequester: undefined });
             expect(await stopAs('guest')).not.toMatchObject({ status: 'stopped' });
             if (encryptionMode === 'e2ee') {
               // Nor does a saved sign-in, whatever the Home says about this Machine's encryption.
               savedSignIn = {
                 bootstrap: {
-                  attribution: tracked.requesterWorkAttributionV1!,
+                  attribution: requester,
                   serverHttpBaseUrl: configuration.apiServerUrl,
                   getBoundSessionId: () => sessionId,
                   isCurrent: async () => true,

@@ -1,5 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -577,6 +579,56 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
   });
 
+  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'reply', 'files', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
+    const sessionId = 'session-without-sign-in';
+    const isText = kind.startsWith('text');
+    installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude',
+      ...(kind === 'text, managed folder' ? { path: undefined, sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) });
+    await answerSessionSendInputSchema();
+    const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const;
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { activeAt: Date.now(), access: { ...access,
+        ...(kind === 'text, Machine list not settled' ? {} : { sessionStart: 'scoped' as const }) } } })]);
+    // The Home's exact read, which the app makes before it sends anything to that Machine.
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
+      ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'restricted',
+      installationId: 'bob-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+      access: { ...access, sessionStart: 'scoped' } } }] } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({ capabilities: { ...baseline.capabilities,
+      session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 1 } } } });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const waiting: unknown[] = [];
+    homes.answer(serverId, `/v2/sessions/${sessionId}/pending`, { select: body => {
+      waiting.push(body);
+      return { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'without-sign-in' } } };
+    } });
+    homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
+    // Text goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
+    if (isText) storage.setState({ sessions: {} });
+    const send = { sessionId, message: 'Go on', localId: 'without-sign-in', requestedAction: { v: 1, kind: 'send_now' } };
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    let execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+    if (kind === 'files') {
+      const { createSessionDraftMessageExecute } = await import('@/components/sessions/composer/submitSessionDraft');
+      execute = createSessionDraftMessageExecute({ sessionTarget: { serverId, accountId: 'alice', sessionId },
+        sourceComposerRef: { kind: 'session', sessionId }, originalMessage: 'Go on', isCurrent: () => true,
+        drafts: [{ id: 'note', status: 'pending', source: { kind: 'memory', name: 'note.txt', bytes: new Uint8Array(2) } }],
+        config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
+          vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1_000 } });
+    }
+    const result = kind === 'delete' ? await execute('session.delete', { sessionId }, context())
+      : await execute('session.message.send', { ...send, ...(kind === 'reply' ? { reply: 'wait', timeoutSeconds: 30 } : { reply: 'none' }),
+        ...(kind === 'files' ? { structuredInput: { v: 1, sessionAttachments: [] } } : {}) }, context());
+    expect(result, JSON.stringify(result)).toMatchObject(isText || kind === 'delete' ? { ok: true } : { ok: false, effectAttempted: false,
+      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    // Only the Home hears of it: ordinary text waits there and a delete ends there. Nothing is uploaded or sent on.
+    expect(waiting).toHaveLength(isText ? 1 : 0);
+    expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
+    expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
+  });
   it('keeps attachment preflight guidance through the real wrapper and Action consumer', async () => {
     const sessionId = 'attachment-preflight';
     installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });

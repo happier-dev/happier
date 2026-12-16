@@ -176,9 +176,10 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/requesterSessionRuntimeDirectories';
-import { allowsNativeAccountCredentials, isScopedSessionLaunch, resolveScopedSessionCredentialRefusal } from '../spawn/scopedSessionLaunch';
+import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, refuseScopedSessionCredential, resolveScopedSessionCredentialRefusal } from '../spawn/scopedSessionLaunch';
 import { refuseSpawnLaunchProfile, resolveSpawnLaunchProfileDefaults } from '../spawn/resolveSpawnLaunchProfileDefaults';
-import { readProfileSettingsFromAccountSnapshot,
+import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readProfileSettingsFromAccountSnapshot, readProfilesFromAccountSettings,
     readAccountLaunchProfiles, ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
 import {
     LaunchSecretReferenceOverlayError,
@@ -336,6 +337,12 @@ export async function executeSpawnSessionRequest(
     const scopedSession = !options.requesterSessionBootstrap && isScopedSessionLaunch({ token: params.credentials.token, options });
     // The shared Session host holds the installed Account for its other Sessions; this one gets its own process.
     if (scopedSession) params = { ...params, sessionHost: undefined };
+    // A person's start on another person's Machine brings the Agent entry and launch profile it selected.
+    const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
+    const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
+    const suppliedStart = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.startValues;
+    const suppliedAcpDefinition = suppliedStart?.agent && scopedStartAuthorization
+        ? { definition: suppliedStart.agent, accountId: scopedStartAuthorization.binding.accountId } : undefined;
     if (options.requesterSessionBootstrap) {
         if (!requesterRuntime || requesterRuntime.bootstrap !== options.requesterSessionBootstrap
             || !await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal)) {
@@ -457,8 +464,11 @@ export async function executeSpawnSessionRequest(
         const acpScopeKey = (acpOperationContext ? acpOperationContext.readSnapshot() : activeAccountSettingsSnapshot)?.scopeKey;
         const acpLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
         const readAcpCatalogSnapshot = async (): Promise<AcpCatalogSnapshotV1> => {
-            // Custom ACP definitions live in an Account; a scoped Session carries none.
-            if (scopedSession) throw new AcpCatalogUnavailableError('definition-not-found');
+            // Custom ACP definitions live in an Account; a scoped Session has only the one it was sent.
+            if (scopedSession) {
+                if (!suppliedStart?.agent) throw new AcpCatalogUnavailableError('definition-not-found');
+                return { status: 'ready', record: { v: 1, definitions: [suppliedStart.agent] }, revision: 1 };
+            }
             const readSnapshot = () => acpOperationContext ? acpOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
             const assertCurrent = async () => {
                 const credentialScope = acpOperationContext
@@ -501,11 +511,14 @@ export async function executeSpawnSessionRequest(
         options = { ...options, profileId: prepared.profileId,
             ...(prepared.managedTargetPlacement ? { managedTargetPlacement: prepared.managedTargetPlacement } : {}) };
         let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
-        if (options.profileId && scopedSession) {
+        const suppliedProfile = suppliedStart?.launchProfile;
+        if (options.profileId && scopedSession && suppliedProfile?.id !== options.profileId) {
             return refuseSpawnLaunchProfile({ profileId: options.profileId, reason: 'profile_catalog_unavailable',
                 catalogStatus: 'unavailable' }, `Launch profile '${options.profileId}' can't be used on another person's Machine yet: its instructions and skills stay in your library. Choose the Agent and its settings directly instead.`);
         }
-        if (options.profileId) {
+        if (options.profileId && suppliedProfile) {
+            profilesSnapshot = { ...readProfilesFromAccountSettings({ profiles: [suppliedProfile] }), artifactsById: new Map() };
+        } else if (options.profileId) {
             try {
                 // The daemon resolves a selected stable Launch Profile id from
                 // its current catalog; callers never supply the profile overlay.
@@ -522,7 +535,8 @@ export async function executeSpawnSessionRequest(
             }
             activeAccountSettingsSnapshot = readLaunchSettings();
         }
-        const profileSettings = readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot);
+        const profileSettings = suppliedProfile ? { profiles: [suppliedProfile] }
+            : readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot);
         const launchProfileArtifacts = profilesSnapshot?.artifactsById;
 
         // Recheck through the same admission owner now that persisted native
@@ -805,7 +819,8 @@ export async function executeSpawnSessionRequest(
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay });
                 if (refusal) return await refuseSpawn(refusal);
             }
-            if (options.profileId) {
+            // A scoped Session's selected secrets arrive as its own grants, when it is created.
+            if (options.profileId && !scopedSession) {
                 if (!profilesSnapshot) throw new ProfileCatalogUnavailableError('unavailable');
                 const matchingProfiles = profilesSnapshot.visibleProfiles.filter((profile) => profile.id === options.profileId);
                 if (matchingProfiles.length === 1 && activeAccountSettingsSnapshot) {
@@ -867,7 +882,8 @@ export async function executeSpawnSessionRequest(
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
                 || (retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
-            if (scopedSession && (hasTeamSelection || options.managedTargetPlacement)) {
+            if (scopedSession && hasTeamSelection) return await refuseSpawn(refuseScopedSessionCredential());
+            if (scopedSession && options.managedTargetPlacement) {
                 return await refuseSpawn(projectSpawnValidationFailure('credential_scope_denied'));
             }
             if (hasTeamSelection) {
@@ -955,6 +971,7 @@ export async function executeSpawnSessionRequest(
                 ...(!preparedProviderRestart && teamModelRow ? { teamModelRow } : {}),
                 profileEnvironmentVariables: profileLaunchEnvironment,
                 launchProfileArtifacts,
+                ...(suppliedProfile ? { suppliedLaunchProfile: suppliedProfile } : {}),
                 daemonSpawnHooks,
                 persistedProviderBinding: priorBindingMetadata,
                 normalizedExistingSessionId,
@@ -1125,6 +1142,7 @@ export async function executeSpawnSessionRequest(
                 agentTarget: options.agentTarget,
                 startupRuntimeDescriptorV1: options.runtimeDescriptorV1,
                 savedSecretOperationContext: acpOperationContext,
+                suppliedAcpDefinition,
             });
             const selectedLaunchEnvironment = Object.fromEntries(Object.entries({
                 ...(params.processEnv ?? process.env),
@@ -1270,6 +1288,7 @@ export async function executeSpawnSessionRequest(
                         allowNativeAccountCredentials,
                         pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                         savedSecretOperationContext: acpOperationContext,
+                        suppliedDefinition: suppliedAcpDefinition,
                     });
                     if (!executable.ok) return await refuseSpawn({ type: 'error',
                         errorCode: executable.errorCode ?? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
@@ -1813,9 +1832,9 @@ export async function executeSpawnSessionRequest(
                 }
             }
             const agentLaunchMaterials = childEnvironment.agentLaunchMaterials;
-            // A protected requester's runner can't open its Account ACP definition: it composes the one
-            // this daemon admitted under the requester, and reads the launch material from here at Open.
-            const admittedConfiguredAcp = requesterRuntime
+            // A protected requester's runner can't open its Account ACP definition, and a scoped start's runner can't read
+            // the definition its start brought: it composes the one this daemon admitted, and reads the material from here at Open.
+            const admittedConfiguredAcp = requesterRuntime || suppliedAcpDefinition
                 ? childEnvironment.spawnEnvironment.agentCliLaunchSpec?.configuredAcp : undefined;
             if (admittedConfiguredAcp) providerDiagnosticRedactionLease.add([...admittedConfiguredAcp.secretValues]);
             // Resolve/validate the Agent early, but write its private launch
@@ -2094,6 +2113,8 @@ export async function executeSpawnSessionRequest(
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
+                    if (scopedSessionRequester) trackedSession.scopedSessionRequester = scopedSessionRequester;
+                    if (suppliedAcpDefinition) trackedSession.scopedSessionAgent = suppliedAcpDefinition;
                     const admittedBinding = spawnEnvironment.providerBindingLaunchHandoff?.sessionBindingMetadata;
                     if (normalizedExistingSessionId && admittedBinding
                         && requesterRuntime?.bootstrap.accountEncryptionMode === 'e2ee') {

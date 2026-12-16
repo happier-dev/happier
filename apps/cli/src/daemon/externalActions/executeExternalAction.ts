@@ -1,6 +1,6 @@
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
-import type { RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -56,7 +56,7 @@ import { refuseExternalActionEnvelope, type StrictOpenPhase } from './externalAc
 import type { DeploymentChildDerivationRefusal } from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput, resolveExternalActionAccountInvocationSurface,
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
-import { admitExternalActionRequesterInvocationAttributionV1, usesManagedControllerExternalActionCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1,
+import { admitExternalActionRequesterInvocationAttributionV1, usesManagedControllerExternalActionCodecV1, openManagedCreationActionCodecV1,
   type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ManagedMachinePolicyRequest } from '../startup/managedMachineActionAdapter';
@@ -434,7 +434,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding);
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
-  let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
+  let restrictedSessionStart: Parameters<typeof retainRestrictedSessionBirthCarrier>[1] | undefined;
   let machineSetupAppBlockIds: ActionExecutorContext['machineSetupAppBlockIds'];
   let telemetryEnvironmentContentKey: Uint8Array | undefined;
   let managedReviewedParent: HostReviewedParentV1 | undefined;
@@ -450,16 +450,16 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data,
         target: authorization.binding.target, ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
     if (current.ok && input.signal?.aborted) return cancelledBeforeOpen();
-    const opened = current.ok && current.value ? openManagedControllerActionCodecV1({
+    const opened = current.ok && current.value ? await openInstalledControllerCodec({
       authorization, machineId: input.currentMachineId, installationId: input.currentInstallationId!,
-      includeInvocation: true,
       serverIdentityId: authorization.binding.serverIdentityId,
       installationPrivateKey: typeof input.externalActionMachineRequestPrivateKey === 'string'
         ? decodeBase64(input.externalActionMachineRequestPrivateKey, 'base64url') : input.externalActionMachineRequestPrivateKey!,
     }) : null;
     envelopeCodecMaterial = opened?.material ?? null;
     controllerInvocation = opened?.invocation;
-    restrictedSessionBirth = opened?.restrictedSessionBirth;
+    restrictedSessionStart = opened?.restrictedSessionBirth && { birth: opened.restrictedSessionBirth,
+      startValues: opened.startValues, invocation: opened.invocation };
     machineSetupAppBlockIds = opened?.machineSetupAppBlockIds;
     telemetryEnvironmentContentKey = opened?.telemetryEnvironmentContentKey;
     if (!envelopeCodecMaterial) return !current.ok && current.executionFailure
@@ -1016,9 +1016,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     admittedAuthorization = managedControllerCodec ? projectRequesterTelemetryArtifact(projection.value, telemetryEnvironmentContentKey)
       : projection.value;
   }
-  if (admittedAuthorization && restrictedSessionBirth) {
-    retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionBirth);
-  }
 
   let mountedCaller: Awaited<ReturnType<typeof deriveMountedPluginInvocationCaller>> = { status: 'absent' };
   if (envelope.data.pluginInvocation) {
@@ -1166,6 +1163,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       && !admittedAuthorization.binding.workflowActionOrigin
       && !admittedAuthorization.binding.sessionActionOrigin ? { openedCiDeploymentRoot: structuredClone(decodedInput) } : {}),
   });
+  // The executor reads the opened start from the authorization object it is handed, so store it on the final one.
+  if (admittedAuthorization && restrictedSessionStart) retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionStart);
   // Home has already admitted this exact reduced lifetime effect, or the
   // signed child of the approved spawn. The marker is never read from Action
   // input; the verified root and exact managed admission remain effect authority.
@@ -1260,9 +1259,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           authenticatedLocalRootCustody: input.authenticatedLocalRootCustody,
         }, input.currentServerId) } : {}),
     // The verified Workflow receipt continues the coordinator's Automation admission.
-    ...(admittedRequesterOperationCancellation || workflowStepApprovalId ? { externalActionContinuation: true } : {}),
+    // A scoped start was decided on the person's own device: its Before rules ran there, and this
+    // Machine's owner supplies neither rules nor Action settings.
+    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart ? { externalActionContinuation: true } : {}),
+    ...(admittedAuthorization && restrictedSessionStart ? { externalRequesterPolicy: {
+      actionId: actionId.data, requestId: admittedAuthorization.binding.requestId, approvalRequired: false } } : {}),
     ...(approvedNativeLifetimeEffect || approvedDelegatedAcquire || approvedCreationRecovery || approvedManagedPower
-      || admittedRequesterOperationCancellation || workflowStepApprovalId ? { bypassApprovals: true } : {}),
+      || admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart ? { bypassApprovals: true } : {}),
     // The exact compute effect is already admitted by Home; reading a source
     // Session profile here would borrow the controller's Account credential.
     ...(approvedDelegatedAcquire ? { approvalProfileId: null } : {}),

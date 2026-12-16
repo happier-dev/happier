@@ -88,6 +88,28 @@ it('wakes the native-open observer from a committed attestation through producti
   }
 });
 
+it("serves a scoped Session's runner the custom Agent launch this daemon admitted for it, and nothing else", async () => {
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);
+  const { tracked } = fixture;
+  // Another person's sealed start: they have no runtime on this Machine, only the start it admitted for them.
+  tracked.requesterSessionRuntimeContext = undefined;
+  tracked.scopedSessionRequester = { attribution: tracked.requesterWorkAttributionV1!, homeServerIdentityId: 'srv_installed_project_fixture' };
+  const readLaunch = () => fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'configured_acp_launch' } });
+  expect(await readLaunch()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+  const material = { command: '/opt/their-acp', args: ['acp'], env: {}, launchEnv: { THEIR_KEY: 'their-secret' } };
+  tracked.runnerAgentInvocationContext = { ...tracked.runnerAgentInvocationContext!,
+    configuredAcpLaunch: { definitionId: 'their-agent', material } };
+  expect(await readLaunch()).toEqual({ ok: true, result: { kind: 'admitted_facts',
+    facts: { kind: 'configured_acp_launch', definitionId: 'their-agent', material } } });
+  // The launch is the only fact a scoped Session's runner reads here: the rest belong to a requester runtime.
+  expect(await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_home' } }))
+    .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+  // A Session that ended here no longer has a launch to serve.
+  fixture.trackedSessionsByKey.delete(tracked.trackingKey);
+  expect(await readLaunch()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+});
+
 it('reports failed protected provider identity persistence to the explicit attestation waiter', async () => {
   const fixture = await createInstalledProjectAgentDaemonFixture(
     () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);

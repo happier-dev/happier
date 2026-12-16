@@ -21,7 +21,7 @@ import { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffecti
 import type { SentFrom } from '@happier-dev/protocol/sentFrom';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
-import { buildAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
+import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import {
     resolveSessionActionDefaultBackend,
@@ -68,7 +68,8 @@ function resolveOutgoingModelContext(sessionValue: unknown, fallbackAgentId: str
     const defaultTarget = resolveSessionActionDefaultTarget(defaultBackend);
     const agentId = (session ? readSessionPresentationAgentId(session) : null) ?? fallbackAgentId;
     const agentTargetKey = defaultTarget ? resolveBackendTargetKeyV2(defaultTarget)
-        : agentId ? buildAgentUniverseBackendTargetKey(agentId) : null;
+        // A presentation id is not an execution selection: a custom Agent's target may still be hydrating.
+        : agentId ? readAgentUniverseBackendTargetKey(agentId) : null;
     const modelOverride = session && agentTargetKey ? getModelOverrideForSpawn(session, agentTargetKey) : null;
     return { agentId, agentTargetKey, selection: modelOverride?.modelSelection ?? null };
 }

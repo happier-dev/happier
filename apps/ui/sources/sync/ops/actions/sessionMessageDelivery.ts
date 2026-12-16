@@ -9,6 +9,9 @@ import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessio
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { storage } from '@/sync/domains/state/storage';
 import type { readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -27,7 +30,10 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
   const metadata = readSessionOwnerMetadataView(session);
   const processStartTime = metadata?.hostProcessStartTimeMs;
   const processFingerprint = metadata?.hostProcessInstanceFingerprint;
-  return { sessionId: session.id, machineId: target?.machineId ?? null, archived: session.archivedAt != null,
+  // The person can't know a folder that another person's Machine makes for their Session; a message needs only the Machine.
+  const machineId = target?.machineId
+    ?? (metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null);
+  return { sessionId: session.id, machineId, archived: session.archivedAt != null,
     stopped: session.active === false,
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
@@ -129,25 +135,30 @@ export function createSessionMessageDelivery(params: Readonly<{
         && args.requestedAction?.kind !== 'reset_start';
       const pendingWhileOffline = args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null
         && resolveMachineReachability(account.accountLifetime.scope, machine) === 'unreachable';
+      // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
+      const pendingWithoutSignIn = isMachineStartedByWaitingInput(machine) && args.requestedAction?.kind !== 'reset_start';
       const hiddenByHome = currentPreparation?.hiddenByHome === true;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
-      if ((isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine)
-        && account.credentialAuthorityKind === 'account'
+      const canWaitAtHome = account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
         && args.context.authority !== 'account_automation'
         && args.context.externalActionTarget?.kind !== 'machine'
         && !args.context.externalActionExecutionAuthorization && !args.context.actionRequestAttributionV1
         && !args.sessionInputSource && !composerSubmission?.legacyAttachments
         && 'message' in args.authoredInput
-        && (!(pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine) || args.authoredInput.forgeEvidence === undefined)
-        && supportsAccountPendingForSessionInput({ ...args.authoredInput, request: args.inputAdmission?.request })) {
+        && (isRecipient && !pendingForHiddenMachine || args.authoredInput.forgeEvidence === undefined)
+        && supportsAccountPendingForSessionInput({ ...args.authoredInput, request: args.inputAdmission?.request });
+      const waitAtHome = (resumeWhenAvailable?: true) => withActionAccountRequestSignal(account, signal, pendingSignal =>
+        deliverSessionMessageToAccountPending({ ...args, serverId: account.serverId, signal: pendingSignal }, resumeWhenAvailable));
+      if ((isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn) && canWaitAtHome) {
         // Home owns exact placement and activation for guest Start and ordinary
         // offline enqueue. Managed sleep and immediate input keep their Action routes.
-        return await withActionAccountRequestSignal(account, signal, pendingSignal =>
-          deliverSessionMessageToAccountPending({ ...args, serverId: account.serverId, signal: pendingSignal },
-            pendingDuringStart ? true : pendingWhileOffline ? offlineResumeWhenAvailable : undefined));
+        return await waitAtHome(pendingDuringStart ? true
+          : pendingWhileOffline || pendingWithoutSignIn ? offlineResumeWhenAvailable : undefined);
       }
       if (!machineId || hiddenByHome) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.
+      if (isMachineStartedByWaitingInput(machine)) return refuseActionOnSessionWithoutRequesterSignInV1();
       // Relay the validated authored variant, not its local text/metadata projection.
       const authoredTargetInput = { ...args.authoredInput, sessionId };
       let input = authoredTargetInput;
@@ -255,6 +266,9 @@ export function createSessionMessageDelivery(params: Readonly<{
       }
       const result = await execute({ actionId: 'session.message.send', input, context, ...(signal ? { signal } : {}) });
       const failure = ActionExecuteFailureSchema.safeParse(result);
+      // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
+      if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data) && canWaitAtHome
+        && args.requestedAction?.kind !== 'reset_start') return await waitAtHome(offlineResumeWhenAvailable);
       if (failure.success && failure.data.errorCode === 'session_attachment_upload_checkpoint_stale'
         && composerSubmission?.legacyAttachments && localId && 'message' in input) {
         composerSubmission.legacyAttachments.onUploadedDraftCheckpointStale({

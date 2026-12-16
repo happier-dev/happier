@@ -69,9 +69,11 @@ import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/m
 import type { TranscriptOpenedSharedMetadataV1 } from '@happier-dev/protocol';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
+    commitSessionMetadataTupleOnSocketWithAck,
     updateSessionRuntimeActivityProjectionWithAck,
 } from './stateUpdates';
 import {
+    readSessionKeyRuntimeTupleSnapshot,
     readSessionMetadataSharedEditorTupleSnapshot,
     readSessionMetadataTupleWriterSnapshot,
     updateSessionMetadataEnvelopeTupleWithRetry,
@@ -1463,6 +1465,7 @@ export class ApiSessionClient extends EventEmitter {
             signal: this.socketAckAbortController.signal,
             serverUrl: this.transport.serverUrl,
             token: this.token,
+            ...(this.transport.sessionDetailProof ? { sessionDetailProof: this.transport.sessionDetailProof } : {}),
             sessionId: this.sessionId,
             initialRegisteredSessionStateFieldMutations: this.initialRegisteredSessionStateFieldMutations,
             flushOnReady: false,
@@ -2960,7 +2963,7 @@ export class ApiSessionClient extends EventEmitter {
         if (!observation || this.closed || !this.socket?.connected) return;
         try {
             const session = await this.runSessionRequest(() => fetchSessionByIdCompat({
-                token: this.token, sessionId: this.sessionId, reason: 'primaryTurnRuntimeState', projection: SESSION_DETAIL_FINISHED_TURN_PROJECTION,
+                token: this.token, sessionId: this.sessionId, sessionDetailProof: this.transport.sessionDetailProof, reason: 'primaryTurnRuntimeState', projection: SESSION_DETAIL_FINISHED_TURN_PROJECTION,
             }));
             if (this.finishedTurnObservation === observation && session?.finishedTurnId === observation.turnId) {
                 this.acceptFinishedTurn(session.finishedTurnId);
@@ -3002,6 +3005,7 @@ export class ApiSessionClient extends EventEmitter {
                 return await this.runSessionRequest(async () => syncSessionSnapshotFromServer({
                     token: this.token,
                     sessionId: this.sessionId,
+                    sessionDetailProof: this.transport.sessionDetailProof,
                     credentials,
                     metadataAuthority,
                     accountEncryptionCurrentness,
@@ -4083,6 +4087,7 @@ export class ApiSessionClient extends EventEmitter {
         const rawSession = await this.runSessionRequest(async () => fetchSessionByIdCompat({
             token: this.token,
             sessionId: this.sessionId,
+            sessionDetailProof: this.transport.sessionDetailProof,
             reason: 'waitForMetadataUpdate',
         }));
         if (!rawSession) {
@@ -4757,6 +4762,7 @@ export class ApiSessionClient extends EventEmitter {
      * @param handler - Handler function that returns the updated agent state
      */
     updateAgentState(handler: (metadata: AgentState) => AgentState): Promise<void> {
+        if (this.isSessionKeyRuntime()) return this.updateSessionKeyRuntimeAgentState(handler);
         // Full Agent state is owner-only in every supported layout: the server
         // neither serves nor accepts it for a shared editor. Refuse before any
         // fetch or socket effect instead of emulating owner credentials.
@@ -4841,6 +4847,85 @@ export class ApiSessionClient extends EventEmitter {
         }));
     }
 
+    /**
+     * A restricted Session process runs another person's Session on this
+     * Machine: it holds this Session's key and a signed proof for reading this
+     * one Session, never the owner's Account credentials.
+     */
+    private isSessionKeyRuntime(): boolean {
+        return this.metadataAuthorityKind === 'shared_editor' && this.transport.sessionDetailProof !== undefined;
+    }
+
+    /**
+     * Writes Agent state as the Session-key leaves of the owner tuple. The
+     * owner envelope is re-sent unopened; the commit goes over this Session's
+     * bound socket and the snapshot is read through the admitted Session read.
+     */
+    private updateSessionKeyRuntimeAgentState(handler: (state: AgentState) => AgentState): Promise<void> {
+        const queuedAt = performance.now();
+        return this.metadataLock.inLock(() => this.withInFlightTupleCommit(async () => {
+            logger.infoFile('[API] Session tuple mutation phase', { operation: 'agent_state', phase: 'lock_wait',
+                durationMs: Math.round(performance.now() - queuedAt) });
+            const sessionDetailProof = this.transport.sessionDetailProof;
+            const cryptoContext = this.getStoredContentEncryptionContext();
+            const readSession = (signal?: AbortSignal) => this.runSessionRequest(() => fetchSessionByIdCompat({
+                token: this.token,
+                sessionId: this.sessionId,
+                sessionDetailProof,
+                reason: 'waitForMetadataUpdate',
+                ...(signal ? { signal } : {}),
+            }));
+            const signal = this.socketAckAbortController.signal;
+            const rawSession = await this.traceMetadataTuplePhase('agent_state', 'snapshot_read', () => readSession(signal));
+            if (!rawSession) {
+                throw Object.assign(new Error('Session not found'), {
+                    code: 'session_not_found' as const,
+                    retryable: false as const,
+                });
+            }
+            const updated = await this.traceMetadataTuplePhase('agent_state', 'tuple_commit', () => updateSessionMetadataEnvelopeTupleWithRetry({
+                token: this.token,
+                currentness: { signal },
+                sessionId: this.sessionId,
+                authority: {
+                    kind: 'session_key_runtime',
+                    transport: {
+                        readSession,
+                        commit: async (patch, commitSignal) => {
+                            await this.waitForSessionSocketOnlineForAckWrite('update-state');
+                            return await commitSessionMetadataTupleOnSocketWithAck({
+                                socket: this.socket as unknown as Parameters<
+                                    typeof commitSessionMetadataTupleOnSocketWithAck
+                                >[0]['socket'],
+                                ...(commitSignal ? { signal: commitSignal } : {}),
+                                sessionId: this.sessionId,
+                                patch,
+                            });
+                        },
+                    },
+                },
+                ...cryptoContext,
+                initialSnapshot: readSessionKeyRuntimeTupleSnapshot({ rawSession, ...cryptoContext }),
+                mutation: {
+                    kind: 'agentState',
+                    // Agent-authored request content is redacted once, where the request store builds its entry.
+                    update: (state: AgentState) => {
+                        const next = handler(state);
+                        return this.agentStateRequestStore?.applyAppliedCompletions(next) ?? next;
+                    },
+                },
+            }));
+            if (updated.mode !== 'owner') {
+                throw Object.assign(
+                    new Error('Session-key Agent-state mutation changed authority'),
+                    { code: 'metadata_privacy_upgrade_required', retryable: false },
+                );
+            }
+            this.applyMetadataEnvelopeTupleSnapshot(updated);
+            this.agentStateRequestStore?.confirmAppliedCompletions();
+        }));
+    }
+
     /** Persist exact ordinary cancellation before one canonical delivery attempt. */
     updateAgentStateRequestSettlement(handler: (state: AgentState) => AgentState): Promise<void> {
         let finishAdmission!: () => void;
@@ -4852,7 +4937,9 @@ export class ApiSessionClient extends EventEmitter {
 
     private async admitAgentStateRequestSettlement(handler: (state: AgentState) => AgentState,
         finishAdmission: () => void): Promise<void> {
-        if (!this.hasOwnerMetadataAuthority()) throw new SessionOwnerAuthorityUnavailableError('Session request settlement');
+        if (!this.hasOwnerMetadataAuthority() && !this.isSessionKeyRuntime()) {
+            throw new SessionOwnerAuthorityUnavailableError('Session request settlement');
+        }
         const settlement = await this.metadataLock.inLock(async () => {
             const current = this.agentState ?? {};
             return buildAgentStateRequestSettlement(current, handler(current));
@@ -5501,6 +5588,7 @@ export class ApiSessionClient extends EventEmitter {
                 const authoritativeSession = await this.runSessionRequest(async () => fetchSessionByIdCompat({
                     token: this.token,
                     sessionId: this.sessionId,
+                    sessionDetailProof: this.transport.sessionDetailProof,
                     reason: 'close-end-proof',
                 }));
                 if (authoritativeSession?.active === false) return;

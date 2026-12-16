@@ -1,5 +1,6 @@
 import React from 'react';
 import { View } from 'react-native';
+import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '@happier-dev/protocol/profiles/environmentVariables';
 import { EnvironmentVariableCard, type EnvironmentVariableCardProps } from './EnvironmentVariableCard';
 import type { ProfileDocumentation } from '@/sync/domains/profiles/profileUtils';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
@@ -45,7 +46,6 @@ export interface EnvironmentVariablesListProps {
     allowSourceRequirements?: boolean;
 }
 
-const SECRET_NAME_REGEX = /TOKEN|KEY|SECRET|AUTH|PASS|PASSWORD|COOKIE/i;
 const ENV_VAR_TEMPLATE_REF_REGEX = /\$\{([A-Z_][A-Z0-9_]*)(?::[-=][^}]*)?\}/g;
 
 /**
@@ -112,7 +112,7 @@ export function EnvironmentVariablesList({
         const sensitive = new Set<string>();
 
         const isSecretName = (name: string) =>
-            documentedSecretNames.has(name) || SECRET_NAME_REGEX.test(name);
+            documentedSecretNames.has(name) || SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name);
 
         previewVariables.forEach((envVar) => {
             keys.add(envVar.name);
@@ -126,9 +126,9 @@ export function EnvironmentVariablesList({
                 sensitive.add(envVar.name);
                 valueRefs.forEach((ref) => { sensitive.add(ref); });
             } else {
-                if (SECRET_NAME_REGEX.test(envVar.name)) sensitive.add(envVar.name);
+                if (SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(envVar.name)) sensitive.add(envVar.name);
                 valueRefs.forEach((ref) => {
-                    if (SECRET_NAME_REGEX.test(ref)) sensitive.add(ref);
+                    if (SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(ref)) sensitive.add(ref);
                 });
             }
         });
@@ -242,8 +242,8 @@ export function EnvironmentVariablesList({
         const autoSecret =
             primaryDocs.isSecret ||
             refDocs?.isSecret ||
-            SECRET_NAME_REGEX.test(envVar.name) ||
-            refs.some((ref) => SECRET_NAME_REGEX.test(ref));
+            SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(envVar.name) ||
+            refs.some((ref) => SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(ref));
         const forcedSecret = Boolean(machineEnv?.[envVar.name]?.isForcedSensitive);
         const effectiveIsSecret = forcedSecret
             ? true

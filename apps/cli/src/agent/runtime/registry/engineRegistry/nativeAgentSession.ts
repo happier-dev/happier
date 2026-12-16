@@ -681,7 +681,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
     auth?: AgentSessionHostServices['auth'];
     followSource?: AgentSessionHostServices['transcripts']['followSource'];
     nativeHome?: NonNullable<AgentSessionHostServices['nativeHome']>;
-    session: Pick<ApiSessionClient, 'updateMetadata' | 'enqueueAgentMessageCommitted'> & Partial<Pick<ApiSessionClient, 'getMetadataSnapshot' | 'awaitTurnPublication' | 'getServerBinding' | 'canWriteOwnerMetadata'>> & Readonly<{
+    session: Pick<ApiSessionClient, 'updateMetadata' | 'enqueueAgentMessageCommitted'> & Partial<Pick<ApiSessionClient, 'getMetadataSnapshot' | 'awaitTurnPublication' | 'getServerBinding' | 'canWriteOwnerMetadata' | 'hasOwnerMetadataAuthority'>> & Readonly<{
         sessionId: string;
     }>;
     /** A protected runner's route to its daemon for owner fields such as activity headlines. */
@@ -916,7 +916,8 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
             const parsed = SessionActivityHeadlineBundleV1Schema.parse(bundle);
             let retiredDuringMerge = false;
             await writeSessionOwnerRuntimeFacts({
-                session: { canWriteOwnerMetadata: () => params.session.canWriteOwnerMetadata?.() ?? true },
+                session: { canWriteOwnerMetadata: () => params.session.canWriteOwnerMetadata?.() ?? true,
+                    hasOwnerMetadataAuthority: () => params.session.hasOwnerMetadataAuthority?.() ?? true },
                 facts: { activityHeadline: parsed },
                 publishToDaemon: params.publishOwnerRuntimeFacts,
                 writeLocally: () => params.session.updateMetadata((current) => {
@@ -5680,7 +5681,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     : null;
             // The one rollback-range publication: the live rewind and the reopen recovery both use it.
             const publishSessionRollbackRanges = (ranges: readonly SessionRollbackRangeV1[]) => writeSessionOwnerRuntimeFacts({
-                session: { canWriteOwnerMetadata: () => hostRuntimeParams.session.canWriteOwnerMetadata?.() ?? true },
+                session: { canWriteOwnerMetadata: () => hostRuntimeParams.session.canWriteOwnerMetadata?.() ?? true,
+                    hasOwnerMetadataAuthority: () => hostRuntimeParams.session.hasOwnerMetadataAuthority?.() ?? true },
                 facts: { rollbackRanges: { ranges: [...ranges] } },
                 writeLocally: () => hostRuntimeParams.session.updateMetadata((current) =>
                     appendSessionRollbackRanges(current, ranges)),

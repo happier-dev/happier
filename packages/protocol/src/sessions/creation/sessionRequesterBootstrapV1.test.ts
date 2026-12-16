@@ -24,6 +24,9 @@ import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '../../rpc/socket
 import { WorkspaceSyncCommittedCopyTargetV1Schema } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
 import { computeWorkspaceSyncPolicyDigest } from '../control/handoff/workspaceSyncSchemas.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
+import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '../metadata/sessionMetadataEnvelopesV1.js';
 
 const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
@@ -859,6 +862,43 @@ describe('requester bootstrap installation confidentiality', () => {
     const ciphertext = sealed.requesterBootstrap.ciphertext;
     expect(open({ ...sealed, requesterBootstrap: { ...sealed.requesterBootstrap,
       ciphertext: `${ciphertext[0] === 'A' ? 'B' : 'A'}${ciphertext.slice(1)}` } })).toBeNull();
+  });
+
+  it('seals a Session birth to the installation X-Wing key and opens it only for its exact signed start', async () => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+    const otherRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(5));
+    const kem = await loadXWingDraft11();
+    const contentRoot = new Uint8Array(32).fill(6);
+    const sessionDataKey = new Uint8Array(32).fill(7);
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(8) };
+    const signedStart = (requestId: string) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'session.spawn_new', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+    } });
+    const input = { authorization: signedStart('start'), material, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+      restrictedSessionBirth: { sessionDataKey: encodeBase64(sessionDataKey),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot,
+          dataKey: sessionDataKey, randomBytes: tweetnacl.randomBytes })),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: tweetnacl.randomBytes,
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1 } }) } };
+    expect(() => bootstrap.sealManagedControllerActionCodecV1(input)).toThrow('installation_xwing_recipient_required');
+
+    const sealed = bootstrap.sealManagedControllerActionCodecV1({ ...input, installationXWing: { publicKey: recipient.publicKey, kem } });
+    const open = (authorization: typeof sealed, installationXWing?: { recipient: typeof recipient; kem: typeof kem }) =>
+      bootstrap.openManagedControllerActionCodecV1({ authorization, machineId: 'machine', installationId: 'installation',
+        serverIdentityId: 'home', installationPrivateKey: installation.secretKey, includeInvocation: true,
+        ...(installationXWing ? { installationXWing } : {}) });
+    expect(open(sealed, { recipient, kem })).toMatchObject({ restrictedSessionBirth: input.restrictedSessionBirth });
+    expect(open(sealed)).toBeNull();
+    expect(open(sealed, { recipient: otherRecipient, kem })).toBeNull();
+    expect(open({ ...signedStart('another-start'), requesterAccountContext: sealed.requesterAccountContext }, { recipient, kem })).toBeNull();
+    const context = sealed.requesterAccountContext;
+    if (!context || !('ciphertext' in context)) throw new Error('Expected the sealed start packet');
+    expect(openBoxBundleWithSecretKey({ bundle: decodeBase64(context.ciphertext, 'base64url'),
+      recipientSecretKey: ed25519.utils.toMontgomerySecret(installation.secretKey.slice(0, 32)) })).toBeNull();
   });
 
   it('recovers a bound Session from its Pending-only sealed bootstrap without a public launch recipe', () => {

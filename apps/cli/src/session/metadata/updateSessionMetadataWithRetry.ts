@@ -52,6 +52,7 @@ import {
 import {
   fetchSessionByIdCompat,
   patchSessionMetadataEnvelopeTuple,
+  type PatchSessionMetadataEnvelopeTupleResult,
 } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
 import { readSessionMetadataLayoutVersion } from './sessionMetadataLayout';
@@ -116,6 +117,11 @@ export type SessionMetadataWriterSnapshot =
  * envelope. `shared_editor` deliberately carries none: a shared editor writes
  * only the Session-data-key shared projection the server's `shared_editor`
  * tuple mode accepts, and can never reach owner metadata or full Agent state.
+ * `session_key_runtime` is a restricted Session process running another
+ * person's Session: it holds the Session key, never the owner's Account
+ * credentials. It writes the owner tuple's Session-key leaves (shared metadata
+ * and Agent state) and re-sends the owner envelope unopened; its transport
+ * reaches the Home through the Session's own bound socket and admitted read.
  */
 export type SessionMetadataTupleWriteAuthority =
   | Readonly<{
@@ -123,7 +129,13 @@ export type SessionMetadataTupleWriteAuthority =
     credentials: StoredCredentials;
     accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   }>
-  | Readonly<{ kind: 'shared_editor' }>;
+  | Readonly<{ kind: 'shared_editor' }>
+  | Readonly<{ kind: 'session_key_runtime'; transport: SessionKeyRuntimeTupleTransport }>;
+
+export type SessionKeyRuntimeTupleTransport = Readonly<{
+  commit: (patch: SessionMetadataOwnerPatchV1, signal?: AbortSignal) => Promise<PatchSessionMetadataEnvelopeTupleResult>;
+  readSession: (signal?: AbortSignal) => Promise<LayoutAwareRawSession | null>;
+}>;
 
 export type SessionMetadataMutationCurrentness = Readonly<{
   signal?: AbortSignal;
@@ -381,13 +393,34 @@ function readLayout0WriterSnapshot(params: Readonly<{
   };
 }
 
+/**
+ * Parses the stored owner envelope explicitly (`plain` or `encrypted`) without
+ * opening it. With an Account mode it must match that mode; without one (a
+ * Session-key holder that is not the owner) the Home checks it against the
+ * Session owner's Account mode, never this runtime's.
+ */
+function readUnopenedOwnerMetadataEnvelope(
+  ownerMetadata: unknown,
+  accountMode: AccountEncryptionCurrentnessResponse['mode'] | null,
+): Readonly<{ ownerMetadata: null; ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1 }> | null {
+  const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(ownerMetadata);
+  if (!parsed.success) return null;
+  if (accountMode === null) return { ownerMetadata: null, ownerMetadataEnvelope: parsed.data };
+  const admission = validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({ accountMode, envelope: parsed.data });
+  return admission.ok ? { ownerMetadata: null, ownerMetadataEnvelope: admission.envelope } : null;
+}
+
 function readLayout1TupleSnapshot(params: Readonly<{
-  admittedSessionDataKey?: AdmittedSessionDataKey;
-  credentials: StoredCredentials;
-  accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  /** Opens or admits the owner envelope; null carries it unopened for a Session-key holder. */
+  ownerRead: Readonly<{
+    admittedSessionDataKey?: AdmittedSessionDataKey;
+    credentials: StoredCredentials;
+    accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  }> | null;
   rawSession: LayoutAwareRawSession;
 }> & SessionStoredContentCryptoContext): SessionMetadataEnvelopeTupleSnapshot {
   const cryptoContext: SessionStoredContentCryptoContext = params;
+  const ownerRead = params.ownerRead;
   if (
     readSessionMetadataLayoutVersion(params.rawSession.metadataLayoutVersion)
     !== SESSION_METADATA_LAYOUT_VERSION_V1
@@ -411,19 +444,15 @@ function readLayout1TupleSnapshot(params: Readonly<{
     value: String(params.rawSession.metadata ?? '').trim(),
   });
   const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(sharedPlaintext);
-  const owner = params.admittedSessionDataKey
-    ? (() => {
-        const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(params.rawSession.ownerMetadata);
-        const admission = parsed.success && validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-          accountMode: params.accountEncryptionCurrentness.mode, envelope: parsed.data,
+  const owner = ownerRead === null
+    ? readUnopenedOwnerMetadataEnvelope(params.rawSession.ownerMetadata, null)
+    : ownerRead.admittedSessionDataKey
+      ? readUnopenedOwnerMetadataEnvelope(params.rawSession.ownerMetadata, ownerRead.accountEncryptionCurrentness.mode)
+      : tryOpenSessionOwnerMetadata({
+          credentials: ownerRead.credentials,
+          accountEncryptionMode: ownerRead.accountEncryptionCurrentness.mode,
+          rawSession: params.rawSession,
         });
-        return admission && admission.ok ? { ownerMetadata: null, ownerMetadataEnvelope: admission.envelope } : null;
-      })()
-    : tryOpenSessionOwnerMetadata({
-        credentials: params.credentials,
-        accountEncryptionMode: params.accountEncryptionCurrentness.mode,
-        rawSession: params.rawSession,
-      });
   if (
     !sharedMetadata.success
     || !owner
@@ -495,11 +524,21 @@ export async function readSessionMetadataEnvelopeTupleSnapshot(params: Readonly<
     mode,
   });
   return readLayout1TupleSnapshot({
-    credentials: params.credentials,
-    accountEncryptionCurrentness: params.accountEncryptionCurrentness,
+    ownerRead: { credentials: params.credentials, accountEncryptionCurrentness: params.accountEncryptionCurrentness },
     rawSession: params.rawSession,
     ...cryptoContext,
   });
+}
+
+/**
+ * Reads the layout-1 tuple a Session-key holder that is not the owner may
+ * write: shared metadata and Agent state open with the Session key; the owner
+ * envelope is parsed explicitly and carried unopened.
+ */
+export function readSessionKeyRuntimeTupleSnapshot(params: Readonly<{
+  rawSession: LayoutAwareRawSession;
+}> & SessionStoredContentCryptoContext): SessionMetadataEnvelopeTupleSnapshot {
+  return readLayout1TupleSnapshot({ ...params, ownerRead: null });
 }
 
 /**
@@ -592,9 +631,11 @@ function readOpenedSessionMetadataTupleWriterSnapshot(
   }
   if (layoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
     return readLayout1TupleSnapshot({
-      admittedSessionDataKey: params.admittedSessionDataKey,
-      credentials: params.credentials,
-      accountEncryptionCurrentness: params.accountEncryptionCurrentness,
+      ownerRead: {
+        admittedSessionDataKey: params.admittedSessionDataKey,
+        credentials: params.credentials,
+        accountEncryptionCurrentness: params.accountEncryptionCurrentness,
+      },
       rawSession: params.rawSession,
       ...cryptoContext,
     });
@@ -750,7 +791,10 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
   try {
     const cryptoContext: SessionStoredContentCryptoContext = params;
     const owner = params.authority.kind === 'owner' ? params.authority : null;
-    if (!owner && params.initialSnapshot.mode !== 'shared_editor') {
+    const sessionKeyRuntime = params.authority.kind === 'session_key_runtime' ? params.authority : null;
+    if (sessionKeyRuntime
+      ? params.initialSnapshot.mode !== 'owner' || params.initialSnapshot.value.ownerMetadata !== null
+      : !owner && params.initialSnapshot.mode !== 'shared_editor') {
       throw createMetadataUpdateError(
         'Owner Session metadata authority is unavailable to a shared editor',
         'metadata_privacy_upgrade_required',
@@ -907,15 +951,24 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           transportPatch = { ...transportPatch, sharedActionConfirmationSummaryV1 };
         }
         await verifySessionMetadataMutationCurrentness(params.currentness);
-        const result = await patchSessionMetadataEnvelopeTuple({
-          token: params.token,
-          ...(params.currentness?.signal ? { signal: params.currentness.signal } : {}),
-          ...(params.resolveAuthorizationHeaders
-            ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
-            : {}),
-          sessionId: params.sessionId,
-          patch: transportPatch,
-        });
+        const committedPatch = transportPatch;
+        if (sessionKeyRuntime && committedPatch.mode !== 'owner') {
+          throw createMetadataUpdateError(
+            'A Session-key runtime writes only the owner tuple\'s Session-key leaves',
+            'metadata_privacy_upgrade_required',
+          );
+        }
+        const result = sessionKeyRuntime && committedPatch.mode === 'owner'
+          ? await sessionKeyRuntime.transport.commit(committedPatch, params.currentness?.signal)
+          : await patchSessionMetadataEnvelopeTuple({
+            token: params.token,
+            ...(params.currentness?.signal ? { signal: params.currentness.signal } : {}),
+            ...(params.resolveAuthorizationHeaders
+              ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
+              : {}),
+            sessionId: params.sessionId,
+            patch: committedPatch,
+          });
         if (result.success) {
           if (teamCredentialBindings && accountEncryptionCurrentness) {
             acceptedTeamCredentialBinding = teamCredentialBindings.find(binding => binding.slot.kind === 'provider_model')
@@ -967,6 +1020,20 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       },
       refreshAfterConflict: async () => {
         await verifySessionMetadataMutationCurrentness(params.currentness);
+        if (sessionKeyRuntime) {
+          const runtimeRaw = await sessionKeyRuntime.transport.readSession(params.currentness?.signal);
+          assertSessionMetadataMutationCurrentness(params.currentness);
+          if (!runtimeRaw) {
+            throw createMetadataUpdateError('Session not found', 'session_not_found');
+          }
+          if (resolveSessionStoredContentEncryptionMode(runtimeRaw) !== params.mode) {
+            throw createMetadataUpdateError(
+              'Session encryption context changed during tuple mutation',
+              'metadata_privacy_upgrade_required',
+            );
+          }
+          return readSessionKeyRuntimeTupleSnapshot({ rawSession: runtimeRaw, ...cryptoContext });
+        }
         if (!owner) {
           const sharedRaw = await fetchSessionByIdCompat({
             token: params.token,
@@ -1095,9 +1162,18 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
         assertSessionMetadataMutationCurrentness(params.currentness),
     });
     if (updated.mode === 'shared_editor') {
-      if (owner) {
+      if (owner || sessionKeyRuntime) {
         throw createMetadataUpdateError(
           'Owner session metadata mutation changed to shared-editor authority',
+          'metadata_privacy_upgrade_required',
+        );
+      }
+      return updated;
+    }
+    if (sessionKeyRuntime) {
+      if (updated.mode !== 'owner' || updated.value.ownerMetadata !== null) {
+        throw createMetadataUpdateError(
+          'Session-key runtime metadata mutation changed authority',
           'metadata_privacy_upgrade_required',
         );
       }

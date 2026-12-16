@@ -470,6 +470,49 @@ describe('Session RPC owner Home Settings custody', () => {
         details: { executionRunStart: { runCreation: 'noRunCreated' } } });
     } finally { await registration.dispose(); }
   });
+  it.each([
+    { session: 'guest', runtimePrincipalAccountId: 'guest-account' },
+    { session: 'owner', runtimePrincipalAccountId: 'machine-owner' },
+  ] as const)('decides a Run start once from the Session runtime principal ($session)', async ({ session, runtimePrincipalAccountId }) => {
+    vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+    const sessionId = `run-start-${session}-session`;
+    const metadata = createTestMetadata({});
+    delete metadata.machineId;
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const unexpectedWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
+    // The Session process holds the Machine owner's bearer; the runtime principal is the Session's Account.
+    const registration = registerSessionClientRuntimeHandlers({
+      rpcHandlerManager: rpc, token: accountToken('machine-owner'), runtimePrincipalAccountId,
+      serverId: 'session-owner-home', serverUrl: 'http://owner.invalid', readOwnerAccountCredentials: async () => null,
+      metadataPath: metadata.path, metadata, sessionId, getSessionMetadata: () => metadata,
+      enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
+      enqueueAgentMessageCommitted: unexpectedWrite, enqueueVoiceAgentTranscriptTurnCommitted: unexpectedWrite,
+      sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+      getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+      persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+    });
+    try {
+      // The person's own Run start from the app reaches the Session's start owner through this RPC.
+      const start = ExecutionRunStartRequestSchema.parse({ intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        instructions: 'Delegate with the Agent default.', childSelection: 'agentDefault', permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+      const noRunCreated = { executionRunStart: { runCreation: 'noRunCreated' } };
+      // Past the guest decision the owner's start reaches the Account owner, which is unavailable here.
+      const decided = session === 'guest'
+        ? { ok: false, errorCode: 'execution_run_not_allowed', details: noRunCreated,
+          error: "Runs aren't available in a shared Session yet; start the Run from a Session on your own Machine." }
+        : { ok: false, errorCode: 'provider_authorization_changed', details: noRunCreated };
+      const result = await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+        params: start, callerAuthority: 'present_user' });
+      expect(result).toMatchObject(decided);
+      if (session === 'guest') {
+        // Ensure-or-start without a Run id creates a Run too, so the guest gets the same refusal.
+        const ensured = await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START}`,
+          params: { start }, callerAuthority: 'present_user' });
+        expect(ensured).toMatchObject(decided);
+      }
+    } finally { await registration.dispose(); }
+  });
   it('admits a signed Workflow Role write through a native root Session prepared Account context', async () => {
     const credentials = { token: accountToken('workflow-root-role-owner'), encryption: null } as const;
     const owner = await home(11, { schemaVersion: 6, actionsSettingsV1: { v: 1, actions: {},

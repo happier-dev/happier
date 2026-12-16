@@ -40,6 +40,8 @@ import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/sele
 import { readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { AgentPermissionIntentV1Schema, parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
+import { openXWingBoxV1, sealXWingBoxV1, type XWingDraft11Kem, type XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
+import { RestrictedSessionStartValuesV1Schema, type RestrictedSessionStartValuesV1 } from './restrictedSessionStartValuesV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { WorkspaceSyncPrepareBetweenRequestV1Schema, SessionHandoffWorkspaceCaptureRequestV3Schema, type WorkspaceSyncPrepareBetweenRequestV1 } from '../control/handoff/workspaceSyncSchemas.js';
 import { doesWorkspaceSyncCopyRetirementRequestMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema, type WorkspaceSyncCommittedCopyTargetV1 } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
@@ -418,8 +420,10 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   machineSetupAppBlockIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   telemetryEnvironmentContentKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
   restrictedSessionBirth: z.optional(RestrictedSessionBirthV1Schema),
+  startValues: z.optional(RestrictedSessionStartValuesV1Schema),
 }).check(z.refine(({ authorization, restrictedSessionBirth }) =>
   (authorization.binding.restrictedSessionSpawnCodec === true) === (restrictedSessionBirth !== undefined)),
+z.refine(({ restrictedSessionBirth, startValues }) => startValues === undefined || restrictedSessionBirth !== undefined),
 z.refine(({ authorization, telemetryEnvironmentContentKey }) => telemetryEnvironmentContentKey === undefined
   || isTelemetryCollectorKeyPinRequiredV1(authorization.binding) && readTelemetryEnvironmentContentV1(authorization.binding) !== undefined),
 z.refine(plaintext => plaintext.machineSetupAppBlockIds === undefined
@@ -655,6 +659,17 @@ export function openManagedCreationActionCodecV1(input: OpenManagedCreationActio
   } catch { return null; }
 }
 
+function openInstallationXWingSealedContext(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>,
+  authorization: ExternalActionExecutionAuthorizationV1, installationXWing: InstallationXWingOpenerV1) {
+  const bytes = openXWingBoxV1({ envelope: decodeBase64(sealed.ciphertext, 'base64url'), ...installationXWing,
+    purpose: 'requester-bootstrap', context: installationXWingCodecContextV1(authorization) });
+  if (!bytes) return null;
+  try {
+    const plaintext = InstallationContextPlaintextV1Schema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+    return plaintext.success ? plaintext.data : null;
+  } finally { bytes.fill(0); }
+}
+
 function openInstallationSealedContext(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, privateKey: Uint8Array) {
   const plaintext = InstallationContextPlaintextV1Schema.safeParse(openInstallationSealedValue(sealed, privateKey));
   return plaintext.success ? plaintext.data : null;
@@ -673,6 +688,21 @@ export function isReviewedMachineSetupCodecV1(binding: Readonly<{
 }>): boolean {
   return isMachineSetupNativeCodecActionIdV1(binding.actionId)
     && binding.workflowActionOrigin !== undefined;
+}
+
+/**
+ * A Session birth carries that Session's data key and the key to its first prompt, so its packet opens only
+ * with the installation's X-Wing key. The signed binding selects the form; neither form falls back to the other.
+ */
+export function isInstallationXWingCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return binding.restrictedSessionSpawnCodec === true;
+}
+
+/** The exact signed start the X-Wing box is bound to. */
+function installationXWingCodecContextV1(authorization: ExternalActionExecutionAuthorizationV1): Uint8Array {
+  return new TextEncoder().encode(createCanonicalJsonSigningInput({
+    v: authorization.v, token: authorization.token, binding: authorization.binding,
+  }));
 }
 
 export function isManagedControllerCodecActionV1(binding: Readonly<{
@@ -782,7 +812,10 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   invocation?: ExternalActionRequesterInvocationV1;
   machineSetupAppBlockIds?: readonly string[];
   restrictedSessionBirth?: RestrictedSessionBirthV1;
+  startValues?: RestrictedSessionStartValuesV1;
   installationPublicKey: Uint8Array;
+  /** The verified installation recipient. Required for a Session birth, which has no classical form. */
+  installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
   /** Required for an E2EE Environment collector read; see isTelemetryCollectorKeyPinRequiredV1. */
   collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[];
   executorKeyPin?: InstallationKeyPinV1 | null;
@@ -792,6 +825,9 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   if (!isManagedControllerCodecRootV1(authorization.binding)
     || authorization.binding.target.kind !== 'machine' || authorization.binding.target.machineId !== authorization.binding.machineId)
     throw new Error('managed_controller_codec_root_mismatch');
+  const installationXWing = isInstallationXWingCodecRootV1(authorization.binding) ? input.installationXWing : undefined;
+  if (isInstallationXWingCodecRootV1(authorization.binding) && !installationXWing)
+    throw new Error('installation_xwing_recipient_required');
   assertCollectorKeyPinnedV1(authorization.binding, input.installationPublicKey, input);
   const environment = isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
     ? readTelemetryEnvironmentContentV1(authorization.binding) : undefined;
@@ -805,8 +841,10 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
     ...(scoped?.contentKey ? { telemetryEnvironmentContentKey: encodeBase64(scoped.contentKey) } : {}),
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
     ...(input.restrictedSessionBirth ? { restrictedSessionBirth: input.restrictedSessionBirth } : {}),
+    ...(input.startValues ? { startValues: input.startValues } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
   return { ...authorization, requesterAccountContext: sealInstallationContext({ ...input, plaintext,
+    installationXWing: installationXWing && { ...installationXWing, context: installationXWingCodecContextV1(authorization) },
     installationId: authorization.binding.installationId, machineId: authorization.binding.machineId,
     accountEncryptionMode: authorization.binding.accountEncryptionMode }) };
 }
@@ -821,6 +859,7 @@ function sealInstallationContext(input: Readonly<{
   plaintext: z.infer<typeof InstallationContextPlaintextV1Schema> | z.infer<typeof ExternalActionInvocationTransportKeyV1Schema>;
   installationId: string;
   installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
+  installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem; context: Uint8Array }> | undefined;
   machineId: string; accountEncryptionMode: 'plain' | 'e2ee' | undefined; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
   unboundMessage?: string;
 }>) {
@@ -831,8 +870,12 @@ function sealInstallationContext(input: Readonly<{
     if (!isInstallationKeyPinnedV1(input.executorKeyPin, input.machineId,
       computeMachineInstallationKeyFingerprintV1(input.installationPublicKey))) refuseInstallationKey('installation_key_mismatch', details);
   }
-  const ciphertext = sealBoxBundle({ plaintext: new TextEncoder().encode(JSON.stringify(input.plaintext)),
-    recipientPublicKey: ed25519.utils.toMontgomery(input.installationPublicKey), randomBytes: input.randomBytes });
+  const plaintext = new TextEncoder().encode(JSON.stringify(input.plaintext));
+  const ciphertext = input.installationXWing
+    ? sealXWingBoxV1({ plaintext, recipientPublicKey: input.installationXWing.publicKey, purpose: 'requester-bootstrap',
+        context: input.installationXWing.context, kem: input.installationXWing.kem, randomBytes: input.randomBytes })
+    : sealBoxBundle({ plaintext, recipientPublicKey: ed25519.utils.toMontgomery(input.installationPublicKey),
+        randomBytes: input.randomBytes });
   return { kind: 'installation_sealed_v1' as const, installationId: input.installationId,
     ciphertext: encodeBase64(ciphertext, 'base64url') };
 }
@@ -942,6 +985,10 @@ type OpenRequesterAccountContextInput = Readonly<{
   serverIdentityId: string;
   installationPrivateKey: Uint8Array;
 }>;
+/** Opens a Session birth; every other root stays with `installationPrivateKey`. */
+export type InstallationXWingOpenerV1 = Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }>;
+type OpenManagedControllerActionCodecInput = Omit<OpenRequesterAccountContextInput, 'purpose'>
+  & Readonly<{ installationXWing?: InstallationXWingOpenerV1 }>;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation: true }>):
   Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
   }> | null;
@@ -980,16 +1027,17 @@ export function openExternalActionInvocationTransportKeyV1(input: Omit<OpenReque
 
 /** The collector can recover its exact Environment Artifact key, with no Account credentials. */
 type ManagedControllerCodecMaterial = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
-type ManagedControllerOpenedActionCodec = Readonly<{
+export type ManagedControllerOpenedActionCodec = Readonly<{
   material: ManagedControllerCodecMaterial;
   invocation?: ExternalActionRequesterInvocationV1;
   machineSetupAppBlockIds?: string[];
   telemetryEnvironmentContentKey?: Uint8Array;
   restrictedSessionBirth?: RestrictedSessionBirthV1;
+  startValues?: RestrictedSessionStartValuesV1;
 }>;
-export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'> & Readonly<{ includeInvocation: true }>): ManagedControllerOpenedActionCodec | null;
-export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'>): ManagedControllerCodecMaterial | null;
-export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'> & Readonly<{ includeInvocation?: boolean }>): ManagedControllerOpenedActionCodec | ManagedControllerCodecMaterial | null {
+export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput & Readonly<{ includeInvocation: true }>): ManagedControllerOpenedActionCodec | null;
+export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput): ManagedControllerCodecMaterial | null;
+export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput & Readonly<{ includeInvocation?: boolean }>): ManagedControllerOpenedActionCodec | ManagedControllerCodecMaterial | null {
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
   if (!parsed.success || !isManagedControllerCodecRootV1(parsed.data.binding)
     || parsed.data.binding.target.kind !== 'machine'
@@ -1001,10 +1049,11 @@ export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAcco
     ...(plaintext.telemetryEnvironmentContentKey ? { telemetryEnvironmentContentKey: decodeBase64(plaintext.telemetryEnvironmentContentKey) } : {}),
     ...(plaintext.machineSetupAppBlockIds ? { machineSetupAppBlockIds: plaintext.machineSetupAppBlockIds } : {}),
     ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),
+    ...(plaintext.startValues ? { startValues: plaintext.startValues } : {}),
     ...('invocation' in plaintext && plaintext.invocation ? { invocation: plaintext.invocation } : {}) } : material;
 }
 
-function openInstallationContext(input: Omit<OpenRequesterAccountContextInput, 'purpose'> & Readonly<{
+function openInstallationContext(input: OpenManagedControllerActionCodecInput & Readonly<{
   purpose: ExternalActionRequesterAccountContextPurposeV1 | Readonly<{ kind: 'managed_controller_codec' }>;
 }>) {
   try {
@@ -1025,7 +1074,10 @@ function openInstallationContext(input: Omit<OpenRequesterAccountContextInput, '
       || recipient.machineId !== input.machineId || recipient.installationId !== input.installationId
       || authorization.binding.serverIdentityId !== input.serverIdentityId
       || input.installationPrivateKey.length !== ED25519_SECRET_KEY_BYTES) return null;
-    const plaintext = openInstallationSealedContext(sealed, input.installationPrivateKey);
+    const plaintext = !isInstallationXWingCodecRootV1(authorization.binding)
+      ? openInstallationSealedContext(sealed, input.installationPrivateKey)
+      : input.purpose.kind === 'managed_controller_codec' && input.installationXWing
+        ? openInstallationXWingSealedContext(sealed, authorization, input.installationXWing) : null;
     if (!plaintext
       || createCanonicalJsonSigningInput(plaintext.authorization) !== createCanonicalJsonSigningInput({
         v: authorization.v, token: authorization.token, binding: authorization.binding,

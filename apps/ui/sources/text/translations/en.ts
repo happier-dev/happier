@@ -9038,6 +9038,7 @@ const enErrors = {
   clientRequired: 'Open this action on a signed-in device, then retry.',
   apiTokenEncryptedContentRefusal: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL,
   pqAccountForeignMachine: "This Machine belongs to another person and can’t open this Account’s post-quantum encrypted data. Start on one of your own Machines.",
+  sessionOnOthersMachineUnavailable: "Not available on someone else’s computer yet",
   apiTokenPresentUserRefusal: API_TOKEN_PRESENT_USER_REFUSAL,
   secretSaveClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry saving the secret.',
   secretUseClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry using the secret.',

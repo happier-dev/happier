@@ -33,8 +33,9 @@ export async function setMachineInstallationDataKeyInTx(
     input: MachineKey & Readonly<{ installationDataEncryptionKey: Uint8Array }>,
 ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; reason: 'not-found' | 'already-set' | 'machine-recipient-unavailable' }>> {
     if (!await readCurrentMachineInTx(tx, input)) return { ok: false, reason: 'not-found' };
+    const recipient = await readMachineInstallationRecipientInTx(tx, { machineId: input.machineId });
     if (readEncryptedDataKeyEnvelopeV1Tag(input.installationDataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG
-        || (await readMachineInstallationRecipientInTx(tx, { machineId: input.machineId })).status !== 'available') {
+        || recipient.status !== 'available' || !recipient.binding) {
         return { ok: false, reason: 'machine-recipient-unavailable' };
     }
     const { count } = await tx.machine.updateMany({

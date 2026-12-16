@@ -4,6 +4,7 @@ import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { AdmittedConfiguredAcpLaunch } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
+import type { SessionSuppliedAcpDefinition } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import {
   buildMissingAgentCliCommandErrorMessage,
@@ -21,6 +22,7 @@ export type { AgentCliLaunchSpec } from './agentCliLaunchSpec';
 export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts: AgentCliResolutionOptions & Readonly<{
   options: Pick<SpawnSessionOptions, 'directory' | 'agentTarget' | 'runtimeDescriptorV1'>;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
+  suppliedDefinition?: SessionSuppliedAcpDefinition;
 }>): Promise<AgentCliLaunchSpec | null> {
   const { resolveAccountConfiguredAcpLaunchForAgent } = await import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp');
   const catalogSnapshot = opts.catalogSnapshot ?? readAgentCatalogSnapshot({ agentId });
@@ -28,7 +30,7 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
   const identity = declaration?.identity;
   const configured = identity ? await resolveAccountConfiguredAcpLaunchForAgent({ identity,
     agentTarget: opts.options.agentTarget, startupRuntimeDescriptorV1: opts.options.runtimeDescriptorV1,
-    savedSecretOperationContext: opts.savedSecretOperationContext }) : null;
+    savedSecretOperationContext: opts.savedSecretOperationContext, suppliedDefinition: opts.suppliedDefinition }) : null;
   const launchOptions = { ...opts, catalogSnapshot, cwd: opts.options.directory };
   if (!configured) return declaration?.runtimeSpec ? resolveAgentCliLaunchSpec(agentId, launchOptions) : null;
   // One resolution: the daemon keeps the admitted result for the runner it launches.

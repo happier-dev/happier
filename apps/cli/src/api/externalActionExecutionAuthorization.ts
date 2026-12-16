@@ -15,8 +15,11 @@ import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -67,9 +70,10 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1, type RequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
-import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1,
@@ -133,7 +137,7 @@ import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccou
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { applyInitialSessionCreationFactsToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { ExternalActionSignedAuthenticationV1Schema, type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -143,7 +147,7 @@ import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/ac
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectExternalActionRequesterInvocationV1, projectExternalActionRequesterInvocationContextV1, readRequesterAccountContextTargetOwnerAccountIdV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials, encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
-import { PQ_ACCOUNT_FOREIGN_MACHINE, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, createPairedTerminalSessionStartFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
@@ -1591,8 +1595,7 @@ async function prepareOriginalAccountAction(
     input = { ...input, target, ...(workflowPlacement.retainedRoot ? { requestId: workflowPlacement.retainedRoot.binding.requestId } : {}) };
     if (workflowPlacement.controllerAccess) scopedController = { ...controller, ...workflowPlacement.controllerAccess };
   }
-  const installedPublicationHeaders = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-    ? { ...headers, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : headers;
+  const installedPublicationHeaders = { ...headers, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' };
   const readInstalledPublication = (machineId: string) => phase('installed_machine', () => readExternalActionInstalledMachine({
     serverHttpBaseUrl: homeUrl, machineId, headers: installedPublicationHeaders, ...(input.signal ? { signal: input.signal } : {}),
   }));
@@ -1663,12 +1666,27 @@ async function prepareOriginalAccountAction(
   const foreignDirectSpawn = foreign && !scopedController && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && machine;
   const spawnInstallation = foreignDirectSpawn ? await readInstalledMachine(foreignDirectSpawn) : null;
   if (foreignDirectSpawn && !spawnInstallation?.accessClass) return fail('requester_account_material_unavailable');
-  const restrictedSpawn = spawnInstallation?.accessClass === 'restricted';
+  const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped';
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
+  if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal') return createPairedTerminalSessionStartFailure();
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   if (encryptedRestrictedSpawn && restrictedSpawnBeforeActionSelection === undefined) {
     if (input.runRestrictedSpawnWithBeforeActions) return { deliver: input.runRestrictedSpawnWithBeforeActions };
     return fail('credential_scope_denied', 'dispatch.restricted_spawn_before_selection');
+  }
+  let restrictedStart: PreparedRestrictedSessionStartV1 | undefined;
+  if (restrictedSpawn && sessionInput?.success) {
+    try {
+      const { prepareRestrictedSessionStart } = await import('@/session/creation/restrictedSessionStart');
+      const prepared = await phase('restricted_session_start', () => prepareRestrictedSessionStart({ credentials: input.credentials,
+        serverHttpBaseUrl: homeUrl, spawnInput: sessionInput.data, isCurrent, ...(input.signal ? { signal: input.signal } : {}) }));
+      if (!prepared.ok) return prepared;
+      restrictedStart = prepared;
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.restricted_session_start');
+    }
+    if (!await isCurrent()) return fail('requester_account_material_unavailable');
   }
   const stepReplay = workflow?.context.approvedActionReplay;
   const workflowActionOrigin = workflow && workflowCaller?.kind === 'workflowRun'
@@ -1767,7 +1785,12 @@ async function prepareOriginalAccountAction(
   if (!originalEnvelope) {
     // Requester execution keeps private input locally. Project the admission input
     // to JSON before either envelope codec so native optional fields can be absent.
-    const envelopeInput = projectNativeJsonValueForTransport(input.executeOnRequester?.input ?? input.input);
+    const requestedInput = projectNativeJsonValueForTransport(input.executeOnRequester?.input ?? input.input);
+    // The Session's key and grants are published on the Machine's accepted receipt, so a scoped start always asks for it.
+    const envelopeInput = restrictedStart
+      ? projectNativeJsonValueForTransport({ ...readRecord(requestedInput), observeSessionCommit: true,
+        ...(restrictedStart.secretReferenceOverlay ? { secretReferenceOverlay: restrictedStart.secretReferenceOverlay } : {}) })
+      : requestedInput;
     originalEnvelope = binding && actionCrypto
       ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, ...actionCrypto, input: envelopeInput, randomBytes,
@@ -1893,6 +1916,13 @@ async function prepareOriginalAccountAction(
     const installedPublication = spawnInstallation ?? (scopedController || !machine ? null : await readInstalledMachine(machine));
     const installed = scopedController ?? installedPublication;
     if (!installed && !telemetryRead && !linkCarrierDispatch) return fail('admission_unavailable', 'dispatch.machine_installation');
+    // This root would carry the requester's sign-in, and this Machine runs their Sessions without it.
+    if (foreign && !controllerMaterial && installedPublication?.access?.sessionStart === 'scoped'
+      && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target })) {
+      return { ...refuseActionOnSessionWithoutRequesterSignInV1(), error: input.actionId === SESSION_OPEN_ACTION_ID_V1
+        ? 'This Session runs without your sign-in on that Machine. Send it a message to start it again.'
+        : 'Not available on someone else’s computer yet. Nothing was sent.' };
+    }
     const destinationId = scopedController?.machineId ?? (input.target.kind === 'machine' ? input.target.machineId : machine!.id);
     const custodianAccountId = scopedController?.custodian.accountId ?? access?.custodian.accountId;
     if (input.requesterCustody && (input.requesterCustody.binding.installationId !== installed?.installationId
@@ -1954,11 +1984,13 @@ async function prepareOriginalAccountAction(
         || signedAuthorization.managedFiniteWake)) return fail('admission_unavailable', 'dispatch.restricted_spawn_installation');
     let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
     let restrictedInstallationKey: Uint8Array | undefined;
+    let installationXWing: Parameters<typeof sealManagedControllerActionCodecV1>[0]['installationXWing'];
     let restrictedSessionDataKey: Uint8Array | undefined;
     if (encryptedRestrictedSpawn && sessionSpawnInstallation) {
       const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
       if (!verified || !sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       restrictedInstallationKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
+      installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
       try {
         const account = await phase('account_write_currentness', readAccountStorage);
         if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot || !await isCurrent()) {
@@ -1967,7 +1999,7 @@ async function prepareOriginalAccountAction(
         const key = await resolveSessionEncryptionContext(input.credentials, 'session');
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
-          metadata: applyInitialSessionCreationFactsToMetadata({}, sessionInput.data), agentState: null,
+          metadata: buildScopedSessionBirthMetadata(root.machineId, sessionInput.data), agentState: null,
           writePolicy: account.admittedWritePolicy,
           encryptionKey: key.encryptionKey, encryptionVariant: key.encryptionVariant,
         });
@@ -2002,6 +2034,8 @@ async function prepareOriginalAccountAction(
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
               ...(invocation ? { invocation } : {}),
               ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
+              ...(encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),
+              ...(installationXWing ? { installationXWing } : {}),
               installationPublicKey, randomBytes });
           } catch (error) {
             const refused = parseActionExecuteFailure(error);
@@ -2098,7 +2132,7 @@ async function prepareOriginalAccountAction(
           };
           try {
             await checkCurrent();
-            const overlay = sessionInput?.success ? sessionInput.data.secretReferenceOverlay : undefined;
+            const overlay = restrictedStart?.secretReferenceOverlay;
             const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
             if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
             const { withExactSavedSecretResourceForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
@@ -2142,12 +2176,27 @@ async function prepareOriginalAccountAction(
             const parsed = SessionSecretGrantResultV1Schema.safeParse(grants.data);
             if (grants.status !== 200 || !parsed.success || !parsed.data.ok)
               throw new Error(`Selected Session grant publication failed (${grants.status})`);
-            return result;
           } catch (error) {
             signal?.throwIfAborted();
             return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', requestId: root.requestId,
               failureCause: projectActionFailureCauseV1(error, 'external_action.session_birth.publish') };
           }
+          // A caller that asked for the receipt itself (the composer, a Workflow startup) joins it; for every other
+          // caller the receipt only let this side publish, so join the start's operation and return its final result.
+          if (sessionInput?.success && sessionInput.data.observeSessionCommit === true) return result;
+          const unavailable = { ok: false, errorCode: 'action_operation_result_unavailable', error: 'action_operation_result_unavailable' } as const;
+          const address = receipt.data.operation;
+          const operation = address ? readRequesterOperationRequestV1(ACTION_OPERATION_GET_ACTION_ID_V1,
+            { ...address, serverId: serverIdentityId, waitForTerminal: true }) : null;
+          if (!address || !operation) return unavailable;
+          const joined = await executeOriginalAccountRequesterOperation({ operation, requestId: randomUUID(),
+            readExecutorMachine: input.readExecutorMachine, credentials: input.credentials, serverIdentityId,
+            serverHttpBaseUrl: homeUrl, authority: input.authority, isCurrent, ...(signal ? { signal } : {}) });
+          if (!joined?.ok) return joined ?? unavailable;
+          const found = ActionOperationGetV1ResponseSchema.safeParse(joined.result);
+          if (!found.success || found.data.kind !== 'found' || found.data.operation.operationId !== address.operationId
+            || found.data.operation.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return unavailable;
+          return readActionOperationTerminalResultV1(found.data.operation) ?? unavailable;
         });
       } };
     };

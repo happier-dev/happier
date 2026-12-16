@@ -6,6 +6,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -29,7 +31,8 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema,
+  type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 // The Session row and Account currentness/settings reads are HTTP boundaries.
 // Settings bootstrap and attach-context building stay real.
@@ -42,6 +45,8 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
 }));
 
 
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import {
   commitDaemonLaunchSession,
   withoutFreshSessionCreationFields,
@@ -174,11 +179,13 @@ describe('commitDaemonLaunchSession', () => {
   });
 
   it.each([
-    { mode: 'plain', fixture: 'exact grant' },
-    { mode: 'plain', fixture: 'withdrawn selection' },
-    { mode: 'e2ee', fixture: 'exact grant' },
-    { mode: 'e2ee', fixture: 'unsigned Before selection' },
-  ] as const)('reads $fixture after the $mode birth receipt', async ({ fixture, mode }) => {
+    { mode: 'plain', fixture: 'exact grant', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'withdrawn selection', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'exact grant', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'exact grant', machine: 'unsigned Full' },
+    { mode: 'e2ee', fixture: 'unsigned Before selection', machine: 'signed Restricted' },
+  ] as const)('reads $fixture after the $mode birth receipt on a $machine Machine', async ({ fixture, mode, machine }) => {
+      const unsignedFull = machine === 'unsigned Full';
       await withRestrictedMachineStartupClient(async installed => {
         const sessionId = 'installed-session';
         const machineId = 'installed-machine';
@@ -189,7 +196,8 @@ describe('commitDaemonLaunchSession', () => {
         const scope = { v: 1, homeId, machineId, installationId } as const;
         const bearerClaims = { sub: custodianAccountId, sid: 'installed-sign-in', restrictedMachine: scope,
           provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
-        const token = `header.${Buffer.from(JSON.stringify(bearerClaims)).toString('base64url')}.signature`;
+        const token = `header.${Buffer.from(JSON.stringify(unsignedFull
+          ? { sub: custodianAccountId, sid: 'installed-sign-in' } : bearerClaims)).toString('base64url')}.signature`;
         const recoverySecret = randomBytes(32);
         const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
         const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
@@ -198,7 +206,8 @@ describe('commitDaemonLaunchSession', () => {
         const paired = await signMachineInstallationBindingV1({ payload: pairedRecipient,
           recoverySecret, accountMlDsa65Pk, randomBytes });
         if (!paired) throw new Error('Expected the installation pairing');
-        await installed.install({ binding: paired, token, accountMlDsa65PublicKey });
+        if (unsignedFull) await installed.installUnsigned({ accountId: custodianAccountId, machineId });
+        else await installed.install({ binding: paired, token, accountMlDsa65PublicKey });
         const resourceId = 'selected-secret';
         const grant = await sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId },
@@ -217,35 +226,48 @@ describe('commitDaemonLaunchSession', () => {
           [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'installed-session-signature',
           [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'encoded-machine',
         };
-        const authorization = { v: 1, token: 'home-signed-spawn', binding: {
+        const detailProof = { ...socketProof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'session-read-signature' };
+        const admittedStart = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
           actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: mode,
           accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId, requestId: 'foreign-spawn',
-          requestEnvelopeDigest: 'a'.repeat(64), target: { kind: 'machine', machineId },
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+          ...(unsignedFull ? { restrictedTarget: true } : {}),
           ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true,
             ...(fixture === 'unsigned Before selection' ? {} : { restrictedSpawnBeforeActionSelection: [] }) } : {}),
-        }, requesterHttpProjection: { accountId, serverId: configuration.activeServerId, serverIdentityId: homeId,
+        } });
+        let authorization: ExternalActionExecutionAuthorizationV1 = { ...admittedStart, requesterHttpProjection: { accountId, serverId: configuration.activeServerId, serverIdentityId: homeId,
           serverHttpBaseUrl: 'http://home.test', accountEncryptionMode: mode,
           isCurrent: async () => true, createRequestHeaders: async ({ path }: { path: string }): Promise<Readonly<Record<string, string>>> => {
             if (path === bindRestrictedSessionSocketSigningPathV1(sessionId)) {
               order.push('socket proof');
               return socketProof;
             }
+            if (path === `/v2/sessions/${sessionId}`) return detailProof;
             return { 'x-test-action-proof': 'installed' };
           },
-        } } as const;
+        } };
         let encryptedBirth: { ownerMetadata: ReturnType<typeof sealSessionOwnerMetadataEnvelopeV1>; dataEncryptionKey: string } | undefined;
         let machineEnvelope: string | null = null;
         if (mode === 'e2ee') {
           const dataKey = new Uint8Array(randomBytes(32));
           encryptedBirth = {
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
-              material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, accountScopedWriteV2At: null,
+              material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               ownerMetadata: { v: 1, workspace: { path: '/requester-only', host: 'requester' } }, randomBytes,
             }),
             dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32),
               purpose: 'session', dataKey, randomBytes })),
           };
-          retainRestrictedSessionBirthCarrier(authorization, { ...encryptedBirth, sessionDataKey: encodeBase64(dataKey) });
+          const birth = { ...encryptedBirth, sessionDataKey: encodeBase64(dataKey) };
+          const { requesterAccountContext } = sealManagedControllerActionCodecV1({
+            authorization: admittedStart,
+            material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth,
+            invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+            installationPublicKey: decodeBase64(installed.installationEd25519Pk, 'base64url'),
+            installationXWing: { publicKey: decodeBase64(installed.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() }, randomBytes,
+          });
+          authorization = { ...authorization, requesterAccountContext };
+          retainRestrictedSessionBirthCarrier(authorization, { birth });
           const sealed = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: paired,
             expected: pairedRecipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
           if (!sealed) throw new Error('Expected the exact Session key envelope');
@@ -267,8 +289,11 @@ describe('commitDaemonLaunchSession', () => {
           order.push('grant read');
           return { status: 200, data: { ok: true, grants: published && fixture === 'exact grant' ? [grant] : [] } };
         });
-        const detail = vi.spyOn(axios, 'get').mockImplementation(async url => {
-          expect(new URL(String(url)).pathname).toBe(`/v2/sessions/${sessionId}`);
+        const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+          const request = new URL(String(url));
+          // Home signs for one exact request, and answers the installed bearer alone as if the Session didn't exist.
+          if (`${request.pathname}${request.search}` !== `/v2/sessions/${sessionId}`
+            || config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] !== 'session-read-signature') return { status: 404, data: { error: 'Session not found' } };
           order.push('placed attach');
           return { status: 200, data: { session: bornSession, accessKey: { machineEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
         });
@@ -304,10 +329,17 @@ describe('commitDaemonLaunchSession', () => {
             expect(order).toEqual(['birth', 'receipt', 'grant read', 'grant read', 'placed attach', 'socket proof']);
             expect(result).toMatchObject({ ok: true, session: { sessionId,
               restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' },
-              attachPayload: { encryptionMode: mode, restrictedSessionRuntime: { sessionId, machineId, machineBearer: token, proof: socketProof },
+              attachPayload: { encryptionMode: mode, restrictedSessionRuntime: { sessionId, machineId, machineBearer: token, proof: socketProof, detailProof },
                 snapshot: { metadataLayoutVersion: 1, agentState: { controlledByUser: false } } },
             } });
-            if (result.ok) expect(result.session.options.secretReferenceOverlay).toBeUndefined();
+            if (!result.ok) throw new Error('Expected the committed Session');
+            expect(result.session.options.secretReferenceOverlay).toBeUndefined();
+            // The Session process reads its queue with what the launch handed it. Without that it sees no waiting message.
+            const runtime = result.session.attachPayload.restrictedSessionRuntime;
+            const readSession = (sessionDetailProof?: Readonly<Record<string, string>>) => fetchSessionById({ token, sessionId,
+              serverUrl: 'http://home.test', reason: 'startup-drain', sessionDetailProof, projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
+            expect(await readSession(runtime?.detailProof)).toMatchObject({ id: sessionId });
+            expect(await readSession()).toBeNull();
           } else {
             expect(detail).not.toHaveBeenCalled();
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });

@@ -33,9 +33,11 @@ export function matchesInstalledRestrictedSpawnScope(
     && 'authentication' in binding && binding.authentication.kind === 'account'
     && binding.accountId !== binding.custodianAccountId
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
-    && (binding.accountEncryptionMode === 'plain' || (binding.restrictedSessionSpawnCodec === true
-      && binding.restrictedSpawnBeforeActionSelection !== undefined))
-    && !authorization.requesterAccountContext && !authorization.managedFiniteWake
+    // An encrypted Account's start travels sealed to this installation; a plain Account sends nothing private.
+    && (binding.accountEncryptionMode === 'plain' ? !authorization.requesterAccountContext
+      : binding.restrictedSessionSpawnCodec === true && binding.restrictedSpawnBeforeActionSelection !== undefined
+        && authorization.requesterAccountContext)
+    && !authorization.managedFiniteWake
     && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
     && !binding.managedAdmission && !binding.managedContinuation && !binding.managedAccountExecutor
     && !binding.sessionPresetAcquisition && !binding.nativeCredentialSpawnChild

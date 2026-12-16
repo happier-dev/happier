@@ -6,19 +6,21 @@ import { agentRoutingIdAddressesContributionIdentityV1, type PluginContributionI
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
-import { readStoredCredentials } from '@/persistence';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { savedSecretOperationAdmissionStatus } from '@/settings/secrets/savedSecretCatalog';
 import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { SavedSecretResolutionError } from '@/settings/secrets/savedSecretCatalog';
+import { createSavedSecretMaterializerFromSnapshotV1, SavedSecretResolutionError, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { materializeConfiguredAcpEnvironment } from '@/agent/acp/catalog/configured/materializeEnvironment';
-import { AcpCatalogUnavailableError, requireReadyAcpCatalog, resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
+import { AcpCatalogUnavailableError, requireReadyAcpCatalog, resolveConfiguredAcpBackendFromAccountSettings, type ResolvedConfiguredAcpBackend } from '@/agent/acp/catalog/configured/resolveBackend';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
 import { configuredAcpRuntimeConfiguration, normalizeConfiguredAcpDefinition, type ConfiguredAcpDefinitionShape } from '@/agent/acp/runtime/definition/configured';
 import {
@@ -32,11 +34,41 @@ import type { AgentSessionCapabilities } from '@/plugins/projection/registry/age
 import type { PublicAcpHostLaunchResolver } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import type { HostSessionRuntimeConfig } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 
-/** Account definitions supply launch data to the declared Agent's public ACP runtime. */
-export async function resolveAccountConfiguredAcpLaunch(
+/** The definition a person sent with their Session start on this Machine. Their Account isn't signed in here. */
+export type SessionSuppliedAcpDefinition = Readonly<{ definition: AcpCatalogDefinitionV1; accountId: string }>;
+
+/** Where one launch's definition comes from: the Account signed in here, or the start that brought it. */
+type ConfiguredAcpDefinitionSource = Readonly<{
+  configuredBackend: ResolvedConfiguredAcpBackend;
+  assertCurrent(): Promise<void>;
+  /** A literal may expand `${NAME}` from this process's environment only for the Machine's own custodian. */
+  mayReadNativeEnvironment: boolean;
+  /** Reads what one launch needs beside the definition, at the time of that launch. */
+  prepareLaunch(): Promise<Readonly<{
+    snapshot: ActiveAccountSettingsSnapshot;
+    credentials?: StoredCredentials;
+    accountId: string | undefined;
+    savedSecretMaterializer: SavedSecretMaterializerV1;
+  }>>;
+}>;
+
+/** A start sealed to this installation names its definition; selected secrets are already in the Session's environment. */
+function readSuppliedAcpDefinition(definitionId: string, supplied: SessionSuppliedAcpDefinition): ConfiguredAcpDefinitionSource {
+  const snapshot: ActiveAccountSettingsSnapshot = { source: 'none', settings: accountSettingsParse({}), settingsVersion: 0,
+    loadedAtMs: 0, settingsSecretsReadKeys: [] };
+  const configuredBackend = resolveConfiguredAcpBackendFromAccountSettings(snapshot.settings, definitionId,
+    { status: 'ready', record: { v: 1, definitions: [supplied.definition] }, revision: 1 });
+  if (!configuredBackend) throw new AcpCatalogUnavailableError('definition-not-found');
+  // Another person's definition: it never reads this Machine's own environment.
+  return { configuredBackend, assertCurrent: async () => {}, mayReadNativeEnvironment: false,
+    prepareLaunch: async () => ({ snapshot, accountId: supplied.accountId,
+      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot) }) };
+}
+
+async function readAccountAcpDefinition(
   definitionId: string,
   savedSecretOperationContext?: SavedSecretOperationContextV1,
-) {
+): Promise<ConfiguredAcpDefinitionSource> {
   const readSnapshot = () => savedSecretOperationContext ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
   let accountSnapshot = readSnapshot();
   if (!accountSnapshot?.scopeKey || accountSnapshot.source === 'none') throw new AcpCatalogUnavailableError('account-settings-unavailable');
@@ -63,64 +95,83 @@ export async function resolveAccountConfiguredAcpLaunch(
   const catalog = requireReadyAcpCatalog(accountSnapshot.acpCatalog);
   const configuredBackend = resolveConfiguredAcpBackendFromAccountSettings(accountSnapshot.settings, definitionId, catalog);
   if (!configuredBackend) throw new AcpCatalogUnavailableError('definition-not-found');
+  return { configuredBackend, assertCurrent: assertAccountCurrent,
+    mayReadNativeEnvironment: !savedSecretOperationContext
+      || savedSecretOperationContext.machineAdmission !== undefined
+        && isCustodianMachineAdmission(savedSecretOperationContext.machineAdmission),
+    prepareLaunch: async () => {
+      if (configuredBackend.launch.kind !== 'command') {
+        const admission = savedSecretOperationContext?.machineAdmission;
+        if (savedSecretOperationContext
+          ? !admission?.actorAccountId
+          : credentials.requesterSessionCredentialScope || sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) {
+          throw new AcpCatalogUnavailableError('managed-install-account-unavailable');
+        }
+      }
+      const references = Object.values(configuredBackend.env)
+        .flatMap(value => listValueRefSecretIdsV1(value).map(ref => ({ ref })));
+      if (references.length > 0) {
+        try {
+          const { refreshSavedSecretCatalogForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+          const refresh = () => refreshSavedSecretCatalogForOperation({
+            expectedScopeKey: scopeKey, references, operationContext: savedSecretOperationContext,
+          });
+          await (savedSecretOperationContext
+            ? runWithServerHttpBaseUrl(savedSecretOperationContext.serverHttpBaseUrl, refresh)
+            : refresh());
+        } catch (error) {
+          if (!(error instanceof SavedSecretOperationAdmissionError)) throw error;
+          const field = Object.entries(configuredBackend.env)
+            .find(([, value]) => listValueRefSecretIdsV1(value).includes(error.reference))?.[0];
+          throw new SavedSecretResolutionError({
+            status: savedSecretOperationAdmissionStatus(error.reason), reference: error.reference,
+            consumer: 'acp', field: `env:${field ?? error.reference}`,
+          });
+        }
+      }
+      await assertAccountCurrent();
+      const snapshot = readSnapshot()!;
+      return { snapshot, credentials,
+        accountId: savedSecretOperationContext?.machineAdmission?.actorAccountId ?? readAccountIdFromToken(credentials.token) ?? undefined,
+        savedSecretMaterializer: await acquireSavedSecretMaterializerForOperation({ snapshot, references,
+          operationContext: savedSecretOperationContext }) };
+    },
+  };
+}
+
+/** The selected definition supplies launch data to the declared Agent's public ACP runtime. */
+export async function resolveAccountConfiguredAcpLaunch(
+  definitionId: string,
+  savedSecretOperationContext?: SavedSecretOperationContextV1,
+  supplied?: SessionSuppliedAcpDefinition,
+) {
+  const source = supplied ? readSuppliedAcpDefinition(definitionId, supplied)
+    : await readAccountAcpDefinition(definitionId, savedSecretOperationContext);
+  const { configuredBackend } = source;
+  const assertAccountCurrent = source.assertCurrent;
   // This launch retains its selected definition; later catalog reads configure
   // the next launch without withdrawing this one's captured configuration.
   const resolveLaunchMaterial = async (request: Parameters<PublicAcpHostLaunchResolver>[0]) => {
     await assertAccountCurrent();
-    if (configuredBackend.launch.kind !== 'command') {
-      const admission = savedSecretOperationContext?.machineAdmission;
-      if (savedSecretOperationContext
-        ? !admission?.actorAccountId
-        : credentials.requesterSessionCredentialScope || sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) {
-        throw new AcpCatalogUnavailableError('managed-install-account-unavailable');
-      }
-    }
-    const references = Object.values(configuredBackend.env)
-      .flatMap(value => listValueRefSecretIdsV1(value).map(ref => ({ ref })));
-    if (references.length > 0) {
-      try {
-        const { refreshSavedSecretCatalogForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-        const refresh = () => refreshSavedSecretCatalogForOperation({
-          expectedScopeKey: scopeKey, references, operationContext: savedSecretOperationContext,
-        });
-        await (savedSecretOperationContext
-          ? runWithServerHttpBaseUrl(savedSecretOperationContext.serverHttpBaseUrl, refresh)
-          : refresh());
-      } catch (error) {
-        if (!(error instanceof SavedSecretOperationAdmissionError)) throw error;
-        const field = Object.entries(configuredBackend.env)
-          .find(([, value]) => listValueRefSecretIdsV1(value).includes(error.reference))?.[0];
-        throw new SavedSecretResolutionError({
-          status: savedSecretOperationAdmissionStatus(error.reason), reference: error.reference,
-          consumer: 'acp', field: `env:${field ?? error.reference}`,
-        });
-      }
-    }
-    await assertAccountCurrent();
-    const launchSnapshot = readSnapshot()!;
+    const launchInputs = await source.prepareLaunch();
     const processEnv = buildScopedProcessEnv({
       baseEnv: sessionProcessEnvironment(),
       explicitEnv: request.launchEnvironment?.values,
       unsetEnvKeys: request.launchEnvironment?.unset,
     });
-    // A literal may expand `${NAME}`. Only the Machine's own custodian may read this process's
-    // environment that way; another person's definition sees just its explicit launch values.
-    const mayReadNativeEnvironment = !savedSecretOperationContext
-      || savedSecretOperationContext.machineAdmission !== undefined
-        && isCustodianMachineAdmission(savedSecretOperationContext.machineAdmission);
     const launchEnv = materializeConfiguredAcpEnvironment({
-        processEnv: mayReadNativeEnvironment ? processEnv : { ...request.launchEnvironment?.values },
-        backend: configuredBackend, accountSettings: launchSnapshot.settings, credentials,
-        savedSecretResources: launchSnapshot.savedSecretResources,
-        savedSecretMaterializer: await acquireSavedSecretMaterializerForOperation({ snapshot: launchSnapshot, references,
-          operationContext: savedSecretOperationContext }),
+        processEnv: source.mayReadNativeEnvironment ? processEnv : { ...request.launchEnvironment?.values },
+        backend: configuredBackend, accountSettings: launchInputs.snapshot.settings,
+        ...(launchInputs.credentials ? { credentials: launchInputs.credentials } : {}),
+        savedSecretResources: launchInputs.snapshot.savedSecretResources,
+        savedSecretMaterializer: launchInputs.savedSecretMaterializer,
     });
     const resolved = await ensureAcpLaunchForSession({
-      accountId: savedSecretOperationContext?.machineAdmission?.actorAccountId ?? readAccountIdFromToken(credentials.token) ?? undefined,
+      accountId: launchInputs.accountId,
       definition: { id: configuredBackend.backendId, title: configuredBackend.title, launch: configuredBackend.launch },
       platform: process.platform, arch: process.arch, env: processEnv,
       launchEnv,
-      settings: launchSnapshot.settings, machineId: await readActiveMachineId() ?? '',
+      settings: launchInputs.snapshot.settings, machineId: await readActiveMachineId() ?? '',
     });
     await assertAccountCurrent();
     return Object.freeze({
@@ -243,11 +294,13 @@ function withStartupRuntimeDescriptor<Launch extends Readonly<{ runtimeDescripto
 /** The declared ACP contribution binds an instance, never a synthetic Agent. */
 export async function resolveAccountConfiguredAcpLaunchForAgent(params: ConfiguredAcpAgentSelectionParams & Readonly<{
   savedSecretOperationContext?: SavedSecretOperationContextV1;
+  /** The daemon's own resolution of a start that brought its definition; its runner gets the admitted result. */
+  suppliedDefinition?: SessionSuppliedAcpDefinition;
 }>) {
   const definitionId = selectConfiguredAcpDefinitionId(params);
   if (!definitionId) return null;
-  return withStartupRuntimeDescriptor(
-    await resolveAccountConfiguredAcpLaunch(definitionId, params.savedSecretOperationContext), params.startupRuntimeDescriptorV1);
+  return withStartupRuntimeDescriptor(await resolveAccountConfiguredAcpLaunch(definitionId,
+    params.savedSecretOperationContext, params.suppliedDefinition), params.startupRuntimeDescriptorV1);
 }
 
 /**

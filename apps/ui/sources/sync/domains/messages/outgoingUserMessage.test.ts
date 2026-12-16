@@ -34,6 +34,13 @@ describe('outgoing user message projection', () => {
         expect(raw.meta).not.toHaveProperty('modelSelectionV1');
         expect(raw.meta).not.toHaveProperty('model');
     });
+    it('sends to a custom Agent Session before its Agent target is known', async () => {
+        const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
+        const raw = buildOutgoingUserTextRecord({ text: 'hello', agentId: 'custom-acp', permissionMode: 'default', settings: {},
+            session: { metadataLayoutVersion: 1, metadata: { v: 1, agentPresentation: { agentId: 'custom-acp' } }, ownerMetadataView: null } });
+        expect(raw.content).toEqual({ type: 'text', text: 'hello' });
+        expect(raw.meta).not.toHaveProperty('modelSelectionV1');
+    });
     it('uses the admitted permission mode after caller overrides, without changing unrestricted messages', async () => {
         const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
         const send = (permissionMode: 'yolo' | 'safe-yolo', allowedPermissionModes: readonly ('default' | 'safe-yolo')[] | null) => buildOutgoingUserTextRecord({

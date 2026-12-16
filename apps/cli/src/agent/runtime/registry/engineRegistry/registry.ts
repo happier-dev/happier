@@ -247,6 +247,7 @@ export async function resolveCliEngineRegistry(
                         agentTarget,
                         startupRuntimeDescriptorV1: params?.startupRuntimeDescriptorV1,
                         savedSecretOperationContext: params?.savedSecretOperationContext,
+                        suppliedAcpDefinition: params?.suppliedAcpDefinition,
                         contributions: resolutionContributions,
                         runtimeRegistry,
                         ...(runtimeRegistryHandle?.resolveCurrentPluginMaterializationRef

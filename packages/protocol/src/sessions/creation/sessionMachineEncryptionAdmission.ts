@@ -11,6 +11,7 @@ import type {
 
 export const PQ_ACCOUNT_FOREIGN_MACHINE = 'pq_account_foreign_machine' as const;
 export const PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE = "This Machine belongs to another person and can't open this Account's post-quantum encrypted data. Start on one of your own Machines.";
+const PAIRED_TERMINAL_SESSION_START_MESSAGE = "A paired terminal can't start a Session on another person's Machine yet. Start it from the Happier app, or sign in to the CLI with your Account (happier auth login --help), then try again.";
 
 type RequesterCustodyRpcRequestUnionV1 =
   | SessionRequesterBootstrapRpcRequestV1
@@ -65,6 +66,21 @@ export function createPqAccountForeignMachineFailure(): ActionExecuteFailure & R
       errorClass: 'Error',
       httpStatus: null,
       errorCode: PQ_ACCOUNT_FOREIGN_MACHINE,
+    },
+  };
+}
+
+/** A paired terminal signs in below the person's own Account sign-in, so it can't publish a scoped start's key and grants. */
+export function createPairedTerminalSessionStartFailure(): ActionExecuteFailure & Readonly<{ errorCode: typeof PQ_ACCOUNT_FOREIGN_MACHINE }> {
+  return {
+    ...createPqAccountForeignMachineFailure(),
+    error: PAIRED_TERMINAL_SESSION_START_MESSAGE,
+    failureCause: {
+      phase: 'execution_authorization',
+      errorClass: 'Error',
+      httpStatus: null,
+      errorCode: PQ_ACCOUNT_FOREIGN_MACHINE,
+      nativeErrorReason: 'paired_terminal_session_start',
     },
   };
 }

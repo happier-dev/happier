@@ -50,7 +50,7 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
     const metadataLayoutVersion = sessionBefore.metadataLayoutVersion === 1 ? 1 : 0;
     const accountEncryptionMode = params.accountEncryptionMode ?? 'e2ee';
     const machineKeys = params.machineKeys ?? [];
-    const accountEncryptionMaterials = [
+    const accountEncryptionMaterials: readonly AccountScopedCryptoMaterial[] = [
         ...('accountEncryptionMaterials' in params
             ? params.accountEncryptionMaterials ?? []
             : []),
@@ -150,6 +150,11 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
         if (opened && opened.length === 32) {
             candidateSecrets.push(opened);
         }
+    }
+
+    for (const { contentRoot } of accountEncryptionMaterials) {
+        const opened = contentRoot && openEncryptedDataKeyEnvelopeV1({ envelope: encryptedDataKeyEnvelope, contentRoot, purpose: 'session' });
+        if (opened) candidateSecrets.push(opened);
     }
 
     for (const secret of candidateSecrets) {

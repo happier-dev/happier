@@ -949,7 +949,9 @@ class AuthModule {
         const custodianDisplayName = input.actionId === 'session.spawn_new' && input.accountId !== machine.accountId
             ? resolveAccountDisplayLabelV1(await db.account.findUnique({ where: { id: machine.accountId }, select: { name: true, username: true } }) ?? {})
             : null;
-        const restrictedTarget = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        // A Session start sealed to the installation never carries the requester's Account credentials.
+        const restrictedTarget = input.restrictedSessionSpawnCodec
+            ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
             ...(restrictedTarget ? { restrictedTarget } : {}) };

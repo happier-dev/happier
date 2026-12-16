@@ -221,7 +221,9 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
               }
             : {}),
         };
-        if (openedRuntimeDescriptor && !daemonOpenIdentityPublication) {
+        // Another person's Session without their sign-in: nobody here can save its private details.
+        if (openedRuntimeDescriptor && !daemonOpenIdentityPublication
+          && runtimeParams.session.hasOwnerMetadataAuthority?.() !== false) {
           await runtimeParams.session.updateMetadata((metadata) => (
             applyRuntimeDescriptorSessionMetadata(
               metadata,

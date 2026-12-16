@@ -145,6 +145,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExactProviderRestartMachineId, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization, readRequesterActionCredentialRefusal, requireAccountKeysForClientActions } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
@@ -2534,7 +2535,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const routing = await trace('cli.approval_context', () => resolveInvocationRoutingContext(rawContext, credentials, actionId));
         const context = routing.context;
         const { context: originalContext, invocation, preparedSessionInput } = await trace('cli.original_invocation', () => prepareOriginalCliActionInvocation(actionId, input, context, credentials));
-        if (invocation) return await invocation.run();
+        if (invocation) {
+          const result = await invocation.run();
+          // That Machine runs the Session without this sign-in. What the CLI does itself, over the Home and the
+          // Session's own channel, continues below; work declared for the Machine stays refused.
+          const spec = isActionRefusedWithoutRequesterSignInV1(result) ? await loadActionSpec(ActionIdSchema.parse(actionId)) : null;
+          if (spec?.executionPlacement !== 'session' || spec.originalExecution?.machineAdmission
+            || spec.originalExecution?.accountRoot) return result;
+        }
         const signal = combineInvocationSignals(invocationSignal, context?.signal);
         let sessionMemoryEnabled: boolean | undefined;
         const catalogSessionId = readNonEmptyString(context?.defaultSessionId);

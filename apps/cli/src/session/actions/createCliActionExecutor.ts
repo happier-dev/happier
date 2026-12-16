@@ -51,6 +51,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_LIST_ACTION_ID_V1, MANAGED_RETIRE
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { isManagedControllerCodecRootV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -286,11 +287,14 @@ export function createCliActionHost(params: CliActionExecutorParams):
       return { ok: false as const, errorCode: 'review_comment_account_custody_denied',
         error: 'This action cannot use the installed Account’s Review access from this context.' };
     }
-    const binding = context?.externalActionExecutionAuthorization?.binding;
+    const authorization = context?.externalActionExecutionAuthorization;
+    const binding = authorization?.binding;
     if (binding && binding.accountId !== runtimeAccountId && binding.accountEncryptionMode === 'e2ee'
-      && (actionId === 'template.instantiate' || actionId === 'session.spawn_new')) {
+      && (actionId === 'template.instantiate'
+        || actionId === 'session.spawn_new' && !readRestrictedSessionBirthCarrier(authorization))) {
       // Placement authority does not provide the requester's private Session
-      // encryption material. Prepared requester executors carry that Account.
+      // encryption material. Prepared requester executors carry that Account,
+      // and a scoped start brought the one Session key this Machine opened.
       return { ok: false as const, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable' };
     }
     if (!binding || !('authentication' in binding) || !binding.sessionActionOrigin
@@ -627,7 +631,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
         === normalizeServerHttpBaseUrl(params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl())
       && !context.signal?.aborted && await requesterHttp.isCurrent().catch(() => false) && !context.signal?.aborted) {
       try {
-        const codec = openManagedControllerActionCodecV1({ authorization, includeInvocation: true,
+        const codec = readRestrictedSessionBirthCarrier(authorization) ?? openManagedControllerActionCodecV1({ authorization, includeInvocation: true,
           machineId: authorization.binding.machineId, installationId: authorization.binding.installationId,
           serverIdentityId: authorization.binding.serverIdentityId,
           installationPrivateKey: typeof privateKey === 'string' ? decodeBase64(privateKey, 'base64url') : privateKey });
@@ -693,6 +697,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
           || !sameStrictJsonValue(projected.binding, originalAuthorization.binding)) return null;
         authorization = retainVerifiedExternalActionRequester({ authorization: projected, isCurrent: retainedRequester.isCurrent });
       }
+      const openedStart = readRestrictedSessionBirthCarrier(originalAuthorization);
+      if (openedStart) retainRestrictedSessionBirthCarrier(authorization, openedStart);
       if (ordinaryAccountHostBinding || managedControllerUiBinding) authority = 'present_user';
       // Contributed plugin Actions never declare the transport-only 'rpc' surface;
       // a verified same-account signed RPC options lookup resolves CLI-visible options.

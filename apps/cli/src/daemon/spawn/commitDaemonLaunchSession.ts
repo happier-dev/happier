@@ -126,11 +126,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
     });
     if (!attach?.ok || !attach.attachPayload.snapshot) return refuse();
-    const signedSocketRequest = await authority.authorizeRequest({
-      method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(birth.sessionId),
-    }, signal);
-    const proof = RestrictedSessionSocketProofSchema.safeParse(signedSocketRequest);
-    if (!proof.success) return refuse();
+    const sign = async (path: string) => RestrictedSessionSocketProofSchema.safeParse(
+      await authority.authorizeRequest({ method: 'GET', path }, signal));
+    const proof = await sign(bindRestrictedSessionSocketSigningPathV1(birth.sessionId));
+    const detailProof = await sign(`/v2/sessions/${encodeURIComponent(birth.sessionId)}`);
+    if (!proof.success || !detailProof.success) return refuse();
     const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
       organizationPlacement: birth.organizationPlacement };
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = options;
@@ -140,7 +140,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: { sessionId: birth.sessionId, machineId: authorization.binding.machineId,
           accountId: authorization.binding.accountId, serverId: authority.projection.serverId,
-          serverUrl: authority.projection.serverHttpBaseUrl, machineBearer: token, proof: proof.data },
+          serverUrl: authority.projection.serverHttpBaseUrl, machineBearer: token, proof: proof.data, detailProof: detailProof.data },
         snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,

@@ -140,6 +140,38 @@ describe('paired installation binding', () => {
         expect(await paired.readPairedAccountSigningKey({ machineId, accountId, homeId: HOME_ID })).toBeUndefined();
     });
 
+    it('receives content without a signature only on a Full Machine, and never past one that does not match', async () => {
+        const accountId = 'account-1';
+        const machineId = 'machine-1';
+        const { paired, store } = await setup({ accountId, machineId, confirmedByServer: true });
+        const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+        const { installationId } = await readOrCreateInstallationIdentity();
+        const scope = { v: 1 as const, homeId: HOME_ID, machineId, installationId };
+        const claims = { sub: accountId, sid: 'installed-sign-in', restrictedMachine: scope,
+            provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
+        const restricted = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+        const full = jwt(accountId);
+        const read = async (token: string, over = {}) =>
+            (await paired.readConfirmedRestrictedMachineInstallation({ scope: { ...scope, ...over }, token }))?.installation.installationId;
+
+        expect(await read(full)).toBe(installationId);
+        expect(await read(restricted)).toBeUndefined();
+        expect(await read(full, { installationId: 'installation-elsewhere' })).toBeUndefined();
+        expect(await read(jwt('account-2'))).toBeUndefined();
+
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const terminalPublicKey = new Uint8Array(randomBytes(32));
+        const candidate = await paired.buildTerminalInstallationBindingCandidate({ pairingSecret, terminalPublicKey, homeServerIdentityId: HOME_ID });
+        const binding = await approve(candidate, pairingSecret, terminalPublicKey, accountId);
+        const keyForSecret = (byte: number) => deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(byte)));
+        expect(await paired.recordPairedInstallationBinding({ binding, token: full, homeServerIdentityId: HOME_ID,
+            accountMlDsa65PublicKey: await keyForSecret(21) })).toBe(true);
+        expect([await read(full), await read(restricted)]).toEqual([installationId, installationId]);
+        await store.updateMachineRegistration(async current => ({ ...current,
+            accountMlDsa65PkByMachineId: { [machineId]: Buffer.from(await keyForSecret(22)).toString('base64url') } }));
+        expect([await read(full), await read(restricted)]).toEqual([undefined, undefined]);
+    });
+
     it('drops the prior binding when a successful pairing supplies no binding', async () => {
         const { paired, registrationIdentity, store } = await setup();
         const pairingSecret = new Uint8Array(randomBytes(32));

@@ -58,13 +58,26 @@ export async function sealMachineInstallationDataKeyEnvelopeV1(input: Readonly<{
         delegated: input.delegated,
     });
     if (!verified || (input.delegated && verified.v !== 2)) return null;
-    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(verified.installationXWingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+    return sealAdmittedMachineInstallationDataKeyEnvelopeV1({ ...input, installation: verified });
+}
+
+/**
+ * Seals to installation facts their caller has already admitted: a verified Account
+ * signature, or the key a Full Machine registered with its Home.
+ */
+export async function sealAdmittedMachineInstallationDataKeyEnvelopeV1(input: Readonly<{
+    dataKey: Uint8Array;
+    installation: MachineInstallationRecipientV1 & Pick<MachineInstallationBindingPayloadV1, 'installationXWingPk'>;
+    scope: MachineInstallationDataKeyScopeV1;
+    randomBytes: (length: number) => Uint8Array;
+}>): Promise<Uint8Array<ArrayBuffer> | null> {
+    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(input.installation.installationXWingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
     if (!recipientPublicKey) return null;
     const { loadXWingDraft11 } = await import('../../crypto/xWingDraft11.js');
     return sealEncryptedDataKeyEnvelopeV1({
         suite: 'other',
         purpose: input.scope.purpose,
-        context: machineInstallationDataKeyContextV1(verified, input.scope),
+        context: machineInstallationDataKeyContextV1(input.installation, input.scope),
         dataKey: input.dataKey,
         recipientPublicKey,
         kem: await loadXWingDraft11(),

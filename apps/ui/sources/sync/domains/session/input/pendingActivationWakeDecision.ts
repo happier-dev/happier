@@ -16,6 +16,11 @@ export function resolvePendingActivationWakeOwner(input: Readonly<{
         : 'ui';
 }
 
+/** Home's fact: this Machine runs the person's Sessions with its own sign-in, so the app sends it none. */
+export function isMachineStartedByWaitingInput(machine: Pick<Machine, 'access'> | null | undefined): boolean {
+    return machine?.access?.sessionStart === 'scoped';
+}
+
 export async function shouldDelegatePendingActivationToDaemon(input: Readonly<{
     session: Session;
     serverId?: string | null;

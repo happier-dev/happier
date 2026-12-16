@@ -1,3 +1,4 @@
+import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '@happier-dev/protocol/profiles/environmentVariables';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { isValidEnvVarKey, sanitizeEnvVarRecord } from '@/terminal/runtime/envVarSanitization';
@@ -106,7 +107,7 @@ export function registerPreviewEnvHandler(rpcHandlerManager: RpcHandlerRegistrar
             : {};
         const effectiveEnv: NodeJS.ProcessEnv = { ...process.env, ...expandedExtraEnv };
 
-        const defaultSecretNameRegex = /TOKEN|KEY|SECRET|AUTH|PASS|PASSWORD|COOKIE/i;
+        const defaultSecretNameRegex = SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN;
         const overrideRegexRaw = process.env.HAPPIER_ENV_PREVIEW_SECRET_NAME_REGEX;
         const secretNameRegex = (() => {
             if (typeof overrideRegexRaw !== 'string') return defaultSecretNameRegex;

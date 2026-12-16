@@ -45,11 +45,13 @@ persisted format changes, title lookup or additional compatibility path is added
 
 ## PQ Session Machine custody (unreleased 0.3)
 
-Session start and handoff admission refuse a PQ-enrolled or rotated Account's
-foreign Machine with `pq_account_foreign_machine`. `Can use`, Team and Group
-grants do not permit lending the Account content root. The Action HTTP refusal
-and CLI bootstrap preserve that cause and tell the requester to start on one
-of their own Machines. Same-Account execution and predecessor non-PQ grants
+A person's own Session start by a PQ-enrolled or rotated Account runs on another
+person's Machine without their sign-in, as described in the next section.
+Handoff, Workflow and detached Run starts and Agent-started Sessions there are
+refused with `pq_account_foreign_machine`. `Can use`, Team and Group grants do
+not permit lending the Account content root. The Action HTTP refusal and CLI
+bootstrap preserve that cause and tell the requester to use one of their own
+Machines. Same-Account execution and predecessor non-PQ grants
 retain their existing admission. No stored credentials or encryption formats
 change. Matching 0.3 readers recognize the new bounded refusal code; earlier
 strict readers still fail closed but cannot present its specific recovery copy.
@@ -75,6 +77,37 @@ link to Settings. Saved Health Checks keep their independently chosen observer.
 The Automation API and stored records keep their shapes. Load matching 0.3
 Action readers and executors because the earlier development result validator
 is strict.
+
+## Session start on another person's Machine (unreleased 0.3)
+
+The Home decides whether a start carries the requester's sign-in and answers
+`access.sessionStart: 'scoped'` in the Machine and grants reads when it doesn't:
+the access is Restricted, or the requester's Account is post-quantum. Senders use
+that answer and don't derive it from the access class. An Account with
+predecessor encryption on a Full share keeps the earlier sign-in path.
+
+An encrypted Account's start without its sign-in carries one packet with
+the Session key and the key that opens the first prompt. The packet is sealed to
+that installation's X-Wing key and bound to the signed start. It replaces the
+X25519 form in place: a 0.3 Machine from before this change can't open the new
+packet, a new Machine refuses the old one, and neither falls back. Both sides
+must load together. No stored format changes.
+
+The packet can also carry `startValues`: the selected custom Agent's catalog
+entry and the selected launch profile's body. The Machine can't read either from
+the requester's Account. They hold no Saved Secret reference and no secret
+value, with one exception: a secret typed into a custom Agent's command
+arguments travels with that Agent, because arguments have no name to judge by. Selected secrets, including the defaults that the profile or the
+Agent names, reach the Session as its own grants. These selections are refused
+by name before anything is created: a personal or unreadable Saved Secret, a
+secret typed as plain text into the profile or the custom Agent, and a profile
+that adds instructions or skills from the requester's library. A variable counts
+as a secret by its name unless the profile marks it otherwise, as in the editor.
+
+Only the app and a CLI signed in with the Account can send this packet. A start
+from a paired terminal is refused before anything is created. Plain Accounts
+send no packet, so a custom Agent or a launch profile stays unavailable to them
+on another person's Machine.
 
 ## In-Session MCP tool discovery (unreleased 0.3)
 

@@ -331,16 +331,18 @@ export function registerSessionLifecycleRpcHandlers(params: Readonly<{
                 ?? await readAdmittedHandoffTargetSessionId(method, lifecycleInput, context, params.readHandoffPrepareAuthorization);
             if (!sessionId) return sessionControlUnavailable('session.lifecycle.session');
             // Whoever started a Session may stop it, also after the share ended. Its process record says who that is;
-            // their sign-in is gone by then. An Agent's signed Stop keeps the ordinary admission below.
-            if (method === RPC_METHODS.STOP_SESSION && !context.callerInputAuthorization) {
+            // their sign-in is gone by then, and a post-quantum guest never leaves one here. The record decides a Stop
+            // whichever way it came, also a Home-signed one; a signed Stop it doesn't name keeps the ordinary admission below.
+            if (method === RPC_METHODS.STOP_SESSION) {
                 const owner = params.requesterSessionRuntime;
                 const requester = owner?.readSessionRequester?.(sessionId);
-                // A Stop sent without this Machine's key stands only on that record.
-                if (requester || context.withoutMachineKey) {
-                    return requester && requester.serverId === owner?.serverId && requester.accountId === admission.actorAccountId
-                        && requester.machineId === admission.machineId && requester.installationId === admission.installationId
-                        ? await handler(input, { ...context, admittedStopSessionId: sessionId })
-                        : sessionControlUnavailable('session.lifecycle.requester_runtime', 'requester_session_bootstrap_mismatch');
+                if (requester && requester.serverId === owner?.serverId && requester.accountId === admission.actorAccountId
+                    && requester.machineId === admission.machineId && requester.installationId === admission.installationId) {
+                    return await handler(input, { ...context, admittedStopSessionId: sessionId });
+                }
+                // A Stop sent without this Machine's key, or unsigned, stands only on that record.
+                if (!context.callerInputAuthorization && (requester || context.withoutMachineKey)) {
+                    return sessionControlUnavailable('session.lifecycle.requester_runtime', 'requester_session_bootstrap_mismatch');
                 }
             }
             return await withRequesterSessionRuntime(input, context, sessionId, params.requesterSessionRuntime, handler);

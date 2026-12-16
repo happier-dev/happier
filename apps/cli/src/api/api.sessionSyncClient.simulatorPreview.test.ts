@@ -145,10 +145,12 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
     const { resolveServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
     const api = await ApiClient.create(WITHHELD_SESSION_CREDENTIALS);
     api.setLocalMachineId('machine');
+    const proof = { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+      [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' } as const;
+    const detailProof = { ...proof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'detail-proof' };
     const session = bindRestrictedSessionRuntime({ id: 'session_1' }, { accountId: 'another-person', sessionId: 'session_1', machineId: 'machine',
       serverId: configuration.activeServerId, serverUrl: resolveServerHttpBaseUrl(), machineBearer: 'machine-bearer',
-      proof: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
-        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' } });
+      proof, detailProof });
     await api.sessionSyncClient(session as never);
 
     const [token, , options] = apiSessionClientConstructorMock.mock.calls[0] as [string, unknown, Readonly<{
@@ -156,7 +158,25 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
     }>];
     expect(token).toBe('machine-bearer');
     expect(await options.transport.resolveToken()).toBeNull();
-    expect(options).toMatchObject({ metadataAuthority: { kind: 'shared_editor' }, runtimePrincipalAccountId: 'another-person' });
+    const { default: axios, AxiosHeaders } = await import('axios');
+    const sent = async (method: string, path: string, bearer = 'machine-bearer') => {
+      let headers: Record<string, unknown> = {};
+      await axios.request({ method, url: `${resolveServerHttpBaseUrl()}${path}`, headers: { Authorization: `Bearer ${bearer}` },
+        adapter: async config => {
+          headers = AxiosHeaders.from(config.headers).toJSON();
+          return { data: {}, status: 200, statusText: 'OK', headers: {}, config };
+        } });
+      return headers;
+    };
+    // Its own Session's declared calls carry the proof of its live connection, whichever module sends them.
+    expect(await sent('GET', '/v2/sessions/session_1/pending?includeDiscarded=true')).toMatchObject(proof);
+    expect(await sent('GET', '/v1/sessions/session_1/messages?scope=all&afterSeq=3')).toMatchObject(proof);
+    for (const [method, path, bearer] of [['GET', '/v2/sessions/another/pending'], ['GET', '/v2/sessions/session_1/execution-runs'],
+      ['POST', '/v2/sessions/session_1/pending'], ['GET', '/v2/sessions/session_1/pending', 'account-token']] as const) {
+      expect(await sent(method, path, bearer)).not.toHaveProperty(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER);
+    }
+    expect(options).toMatchObject({ metadataAuthority: { kind: 'shared_editor' }, runtimePrincipalAccountId: 'another-person',
+      transport: { sessionDetailProof: detailProof } });
     expect(options.authenticatedAccountId).toBeUndefined();
   }, 60_000);
 

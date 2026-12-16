@@ -3,6 +3,7 @@ import type { MachineAccessLossCustodyResponseV1 } from '@happier-dev/protocol/m
 
 import { logger } from '@/ui/logger';
 import type { LiveWorkItemV1 } from '../lifecycle/managedActivity';
+import { readTrackedRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import type { TrackedSession } from '../types';
 import {
   isTerminalHostPhysicallyRetiredStopResult,
@@ -51,7 +52,7 @@ export function createRequesterSessionAccessLossEnd(
   // The same Session may move to a successor runner object; follow the Session, not the object.
   const readTracked = (sessionId: string, accountId: string) => [...ports.readSessions()].find(candidate =>
     candidate.happySessionId === sessionId
-    && (candidate.requesterWorkAttributionV1 ?? candidate.spawnOptions?.requesterWorkAttributionV1)?.accountId === accountId);
+    && readTrackedRequester(candidate, ports.serverId)?.accountId === accountId);
   const reachedBoundary = (items: readonly LiveWorkItemV1[], tracked: TrackedSession) => {
     const state = (category: LiveWorkItemV1['category']) =>
       items.find(item => item.ownerRef === tracked && item.category === category)?.state;
@@ -123,9 +124,7 @@ export function createRequesterSessionAccessLossEnd(
   ): Promise<MachineAccessLossCustodyResponseV1> => {
     const ends: Promise<SessionEndOutcome>[] = [];
     for (const tracked of ports.readSessions()) {
-      const attribution =
-        tracked.requesterWorkAttributionV1 ??
-        tracked.spawnOptions?.requesterWorkAttributionV1;
+      const attribution = readTrackedRequester(tracked, ports.serverId);
       const sessionId = tracked.happySessionId;
       if (
         !sessionId ||

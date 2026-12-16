@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteResultSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -34,6 +35,7 @@ export async function startTeamSetupFFixture(params: Readonly<{
   beforeForwardResponse?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
   captureRequestBody?: (request: RecordedHttpProxyRequest) => boolean;
   captureResponseBody?: (request: RecordedHttpProxyRequest) => boolean;
+  captureUpgradedMessages?: boolean;
   requestBodyMaxBytes?: number;
   serverEnv?: Parameters<typeof startProjectDaemonFixture>[0]['serverEnv'];
   serverPreloadModules?: Parameters<typeof startProjectDaemonFixture>[0]['serverPreloadModules'];
@@ -44,11 +46,12 @@ export async function startTeamSetupFFixture(params: Readonly<{
     advertiseRequestObservationEndpoint: params.advertiseRequestObservationEndpoint,
     dbProvider: params.dbProvider, guestReachableHome: params.guestReachableHome, serverEnv: params.serverEnv,
     serverPreloadModules: params.serverPreloadModules,
-    ...((params.observeActionRequests || params.observeSavedHealthSourceSelections || params.observeAutomationWriteFailures || params.beforeHttpRequest || params.beforeForwardResponse || params.captureRequestBody || params.captureResponseBody)
+    ...((params.observeActionRequests || params.observeSavedHealthSourceSelections || params.observeAutomationWriteFailures || params.beforeHttpRequest || params.beforeForwardResponse || params.captureRequestBody || params.captureResponseBody || params.captureUpgradedMessages)
       ? { requestObservation: {
         onRequestStart: params.beforeHttpRequest,
         beforeForwardResponse: params.beforeForwardResponse,
         ...(params.requestBodyMaxBytes === undefined ? {} : { requestBodyMaxBytes: params.requestBodyMaxBytes }),
+        captureUpgradedMessages: params.captureUpgradedMessages,
         captureRequestBody: (request: RecordedHttpProxyRequest) => request.path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1
           || (params.observeSavedHealthSourceSelections === true && request.path === '/v3/automations/query')
           || params.captureRequestBody?.(request) === true,
@@ -83,7 +86,10 @@ export async function startTeamSetupFFixture(params: Readonly<{
     async function assertSessionAgentOutput(account: Awaited<ReturnType<typeof createAccount>>, sessionId: string,
       requiredSubstring = 'FAKE_CLAUDE_OK_') {
       const sessionCrypto = await readDecryptedSessionMetadataV2({ baseUrl: server.baseUrl,
-        token: account.auth.token, sessionId, machineKeys: [account.auth.accountMachineKey] });
+        token: account.auth.token, sessionId, machineKeys: [account.auth.accountMachineKey],
+        // A post-quantum Account seals its Session keys to itself under its content root.
+        accountEncryptionMaterials: [{ type: 'legacy', secret: account.auth.accountSigningSeed,
+          contentRoot: deriveAccountContentRootV2(account.auth.accountSigningSeed) }] });
       if (!sessionCrypto.selectedSecret) throw new Error('F Session content key unavailable');
       await waitForAssistantMessageContaining({ baseUrl: server.baseUrl, token: account.auth.token,
         sessionId, secret: sessionCrypto.selectedSecret,

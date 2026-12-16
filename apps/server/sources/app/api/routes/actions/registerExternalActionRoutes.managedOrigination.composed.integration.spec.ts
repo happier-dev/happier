@@ -388,6 +388,54 @@ describe('composed CLI managed Action origination', () => {
         }
     });
 
+    it.each([['full', 'plain'], ['restricted', 'plain'], ['restricted', 'e2ee']] as const)('lets the owner\'s Machine verify and run another person\'s read of their own operation (%s share, %s person)', async (accessClass, mode) => {
+        const owner = await fixture(true);
+        const requester = await fixture(true, mode);
+        const { machineId, installationId } = owner.controller;
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: requester.account.id,
+            accessLevel: 'view', accessClass, createdByAccountId: owner.account.id } });
+        const actionId = ACTION_OPERATION_GET_ACTION_ID_V1;
+        const target = { kind: 'machine' as const, machineId };
+        const binding = { actionId, target, requestId: crypto.randomUUID(), accountId: requester.account.id, serverIdentityId: homeId,
+            authentication: { kind: 'account' as const, tokenEpoch: requester.account.tokenEpoch } };
+        // The envelope the person's app and CLI seal for this read (requesterReadV1).
+        const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+        const envelope = { ...sealExternalActionRequestV2({ writePolicy: 'invocation', binding, material,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: tweetnacl.randomBytes,
+            input: { serverId: homeId, machineId, operationId: crypto.randomUUID() } }), requesterOperationRead: true as const };
+        const forwarded: Parameters<ExternalActionForwardRpcCall>[0][] = [];
+        const instance = await app(async call => { forwarded.push(call); throw new Error('The read stops after Home admission'); }, () => {}, []);
+        try {
+            const issued = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId, envelope } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            expect(authorization.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: owner.account.id,
+                installationId, requesterOperationRead: true });
+            const verifyPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+            const verified = await instance.inject({ method: 'POST', url: verifyPath, payload: { v: 1 },
+                headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                    ...createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId,
+                        target, installationId, method: 'POST', path: verifyPath, body: { v: 1 }, privateKey: owner.keys.secretKey }) } });
+            console.info('PATH2 requester read verify', accessClass, verified.statusCode, verified.body.slice(0, 400));
+            expect(verified.statusCode, verified.body).toBe(200);
+            // The person's app and CLI then relay the read with the one-use codec (requesterReadV1), carrying no Account sign-in.
+            const relayed = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId, envelope,
+                    executionAuthorization: sealManagedControllerActionCodecV1({ authorization: { ...authorization, requesterOperationReadInstallationPublicKey: undefined }, material,
+                        installationPublicKey: owner.keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+            console.info('PATH2 requester read relay', accessClass, mode, relayed.statusCode, relayed.body.slice(0, 400));
+            // Home admits the read and hands it to the Machine, whose operation owner answers only this person's operations.
+            expect(relayed.json(), relayed.body).not.toMatchObject({ code: 'requester_account_material_unavailable' });
+            expect(forwarded, relayed.body).toHaveLength(1);
+            // The Machine's operation owner answers only the actor it is handed (actionOperationRpcHandlers.test.ts,
+            // "keeps operation reads and Stop private to the verified guest actor"): here, the requester, never the owner.
+            const [call] = forwarded;
+            expect(call?.receivingMachineAdmission ?? call?.machineAdmission).toMatchObject({
+                actorAccountId: requester.account.id, custodianAccountId: owner.account.id, machineId });
+        } finally { await instance.close(); }
+    });
+
     it('reports Worker status to direct and Team Manage grantees through the CLI', async () => {
         const owner = await fixture(true);
         const requester = await fixture(true);

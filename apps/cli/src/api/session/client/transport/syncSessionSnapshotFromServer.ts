@@ -19,6 +19,7 @@ export async function syncSessionSnapshotFromServer(
     params: Readonly<{
         token: string;
         sessionId: string;
+        sessionDetailProof?: Readonly<Record<string, string>>;
         credentials?: StoredCredentials | null;
         metadataAuthority?: 'owner' | 'shared_editor';
         accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse | null;
@@ -51,6 +52,7 @@ export async function syncSessionSnapshotFromServer(
     const request = () => fetchSessionSnapshotUpdateFromServer({
         token: params.token,
         sessionId: params.sessionId,
+        sessionDetailProof: params.sessionDetailProof,
         credentials: params.credentials,
         ...(params.metadataAuthority
             ? { metadataAuthority: params.metadataAuthority }

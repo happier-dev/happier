@@ -14,6 +14,7 @@ import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readInstallationIdentityIfExists, readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -164,7 +165,10 @@ export async function readPairedInstallationBinding(params: Readonly<{
     return namesThisInstallation(parsed.data, params.installation, params.installationXWingPublicKey) ? parsed.data : undefined;
 }
 
-/** Read the verified local recipient of Restricted Machine content. */
+/**
+ * Read the local recipient of content sealed to this installation. A Restricted Machine needs its
+ * Account's signature over these keys; a Full one may have none and opens with the keys it registered.
+ */
 export async function readConfirmedRestrictedMachineInstallation(params: Readonly<{
     scope: RestrictedMachineCredentialScopeV1;
     token: string;
@@ -184,7 +188,9 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
     const binding = registration.installationBindingByMachineId?.[scope.machineId];
     const accountMlDsa65Pk = registration.accountMlDsa65PkByMachineId?.[scope.machineId];
     const installation = await readInstallationIdentityIfExists();
-    if (!binding || !installation || installation.installationId !== scope.installationId) return null;
+    if (!installation || installation.installationId !== scope.installationId) return null;
+    if ((!binding || !accountMlDsa65Pk) && readRestrictedMachineCredentialScope(params.token) === undefined) return { accountId, installation };
+    if (!binding) return null;
     const installationXWingPk = await readInstallationXWingPublicKey(installation);
     const hosted = MachineInstallationBindingV2Schema.safeParse(binding);
     if (hosted.success) {

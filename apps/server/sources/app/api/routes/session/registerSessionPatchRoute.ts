@@ -8,6 +8,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionMetadataActiveConflictV1Sche
 
 import {
     patchSession,
+    toEnvelopeTupleCurrentViewSource,
     updateAdmittedSessionMetadataEnvelopeTuple,
 } from "@/app/session/sessionWriteService";
 import {
@@ -30,6 +31,7 @@ import {
     SessionExternalIdentityClaimResponseV1Schema,
 } from "@happier-dev/protocol/sessions/control/contract";
 import { sessionExternalIdentityClaim } from "@/app/session/external/sessionExternalIdentityClaim";
+import { isRestrictedRuntimeSessionPatchAllowed } from "@/app/session/metadata/restrictedRuntimeSessionPatch";
 
 export function registerSessionPatchRoute(app: Fastify) {
     app.get(SESSION_USAGE_LIMIT_WAITS_PATH_V1, {
@@ -118,16 +120,12 @@ export function registerSessionPatchRoute(app: Fastify) {
         if (request.validationError) {
             return reply.code(400).send({ error: "Invalid parameters" });
         }
-        // A restricted Runner credential is issued for its own Session's shared
-        // editor tuple. The owner metadata modes this endpoint also carries —
-        // model intent and Team credential binding — remain present-user writes,
-        // so the Runner is refused here rather than at the credential boundary,
-        // which knows only the Session this request names. The Runner may also
-        // record the external identity of the conversation its Session hosts.
+        // The credential boundary knows only the Session this request names;
+        // which content a restricted Runner may write is decided by the shared
+        // restricted-runtime patch predicate.
         if (
             request.authTokenKind === "ephemeral_session_runner"
-            && !("mode" in request.body && request.body.mode === "shared_editor")
-            && !("externalIdentityTag" in request.body)
+            && !isRestrictedRuntimeSessionPatchAllowed("ephemeral_session_runner", request.body)
         ) {
             return reply.code(403).send({ error: "Forbidden" });
         }
@@ -252,19 +250,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                 const published = await publishSessionCurrentViewUpdates({
                     sessionId,
                     recipientCursors: tupleResult.recipientCursors,
-                    source: {
-                        kind: "envelope_tuple_v1",
-                        sessionOwnerId: tupleResult.sessionOwnerId,
-                        ownerAccountMode: tupleResult.ownerAccountMode,
-                        sharedMetadata: tupleResult.sharedMetadata,
-                        ownerMetadata: tupleResult.ownerMetadata,
-                        agentState: tupleResult.agentState,
-                        runtimeProjection: tupleResult.runtimeProjection,
-                        ...(tupleResult.changed ? { changed: tupleResult.changed } : {}),
-                        ...(tupleResult.projectKey !== undefined ? { projectKey: tupleResult.projectKey } : {}),
-                        ...(tupleResult.workspaceId !== undefined ? { workspaceId: tupleResult.workspaceId } : {}),
-                        ...(tupleResult.botPausedAt !== undefined ? { botPausedAt: tupleResult.botPausedAt } : {}),
-                    },
+                    source: toEnvelopeTupleCurrentViewSource(tupleResult),
                 });
                 log({ module: "session-metadata", sessionId, mode: tupleBody.mode,
                     phase: published.ok ? "publication_submitted" : "publication_failed",

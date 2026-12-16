@@ -4727,6 +4727,12 @@ export type PatchSessionResult =
  */
 export type SessionMetadataWritePreconditionsV1 = Readonly<{
     requireUnarchivedSession?: boolean;
+    /**
+     * An owner-mode write from a Session-key holder that is not the owner (a
+     * restricted Session process): the owner metadata envelope and the owner
+     * display leaf must stay exactly as stored, so only Session-key leaves change.
+     */
+    requireUnchangedOwnerLeaves?: boolean;
 }>;
 
 function isExactInactiveModelIntentExpectation(
@@ -4933,6 +4939,25 @@ export type UpdateSessionMetadataEnvelopeTupleResult =
         }>;
       }>;
 
+/** The current-view publication source for a committed tuple; the route and the restricted socket publish it alike. */
+export function toEnvelopeTupleCurrentViewSource(
+    committed: Extract<UpdateSessionMetadataEnvelopeTupleResult, { ok: true }>,
+): SessionCurrentViewPublicationSourceV1 {
+    return {
+        kind: "envelope_tuple_v1",
+        sessionOwnerId: committed.sessionOwnerId,
+        ownerAccountMode: committed.ownerAccountMode,
+        sharedMetadata: committed.sharedMetadata,
+        ownerMetadata: committed.ownerMetadata,
+        agentState: committed.agentState,
+        runtimeProjection: committed.runtimeProjection,
+        ...(committed.changed ? { changed: committed.changed } : {}),
+        ...(committed.projectKey !== undefined ? { projectKey: committed.projectKey } : {}),
+        ...(committed.workspaceId !== undefined ? { workspaceId: committed.workspaceId } : {}),
+        ...(committed.botPausedAt !== undefined ? { botPausedAt: committed.botPausedAt } : {}),
+    };
+}
+
 class SessionTeamCredentialBindingMutationError extends Error {
     constructor(readonly reason: SessionTeamCredentialBindingRejectionV1) {
         super(reason);
@@ -4968,6 +4993,13 @@ export function doesStoredSessionDisplayMatchTupleWrite(
     if (!parsed.success) return false;
     const { owner: _owner, ...shared } = parsed.data;
     return isDeepStrictEqual(sharedEditor ? shared : parsed.data, JSON.parse(JSON.stringify(requested)));
+}
+
+/** The stored owner display leaf, or null when the row has none. */
+function readStoredSessionOwnerDisplayLeaf(stored: string | null): unknown {
+    if (stored === null) return null;
+    const parsed = SessionDisplayProjectionV1Schema.safeParse(parseJsonValue(stored));
+    return parsed.success ? parsed.data.owner ?? null : null;
 }
 
 function isExactMetadataEnvelopeTupleRetry(
@@ -5744,6 +5776,11 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
     if (ownerMetadataChanged && params.usageTimingV1 && params.usageTimingV1.metadata === undefined) {
         return { ok: false, error: "invalid-params" };
     }
+    if (preconditions?.requireUnchangedOwnerLeaves === true && (ownerMetadataChanged
+        || !isDeepStrictEqual(readStoredSessionOwnerDisplayLeaf(current.displayProjectionV1),
+            JSON.parse(JSON.stringify(admittedDisplay?.owner ?? null))))) {
+        return { ok: false, error: "forbidden" };
+    }
     const previousDisplay = admittedDisplay && (params.mode === 'shared_editor' || admittedDisplay.owner?.t === 'encrypted')
         ? projectSessionDisplayForRecipient({
             session: { ...current, accountId: access.sessionOwnerId },
@@ -5957,6 +5994,7 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
     params: UpdateSessionMetadataEnvelopeTupleInput,
     publication?: Readonly<{ publishCurrentView: true }>,
     poolTransport?: SessionLifecyclePoolTransport,
+    preconditions?: SessionMetadataWritePreconditionsV1,
 ): Promise<UpdateSessionMetadataEnvelopeTupleResult> {
     try {
         const admittedAccess = poolTransport && sessionMetadataTuplePublishesRequestOccurrences(params)
@@ -5966,7 +6004,7 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
                 event: 'userActionRequired', transport: poolTransport }) : undefined;
         const consent = params.mode === "owner_team_credential_binding" ? params.teamVisibilityGrantConsent : undefined;
         return await inTx(async (tx) =>
-            updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, undefined, publication,
+            updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, preconditions, publication,
                 presetPoolSelections, admittedAccess), {
                 // Consent changes access, so admit its prospective Team audience
                 // with the strongest intent before the shared CAS body. Ordinary

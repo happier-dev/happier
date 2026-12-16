@@ -4279,7 +4279,7 @@ export async function startDaemon(
         },
         releaseRequesterSessionRuntimeContext,
         dispatchSessionFollowOccurrence,
-        readSessionRequester: sessionId => readTrackedSessionRequester(trackedSessionsByKey.values(), sessionId),
+        readSessionRequester: sessionId => readTrackedSessionRequester(trackedSessionsByKey.values(), sessionId, requesterRuntimeServerId),
         stopRequesterSessionForHandoff,
         daemonSessionMutationCustody,
         deviceLocalSecretStorage,

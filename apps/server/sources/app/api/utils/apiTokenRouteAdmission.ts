@@ -32,10 +32,10 @@ import {
     type ExactAutomationWorkerPublisher,
 } from "@/app/api/routes/automations/automationWorkerPublisher";
 import { db } from "@/storage/db";
-import type { Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
-import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SESSION_BIRTH_PROJECT_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
@@ -48,7 +48,7 @@ export type RestrictedMachineSessionPlacement = Readonly<{
 export type RestrictedMachineSessionAdmission =
     | Readonly<{ kind: "birth" }>
     | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string }>
-    | Readonly<{ kind: "runtime-detail" | "runtime-socket" } & RestrictedMachineSessionPlacement>;
+    | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-call" } & RestrictedMachineSessionPlacement>;
 
 type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 
@@ -57,9 +57,25 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
     const path = request.routeOptions?.url;
     if (path === "/v1/sessions" && request.method === "POST") return "birth";
     if (path === "/v2/sessions/:sessionId" && request.method === "GET") return "runtime-detail";
+    // Only an installed sign-in sends a bearer beside its proof; every other signed read keeps its exact URL.
+    if (path !== undefined && readRestrictedSessionRuntimeCallV1(request.method ?? "", path)
+        && request.headers?.authorization !== undefined) return "runtime-call";
     if (path === "/v1/access-keys/:sessionId/:machineId" && request.method === "GET") return "envelope";
     if (path === "/v1/sessions/:sessionId/machine-secret-grants" && request.method === "POST") return "selected_grants";
     return undefined;
+}
+
+/**
+ * What the installation signed. The Session process's own calls (`RESTRICTED_SESSION_RUNTIME_CALLS_V1`) aren't
+ * known when the Session starts, so it makes them with the proof of its live connection: a GET of the socket path
+ * that names this one Session, with no body. Every other signed request is verified as sent.
+ */
+export function readRestrictedMachineSessionSignedRequest(request: AuthenticatedRouteRequest & Readonly<{ method: string; url: string }>,
+    route: RestrictedMachineSessionRoute | undefined): Readonly<{ method: string; path: string; body: unknown }> {
+    const sessionId = readRecord(request.params)?.sessionId;
+    return route === "runtime-call" && typeof sessionId === "string"
+        ? { method: "GET", path: bindRestrictedSessionSocketSigningPathV1(sessionId), body: undefined }
+        : { method: request.method, path: request.url, body: request.body };
 }
 
 // A fresh originless birth can write its own content. Relation, placement and
@@ -120,6 +136,14 @@ export async function admitRestrictedMachineActionRoute(
         const path = sessionRoute === "runtime-detail" ? `/v2/sessions/${encodedSessionId}` : bindRestrictedSessionSocketSigningPathV1(sessionId);
         if (request.method !== "GET" || request.body !== undefined || request.url !== path) return false;
         return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, tag };
+    }
+    if (sessionRoute === "runtime-call") {
+        // The route's own Session access check still runs, as this Session's owner.
+        const call = readRestrictedSessionRuntimeCallV1(request.method ?? "", request.routeOptions?.url ?? "");
+        if (!call || call.bodyMode !== undefined && body?.mode !== call.bodyMode) return false;
+        const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, tag };
+        return await inReadSnapshot(tx => readRunningRestrictedMachineSessionInTx(tx, scope, sessionId))
+            ? { kind: sessionRoute, ...scope } : false;
     }
     if (sessionRoute === "envelope") {
         if (request.body !== undefined || params.machineId !== machineId
@@ -313,6 +337,14 @@ export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
     });
     if (signed && session.encryptionMode !== "plain" && !envelope) return undefined;
     return { accountId: session.accountId, machineEnvelope: envelope ? encodeBase64(envelope) : null, signedRuntime: Boolean(signed) };
+}
+
+/** The Session one start created, still placed on that installation and, when encrypted, with its key delivered there. */
+export async function readRunningRestrictedMachineSessionInTx(tx: Tx, scope: RestrictedMachineSessionPlacement, sessionId: string) {
+    const session = await readRestrictedMachineSessionPlacementInTx(tx, scope, sessionId);
+    return session && (session.encryptionMode === "plain" || await readSessionMachineEnvelopeInTx(tx, {
+        accountId: scope.accountId, machineId: scope.machineId, sessionId,
+    })) ? session : undefined;
 }
 
 export async function readRestrictedMachineSessionPlacementInTx(

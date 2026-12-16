@@ -42,6 +42,8 @@ export type HttpRequestRecordingProxy = Readonly<{
   baseUrl: string;
   entries: () => readonly RecordedHttpProxyRequest[];
   clear: () => void;
+  /** Messages upgraded (WebSocket) connections delivered to their callers so far; needs `captureUpgradedMessages`. */
+  upgradedMessages: () => readonly string[];
   count: (predicate?: (request: RecordedHttpProxyRequest) => boolean) => number;
   maxConcurrent: (predicate?: (request: RecordedHttpProxyRequest) => boolean) => number;
   /** Cut every open connection, as a network drop does; callers may connect again at once. */
@@ -105,6 +107,29 @@ function headerLinesFromRawHeaders(rawHeaders: readonly string[]): string {
   return out;
 }
 
+/** Reads server-to-client frames: they are unmasked, and this Home doesn't compress them. */
+function readServerWebSocketMessages(stream: Buffer): string[] {
+  const messages: string[] = [];
+  let parts: Buffer[] = [];
+  let offset = stream.indexOf('\r\n\r\n') + 4;
+  while (offset >= 4 && offset + 10 <= stream.length) {
+    const flags = stream.readUInt8(offset);
+    let length = stream.readUInt8(offset + 1) & 0x7f;
+    let header = 2;
+    if (length === 126) { length = stream.readUInt16BE(offset + 2); header = 4; }
+    else if (length === 127) { length = Number(stream.readBigUInt64BE(offset + 2)); header = 10; }
+    const end = offset + header + length;
+    if (end > stream.length) break;
+    if (flags & 0x40) throw new Error('A compressed WebSocket message cannot be read');
+    if ((flags & 0x08) === 0) {
+      parts.push(stream.subarray(offset + header, end));
+      if (flags & 0x80) { messages.push(Buffer.concat(parts).toString('utf8')); parts = []; }
+    }
+    offset = end;
+  }
+  return messages;
+}
+
 export async function startHttpRequestRecordingProxy(params: Readonly<{
   targetBaseUrl: string;
   /** Bind a real fixture ingress reachable from its guest network. */
@@ -125,6 +150,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
    * ordinary proxy use keeps streaming responses without buffering credential material.
    */
   captureResponseBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
+  /** Retain what upgraded connections deliver, so a test can read what a daemon receives over its socket. */
+  captureUpgradedMessages?: boolean;
   /**
    * Replace selected upstream response bodies and optionally their status before forwarding,
    * modelling an endpoint that answers with something other than what the real target said.
@@ -157,6 +184,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   const clientConnectionIds = new WeakMap<Socket, number>();
   const entries: MutableRecordedHttpProxyRequest[] = [];
   const sockets = new Set<Socket>();
+  const upgradedStreams: Buffer[][] = [];
   const trackSocket = (socket: Socket): Socket => {
     sockets.add(socket);
     socket.once('close', () => {
@@ -479,7 +507,12 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       host: target.hostname,
       port: Number(target.port),
     }));
-    targetSocket.on('data', (chunk: Buffer) => { entry.upgradedResponseWireBytes += chunk.byteLength; });
+    const received: Buffer[] = [];
+    if (params.captureUpgradedMessages) upgradedStreams.push(received);
+    targetSocket.on('data', (chunk: Buffer) => {
+      entry.upgradedResponseWireBytes += chunk.byteLength;
+      if (params.captureUpgradedMessages) received.push(chunk);
+    });
     targetSocket.once('connect', () => {
       targetSocket.write(`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}\r\n`);
       targetSocket.write(headerLinesFromRawHeaders(req.rawHeaders));
@@ -514,6 +547,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     clear: () => {
       entries.length = 0;
     },
+    upgradedMessages: () => upgradedStreams.flatMap(chunks => readServerWebSocketMessages(Buffer.concat(chunks))),
     count: (predicate) => entries.filter((entry) => predicate ? predicate(entry) : true).length,
     maxConcurrent: (predicate) => {
       const selected = entries.filter((entry) => predicate ? predicate(entry) : true);

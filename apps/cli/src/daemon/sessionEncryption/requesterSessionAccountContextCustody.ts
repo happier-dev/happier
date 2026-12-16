@@ -52,10 +52,18 @@ export function findTrackedSessionByHappySessionId(
   return null;
 }
 
-/** Who started this running Session here. The process marker keeps it across a daemon restart and a withdrawn share. */
-export function readTrackedSessionRequester(trackedSessions: Iterable<TrackedSession>, sessionId: string): RetainedAttribution | undefined {
-  const tracked = findTrackedSessionByHappySessionId(trackedSessions, sessionId);
-  return tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
+/**
+ * Who a tracked Session runs for. The process marker keeps it across a daemon restart and a withdrawn share. A scoped Session
+ * has it from the start its person's Home signed, under the Home's own id, so it is given this daemon's name for that Home.
+ */
+export function readTrackedRequester(tracked: TrackedSession | null | undefined, serverId: string): RetainedAttribution | undefined {
+  const scoped = tracked?.scopedSessionRequester;
+  return tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1
+    ?? (scoped && { ...scoped.attribution, serverId });
+}
+
+export function readTrackedSessionRequester(trackedSessions: Iterable<TrackedSession>, sessionId: string, serverId: string): RetainedAttribution | undefined {
+  return readTrackedRequester(findTrackedSessionByHappySessionId(trackedSessions, sessionId), serverId);
 }
 
 export function createRequesterSessionAccountContextCustody(params: Readonly<{

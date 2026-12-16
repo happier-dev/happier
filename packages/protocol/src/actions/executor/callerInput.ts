@@ -7,6 +7,10 @@ import { readProjectScriptCallerPlacementFailureV1 } from './projectActionPlacem
 
 export function callerInputSchema(spec: ActionSpec, ctx: ActionExecutorContext) {
   if (ctx.surface === 'cli') {
+    // A request the Home signed for this Action (already admitted at ingress) may carry its requester transport's fields.
+    if (spec.cli?.signedWholeInputSchema && ctx.externalActionExecutionAuthorization?.binding.actionId === spec.id) {
+      return spec.cli.signedWholeInputSchema;
+    }
     // Friendly argv has already been bound; admit only the declared whole Action input.
     return spec.cli?.wholeInputSchema ?? spec.inputSchema;
   }

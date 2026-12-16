@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
-import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
@@ -18,6 +17,8 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { storeConnectedServiceCredentialForAccount } from '../../../../apps/cli/src/cloud/connectedServices/storeConnectedServiceCredentialForAccount';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER as MARKER } from '../../src/testkit/ownAgentKey';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { fetchJson } from '../../src/testkit/http';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
@@ -28,7 +29,6 @@ import { fetchSessionsV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 // Every credential below is synthetic and exists only in this fixture.
-const MARKER = 'scoped-start-marker-';
 const ownerNative = `${MARKER}owner-native`;
 const ownerConnected = `${MARKER}owner-connected`;
 const guestConnected = `${MARKER}guest-connected`;
@@ -216,15 +216,7 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
     serverBaseUrl: fixture.server.baseUrl, key: requesterMachineNoticeKey(machine.target.machineId),
     resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${full.credentials.token}` }) }).compareAndSet)).toBe(true);
 
-  const createOwnKey = async (person: Person) => {
-    const { secretId, secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
-      await accept(person.executeAsPerson('secrets.create', { name: 'Own Agent key', kind: 'apiKey', value: guestSelected }), 'Saved Secret'));
-    const { secrets } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(
-      await accept(person.executeAsPerson('secrets.list', { secretId }), 'Saved Secret catalog'));
-    const selected = secrets.find(secret => secret.secretId === secretId);
-    if (!selected) throw new Error('The created Saved Secret is absent from its catalog');
-    return { secretReferenceOverlay: { v: 1 as const, bindings: { ANTHROPIC_API_KEY: { ref: secretRef, revision: selected.updatedAt } } } };
-  };
+  const createOwnKey = (person: Person) => selectOwnAgentKey(person, guestSelected);
   const ownKeys = new Map<Person, ReturnType<typeof createOwnKey>>();
   const selectOwnKey = (person: Person) => {
     const selected = ownKeys.get(person) ?? createOwnKey(person);
@@ -260,12 +252,12 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
   async function start(person: Person, selection: Record<string, unknown> = {}, sender: Sender = 'app'): Promise<Outcome> {
     const [before, ownerBefore] = [new Set(await ownSessionIds(person)), new Set(await ownSessionIds(owner))];
     const firstCall = provider.calls.length;
-    const spawned = await senders[sender](person)('session.spawn_new', {
+    const spawned = await joinSessionStart(person, machine.target.serverId, await senders[sender](person)('session.spawn_new', {
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       permissionMode: 'read-only', approvalProfileId: null, terminal: { mode: 'plain' },
       connectedServices: { v: 2, bindingsByServiceId: {} }, ...selection,
-    });
+    }));
     const result = spawned.ok ? spawned.result as { type: string; sessionId?: string } : undefined;
     const started = result?.type === 'success' && typeof result.sessionId === 'string';
     const births = (await ownSessionIds(person)).filter(id => !before.has(id)).length;
@@ -365,11 +357,8 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
   for (const moment of ['after a stop', 'after the daemon was replaced']) {
     expect(observed[`owner, reopened ${moment}`]).toMatchObject({ started: true, calls: [{ credential: ownerNative }] });
     // The Machine holds no sign-in for this person, so it doesn't reopen their Session, and never as its owner.
-    // There is one to reopen only once their own-key start runs (blocker 4, PATH2-U2).
-    if (sessionIdOf('restricted, own key')) {
-      expect(observed[`restricted, own key, reopened ${moment}`]).toMatchObject({ started: false, calls: [],
-        code: 'requester_session_custody_unavailable' });
-    }
+    expect(observed[`restricted, own key, reopened ${moment}`]).toMatchObject({ started: false, calls: [],
+      code: 'requester_session_custody_unavailable' });
   }
   // A Session from before the person was lowered may stay closed, but it never reopens on the owner's values.
   for (const moment of ['after a stop', 'after the daemon was replaced']) {
@@ -383,8 +372,8 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
   // The contract: a Restricted start runs only on what its person selected, or is refused before a Session exists.
   expect(observed['restricted, no sign-in']).toMatchObject({ started: false, code: 'agent_signed_out', births: 0, calls: [] });
   expect(observed['restricted, connected account']).toMatchObject({ started: false, births: 0, calls: [] });
-  // Until this Machine receives the person's selected key (blocker 4, PATH2-U2), their own-key start is refused.
-  expect(observed['restricted, own key']).toMatchObject({ started: false, ownerBirths: 0, calls: [] });
+  // The person's own selected key reaches the Machine, and their Agent runs on it.
+  expect(observed['restricted, own key']).toMatchObject({ started: true, births: 1, ownerBirths: 0, calls: [ownKey] });
   for (const [label, outcome] of Object.entries(observed)) {
     if (!label.startsWith('restricted')) continue;
     // Whoever sends the start and whatever they select: their own Session, on what they selected, or none.

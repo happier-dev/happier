@@ -60,6 +60,8 @@ const RestrictedSessionRuntimeSchema = lazyZodSchema(() => z.strictObject({
    */
   machineBearer: z.string().check(z.minLength(1)),
   proof: RestrictedSessionSocketProofSchema,
+  /** The same start, signed for reading this one Session: its queue, shared facts and end. */
+  detailProof: RestrictedSessionSocketProofSchema,
 }));
 export type RestrictedSessionRuntime = z.infer<typeof RestrictedSessionRuntimeSchema>;
 

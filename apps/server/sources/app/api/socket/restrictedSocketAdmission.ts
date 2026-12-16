@@ -11,12 +11,11 @@ import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/
 import { verifyCurrentExternalActionPrincipalInTx, verifyExternalActionDomainExecutionRequest,
     type VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
 import { inReadSnapshot } from "@/storage/inTx";
-import { readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 
 import type { SocketClientType } from "../socketRooms";
 import type { VerifiedApiTokenPrincipal, VerifiedAuthToken } from "@/app/auth/auth";
 
-import { admitRestrictedMachineActionRoute, readRestrictedMachineSessionPlacementInTx,
+import { admitRestrictedMachineActionRoute, readRunningRestrictedMachineSessionInTx,
     resolveEnrolledRestrictedMachineScope, type RestrictedMachineSessionPlacement } from "../utils/apiTokenRouteAdmission";
 
 type RestrictedSessionSocketAdmission = Readonly<{
@@ -72,11 +71,8 @@ export async function resolveRestrictedSessionSocketAdmission(input: Readonly<{
 
 export async function isRestrictedSessionSocketAdmissionCurrent(admission: RestrictedSessionSocketAdmission): Promise<boolean> {
     return await inReadSnapshot(async tx => {
-        const { sessionId, scope } = admission;
-        const session = await readRestrictedMachineSessionPlacementInTx(tx, scope, sessionId);
-        return Boolean(session && (session.encryptionMode === "plain" || await readSessionMachineEnvelopeInTx(tx, {
-            accountId: scope.accountId, machineId: scope.machineId, sessionId,
-        })) && await verifyCurrentExternalActionPrincipalInTx(tx, admission.binding));
+        const session = await readRunningRestrictedMachineSessionInTx(tx, admission.scope, admission.sessionId);
+        return Boolean(session && await verifyCurrentExternalActionPrincipalInTx(tx, admission.binding));
     });
 }
 

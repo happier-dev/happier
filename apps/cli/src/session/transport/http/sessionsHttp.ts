@@ -451,6 +451,8 @@ type SessionByIdRequest = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** The Session runner's snapshot reads only shared Session state. */
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
+  /** Another person's Session running here: its start signed this exact read, which returns the runner's snapshot. */
+  sessionDetailProof?: Readonly<Record<string, string>>;
 }>;
 
 async function readSessionByIdPayload(params: SessionByIdRequest) {
@@ -494,7 +496,10 @@ async function readSessionByIdPayload(params: SessionByIdRequest) {
 }
 
 export async function fetchSessionById(params: SessionByIdRequest): Promise<RawSessionRecord | null> {
-  const result = await readSessionByIdPayload(params);
+  const { sessionDetailProof, token, sessionId, reason, signal } = params;
+  const result = sessionDetailProof
+    ? await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, resolveAuthorizationHeaders: () => sessionDetailProof })
+    : await readSessionByIdPayload(params);
   return result?.session ?? null;
 }
 

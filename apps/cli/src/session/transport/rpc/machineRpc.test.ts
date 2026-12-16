@@ -98,7 +98,7 @@ import {
   sealRunnerMachineContentKeyVerifierFactV1,
   signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
@@ -129,6 +129,8 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { createManagedGuestActivityTransport } from '@/machines/managed/managedActivityTransport';
 import { ManagedMachinePublicFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -149,6 +151,7 @@ import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actio
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { createDeploymentCandidatePublicationV1, createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 /** Account content material exactly as the CLI persists it: a box seed plus its own public key. */
@@ -1283,6 +1286,70 @@ describe('callMachineRpc', () => {
         method, request: job, externalAction: { context, effectActionId: action, installationId, privateKey: keys.secretKey } }) }),
     });
     await expect(port.invoke({ action, role, input })).resolves.toMatchObject({ ok: true, result: { deployed: 'recovery' } });
+  });
+
+  it.each([
+    { actionId: 'session.stop', method: RPC_METHODS.STOP_SESSION, wrapped: false },
+    // Every Session Action without a transport of its own goes out wrapped with its target.
+    { actionId: 'execution.run.list', method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, wrapped: true },
+  ] as const)('keeps the requester sign-in back when their Agent sends $actionId to a Machine that runs their Session without it', async ({ actionId, method, wrapped }) => {
+    const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const serverUrl = 'https://agent-session.example.test';
+    const serverIdentityId = 'srv_agent_session';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 0 })).toString('base64url')}.sig`, encryption: null };
+    const machineId = 'alice-machine';
+    const installationId = 'alice-installation';
+    const target = { kind: 'machine' as const, machineId };
+    const input = { sessionId: 'bob-session-there' };
+    const request = wrapped ? createTargetedActionRpcRequestV1(input, target) : input;
+    const origin = { v: 1 as const, requestId: 'agent-session', sourceTurnId: 'turn',
+      caller: { kind: 'session' as const, sessionId: 'bob-session-here', starterDepth: 1, turnDepth: 2 },
+      callerPermissionMode: 'read-only' as const };
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-agent-session', binding: {
+      accountId: 'bob', accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
+      machineId, custodianAccountId: 'alice', installationId, actionId, requestId: origin.requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: origin.requestId, target, input }), target,
+      sessionActionOrigin: origin, sessionActionSource: { machineId: 'bob-machine', installationId: 'bob-installation' },
+    } });
+    let sessionStart: 'scoped' | undefined;
+    axiosGet.mockImplementation(async (url: string, options) => {
+      if (url === `${serverUrl}/v1/account/encryption/currentness`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      expect(url).toBe(`${serverUrl}/v1/machines/${machineId}`);
+      // Home answers how this Machine starts Sessions only when the sender asks for the access class.
+      const asked = options?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1';
+      return { data: { machine: { id: machineId, installationId, installationPublicKey: encodeBase64(receiver.publicKey),
+        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, ...(asked ? { accessClass: 'full' } : {}),
+        access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+          ...(asked && sessionStart ? { sessionStart } : {}) } } } };
+    });
+    const authorization = await projectRequesterAccountActionAuthorization({ authorization: root, serverIdentityId,
+      bootstrap: { credentials, attribution: { serverId: serverIdentityId, accountId: 'bob', machineId: 'bob-machine', installationId: 'bob-installation' },
+        serverHttpBaseUrl: serverUrl, isCurrent: async () => true, getBoundSessionId: () => 'bob-session-here' } });
+    if (!authorization) throw new Error('Requester Account authorization was not projected');
+    const opened: unknown[] = [];
+    socket.emit.mockImplementation(async (_event, packet, ack) => {
+      const content = { mode: 'plain' as const };
+      const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
+      opened.push(await openExternalActionRequesterAccountContextV1({ authorization: packet.externalActionExecution.authorization,
+        machineId, installationId, serverIdentityId, installationPrivateKey: receiver.secretKey,
+        purpose: { kind: 'machine_rpc', method, params: decoded.params } }));
+      ack({ ok: true, result: await socketRpcCodec.encodeResponse(content, { done: true }, decoded.callId) });
+    });
+    const send = () => callExactMachineRpc({ credentials, serverUrl, machineId, method, request,
+      externalAction: { context: { surface: 'agent', authority: 'account_automation', actionCaller: origin.caller, actionRequestId: origin.requestId,
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target }, effectActionId: actionId,
+      installationId: 'bob-installation', privateKey: source.secretKey } });
+    // The same request to a Machine that needs the sign-in does carry it, sealed to that Machine.
+    await expect(send()).resolves.toMatchObject({ done: true });
+    expect(opened).toEqual([expect.objectContaining({ token: credentials.token })]);
+
+    sessionStart = 'scoped';
+    const refused: unknown = await send().catch((failure: unknown) => failure);
+    expect(readMachineRpcRequestDisposition(refused)).toBe('notSent');
+    expect(parseActionExecuteFailure(refused)).toMatchObject({ effectAttempted: false,
+      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    expect(opened).toHaveLength(1);
   });
 
   it('signs a managed selected-controller RPC with the originating installation key and the destination installation tuple', async () => {

@@ -22,6 +22,7 @@ import {
     admitRestrictedMachineActionRoute,
     resolveRestrictedMachineRunAdmission,
     readRestrictedMachineSessionRoute,
+    readRestrictedMachineSessionSignedRequest,
     isApiTokenSessionRouteGranted,
     readRestrictedCredentialRouteSessionIds,
     resolveApiTokenSessionActionForRoute,
@@ -336,6 +337,7 @@ export function enableAuthentication(app: Fastify) {
                 return refuseExecution('verification_purpose');
             }
             const [routeSessionId, ...additionalSessionIds] = routeSessionIds ?? [];
+            const signed = readRestrictedMachineSessionSignedRequest(request, restrictedMachineSessionRoute);
             const proof = {
                 ...(restrictedMachineSessionRoute ? { restrictedMachineSessionRoute: true as const } : {}),
                 onRefusal: (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) => {
@@ -347,13 +349,11 @@ export function enableAuthentication(app: Fastify) {
                 machineSignature,
                 effectActionId,
                 encodedTarget,
-                method: request.method,
-                path: request.url,
-                body: request.body,
+                ...signed,
                 deploymentPreviewArtifactAdmission: readScalarHeader(request.headers[DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1]) ?? undefined,
                 ...(deploymentChildExecution ? { deploymentChildExecution } : {}),
                 ...(reviewedChild ? { reviewedChild } : {}),
-                ...(readScalarHeader(request.headers['idempotency-key']) === null ? {}
+                ...(restrictedMachineSessionRoute === 'runtime-call' || readScalarHeader(request.headers['idempotency-key']) === null ? {}
                     : { idempotencyKey: readScalarHeader(request.headers['idempotency-key'])! }),
                 ...(typeof routeSessionId === 'string' && routeSessionId.length > 0
                     ? { sessionRouteTarget: { kind: 'session' as const, sessionId: routeSessionId,
@@ -571,7 +571,8 @@ export function enableAuthentication(app: Fastify) {
                 ? ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidRequest
                 : request.routeOptions?.config?.restrictedAuthFailureError
                     ?? PRESENT_USER_REQUIRED_ERROR;
-            return reply.code(403).send(error === "team_forbidden" && isLegacyHomeCredentialDeniedForRoute(request)
+            // Like the scope refusal above, this answer is the credential's, not the route's, so no route response schema applies.
+            return reply.code(403).serializer(JSON.stringify).send(error === "team_forbidden" && isLegacyHomeCredentialDeniedForRoute(request)
                 ? { error, details: TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 }
                 : { error });
         }

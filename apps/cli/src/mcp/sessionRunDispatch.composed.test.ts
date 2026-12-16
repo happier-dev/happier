@@ -41,7 +41,7 @@ import type { HappyMcpSessionClient } from './startHappyServer';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'workflow_preflight', 'ordinary_run_authority',
+it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'guest_policy_unavailable', 'workflow_preflight', 'ordinary_run_authority',
   'home_authority', 'review_inventory', 'usage_price_read'] as const)(
   'dispatches through the production daemon/native composition for an authored Agent (%s)', async scenario => {
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
@@ -193,6 +193,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     rpcHandlerManager: new RpcHandlerManager({ scopePrefix: h.sessionId, encryptionMode: 'plain' }),
     getBackendTarget: () => ({ kind: 'backend', backendId: h.retainedAgent.agentId }),
     getCurrentSessionLocation: () => ({ machineId: 'machine', path: h.cwd }),
+    hasOwnerMetadataAuthority: () => scenario !== 'guest_policy_unavailable',
     getSessionRoleContext: () => roles, readRoleSources, getPermissionMode: () => permission,
     getWorkDepth: () => 0, getHostTurnWorkDepth: id => id === nativeTurnId ? turnDepth : undefined,
     getActiveTurnPermissionWitness: () => ({ turnId: nativeTurnId, causalPermissionAuthority: causalAuthority() }),
@@ -364,12 +365,16 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     }
     // A failed MCP policy read must not become default spawn policy merely
     // because the subsequent shared-context read succeeds.
-    if (scenario === 'policy_read_unavailable') {
+    // A guest's Agent is also told where the Run can start.
+    if (scenario === 'policy_read_unavailable' || scenario === 'guest_policy_unavailable') {
       await setAccountPolicy({ sessionAgentSpawnPolicyV1: { v: 1, permissionCeiling: 'read-only' } });
       failNextPolicyRead = true;
-      expect.soft(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' })).toMatchObject({
+      const refused = await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' });
+      expect.soft(refused).toMatchObject({
         ok: false, errorCode: 'native_agent_privileged_effect_authority_unavailable',
       });
+      if (scenario === 'guest_policy_unavailable') expect.soft(JSON.stringify(refused)).toMatch(/your own Machine/u);
+      else expect.soft(JSON.stringify(refused)).not.toMatch(/another person/u);
       expect.soft(manager?.listPublicForRequest({}, h.sessionId) ?? []).toHaveLength(0);
       return;
     }

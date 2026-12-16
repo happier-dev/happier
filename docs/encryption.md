@@ -114,8 +114,9 @@ identities are introduced; it does not imply automatic access to every
 credential in a member's Account. Removing access cannot retract bytes already
 obtained.
 
-A person who starts a Session, Workflow or external Action on another person's
-Machine hands that Machine their device bearer and, for an E2EE Account, the
+This paragraph doesn't apply to a Session start by an Account with post-quantum
+enrollment. A person who starts a Session, Workflow or external Action on another
+person's Machine hands that Machine their device bearer and, for an E2EE Account, the
 Account content key pair (`encryption { publicKey, machineKey }`): the same shape
 a QR- or terminal-paired device holds. The host daemon persists exactly that in
 its `requester-session-credentials/` custody. A device that holds the Account
@@ -136,9 +137,14 @@ credential.
 
 The CLI may carry a rotated credential's current content root and recovery
 locator in an installation-sealed `rotatedContent` envelope only when the
-destination installation is verified to belong to the same Account. A rotated
-requester receives a relink refusal for foreign destinations, including
-Machines reached through Team or Group grants. The sealer also refuses a
+destination installation is verified to belong to the same Account. When an
+Account with post-quantum enrollment starts a Session on another person's
+Machine, its bearer, content key pair, content root and recovery locator stay on
+its own devices. Its device seals that Session's data key, the Agent entry and
+the launch profile to the Machine's installation X-Wing key, and delivers
+selected secrets as Session secret grants. The Machine uses its own sign-in with
+the signed start. Handoff, Workflow, Agent-started, detached and other work there
+that needs Account content is refused with `pq_account_foreign_machine`. The sealer also refuses a
 missing or mismatched installation key pin. For rotated custody, the CLI
 authenticates the key through SELF-wrapped Machine content or, when the Machine
 DEK is OTHER-wrapped, through the Machine's `installationKeySelfBindingV1`.
@@ -4983,6 +4989,16 @@ and trigger revision to Home. An empty list records an evaluated selection.
 Home verifies the selected references and signs them with the exact spawn
 authorization. The requester’s Account executor still settles its Before runs.
 
+The requester then seals the new Session's key, its owner metadata and the key
+that opens the first request to the installation's X-Wing key
+(`sealManagedControllerActionCodecV1`, purpose `requester-bootstrap`). The box
+context is the signed authorization's token and binding, so a packet can't move
+to another start. The daemon opens it once with its installation seed, at
+admission, and later launch steps read that result. The sealing owner throws
+without an X-Wing recipient, and the opening owner returns null for an X25519
+packet on this root. The packet never holds the requester's bearer, content
+root, recovery locator or a secret value.
+
 For first attach, the installed daemon signs `GET /v2/sessions/:sessionId`
 with the same spawn authorization and its installed bearer. Home binds the
 Session's creation tag, requester Account and current committed placement to
@@ -9076,7 +9092,10 @@ carries the exact Machine and installation ids. Home checks the current Account
 X-Wing binding and the selected own Machine's durable content-root upgrade in the
 birth transaction, including the installation X-Wing key when registered. A
 stale or unready installation returns
-`session-content-root-upgrade-pending` before a new Session is written. Rejoining
+`session-content-root-upgrade-pending` before a new Session is written. A
+scoped start on another person's Machine also stores the starting person's SELF
+envelope, without this check: that installation opens its own sealed copy of the
+Session key and never the person's envelope. Rejoining
 reads the existing owner envelope and preserves its key. When an authenticated
 creation response echoes the submitted envelope, the creator reuses the key it
 just generated. If the returned envelope differs, the creator opens it. The
@@ -9087,7 +9106,7 @@ that eligible recipient's signed current binding before birth and seals the
 Session DEK as OTHER. Home rechecks eligibility and the binding fingerprint in
 the birth transaction. A changed binding refuses the whole birth with
 `recipient_changed`, so the creator can prepare again. While an Account's
-recovery key has not been rotated, seeded and replay births, foreign-Machine
+recovery key has not been rotated, seeded and replay births, other foreign-Machine
 creators, and non-rotated CLI requester births still use the predecessor
 envelope where they previously used it.
 

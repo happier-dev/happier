@@ -12,7 +12,9 @@ type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
          * Full lets whoever controls the Machine read the requester's Account; present only when the Home projects it.
          * `restrictableSources` are the grants whose "Restricted for me" the requester can still turn on.
          */
-        accessClass?: Readonly<{ effective: MachineAccessClassV1; restrictableSources: readonly PrincipalRefV1[] }> }>
+        accessClass?: Readonly<{ effective: MachineAccessClassV1; restrictableSources: readonly PrincipalRefV1[] }>;
+        /** Home's decision that this start carries no sign-in, whatever the access class. */
+        sessionStart?: 'scoped' }>
     | Readonly<{ kind: 'refused'; result: Extract<SessionSpawnNewResultV1, { type: 'error' }> }>;
 
 /** The inventory owner already classifies a known own Machine; uncertain custody still needs access. */
@@ -50,7 +52,8 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
         custodian: access.custodian,
     }, ...(effective ? { accessClass: { effective, restrictableSources: access.ownAccessSources
         .filter(source => source.accessClass !== undefined && source.selfRestricted !== true)
-        .map(source => source.principal) } } : {}) };
+        .map(source => source.principal) } } : {}),
+    ...(access.access.sessionStart ? { sessionStart: access.access.sessionStart } : {}) };
 }
 
 /**

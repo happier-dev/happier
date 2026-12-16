@@ -27,7 +27,7 @@ import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessCla
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { auth } from '@/app/auth/auth';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
-import { verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
+import { resolveExternalActionExecutionMachineAdmissionInTx, verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -142,8 +142,8 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     if (input.signal.aborted || (input.isOriginalSourceCurrent && !await input.isOriginalSourceCurrent())) return { kind: 'unavailable' };
     const initial = await inReadSnapshot(async tx => {
         if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return null;
-        const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
-            machineId: binding.machineId, actionId: binding.actionId });
+        const admission = await resolveExternalActionExecutionMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
+            machineId: binding.machineId, actionId: binding.actionId, executionBinding: binding });
         if (admission.kind !== 'admitted' || admission.installationId !== binding.installationId
             || admission.custodianAccountId !== binding.custodianAccountId
             || binding.accountEncryptionMode === undefined) return null;
@@ -948,8 +948,8 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
             || !isExternalActionManagedWakeRootV1(binding)
             || binding.machineId !== target.enrolledMachineId
             || !await verifyCurrentExternalActionPrincipalInTx(tx, binding)) throw new ManagedMachineError('admission_unavailable');
-        const admitted = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
-            machineId: binding.machineId, actionId: binding.actionId });
+        const admitted = await resolveExternalActionExecutionMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
+            machineId: binding.machineId, actionId: binding.actionId, executionBinding: binding });
         if (admitted.kind !== 'admitted' || admitted.installationId !== binding.installationId
             || admitted.custodianAccountId !== binding.custodianAccountId
             || binding.accountEncryptionMode === undefined) throw new ManagedMachineError('admission_unavailable');

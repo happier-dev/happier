@@ -158,6 +158,9 @@ export async function resolveProfileSkillSeedsAtAdmissionV1(input: Readonly<Reco
 ): Promise<Readonly<{ ok: true; input: Readonly<Record<string, unknown>>; profileToolCalls?: TranscriptToolCalls;
     profileRevision?: LaunchProfileRevisionV1 }> | ActionExecuteFailure> {
     if (typeof input.profileId !== 'string') return { ok: true, input };
+    // The requester's own host admitted this Profile before the Home signed the start. This Machine can read only
+    // its installed Account's Profiles, so it takes the admitted input as it came.
+    if (context.externalActionExecutionAuthorization?.binding.restrictedTarget === true) return { ok: true, input };
     const opened = await readStartLaunchProfileAtAdmissionV1(input.profileId, deps, context);
     if (!opened.ok) return opened;
     const { profile, revision: profileRevision } = opened;

@@ -82,6 +82,12 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   readHomeServerIdentityId?: () => string | null | undefined;
   /** Authenticated runtime Account identity for strict V2 execution origins. */
   runtimeAccountId?: string;
+  /**
+   * Another Account's Session hosted on this Machine (its runtime principal is not the
+   * token's Account). Decided once by the Session's runtime principal owner; Run starts
+   * refuse it with a typed result.
+   */
+  guestSession?: boolean;
   /** Accepted Session custody observation, never metadata or public request input. */
   readRequesterWorkAttributionV1?: () => Promise<import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | null>;
   /** Session-owned Run listing dependency, injected by the runtime principal owner. */

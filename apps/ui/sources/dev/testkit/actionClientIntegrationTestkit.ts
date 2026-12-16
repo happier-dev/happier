@@ -161,6 +161,17 @@ export async function continueUiRequesterMachineFirstFullUse<T>(
     return result;
 }
 
+/** The person's answer to the question asked before their first use of a teammate's Machine. */
+export function installPersonFirstUseAnswerBoundary(): () => void {
+    const ask = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (title, _message, buttons) => {
+        const { t } = await import('@/text');
+        const answer = buttons?.find(button => button.text === t('machines.sharing.accessClass.firstUseContinue'));
+        if (!answer) throw new Error(`Unexpected question: ${title}`);
+        answer.onPress?.();
+    });
+    return () => ask.mockRestore();
+}
+
 export const pressUiEnvironmentDatabaseAction: typeof import('./actionClientIntegrationTestkit.d.mts').pressUiEnvironmentDatabaseAction =
     async ({ target, action, input, execute }) => {
         const [{ createPluginSurfaceActionControls }, { projectNativeJsonValueForTransport }, { PluginUiActionControlExecutionV1Schema }] = await Promise.all([

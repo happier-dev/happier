@@ -1527,10 +1527,13 @@ describe('finite managed wake original Action authority (real storage)', () => {
         } finally { tokenAdmission.mockRestore(); }
     });
 
-    it.each(['owner', 'wrong-requester', 'wrong-root', 'no-manage', 'session-input-use', 'session-input-opted-out', 'owner-send-opted-out', 'delegated-owned-guest'] as const)('admits the real requester and exact root at the finite wake boundary (%s)', async disposition => {
+    it.each(['owner', 'wrong-requester', 'wrong-root', 'no-manage', 'session-input-use', 'session-input-post-quantum', 'session-input-opted-out', 'owner-send-opted-out', 'delegated-owned-guest'] as const)('admits the real requester and exact root at the finite wake boundary (%s)', async disposition => {
         const test = await setup();
         const ownerSendOptedOut = disposition === 'owner-send-opted-out';
-        const requester = ownerSendOptedOut ? test.account : await db.account.create({ data: { encryptionMode: 'plain' } });
+        // A post-quantum Account may only start a Session here, and only with its sealed start.
+        const postQuantum = disposition === 'session-input-post-quantum';
+        const requester = ownerSendOptedOut ? test.account : await db.account.create({ data: postQuantum
+            ? { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', accountScopedWriteV2At: new Date() } : { encryptionMode: 'plain' } });
         const delegated = disposition === 'delegated-owned-guest';
         const sessionInput = delegated || disposition.startsWith('session-input-');
         if (delegated) {
@@ -1549,6 +1552,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             machineId: test.guest.id, requestId: test.requestId,
             actionId: ownerSendOptedOut ? SESSION_MESSAGE_SEND_ACTION_ID_V1 : sessionInput ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'projects.script.run',
             ...(sessionInput || ownerSendOptedOut ? { machineRuntimeDemand: 'required' as const } : {}),
+            ...(postQuantum ? { restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [] } : {}),
             requestEnvelopeDigest: 'd'.repeat(43), target: { kind: 'machine', machineId: test.guest.id } });
         if (disposition === 'wrong-requester') await db.machineGrant.deleteMany({ where: { principalKind: 'account',
             machineId: { in: [test.guest.id, test.controller.id] }, accountId: requester.id,
@@ -1571,7 +1575,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const result = await prepareManagedFiniteActionWake({ io: new Server(), signal: new AbortController().signal,
             actionOrigin: disposition === 'wrong-root' ? { ...root, binding: { ...root.binding, requestId: randomUUID() } } : root,
             forwardRpc });
-        const allowed = disposition === 'owner' || disposition === 'session-input-use' || delegated;
+        const allowed = disposition === 'owner' || disposition === 'session-input-use' || postQuantum || delegated;
         if (ownerSendOptedOut) {
             const custody = await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: root }));
             expect.soft(custody?.target).toBeUndefined();

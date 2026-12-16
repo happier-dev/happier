@@ -16,6 +16,8 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { RestrictedSessionStartValuesV1Schema, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
@@ -107,6 +109,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { retainRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
@@ -151,7 +154,7 @@ import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/ses
 import { buildAcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeStoredCredentials, encodeStoredCredentials } from '@/persistence';
 import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
@@ -4115,7 +4118,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // Another person's Restricted start arrives signed for this installation; the
   // installed Account only carries it. Every name and value here is synthetic.
   async function launchForAnotherPerson(selection: Partial<ExecuteSpawnSessionRequestParams['options']>,
-    installed: ExecuteSpawnSessionRequestParams['credentials'] = storage.credentials) {
+    installed: ExecuteSpawnSessionRequestParams['credentials'] = storage.credentials, startValues?: RestrictedSessionStartValuesV1) {
     const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('Expected the fixture Account Settings snapshot');
@@ -4139,17 +4142,27 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const binding = { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
       accountId: 'another-person', custodianAccountId: 'df38-owner', serverIdentityId: 'srv_df38_owner', machineId: 'df38-machine',
       installationId: 'df38-installation', requestId: 'another-person-start', requestEnvelopeDigest: 'a'.repeat(64),
-      target: { kind: 'machine', machineId: 'df38-machine' }, restrictedTarget: true } as const;
+      target: { kind: 'machine', machineId: 'df38-machine' }, restrictedTarget: true,
+      // Only an encrypted Account's start brings its custom Agent and launch profile.
+      ...(startValues ? { accountEncryptionMode: 'e2ee' as const, restrictedSessionSpawnCodec: true as const,
+        restrictedSpawnBeforeActionSelection: [] } : {}) } as const;
+    const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'home-signed-spawn', binding,
+      ...(startValues ? { requesterAccountContext: { kind: 'installation_sealed_v1' as const, installationId: binding.installationId,
+        ciphertext: 'sealed-start' } } : {}),
+      requesterHttpProjection: { accountId: binding.accountId, serverId: 'df38-home', serverIdentityId: binding.serverIdentityId,
+        serverHttpBaseUrl: configuration.serverUrl, accountEncryptionMode: binding.accountEncryptionMode,
+        isCurrent: async () => true, createRequestHeaders: async () => ({}) } };
+    if (startValues) retainRestrictedSessionBirthCarrier(authorization, {
+      birth: { ownerMetadata: { t: 'encrypted', c: 'sealed-to-the-person' }, dataEncryptionKey: 'sealed-to-the-person',
+        sessionDataKey: encodeBase64(new Uint8Array(32).fill(7)) },
+      startValues });
     try {
       const result = await executeSpawnSessionRequest({ ...input, credentials: installed, freshCallerDemand: new AbortController().signal,
         sessionHost: { prestart: sharedHost, addSession: sharedHost, setIdleWarmth: sharedHost,
           readIdleHost: sharedHost, stopIdleHost: sharedHost, adoptReattachedSessions: sharedHost },
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'owner-native' },
         options: { ...input.options, agentTarget: claude, terminal: { mode: 'plain' }, ...selection,
-          ...(selection.existingSessionId ? {} : { spawnActionContext: { externalActionExecutionAuthorization: { v: 1,
-            token: 'home-signed-spawn', binding, requesterHttpProjection: { accountId: binding.accountId, serverId: 'df38-home',
-              serverIdentityId: binding.serverIdentityId, serverHttpBaseUrl: configuration.serverUrl,
-              accountEncryptionMode: 'plain', isCurrent: async () => true, createRequestHeaders: async () => ({}) } } } }) },
+          ...(selection.existingSessionId ? {} : { spawnActionContext: { externalActionExecutionAuthorization: authorization } }) },
       });
       const ownerReads = vi.mocked(axios.get).mock.calls.slice(readsBefore).map(([url]) => new URL(String(url)).pathname)
         .filter(path => /\/(?:settings|entity-rows|connect)(?:\/|$)/u.test(path));
@@ -4157,12 +4170,22 @@ describe('Custom ACP fresh daemon launch composition', () => {
     } finally { homeWrites.mockImplementation(writeHome); }
   }
 
+  const unusableCredential = { errorMessage: expect.stringContaining('can’t be used on someone else’s computer yet'),
+    errorDetail: { code: 'connected_account_session_binding_unavailable' } };
   it.each([
     { label: 'no sign-in selected', selection: {},
       refusal: { errorCode: 'agent_signed_out', errorMessage: "Sign in to Agent 'claude' before starting a session." } },
     { label: 'a connected account selected', selection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
       'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } } },
-      refusal: { errorDetail: { code: 'connected_account_session_binding_unavailable', message: expect.stringContaining("'work'") } } },
+      refusal: unusableCredential },
+    { label: 'a Team credential selected', selection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/claude-subscription': { source: 'team_resource' as const, resourceId: 'team-key', deliveryMode: 'brokered' as const } } } },
+      refusal: unusableCredential },
+    { label: 'a Team model selected', selection: { environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' },
+      modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, resourceId: 'team-model', teamId: 'team',
+        expectedResourceRevision: 1, deliveryMode: 'brokered' as const, modelId: 'model',
+        agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) } } },
+      refusal: unusableCredential },
     { label: 'a launch profile selected', selection: { profileId: 'owner-profile' },
       refusal: { errorMessage: expect.stringContaining('its instructions and skills stay in your library'),
         errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { profileId: 'owner-profile' } } } },
@@ -4181,6 +4204,45 @@ describe('Custom ACP fresh daemon launch composition', () => {
     // The owner disabled this Agent for themselves; the launch still reaches its one birth, which the fixture Home refuses.
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it("starts another person's Session with the launch profile its start brought", async () => {
+    const { result, ...reached } = await launchForAnotherPerson({ profileId: 'their-profile', environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } },
+      undefined, RestrictedSessionStartValuesV1Schema.parse({
+        launchProfile: LaunchProfileV2Schema.parse({ v: 2, id: 'their-profile', name: 'Work', createdAt: 1, updatedAt: 1 }) }));
+    // Neither this Machine nor its owner holds that profile; the launch still reaches its one birth.
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+    expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  // The Machine owner's own 'missing' points at a command that isn't there, and their 'alpha' at one that is.
+  it.each([
+    { label: 'that only they have', id: 'their-agent', installed: true, expected: { errorDetail: { code: 'credential_scope_denied' } }, births: 1 },
+    { label: "whose id the Machine owner's uninstalled Agent also has", id: 'missing', installed: true,
+      expected: { errorDetail: { code: 'credential_scope_denied' } }, births: 1 },
+    { label: "that isn't installed, though the Machine owner's Agent with that id is", id: 'alpha', installed: false,
+      expected: { errorCode: 'agent_cli_missing' }, births: 0 },
+  ])("starts another person's Session only with the custom Agent its start brought: one $label", async ({ id, installed, expected, births }) => {
+    const command = installed ? await writeExecutableShim({ dir: storage.home, fileName: 'their-agent',
+      contents: process.platform === 'win32' ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n' }) : join(storage.home, 'not-installed');
+    const { result, ...reached } = await launchForAnotherPerson({ agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent',
+      identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: id }) }, undefined,
+    RestrictedSessionStartValuesV1Schema.parse({ agent: { id, name: id, title: 'Their Agent',
+      launch: { kind: 'command', command, args: [] }, env: {}, createdAt: 1, updatedAt: 1 } }));
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...expected });
+    expect(reached).toEqual({ births, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it("stops another person's custom-Agent Session through the Agent its start brought", async () => {
+    const { agent } = RestrictedSessionStartValuesV1Schema.parse({ agent: { id: 'their-agent', name: 'their-agent', title: 'Their Agent',
+      launch: { kind: 'command', command: process.execPath, args: [] }, env: {}, createdAt: 1, updatedAt: 1 } });
+    const agentTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'their-agent' });
+    const runtimeDescriptorV1 = RuntimeDescriptorV1Schema.parse({ v: 1, agentId: 'custom-acp', agent: { definitionId: 'their-agent' } });
+    // Stop and terminal supervision read the Session's Agent again; the installed Account has no 'their-agent'.
+    expect(await resolveTrackedSessionTerminalPresentation({ trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon',
+      pid: process.pid, scopedSessionAgent: { definition: agent!, accountId: 'another-person' },
+      spawnOptions: { directory: storage.home, agentTarget, runtimeDescriptorV1,
+        backendTarget: projectResolvedAgentBackendTarget(agentTarget, runtimeDescriptorV1.agentId) } }, 'plain')).toEqual({ kind: 'none' });
   });
 
   it("refuses to reopen another person's Session on a Restricted installation without the key it started with", async () => {

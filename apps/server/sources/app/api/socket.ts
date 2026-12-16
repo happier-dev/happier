@@ -806,11 +806,12 @@ export function startSocket(app: Fastify, options: Readonly<{
             // handshake. The client can emit its first replacement as soon as
             // it receives `connect`; registering later in the async connection
             // callback races that packet and can silently lose the declaration.
-            if (clientType === "user-scoped" || clientType === "session-scoped" && ephemeralRunnerAdmission?.kind !== "restricted-session") {
+            // A guest's Session process observes its own Session as that Session's Account, like any runtime.
+            if (clientType === "user-scoped" || clientType === "session-scoped") {
                 registerSessionHumanPresenceSocketHandlers({
                     presence: humanPresence,
                     socket,
-                    accountId: verified.userId,
+                    accountId: sessionAccountId,
                 });
             }
 
@@ -1258,7 +1259,9 @@ export function startSocket(app: Fastify, options: Readonly<{
 
 
         // Handlers
-        if (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === "session-runtime") {
+        // A guest's Session process reports its own usage, billed to the guest, for its bound Session only.
+        if (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === "session-runtime"
+            || ephemeralRunnerAdmission.kind === "restricted-session") {
             usageHandler(
                 userId,
                 socket,

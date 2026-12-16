@@ -14,6 +14,7 @@ export type { BundledPluginUiAppArtifactInventory, PluginHostBundledUiDeclaratio
 export function installBundledPluginUiArtifactsForTests(artifacts: BundledPluginUiAppArtifactInventory): () => void;
 export function installBundledPluginUiDeclarationsForTests(declarations: readonly PluginHostBundledUiDeclaration[]): () => void;
 export function installPersonTransientConfirmationBoundary(): () => void;
+export function installPersonFirstUseAnswerBoundary(): () => void;
 
 export function continueUiRequesterMachineFirstFullUse<T>(
     expected: Readonly<{ serverId: string; machineId: string; memberAccountId: string; owner: string }>,
@@ -219,6 +220,7 @@ type UiDaemonVoiceAgent = Readonly<{
 
 export function connectUiActionClient(params: Readonly<{
     serverUrl: string;
+    addressAnchorUrl?: string;
     publicEndpoint?: string;
     credentials: AuthCredentials;
     withAccountLifecycle?: boolean;

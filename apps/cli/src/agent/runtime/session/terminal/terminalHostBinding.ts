@@ -22,7 +22,7 @@ export async function publishNativeAgentTerminalHostBinding(params: Readonly<{
     const lifecycle = resolveExistingTerminalHostLifecycle({ ...params.session.getMetadataSnapshot(), terminal }, attachment) ?? 'owned';
     let updatedMetadata: Metadata | null = null;
     const publishToDaemon = params.publishOwnerRuntimeFacts;
-    await writeSessionOwnerRuntimeFacts({
+    const outcome = await writeSessionOwnerRuntimeFacts({
         session: params.session,
         facts: { terminal },
         writeLocally: () => params.session.updateMetadata(metadata => {
@@ -35,6 +35,8 @@ export async function publishNativeAgentTerminalHostBinding(params: Readonly<{
             updatedMetadata = snapshot ? { ...snapshot, terminal } : null;
         }),
     });
+    // Nobody here can save the binding, but the daemon still runs this terminal and needs to know it.
+    if (outcome === 'not_kept') updatedMetadata = { ...params.session.getMetadataSnapshot(), terminal } as Metadata;
     if (updatedMetadata) await params.reportSessionMetadataToDaemon({ sessionId: params.session.sessionId, metadata: updatedMetadata });
     await bindHerdrAgentIfNeeded({ session: params.session, sessionId: params.session.sessionId,
         agent: params.agentId, terminal, preserveHostOnClose: lifecycle === 'owned',

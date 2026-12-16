@@ -608,6 +608,7 @@ import {
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
+import { isScopedSessionLaunch, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
 import { createForegroundAgentRuntimeAdmissionOwner } from '../agentRuntime/foregroundAdmission';
 import {
@@ -4666,6 +4667,9 @@ export async function startDaemonSessionControlRuntime(
             return await completeResume(existingSessionPreGate.shortCircuitResult);
           }
 
+          // Another person's scoped start is prepared for them, never as the installed Account.
+          const scopedLaunch = !requesterRuntime && isScopedSessionLaunch({ token: spawnParams.credentials.token, options });
+          const scopedRequester = scopedLaunch ? readScopedSessionRequester({ token: spawnParams.credentials.token, options }) : undefined;
           const spawnResult = await spawnConcurrencyGate.run(
             async () =>
               await (await import('./executeSpawnSessionRequest')).executeSpawnSessionRequest({
@@ -4676,9 +4680,10 @@ export async function startDaemonSessionControlRuntime(
                 machineId: spawnParams.machineId,
                 freshCallerDemand,
                 ...(behavior.preparedProviderRestart ? { preparedProviderRestart: behavior.preparedProviderRestart } : {}),
-                prepareAgentIsolationMember: prepareSessionAgentIsolationMember(requesterRuntime,
+                prepareAgentIsolationMember: prepareSessionAgentIsolationMember(requesterRuntime
+                    ?? (scopedRequester && { bootstrap: { ...scopedRequester, savedSecretOperationContext: {} } }),
                   shutdownCancellationDomains.daemonWorkSignal, ordinaryAgentIsolationAccountSource
-                    ?? (!requesterRuntime && !existingSessionId
+                    ?? (!requesterRuntime && !scopedLaunch && !existingSessionId
                       && params.agentIsolation?.read()?.enabled === true
                       ? await captureFreshAgentIsolationAccountSource(shutdownCancellationDomains.daemonWorkSignal) : undefined)),
                 prepareNativeFilesystemEffect: input => {
@@ -13685,7 +13690,23 @@ export async function startDaemonSessionControlRuntime(
             const operation = request.operation;
             const unavailable = { ok: false as const, error: { code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
               message: 'Requester Session facts are unavailable' } };
+            // Only the launch this daemon admitted for this tracked Session, never one it selects again.
+            const readAdmittedConfiguredAcpLaunch = async (isCurrent: () => Promise<boolean>) => {
+              const admitted = trackedSession?.runnerAgentInvocationContext?.configuredAcpLaunch;
+              if (!admitted || !await isCurrent()) return unavailable;
+              return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
+                kind: 'configured_acp_launch' as const, definitionId: admitted.definitionId, material: admitted.material,
+              } } };
+            };
             const requester = trackedSession?.requesterSessionRuntimeContext;
+            // A scoped Session runs for a person with no runtime on this Machine: its runner reads only the custom
+            // Agent launch this daemon admitted from their signed start.
+            if (!requester && trackedSession?.scopedSessionRequester && operation.kind === 'admitted_facts.read'
+              && operation.demand.kind === 'configured_acp_launch') {
+              if (request.context.executionRunSnapshotId || trackedSession.happySessionId !== sessionId) return unavailable;
+              return await readAdmittedConfiguredAcpLaunch(async () => !context.signal?.aborted
+                && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent());
+            }
             const bootstrap = requester?.bootstrap;
             if (!trackedSession || request.context.executionRunSnapshotId || !bootstrap?.homeServerIdentityId
               || trackedSession.happySessionId !== sessionId || bootstrap.getBoundSessionId() !== sessionId
@@ -13729,14 +13750,7 @@ export async function startDaemonSessionControlRuntime(
                   }) }),
               } } };
             }
-            if (demand.kind === 'configured_acp_launch') {
-              // Only the launch this daemon admitted for this tracked Session, under its requester.
-              const admitted = trackedSession.runnerAgentInvocationContext?.configuredAcpLaunch;
-              if (!admitted || !await isCurrent()) return unavailable;
-              return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
-                kind: 'configured_acp_launch' as const, definitionId: admitted.definitionId, material: admitted.material,
-              } } };
-            }
+            if (demand.kind === 'configured_acp_launch') return await readAdmittedConfiguredAcpLaunch(isCurrent);
             if (demand.kind === 'capability_selection') {
               const { readAdmittedCapabilitySelection } = await import('../agentRuntime/readAdmittedCapabilitySelection');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedCapabilitySelection({

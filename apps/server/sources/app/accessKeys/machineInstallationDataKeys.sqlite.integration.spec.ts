@@ -201,13 +201,19 @@ describe("Machine installation data keys (SQLite integration)", () => {
         expect((await read()).installationKeySelfBindingV1).toBeNull();
     });
 
-    it("refuses installation envelopes without a signed binding or for a foreign Account", async () => {
+    it("delivers a Session key to an unsigned Full installation, but not its Machine key or to an unsigned Restricted one", async () => {
         const unbound = await boundMachine({ signed: false });
         const scope = { purpose: "session", sessionId: unbound.sessionId } as const;
         const envelope = (await unbound.seal(sessionKey, scope))!;
         const unboundBinding = { accountId: unbound.accountId, machineId: unbound.machineId, sessionId: unbound.sessionId };
+        await expect(inTx(tx => setMachineInstallationDataKeyInTx(tx, { accountId: unbound.accountId, machineId: unbound.machineId,
+            installationDataEncryptionKey: envelope }))).resolves.toEqual({ ok: false, reason: "machine-recipient-unavailable" });
+        await db.machine.update({ where: { id: unbound.machineId }, data: { accessClass: "restricted" } });
         await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...unboundBinding, data: "nonce", machineEnvelope: envelope })))
             .resolves.toEqual({ ok: false, reason: "machine-recipient-unavailable" });
+        await db.machine.update({ where: { id: unbound.machineId }, data: { accessClass: "full" } });
+        await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...unboundBinding, data: "nonce", machineEnvelope: envelope })))
+            .resolves.toMatchObject({ ok: true });
 
         const bound = await boundMachine();
         const other = await boundMachine();

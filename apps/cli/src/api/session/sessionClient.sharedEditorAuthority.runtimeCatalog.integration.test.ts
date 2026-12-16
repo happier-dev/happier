@@ -17,6 +17,12 @@ import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetad
 import { applyStartupMetadataUpdateToSession, buildModelOverride } from '@/agent/runtime/startupMetadataUpdate';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import type { TerminalHostHandle } from '@happier-dev/agents';
+import { HOST_SESSION_RUNTIME_PLAN_KIND, type HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
+import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
+import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
+import { createNativeAgentSessionWorkStateService } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
+import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
 
 const {
     mockIo,
@@ -366,6 +372,64 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             code: 'metadata_privacy_upgrade_required',
         });
         expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
+    });
+
+    describe('an Agent opening in a Session whose person is not signed in here', () => {
+        beforeEach(() => {
+            fetchSessionByIdCompatMock.mockResolvedValue({
+                metadataLayoutVersion: 1, metadata: sharedMetadataCiphertext('Before'), metadataVersion: 4,
+                agentState: null, agentStateVersion: 2, encryptionMode: 'e2ee', dataEncryptionKey: null,
+            });
+        });
+
+        it('opens with its own resume details kept in this process', async () => {
+            const session = createSharedEditorClient();
+            const runtimeDescriptorV1 = { v: 1, agentId: 'claude', agent: { backendMode: 'native', configDir: '/tmp/claude' } } as const;
+            const operations = { subscribeRuntimeEvents: () => () => undefined };
+            const plan = withHostSessionRuntimeIdentityPublication({
+                plan: { kind: HOST_SESSION_RUNTIME_PLAN_KIND, agentId: 'claude', opts: {},
+                    config: { createSessionRuntime: async () => ({ operations, runtimeDescriptorV1 }) },
+                } as unknown as HostSessionRuntimePlan,
+                identity: { runtimeDescriptor: null, runtimeCapabilities: null, runtimeFacets: null },
+            });
+
+            const created = await plan.config.createSessionRuntime!({ session } as never);
+
+            expect(created.runtimeDescriptorV1).toEqual(runtimeDescriptorV1);
+            expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
+        });
+
+        it('binds its terminal and tells the daemon, without asking it to save the binding', async () => {
+            const session = createSharedEditorClient();
+            const handle: TerminalHostHandle = { kind: 'pty', sessionName: 'guest-terminal', attachMetadata: {
+                attachStrategy: 'terminal_host', topology: 'exclusive', locality: 'same_machine',
+                maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' } };
+            // Both callbacks are the runner→daemon process boundary; the daemon can't seal for this person either.
+            const reportSessionMetadataToDaemon = vi.fn(async (_input: { metadata: Record<string, unknown> }) => undefined);
+            const publishOwnerRuntimeFacts = vi.fn(async () => { throw new Error('agent_runtime_daemon_service_owner_runtime_publication_failed'); });
+
+            await publishNativeAgentTerminalHostBinding({ session, handle, agentId: 'claude',
+                reportSessionMetadataToDaemon, publishOwnerRuntimeFacts });
+
+            expect(reportSessionMetadataToDaemon.mock.calls.map(([input]) => input.metadata.terminal))
+                .toEqual([buildTerminalMetadataFromHostHandle(handle)]);
+            expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
+        });
+
+        it("takes the Agent's todos without trying to save them", async () => {
+            const publishOwnerRuntimeFacts = vi.fn(async () => { throw new Error('agent_runtime_daemon_service_owner_runtime_publication_failed'); });
+            const publisher = createNativeAgentSessionWorkStateService({
+                session: createSharedEditorClient(), pluginId: 'acme.agent', contributionId: 'runtime', agentId: 'runtime', occurrenceId: 'occurrence-1',
+                declarations: [{ id: 'todos', itemKinds: ['todo'] }], isCurrent: () => true,
+                readOwnerRuntimeFactsPublisher: () => publishOwnerRuntimeFacts,
+            }).publisher('todos');
+
+            expect(await publisher.publish({ sourceSequence: 1, observedAtMs: 5, items: [{
+                localId: 'todo-1', kind: 'todo', origin: 'vendor', status: 'active', title: 'Write the migration', updatedAtMs: 5,
+            }] })).toMatchObject({ status: 'applied' });
+            expect(publishOwnerRuntimeFacts).not.toHaveBeenCalled();
+            expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
+        });
     });
 
     it('fails owner-only operations before any effect', async () => {

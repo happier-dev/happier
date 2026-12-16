@@ -2,7 +2,7 @@ import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActi
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openInstalledControllerCodec } from './openInstalledControllerCodec';
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput } from '@/api/externalActionExecutionAuthorization';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -98,7 +98,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     if (authorization.requesterAccountContext
       && authorization.binding.accountId !== authorization.binding.custodianAccountId) {
       const installation = readInstallationIdentityIfExistsSync();
-      if (installation && openManagedControllerActionCodecV1({ authorization, machineId: input.machineId,
+      if (installation && await openInstalledControllerCodec({ authorization, machineId: input.machineId,
           installationId: installation.installationId, serverIdentityId: authorization.binding.serverIdentityId,
           installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') })) return { authorization };
     }

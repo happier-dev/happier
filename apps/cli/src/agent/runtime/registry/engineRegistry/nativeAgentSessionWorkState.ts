@@ -180,7 +180,7 @@ function unavailablePublisher(code: string): WorkStatePublisher {
 
 export function createNativeAgentSessionWorkStateService(params: Readonly<{
     session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>
-        & Partial<Pick<ApiSessionClient, 'getLastObservedMessageSeq' | 'canWriteOwnerMetadata'>>;
+        & Partial<Pick<ApiSessionClient, 'getLastObservedMessageSeq' | 'canWriteOwnerMetadata' | 'hasOwnerMetadataAuthority'>>;
     /**
      * A protected runner's route to its daemon, which writes the owner work state. Read at each
      * publication: a host can bind its checklist before the Session's runtime exists.
@@ -315,7 +315,8 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                             };
                             // A protected runner holds only the Session key; its daemon merges the same publication.
                             await writeSessionOwnerRuntimeFacts({
-                                session: { canWriteOwnerMetadata: () => params.session.canWriteOwnerMetadata?.() ?? true },
+                                session: { canWriteOwnerMetadata: () => params.session.canWriteOwnerMetadata?.() ?? true,
+                                    hasOwnerMetadataAuthority: () => params.session.hasOwnerMetadataAuthority?.() ?? true },
                                 facts: { workState: publication },
                                 publishToDaemon: params.readOwnerRuntimeFactsPublisher?.(),
                                 writeLocally: () => params.session.updateMetadata((metadata) => {

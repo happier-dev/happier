@@ -69,7 +69,9 @@ describe("another person's Restricted start on this Machine", () => {
       requestId: 'guest-restricted-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
       restrictedTarget: true,
       ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
-    } });
+    },
+    // An encrypted Account's start arrives sealed to this installation; a plain Account's carries nothing private.
+    ...(mode === 'e2ee' ? { requesterAccountContext: { kind: 'installation_sealed_v1', installationId, ciphertext: 'sealed-start' } } : {}) });
     const creationKey = `restricted-${mode}`;
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId },
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },

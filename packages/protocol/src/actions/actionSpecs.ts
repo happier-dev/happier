@@ -168,6 +168,7 @@ import {
   type ActionId,
   type PluginDevLoopActionIdV1,
   type RuntimeActionIdV1,
+  isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
   isWorkflowRunSummaryActionIdV1,
@@ -2163,6 +2164,30 @@ export function isSessionTargetPreparationAction(id: ActionId): boolean {
   // Run scope also accepts omitted/null detached Sessions, so it cannot declare
   // a selector operand merely to authorize these preparation reads.
   return isSessionPreparationRootActionIdV1(id) || Boolean(getActionSpec(id).sessionTarget);
+}
+
+/**
+ * Is this request about one existing Session? Read from what the catalog already declares about placement,
+ * Session target and current-Session default. Work on the Machine or Project that can merely name a Session
+ * (terminal, files, previews and the browser) is not; neither is a detached Run, which names none.
+ */
+export function isActionAboutSessionV1(request: Readonly<{
+  actionId: string; input: unknown; target?: ExternalActionTargetV1;
+}>): boolean {
+  if (isRuntimeActionIdV1(request.actionId)) return false;
+  if (request.target?.kind === 'session') return true;
+  const parsed = ActionIdSchema.safeParse(request.actionId);
+  if (!parsed.success) return false;
+  // Its operand is the approval an Agent on that Machine asked for, not the Session it asked from.
+  if (parsed.data === 'approval.request.decide') return true;
+  const spec = getActionSpec(parsed.data);
+  if (spec.executionPlacement === 'session') return true;
+  // An Account Action only reaches a Machine for the Session it names, as Delete does.
+  const field = spec.sessionTarget?.field
+    ?? (spec.contextualDefaults?.sessionId === 'current_session' || spec.executionPlacement === 'account' ? 'sessionId' : undefined);
+  const named = field?.split('.').reduce<unknown>((value, key) =>
+    value !== null && typeof value === 'object' ? Reflect.get(value, key) : undefined, request.input);
+  return typeof named === 'string' || Array.isArray(named) || named !== null && typeof named === 'object';
 }
 
 export function getActionContextualDefaults(

@@ -62,6 +62,13 @@ describe('requester Session spawn credential disposition', () => {
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [] };
         expect(resolveRequesterSessionSpawnDisposition({ accountId: 'bob', machineId: 'machine', access })).toMatchObject({ kind: 'requester' });
         expect(resolveRequesterSessionSpawnDisposition({ accountId: 'alice', machineId: 'machine', access })).toEqual({ kind: 'own' });
+        // Only the Home decides that a start carries no sign-in; the class alone never does.
+        for (const effectiveAccessClass of ['full', 'restricted'] as const) for (const sessionStart of ['scoped', undefined] as const) {
+            const answered = resolveRequesterSessionSpawnDisposition({ accountId: 'bob', machineId: 'machine',
+                access: { ...access, access: { ...access.access, effectiveAccessClass, ...(sessionStart ? { sessionStart } : {}) } } });
+            if (answered.kind !== 'requester') throw new Error('Expected a requester start');
+            expect(answered.sessionStart).toBe(sessionStart);
+        }
         for (const unavailable of [
             { kind: 'refused', code: 'access_denied' },
             { ...access, machineId: 'substituted-machine' },

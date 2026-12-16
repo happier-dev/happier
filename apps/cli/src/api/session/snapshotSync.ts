@@ -117,7 +117,7 @@ function rawSessionSnapshotInFlightKey(opts: { token: string; sessionId: string;
     return `${opts.token}\u0000${opts.sessionId}\u0000${resolveSessionSnapshotRequestCoalescingReason(opts.reason)}`;
 }
 
-async function fetchRawSessionSnapshotOnce(opts: { token: string; sessionId: string; reason: SessionSnapshotRefreshReason }): Promise<RawSessionSnapshot> {
+async function fetchRawSessionSnapshotOnce(opts: { token: string; sessionId: string; reason: SessionSnapshotRefreshReason; sessionDetailProof?: Readonly<Record<string, string>> }): Promise<RawSessionSnapshot> {
     const key = rawSessionSnapshotInFlightKey(opts);
     const existing = rawSessionSnapshotInFlight.get(key);
     if (existing) {
@@ -126,7 +126,7 @@ async function fetchRawSessionSnapshotOnce(opts: { token: string; sessionId: str
 
     // This snapshot consumes only shared Session state: the server skips the viewer's personal and the owner's launch facts.
     const promise = fetchSessionByIdCompat({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason,
-        projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
+        sessionDetailProof: opts.sessionDetailProof, projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
     rawSessionSnapshotInFlight.set(key, promise);
     try {
         return await promise;
@@ -145,6 +145,7 @@ export async function readSessionWorkflowOriginBinding(opts: { token: string; se
 export async function fetchSessionSnapshotUpdateFromServer(opts: {
     token: string;
     sessionId: string;
+    sessionDetailProof?: Readonly<Record<string, string>>;
     credentials?: StoredCredentials | null;
     /**
      * Owner is the default. A `shared_editor` client holds no Account content
@@ -179,7 +180,7 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     latestTurnStatus?: LatestTurnStatusSnapshot;
     latestTurnStatusObservedAt?: number;
 }> {
-    const raw = await fetchRawSessionSnapshotOnce({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason });
+    const raw = await fetchRawSessionSnapshotOnce({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason, sessionDetailProof: opts.sessionDetailProof });
     if (!raw) return {};
 
     const sessionEncryptionMode: 'e2ee' | 'plain' =

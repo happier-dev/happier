@@ -357,6 +357,17 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
+    async launchScopedSession() {
+      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: true,
+        resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
+        resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });
+      onTestFinished(() => admitted.disposeProjectAgentLaunch());
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+        prepareAgentNativeLaunch: admitted.prepareAgentNativeLaunch });
+      return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
+        { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+    },
     projectLaunchContext: { requester: { bootstrap: f.bootstrap, isCurrent: f.bootstrap.isCurrent }, isCurrent: () => true,
       resolveRuntime: (context: Parameters<typeof factory>[1]) => factory({ operationRuntime, terminalSessions }, context) },
     operation: () => coldOperationId ? operationRuntime.store.get(scope, coldOperationId) : null,
@@ -898,6 +909,18 @@ it('rechecks the actual accepted Project after native IO and refuses a reassigne
   h.changeProjectDuringNative();
   await expect(h.launch()).rejects.toMatchObject({ code: 'project_workspace_changed' });
   expect(h.nativeEffects()).toBe(1);
+});
+
+it("launches another person's scoped Session without the Machine owner's Project or Git identity", async () => {
+  const h = await harness();
+  const readsBefore = h.accountReadTokens().length;
+  const authorized = await h.launchScopedSession();
+  onTestFinished(() => authorized.release());
+  // Empty values keep Git from falling back to the Machine owner's name and address.
+  expect(authorized.env).toMatchObject({ GIT_AUTHOR_NAME: '', GIT_AUTHOR_EMAIL: '', GIT_COMMITTER_NAME: '', GIT_COMMITTER_EMAIL: '' });
+  expect(authorized.env).not.toHaveProperty('NATIVE');
+  expect(h.accountReadTokens().slice(readsBefore)).toEqual([]);
+  expect(h.nativeEffects()).toBe(0);
 });
 
 it('refuses missing private Session custody before resolving a custodian Project runtime', async () => {

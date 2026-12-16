@@ -1,7 +1,8 @@
 import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
+import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
 
@@ -20,11 +21,28 @@ export function isScopedSessionLaunch(input: Readonly<{
     || input.options.spawnActionContext?.externalActionExecutionAuthorization?.binding.restrictedTarget === true;
 }
 
+/** Who a scoped Session runs for. The Home signed this start for that person and this installation. */
+export type ScopedSessionRequester = Readonly<{ attribution: RequesterWorkAttributionV1; homeServerIdentityId: string }>;
+
+/** A Session reopened here carries no signed start, so it has no requester to run for. */
+export function readScopedSessionRequester(input: Parameters<typeof isScopedSessionLaunch>[0]): ScopedSessionRequester | undefined {
+  const authorization = input.options.spawnActionContext?.externalActionExecutionAuthorization;
+  if (!authorization || !matchesInstalledRestrictedSpawnScope(readRestrictedMachineCredentialScope(input.token), authorization)) return undefined;
+  const { serverIdentityId, accountId, machineId, installationId } = authorization.binding;
+  return { attribution: { serverId: serverIdentityId, accountId, machineId, installationId }, homeServerIdentityId: serverIdentityId };
+}
+
 /** The Machine's native Agent sign-in belongs to its installed Account, unless a requester was admitted to it. */
 export function allowsNativeAccountCredentials(
   options: Pick<SpawnSessionOptions, 'requesterSessionBootstrap'>,
 ): boolean {
   return !options.requesterSessionBootstrap || options.requesterSessionBootstrap.allowNativeAccountCredentials === true;
+}
+
+/** The one refusal for a connected account or Team credential, which can't go to another person's Machine yet. */
+export function refuseScopedSessionCredential(): ScopedLaunchRefusal {
+  return projectSpawnValidationFailure('connected_account_session_binding_unavailable',
+    'This credential can’t be used on someone else’s computer yet. Choose a saved secret for this Agent, or use your own computer.');
 }
 
 /**
@@ -41,14 +59,8 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
 }>): Promise<ScopedLaunchRefusal | null> {
   const bindings = ConnectedServicesBindingsIngressSchema.safeParse(input.connectedServices);
   if (!bindings.success) return projectSpawnValidationFailure('connected_service_bindings_invalid');
-  const selectedAccount = Object.entries(bindings.data?.bindingsByServiceId ?? {})
-    .find(([, binding]) => binding.source !== 'native');
-  if (selectedAccount) {
-    const [serviceId, binding] = selectedAccount;
-    const name = binding.source === 'connected'
-      ? binding.selection === 'group' ? binding.groupId : binding.profileId : 'Team credential';
-    return projectSpawnValidationFailure('connected_account_session_binding_unavailable',
-      `Connected account '${name}' (${serviceId}) can't be used on another person's Machine yet. Select a saved secret for this Agent instead.`);
+  if (Object.values(bindings.data?.bindingsByServiceId ?? {}).some(binding => binding.source !== 'native')) {
+    return refuseScopedSessionCredential();
   }
   if (!input.agentId) return projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable');
   const agent = input.registry.contributes.agentDefinitionsById.get(input.agentId);

@@ -1825,11 +1825,11 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     accountEncryptionMode: z.optional(AccountEncryptionModeSchema),
     requesterOperationRead: z.optional(z.literal(true)),
     telemetryCollectorCodec: z.optional(z.literal(true)),
-    /** The signed receiving installation has Restricted custody. */
+    /** The receiving installation must not hold the requester's Account credentials. */
     restrictedTarget: z.optional(z.literal(true)),
     /** Home-stamped display label of `custodianAccountId`, for a daemon-built Approval that names a foreign custodian. */
     custodianDisplayName: z.optional(z.string().check(z.minLength(1))),
-    /** Home admitted a foreign E2EE birth on this exact Restricted installation. */
+    /** Home admitted a foreign E2EE birth sealed to this exact installation. */
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
@@ -2168,6 +2168,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationId: typeof ExternalActionTargetIdV1Schema;
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
+        accessClass: z.ZodMiniOptional<typeof MachineAccessClassV1Schema>;
         installationBinding: z.ZodMiniOptional<typeof MachineInstallationBindingV1Schema>;
         custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
@@ -2198,6 +2199,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationId: ExternalActionTargetIdV1Schema,
     installationPublicKey: MachineInstallationPublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+    /** The installation's own class, not the requester's: only a Full one may lack the signed binding. */
+    accessClass: z.optional(MachineAccessClassV1Schema),
     /** Account-signed binding of these keys; the sealer verifies it before sealing. */
     installationBinding: z.optional(MachineInstallationBindingV1Schema),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),

@@ -36,4 +36,6 @@ export type SessionClientTransport = SessionClientServerBinding & Readonly<{
     resolveToken?: () => Promise<string | null>;
     /** Keeps this Session's Home requests on its sign-in's renewed token until the returned release. */
     holdSignIn?: () => () => void;
+    /** Signed headers for reading this one Session, when the bearer alone can't: it runs for another person. */
+    sessionDetailProof?: Readonly<Record<string, string>>;
 }>;

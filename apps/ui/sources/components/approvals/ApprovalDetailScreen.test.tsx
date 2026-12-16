@@ -2886,7 +2886,7 @@ describe('ApprovalDetailScreen', () => {
     // boundary opens its real requester carrier; neither substitutes owner credentials.
     let delivered = false;
     const boundary = await answerExternalActionAccountForHome(homes, account.serverId, {
-      machineId: 'machine-exact', custodian: { accountId: 'machine-owner-account', displayName: 'Owner' },
+      machineId: 'machine-exact', custodian: { accountId: 'machine-owner-account', displayName: 'Owner' }, accessClass: 'full',
       actionId: 'approval.request.decide', tokenEpoch: 0, requesterInvocation: 'credentials',
       execute: (input, context) => {
         expect(input).toEqual({ artifactId: currentArtifact.id, decision,

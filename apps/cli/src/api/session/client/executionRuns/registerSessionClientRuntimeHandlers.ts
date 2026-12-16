@@ -276,6 +276,8 @@ export function registerSessionClientRuntimeHandlers(
             credentials: Object.freeze({ token: params.token, encryption: null }),
         })
         : null;
+    // Account G's Session on Account M's Machine: G is the runtime principal, the token is M's bearer.
+    const guestSession = params.runtimePrincipalAccountId !== undefined && restrictedRuntimeAdmission === null;
     const runtimeAccountId = params.runtimePrincipalAccountId !== undefined
         ? restrictedRuntimeAdmission?.accountId
         : tokenAccountId ?? undefined;
@@ -1292,6 +1294,7 @@ export function registerSessionClientRuntimeHandlers(
         },
         sessionList,
         ...(runtimeAccountId ? { runtimeAccountId } : {}),
+        guestSession,
         cwd: workingDirectory,
         ...(sessionMachineId.length > 0
             ? { machineId: sessionMachineId }

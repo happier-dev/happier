@@ -160,6 +160,10 @@ export const SessionSpawnNewTerminalInputSchema = lazyZodSchema(() => z.omit(Ses
   observeSessionCommit: true,
   spokenModelName: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
+/** A Home-signed start's requester transport asks for the committed Session; typed argv never does. */
+export const SessionSpawnNewSignedTerminalInputSchema = lazyZodSchema(() => z.omit(SessionSpawnNewActionInputV2BaseSchema, {
+  spokenModelName: true,
+}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
 export const SessionSpawnNewApiInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   observeSessionCommit: true,
   spokenModelName: true,
@@ -876,7 +880,8 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       rpc: true,
     },
     inputHints: SessionSpawnNewInputHints,
-    cli: { commands: [], inputSchema: SessionSpawnNewTerminalInputSchema, wholeInputSchema: SessionSpawnNewTerminalInputSchema },
+    cli: { commands: [], inputSchema: SessionSpawnNewTerminalInputSchema, wholeInputSchema: SessionSpawnNewTerminalInputSchema,
+      signedWholeInputSchema: SessionSpawnNewSignedTerminalInputSchema },
     outputSchema: SessionSpawnNewActionResultV1Schema,
     inputSchema: SessionSpawnNewInputSchema,
     invocationServerIdForInput: actionInputServerId(SessionSpawnNewActionInputV2Schema, input => input.executionTarget?.serverId),

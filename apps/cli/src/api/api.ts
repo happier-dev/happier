@@ -68,6 +68,7 @@ import { createAccountSessionClientTransport } from './client/createAccountSessi
 import { createSessionSocketTransport } from './session/connection/createSessionSocketTransport';
 import type { SessionClientTransport } from './session/client/transport/sessionClientTransport';
 import { readRestrictedSessionRuntime } from '@/agent/runtime/sessionAttachPayload';
+import { addRestrictedSessionRuntimeCallProof } from './session/client/transport/restrictedSessionRuntimeCallProof';
 import { ensureSessionMachineAccessKeyBinding } from './session/ensureSessionMachineAccessKeyBinding';
 import { openTeamCredentialProviderBroker } from './client/providerBrokerApi';
 import {
@@ -2029,6 +2030,9 @@ export class ApiClient {
       || restrictedRuntime.machineId !== this.localMachineId || restrictedRuntime.sessionId !== session.id)) {
       throw new Error('restricted_session_transport_scope_mismatch');
     }
+    if (restrictedRuntime) {
+      addRestrictedSessionRuntimeCallProof({ sessionId: session.id, serverUrl: serverHttpBaseUrl, token, proof: restrictedRuntime.proof });
+    }
     const transport: SessionClientTransport = restrictedRuntime ? {
       serverId,
       serverUrl: serverHttpBaseUrl,
@@ -2040,6 +2044,7 @@ export class ApiClient {
           restrictedSessionExecution: restrictedRuntime.proof });
       },
       resolveToken: async () => null,
+      sessionDetailProof: restrictedRuntime.detailProof,
     } : createAccountSessionClientTransport(token);
     const requesterScope = this.credential.requesterSessionCredentialScope;
     const requester = requesterScope?.requesterSession;

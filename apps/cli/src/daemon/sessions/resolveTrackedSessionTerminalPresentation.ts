@@ -37,6 +37,7 @@ export async function resolveTrackedSessionTerminalPresentation(
     agentTarget: options?.agentTarget,
     startupRuntimeDescriptorV1: descriptor,
     savedSecretOperationContext: tracked.requesterSessionRuntimeContext?.bootstrap.savedSecretOperationContext,
+    ...(tracked.scopedSessionAgent ? { suppliedAcpDefinition: tracked.scopedSessionAgent } : {}),
   });
   return await resolveDaemonSessionTerminalPresentation(surfaces, {
     cwd: directory,

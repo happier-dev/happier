@@ -1,4 +1,4 @@
-import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -14,6 +14,24 @@ export const RestrictedMachineCredentialScopeV1Schema = lazyZodSchema(() => z.st
 }));
 export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachineCredentialScopeV1Schema>;
 
+/** Why a request about a Session was refused on a Machine that runs this person's Sessions without their sign-in. */
+export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without_requester_sign_in';
+
+/** Nothing was sent: the request would have carried the person's sign-in to that Machine. */
+export function refuseActionOnSessionWithoutRequesterSignInV1() {
+  const errorCode = 'requester_account_material_unavailable';
+  return { ok: false, errorCode, error: errorCode, effectAttempted: false, failureCause: {
+    phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null,
+    nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
+  } } as const satisfies ActionExecuteFailure;
+}
+
+export function isActionRefusedWithoutRequesterSignInV1(result: ActionExecuteResult): boolean {
+  const cause = result.ok ? undefined : result.failureCause;
+  return Boolean(cause && 'nativeErrorReason' in cause
+    && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1);
+}
+
 /** Signed scoped codecs carry only installation-specific Action material. */
 export function readRestrictedRequesterAccountRefusalV1(
   binding: Readonly<{
@@ -21,6 +39,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     restrictedSessionSpawnCodec?: true;
     telemetryCollectorCodec?: true;
     managedAcquireDelegation?: true;
+    requesterOperationRead?: true;
     actionId?: string;
     accountId?: string;
     custodianAccountId?: string;
@@ -31,8 +50,9 @@ export function readRestrictedRequesterAccountRefusalV1(
   // to its foreign controller carries the acquisition codec for that receiver.
   const delegatedAcquire = binding.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && binding.managedAcquireDelegation === true
     && 'authentication' in binding && binding.accountId !== binding.custodianAccountId;
-  const scopedCodec = binding.restrictedSessionSpawnCodec || binding.telemetryCollectorCodec || delegatedAcquire;
+  // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
+  const scopedCodec = binding.restrictedSessionSpawnCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
+    || delegatedAcquire;
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
-  return { ok: false, errorCode: 'requester_account_material_unavailable',
-    error: 'requester_account_material_unavailable', effectAttempted: false } as const satisfies ActionExecuteFailure;
+  return refuseActionOnSessionWithoutRequesterSignInV1();
 }

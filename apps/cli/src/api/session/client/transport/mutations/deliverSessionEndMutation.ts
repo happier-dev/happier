@@ -132,17 +132,20 @@ async function fetchSessionEndProof(params: Readonly<{
     serverUrl: string;
     token: string;
     mutation: SessionEndMutationV1;
+    sessionDetailProof?: Readonly<Record<string, string>>;
 }>): Promise<SessionEndDisposition> {
     const headers = {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         Authorization: `Bearer ${params.token}`,
         'X-Happier-Request-Purpose': resolveSessionSnapshotRequestPurpose('legacy-compat-proof'),
     };
+    // Another person's Session process reads its own Session only with the proof signed for that exact read.
     const urls = [
-        `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.mutation.sessionId)}`,
-        `${params.serverUrl}/v1/sessions`,
+        { url: `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.mutation.sessionId)}`,
+            headers: { ...headers, ...params.sessionDetailProof } },
+        { url: `${params.serverUrl}/v1/sessions`, headers },
     ];
-    for (const url of urls) {
+    for (const { url, headers } of urls) {
         try {
             const response = await axios.get(url, {
                 headers,
@@ -161,6 +164,7 @@ export async function deliverSessionEndMutation(params: Readonly<{
     token: string;
     socket: SessionClientDurableMutationSocket | null;
     mutation: SessionEndMutationV1;
+    sessionDetailProof?: Readonly<Record<string, string>>;
 }>): Promise<boolean> {
     return await withSessionEndDeliverySlot(async () => {
         const serverUrl = resolveServerHttpBaseUrl();
@@ -186,7 +190,7 @@ export async function deliverSessionEndMutation(params: Readonly<{
         } catch (error) {
             if (isAuthenticationError(error)) throw error;
             if (isUnsupportedHttpError(error)) {
-                const proof = { serverUrl, token: params.token, mutation: params.mutation };
+                const proof = { serverUrl, token: params.token, mutation: params.mutation, sessionDetailProof: params.sessionDetailProof };
                 const disposition = await fetchSessionEndProof(proof);
                 if (disposition === 'settled') return true;
                 if (disposition !== 'current') return false;

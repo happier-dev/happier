@@ -121,7 +121,8 @@ import {
   sessionUsageLimitSwitchAccountNow, sessionUsageLimitConsumeResetCredit,
   type SessionUsageLimitRecoveryOperationResult,
 } from '@/sync/ops/sessionUsageLimitRecovery';
-import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor, prepareVoiceNamedModelSpawn, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor, prepareVoiceNamedModelSpawn, readHostReviewedParentV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
 import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
@@ -1102,14 +1103,19 @@ function deferActionPort<T>(create: () => T): () => T {
       authority: args.context.authority, signal: args.context.signal });
     return result.ok ? result.result : result;
   });
+  const readForwardedSpawnResult = (value: unknown) => {
+    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+    return approval.success ? approval.data : readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(value));
+  };
   // Public selections are forwarded unchanged to the sole receiving admission owner.
   // Prepared private birth continuations keep their existing host-owned path.
   const forwardSessionSpawnNew = async (
     input: SessionSpawnNewActionAuthoringInputV2,
     context: ActionExecutorContext,
-    confirmInFlow?: boolean,
-    reviewDigest?: string,
+    /** The caller's own dispatch. The core executor omits it: that start is already admitted. */
+    press?: Readonly<{ confirmInFlow?: boolean; reviewDigest?: string }>,
   ) => {
+    const { confirmInFlow, reviewDigest } = press ?? {};
     const { actionCaller: _actionCaller, actionRequestId, signal } = context;
     const { executionTarget, agentTarget, placementOrigin, ...exactInput } = input;
     if (!executionTarget) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
@@ -1160,6 +1166,7 @@ function deferActionPort<T>(create: () => T): () => T {
           context: context ?? {}, ...(signal ? { signal } : {}) }) });
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
+      let startsScoped = disposition?.kind === 'requester' && disposition.sessionStart === 'scoped';
       // The first Full use of a teammate's Machine is asked about in the app; Restrict narrows the person's own share first.
       if (disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full' && context.surface === 'ui') {
         const answer = await askBeforeFirstFullUse(accountContext, { serverId, machineId: executionTarget.machineId,
@@ -1168,13 +1175,23 @@ function deferActionPort<T>(create: () => T): () => T {
         accountContext.assertCurrent();
         if (answer === 'dismissed') return { type: 'error' as const, code: 'cancelled' as const, retryable: false as const };
         if (answer === 'restrict') for (const principal of disposition.accessClass.restrictableSources) {
-          const restricted = await machineAccessAction!({ actionId: 'machines.access.grant.set',
+          const saved = await machineAccessAction!({ actionId: 'machines.access.grant.set',
             input: { serverId, machineId: executionTarget.machineId, principal, restrictSelf: true }, context: context ?? {}, ...(signal ? { signal } : {}) });
           accountContext.assertCurrent();
-          if (MachineAccessMutationResultV1Schema.safeParse(restricted).data?.kind !== 'saved') {
+          if (MachineAccessMutationResultV1Schema.safeParse(saved).data?.kind !== 'saved') {
             return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
           }
         }
+        startsScoped ||= answer === 'restrict';
+      }
+      // A scoped start carries no sign-in, so the owner's Machine can't run the person's Before rules. The core
+      // executor runs them here and calls back without a press; any other start still meets them at its receiver.
+      const scoped = startsScoped && await accountContext.resolveAccountMode(signal) === 'e2ee';
+      accountContext.assertCurrent();
+      if (press && scoped) {
+        const admitted: ActionExecuteResult = await executor.execute('session.spawn_new', input, confirmInFlow
+          ? bindPresentUserActionConfirmation('session.spawn_new', input, context) : context);
+        return admitted.ok ? readForwardedSpawnResult(admitted.result) : admitted;
       }
       const managedContinuation = context?.invocationServices?.managedContinuation;
       // Home admission owns runtime demand even for an owned guest absent from
@@ -1184,8 +1201,11 @@ function deferActionPort<T>(create: () => T): () => T {
         const confirmationInput = accountContext.serverIdentityId
           ? projectSessionSpawnHome(wireInput, { serverId: accountContext.serverIdentityId, machineId: executionTarget.machineId })
           : wireInput;
-        const confirmedContext = confirmInFlow
-          ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput, context, reviewDigest)
+        // The core executor recorded the person's approval over its local operand; the Machine compares the Home's.
+        const approvedHere = scoped && context.presentUserApproval?.actionId === 'session.spawn_new';
+        const confirmedContext = confirmInFlow || approvedHere
+          ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput,
+            approvedHere ? { ...context, presentUserConfirmation: undefined } : context, reviewDigest)
           : context;
         const needsInvocation = Boolean(confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
           && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
@@ -1195,6 +1215,9 @@ function deferActionPort<T>(create: () => T): () => T {
           target: { kind: 'machine', machineId: executionTarget.machineId },
         }) : null;
         if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+        const restrictedSpawnBeforeActionSelection = scoped
+          ? await readRestrictedSpawnBeforeActionSelectionV1(confirmedContext) : undefined;
+        if (scoped && !restrictedSpawnBeforeActionSelection) return actionAutomationAdmissionUnavailableV1('selection_unavailable');
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
           actionId: 'session.spawn_new', requestId: actionRequestId ?? confirmedContext?.actionRequestId ?? randomUUID(),
           machineId: executionTarget.machineId,
@@ -1202,6 +1225,7 @@ function deferActionPort<T>(create: () => T): () => T {
           // Requester HTTP and direct Machine RPC consume the same spawn owner's budget.
           timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
           input: wireInput,
+          ...(restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection } : {}),
           ...(invocation ? { invocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),
           actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
@@ -1216,10 +1240,8 @@ function deferActionPort<T>(create: () => T): () => T {
           });
           return execution;
         }
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
-        if (approval.success) return approval.data;
-        const result = readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(execution.result));
-        if (result.type === 'error' && agentTarget) await refreshMachineAgentsAfterLaunchRefusal({
+        const result = readForwardedSpawnResult(execution.result);
+        if ('type' in result && result.type === 'error' && agentTarget) await refreshMachineAgentsAfterLaunchRefusal({
           accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
           target: agentTarget, failureCode: 'launchError' in result ? result.launchError?.code ?? result.code : result.code, signal,
         });
@@ -1427,8 +1449,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const result = completeSpawnActionResult(await forwardSessionSpawnNew(
         spawnInput.data,
         addressedContext,
-        args.confirmInFlow,
-        args.reviewDigest,
+        { confirmInFlow: args.confirmInFlow, reviewDigest: args.reviewDigest },
       ));
       return result.ok ? result.result : result;
     }

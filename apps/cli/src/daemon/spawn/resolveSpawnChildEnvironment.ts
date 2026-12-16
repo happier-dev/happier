@@ -141,6 +141,8 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   allowNativeAccountCredentials?: boolean;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
   savedSecretOperationContext?: Parameters<typeof resolveAgentCliLaunchSpecForSession>[1]['savedSecretOperationContext'];
+  /** The custom Agent a person sent with their start. The installed Account doesn't have it. */
+  suppliedDefinition?: Parameters<typeof resolveAgentCliLaunchSpecForSession>[1]['suppliedDefinition'];
 }>): Promise<Readonly<
   | AdmittedSpawnAgentCliLaunch
   | { ok: false; errorMessage: string; errorCode?: SpawnSessionErrorCode; errorDetail?: SessionSpawnLaunchErrorV1 }
@@ -172,6 +174,7 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
       processEnv: resolutionOptions.processEnv, memberLaunch: input.memberAgentCliLaunch,
     }) : await resolveAgentCliLaunchSpecForSession(input.agentId, {
       ...resolutionOptions, options: input.options, savedSecretOperationContext: input.savedSecretOperationContext,
+      suppliedDefinition: input.suppliedDefinition,
     });
   } catch (error) {
     if (!isPluginError(error) || error.code !== 'agent_cli_not_runnable') throw error;

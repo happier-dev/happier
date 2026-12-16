@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod/mini';
+import { isRuntimeActionIdV1 } from './actionIds.js';
 
 // Source transformation belongs to collection, not the operation's test deadline.
 let catalog: typeof import('./actionSpecs.js') | undefined;
@@ -19,5 +21,56 @@ describe('Session control catalog initialization', () => {
     const connected = catalog.getActionSpec('session.connected_services_auth.set');
     expect(connected.executionPlacement).toBe('session');
     expect(connected.surfaces).toMatchObject({ ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false });
+  });
+
+  it.each([
+    ['session.message.send', { sessionId: 's', message: 'hello' }, true],
+    ['session.delete', { sessionId: 's' }, true],
+    ['session.history.get', { sessionId: 's' }, true],
+    ['execution.run.list', { sessionId: 's' }, true],
+    ['approval.request.decide', { artifactId: 'a', decision: 'approve' }, true],
+    // A detached Run names no Session, and the others work on the Machine even when they mention one.
+    ['execution.run.start', { intent: 'delegate' }, false],
+    ['session.spawn_new', { directory: { kind: 'managed' } }, false],
+    ['machines.terminal.open', { machineId: 'm', sessionId: 's' }, false],
+    ['projects.script.run', { script: 'test' }, false],
+    ['devices.simulator.screenshot.capture', { sessionId: 's' }, false],
+  ] as const)('decides whether %s with %j is about a Session (%s)', (actionId, input, about) => {
+    if (!catalog) throw new Error('The Action catalog did not initialize');
+    expect(catalog.isActionAboutSessionV1({ actionId, input, target: { kind: 'machine', machineId: 'm' } })).toBe(about);
+    expect(catalog.isActionAboutSessionV1({ actionId, input, target: { kind: 'session', sessionId: 's' } })).toBe(
+      !actionId.startsWith('devices.'));
+  });
+
+  it('needs a decision here before another Machine Action that takes a sessionId can carry the sign-in', () => {
+    if (!catalog) throw new Error('The Action catalog did not initialize');
+    const { isActionAboutSessionV1, listActionSpecs } = catalog;
+    const namesSession = (schema: unknown): boolean => {
+      if (!schema || typeof schema !== 'object') return false;
+      const { properties, anyOf, oneOf, allOf } = schema as Partial<Record<'properties' | 'anyOf' | 'oneOf' | 'allOf', unknown>>;
+      return Boolean(properties && typeof properties === 'object' && 'sessionId' in properties)
+        || [anyOf, oneOf, allOf].some(branches => Array.isArray(branches) && branches.some(namesSession));
+    };
+    const carriesSignIn = listActionSpecs().filter(spec => spec.executionPlacement === 'machine' && !isRuntimeActionIdV1(spec.id)
+      && namesSession(z.toJSONSchema(spec.inputSchema, { io: 'input', unrepresentable: 'any' }))
+      && !isActionAboutSessionV1({ actionId: spec.id, input: { sessionId: 's' }, target: { kind: 'machine', machineId: 'm' } }));
+    // Work on the Machine, the Project or the Account that can mention a Session. The person is told before it goes.
+    // An Action that acts on the Session itself doesn't belong here: give it a Session target or placement instead.
+    expect(carriesSignIn.map(spec => spec.id).sort()).toEqual([
+      'action.operations.list',
+      'bugreport.collectDiagnostics',
+      'machines.guard.idleStop.keepRunning',
+      'machines.guard.sessionCeiling.set',
+      'machines.managed.credentials.install',
+      'machines.processes.list',
+      'machines.terminal.open',
+      'machines.terminal.restart',
+      'memory.get_window',
+      'providers.binding.status',
+      'scm.diffSummary.draftPullRequest',
+      'scm.diffSummary.generate',
+      'scm.diffSummary.reviewed.mark',
+      'scm.diffSummary.reviewed.unmark',
+    ]);
   });
 });

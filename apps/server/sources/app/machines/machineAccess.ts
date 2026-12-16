@@ -170,6 +170,32 @@ export function readRestrictedTargetForAccountCustody(
     return effectiveClass !== 'full' || installationClass === 'restricted' ? true : undefined;
 }
 
+export const postQuantumAccountSelect = {
+    encryptionMode: true, accountScopedWriteV2At: true, pqSigningPublicKey: true,
+} as const satisfies Prisma.AccountSelect;
+
+/** An enrolled or rotated E2EE Account, whose content keys another person's installation cannot open. */
+export function isPostQuantumAccount(account: Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>): boolean {
+    return account.encryptionMode === 'e2ee' && (account.accountScopedWriteV2At !== null || account.pqSigningPublicKey !== null);
+}
+
+/**
+ * Whether a person's Session starts on this Machine without their Account credentials.
+ * The signed start and the Machine read share this answer, so a sender seals the format
+ * Home will sign. `readRestrictedTargetForAccountCustody` keeps deciding every other Action.
+ */
+export function readSessionStartOnMachine(input: Readonly<{
+    requesterAccountId: string;
+    custodianAccountId: string;
+    effectiveAccessClass: MachineAccessClassV1 | null;
+    installationAccessClass: MachineAccessClassV1 | null | undefined;
+    postQuantumRequester: boolean;
+}>): 'scoped' | undefined {
+    if (input.requesterAccountId === input.custodianAccountId) return undefined;
+    return input.effectiveAccessClass === 'restricted' || input.installationAccessClass === 'restricted'
+        || input.postQuantumRequester ? 'scoped' : undefined;
+}
+
 export async function resolveEffectiveMachineAccessClassesInTx(
     tx: Tx, machineIds: readonly string[], actorAccountId: string,
 ): Promise<Map<string, MachineAccessClassV1>> {
@@ -592,6 +618,8 @@ export interface MachineAdmissionInput extends MachineActor, Partial<MachineOper
     operationRpcMethod?: string;
     actionId?: string;
     sessionSpawnAdmission?: ApiTokenSessionSpawnAdmissionV1;
+    /** The signing Home proved this spawn is one a person starts directly, so it carries no Account credentials. */
+    scopedSessionStart?: true;
     /** Forwarded only by verified signed Action ingress from its public source scope. */
     externalSessionCloud?: true;
 }
@@ -1188,12 +1216,11 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
                 || actionId === SESSION_HANDOFF_ACTION_ID_V1 || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
                 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
-    if (!access.owned && requesterCustody) {
-        const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId },
-            select: { encryptionMode: true, accountScopedWriteV2At: true, pqSigningPublicKey: true } });
+    const scopedSessionStart = input.scopedSessionStart === true && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && custodyMethod === undefined;
+    if (!access.owned && requesterCustody && !scopedSessionStart) {
+        const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
         const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
-            custodianAccountId: row.accountId, postQuantum: account.encryptionMode === 'e2ee'
-                && (account.accountScopedWriteV2At !== null || account.pqSigningPublicKey !== null) });
+            custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
         if (denied) return { kind: 'denied', code: denied.errorCode };
     }
     if (method) {
@@ -1342,6 +1369,11 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     }
     const access = await accessFromFactsInTx(tx, row, input.actorAccountId, materials.get(input.actorAccountId), actorRole, storedContentMatches);
     if (!access) return refusal('access_denied');
+    const effectiveClass = classes?.get(input.actorAccountId) ?? null;
+    const sessionStart = classes && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId,
+        custodianAccountId: row.accountId, effectiveAccessClass: effectiveClass, installationAccessClass: row.accessClass,
+        postQuantumRequester: !owned && effectiveClass !== 'restricted' && isPostQuantumAccount(
+            await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect })) });
     const displayNames = new Map(currentRequesterDisplayIdentities?.map(account => [account.accountId, account.displayName]));
     const projectGroupName = (source: typeof sources[number]) => source.principal.kind === 'group' && source.groupNameSerialized !== undefined
         ? projectTeamGroupNameForRecipient({ serialized: source.groupNameSerialized, recipientAccountId: input.actorAccountId })
@@ -1371,6 +1403,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     }
     return { machineId: row.id, custodian, ...(classes ? { machineAccessClass: row.accessClass } : {}), access: { custodian, role: access.role, resourceMode: access.encryptionMode, accessState: access.accessState,
         ...(classes ? { effectiveAccessClass: classes.get(input.actorAccountId) } : {}),
+        ...(sessionStart ? { sessionStart } : {}),
         ...(access.accessState !== 'ready' && access.reason ? { reason: access.reason } : {}) },
         canManage, grants, ownDirectGrant: row.accountGrants.some(grant => grant.accountId === input.actorAccountId),
         ...(currentRequesterDisplayIdentities ? { currentRequesterDisplayIdentities } : {}),

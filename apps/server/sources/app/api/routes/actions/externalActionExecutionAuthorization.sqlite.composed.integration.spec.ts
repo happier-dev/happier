@@ -293,7 +293,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -2177,7 +2177,9 @@ describe("external Action execution authorization", () => {
             });
             const relay = await replayFullContext();
             expect.soft(relay.statusCode, relay.body).toBe(409);
-            expect.soft(relay.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+            // The relay passes the owner's typed cause on unchanged, so the person sees why and what to do.
+            expect.soft(relay.json()).toMatchObject({ code: 'requester_account_material_unavailable',
+                failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             expect((await mint(outsider.id, 'projects.manifest.update')).statusCode).not.toBe(200);
             await db.machineGrant.delete({ where: { principalKind: 'team', machineId_teamId: { machineId: grant.machineId, teamId: grant.teamId } } });
@@ -3145,7 +3147,8 @@ describe("external Action execution authorization", () => {
         if (harness) await harness.close();
     });
 
-    it.each(['session.spawn_new', 'session.handoff'] as const)('returns the typed PQ foreign Machine refusal before %s dispatch', async actionId => {
+    it('returns the typed PQ foreign Machine refusal before handoff dispatch', async () => {
+        const actionId = 'session.handoff';
         const fixture = await createFixture({ qualifiedPat: false });
         const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
         const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
@@ -3173,7 +3176,7 @@ describe("external Action execution authorization", () => {
         const dispatch = vi.fn(async () => { throw new Error('Refused Session must not dispatch'); });
         const { app } = await createApp(fixture.team.id, false, undefined, dispatch);
         try {
-            const machineId = actionId === 'session.handoff' ? source.id : fixture.machine.id;
+            const machineId = source.id;
             const sealed = sealExternalActionRequestV2({
                 binding: { serverIdentityId: await getOrCreateServerIdentityId(), accountId: actor.id,
                     authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch }, actionId,
@@ -3182,9 +3185,8 @@ describe("external Action execution authorization", () => {
                 material: { type: 'dataKey', machineKey: contentKeys.secretKey }, randomBytes,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             });
-            const envelope = { ...sealed, ...(actionId === 'session.handoff' ? {
-                handoffAdmission: { sessionId: session.id, sourceMachineId: source.id, targetMachineId: fixture.machine.id },
-            } : {}) };
+            const envelope = { ...sealed,
+                handoffAdmission: { sessionId: session.id, sourceMachineId: source.id, targetMachineId: fixture.machine.id } };
             const predecessor = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope } });
             expect(predecessor.statusCode, predecessor.body).toBe(200);
@@ -3620,7 +3622,8 @@ describe("external Action execution authorization", () => {
         });
 
 
-    it.each(['physical machine', 'Team grant'] as const)('uses the exact paired recipient for Restricted E2EE spawn via the %s', async restrictedBy => {
+    it.each([['physical machine', 'the member leaves'], ['physical machine', 'the share is removed'], ['physical machine', 'the Session is archived'],
+        ['Team grant', 'the share widens']] as const)('uses the exact paired recipient for Restricted E2EE spawn via the %s, until %s', async (restrictedBy, end) => {
         const physicallyRestricted = restrictedBy === 'physical machine';
         const { accessKeysRoutes } = await import('@/app/api/routes/accessKeys/accessKeysRoutes');
         const { registerSessionSecretGrantRoutes } = await import('@/app/api/routes/session/registerSessionSecretGrantRoutes');
@@ -3726,8 +3729,10 @@ describe("external Action execution authorization", () => {
                 app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope,
                         ...(selection === undefined ? {} : { restrictedSpawnBeforeActionSelection: selection }) } });
+            // Only a physically Restricted installation must be signed before anyone seals to it.
             const unbound = await mint([]);
-            expect(unbound.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+            expect(unbound.json()).toMatchObject(restrictedBy === 'physical machine'
+                ? { code: 'requester_account_material_unavailable' } : { binding: { restrictedSessionSpawnCodec: true } });
 
             const recoverySecret = new Uint8Array(32).fill(custodianSeed + 12);
             const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
@@ -3784,7 +3789,7 @@ describe("external Action execution authorization", () => {
             const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
                 sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
                 ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes,
-                    accountScopedWriteV2At: currentPolicyAt.getTime(),
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: currentPolicyAt.getTime() }),
                     material: { type: 'contentRoot', contentRoot: requesterRoot } }),
                 dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self',
                     dataKey, contentRoot: requesterRoot, randomBytes })), encryptionMode: 'e2ee' };
@@ -3835,15 +3840,330 @@ describe("external Action execution authorization", () => {
                     actorAccountId: custodian.accountId, machineId, principal: { kind: 'team', teamId: fixture.team.id },
                     level: 'view', accessClass: 'full',
                 }))).toMatchObject({ kind: 'saved' });
+                // The admitted birth keeps its delivery when the grant widens; an unsigned write still has none.
                 const widened = await publish(sessionId, authorization.token);
-                expect(widened.statusCode, widened.body).toBe(403);
-                expect(notices).toHaveLength(1);
+                expect(widened.statusCode, widened.body).toBe(200);
+                expect((await publish(sessionId)).statusCode).toBe(403);
+            } else {
+                // The Machine keeps this saved start. It opens the Session until the person's access or the Session ends.
+                const installed = (method: 'GET' | 'POST', path: string, body?: typeof birth) => app.inject({ method, url: path,
+                    ...(body ? { payload: body } : {}), headers: { ...currentAccountStoredContentCompatibilityHeaders,
+                        authorization: `Bearer ${installedBearer}`, [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }),
+                        ...machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method, path, body,
+                            privateKey: fixture.keyPair.secretKey }) } });
+                const detailPath = `/v2/sessions/${sessionId}`;
+                const detail = await installed('GET', detailPath);
+                expect(detail.statusCode, detail.body).toBe(200);
+                const rejoined = await installed('POST', '/v1/sessions', birth);
+                expect(rejoined.statusCode, rejoined.body).toBe(200);
+                expect(rejoined.json()).toMatchObject({ created: false, session: { id: sessionId } });
+
+                if (end === 'the Session is archived') {
+                    await db.session.update({ where: { id: sessionId }, data: { archivedAt: new Date() } });
+                } else if (end === 'the member leaves') {
+                    await db.teamMembership.deleteMany({ where: { teamId: fixture.team.id, accountId: requester.id } });
+                } else {
+                    expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.accountId, machineId,
+                        principal: { kind: 'team', teamId: fixture.team.id } }))).toMatchObject({ kind: 'removed' });
+                }
+                const deniedDetail = await installed('GET', detailPath);
+                expect.soft(deniedDetail.statusCode, deniedDetail.body).toBe(403);
+                expect.soft(deniedDetail.json()).toEqual({ error: 'credential_scope_denied' });
+                const deniedRejoin = await installed('POST', '/v1/sessions', birth);
+                expect.soft(deniedRejoin.statusCode, deniedRejoin.body).toBeGreaterThanOrEqual(400);
+                if (end !== 'the Session is archived') {
+                    await db.accessKey.deleteMany({ where: { sessionId } });
+                    await db.session.delete({ where: { id: sessionId } });
+                    const deniedRecreate = await installed('POST', '/v1/sessions', birth);
+                    expect.soft(deniedRecreate.statusCode, deniedRecreate.body).toBeGreaterThanOrEqual(400);
+                    expect.soft(await db.session.count({ where: { accountId: requester.id, tag: birth.tag } })).toBe(0);
+                }
             }
         } finally {
             eventRouter.clearIo();
             restrictedGrantWriter.enabled = false;
             await app.close();
         }
+    });
+
+    describe('a post-quantum person starts a Session on another person\'s Full Machine', () => {
+        const spawnAction = 'session.spawn_new';
+        async function sharedFullMachine(custodianMode: 'plain' | 'classic E2EE' | 'post-quantum E2EE', via: 'account' | 'team' = 'account', level: 'view' | 'admin' = 'view') {
+            const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
+            const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+            const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const { accessKeysRoutes } = await import('@/app/api/routes/accessKeys/accessKeysRoutes');
+            const { registerSessionSecretGrantRoutes } = await import('@/app/api/routes/session/registerSessionSecretGrantRoutes');
+            const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+            const { sealResourceRecipientKeyEnvelopesV1 } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+            const { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx } = await import('@/app/machines/machineAccess');
+            const fixture = await createFixture({ qualifiedPat: false });
+            const requesterFixture = await createFixture({ qualifiedPat: false });
+            const homeId = await getOrCreateServerIdentityId();
+            const machineId = fixture.machine.id;
+            const installationId = fixture.machine.installationId!;
+            const requester = await createRotatedE2eeAccount({ existingAccountId: requesterFixture.account.id, seed: 61 });
+            const currentPolicyAt = new Date();
+            await db.account.update({ where: { id: requester.accountId }, data: { accountScopedWriteV2At: currentPolicyAt } });
+            const classicKeys = tweetnacl.box.keyPair();
+            const classic = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(classicKeys.publicKey) } });
+            const installation = await createXWingDraft11Recipient(randomBytes(32));
+            await db.machine.update({ where: { id: machineId }, data: { active: true, operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
+            /** An encrypted Account's own Machine stores encrypted content too. */
+            const encryptMachineContent = async (machine: typeof fixture.machine, keys: tweetnacl.BoxKeyPair) => {
+                const key = createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey: keys.secretKey },
+                    dataKeyPublicKey: keys.publicKey, randomBytes });
+                await db.machine.update({ where: { id: machine.id }, data: {
+                    metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(machine.metadata), key.encryptionKey)),
+                    dataEncryptionKey: new Uint8Array(key.dataEncryptionKey) } });
+                return key;
+            };
+            await encryptMachineContent(requesterFixture.machine, requester.retiredContent);
+            const machineKey = custodianMode === 'plain' ? null : await (async () => {
+                if (custodianMode === 'post-quantum E2EE') return await encryptMachineContent(fixture.machine,
+                    (await createRotatedE2eeAccount({ existingAccountId: fixture.account.id, seed: 17 })).retiredContent);
+                const custodianKeys = tweetnacl.box.keyPair();
+                await db.account.update({ where: { id: fixture.account.id }, data: { encryptionMode: 'e2ee',
+                    ...createSignedAccountContentBinding(custodianKeys.publicKey) } });
+                return await encryptMachineContent(fixture.machine, custodianKeys);
+            })();
+            if (via === 'team') await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: requester.accountId, role: 'member' } });
+            for (const principal of via === 'team' ? [{ kind: 'team' as const, teamId: fixture.team.id }]
+                : [requester.accountId, classic.id].map(accountId => ({ kind: 'account' as const, accountId }))) {
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                    principal, level, accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
+            }
+            if (machineKey) {
+                // The custodian's own app shares the Machine key with each person it lets in.
+                const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: fixture.account.id, machineId }));
+                if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) {
+                    throw new Error('Expected the custodian’s Machine key census');
+                }
+                const { machineOwnerEnvelopeFingerprint, callerDataEncryptionKey } = census;
+                const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'machine',
+                    dataKey: machineKey.encryptionKey, homeId, randomBytes,
+                    recipients: census.recipients.filter(recipient => recipient.recipientAccountId === requester.accountId) });
+                expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                    expectedMachineOwnerEnvelopeFingerprint: machineOwnerEnvelopeFingerprint,
+                    expectedCallerDataEncryptionKey: callerDataEncryptionKey,
+                    expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
+                    recipientKeyEnvelopes }))).toMatchObject({ appliedRecipientAccountIds: [requester.accountId] });
+            }
+            const registerInstallationKey = () => db.machine.update({ where: { id: machineId },
+                data: { installationXWingPublicKey: Buffer.from(installation.publicKey) } });
+            const sessionId = crypto.randomUUID();
+            const presence = createSessionPublisherPresence();
+            const publisher = { data: {} };
+            const room = getAccountSessionSocketRoom(requester.accountId, sessionId);
+            const io = createSocketRoomDiscoveryHarness(async candidate => candidate === room ? [publisher] : []);
+            const { app } = await createApp(fixture.team.id, false, input => resolveCurrentSessionMachineFromServer({ io, presence, ...input }),
+                undefined, false, routes => {
+                    registerSessionCreateOrLoadRoute(routes);
+                    accessKeysRoutes(routes);
+                    registerSessionSecretGrantRoutes(routes);
+                }, true);
+            /** The requester's Agent runs on the requester's own Machine. */
+            const startAgentSession = async () => {
+                await db.session.create({ data: { id: sessionId, accountId: requester.accountId, tag: crypto.randomUUID(),
+                    encryptionMode: 'plain', metadata: '{}', active: true, lastActiveAt: new Date() } });
+                await db.accessKey.create({ data: { accountId: requester.accountId, machineId: requesterFixture.machine.id,
+                    sessionId, data: 'session-source' } });
+                expect((await presence.registerPublisher({ socket: publisher, binding: { accountId: requester.accountId,
+                    machineId: requesterFixture.machine.id, sessionId }, completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status)
+                    .toBe('registered');
+            };
+            const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true }> = {}) => {
+                const accountId = options.accountId ?? requester.accountId;
+                const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+                const bearer = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                const requestId = crypto.randomUUID();
+                const envelope = sealExternalActionRequestV2({
+                    writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes, input,
+                    binding: { serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+                        actionId, requestId, target: { kind: 'machine', machineId } },
+                });
+                const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'agent-turn', callerPermissionMode: 'default',
+                    caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
+                const source = { machineId: requesterFixture.machine.id, installationId: requesterFixture.machine.installationId! };
+                return { bearer, response: await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId, envelope,
+                        ...(actionId === spawnAction && !options.agent ? { restrictedSpawnBeforeActionSelection: [] } : {}),
+                        ...(options.agent ? { sessionActionOrigin: origin, sessionActionSource: source,
+                            installationProof: signMachineInstallationProof({ privateKey: requesterFixture.keyPair.secretKey,
+                                payload: { version: 1, accountId, ...source, externalActionOrigin: { homeId, actionId, requestId,
+                                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } }) } : {}) } }) };
+            };
+            const spawnInput = { directory: { kind: 'path', path: '/workspace' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+            const readMachine = async (accountId: string) => {
+                const bearer = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                const response = await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}`, 'x-happier-machine-access-class': '1' } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().machine;
+            };
+            return { fixture, requester, classic, installation, homeId, machineId, installationId, currentPolicyAt, app, mint, spawnInput,
+                registerInstallationKey, readMachine, startAgentSession };
+        }
+
+        it.each(['plain', 'classic E2EE'] as const)('seals the Session to the registered installation of a %s custodian and lends no Account', async custodianMode => {
+            const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+            const { deriveRestrictedSpawnSessionCreationTagV1, sealRestrictedSpawnSessionDataKeyV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
+            const { readRestrictedRequesterAccountRefusalV1 } = await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
+            const { SESSION_LAUNCH_HEADER_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+            const { sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+            const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+            const shared = await sharedFullMachine(custodianMode);
+            const { app, fixture, requester, classic, machineId, installationId, homeId } = shared;
+            try {
+                // The Machine read names the format Home will sign, and only for the person it applies to.
+                expect(await shared.readMachine(requester.accountId)).toMatchObject({ accessClass: 'full', access: { sessionStart: 'scoped' } });
+                expect((await shared.readMachine(classic.id)).access).not.toHaveProperty('sessionStart');
+                expect((await shared.readMachine(fixture.account.id)).access).not.toHaveProperty('sessionStart');
+
+                const outdated = (await shared.mint(spawnAction, shared.spawnInput)).response;
+                expect(outdated.statusCode, outdated.body).toBe(409);
+                expect(outdated.json()).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'daemon_upgrade_required' } });
+                expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
+
+                await shared.registerInstallationKey();
+                const { response: started, bearer } = await shared.mint(spawnAction, shared.spawnInput);
+                expect(started.statusCode, started.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
+                expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
+                    restrictedTarget: true, restrictedSessionSpawnCodec: true });
+                expect(readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'))
+                    .toMatchObject({ errorCode: 'requester_account_material_unavailable' });
+                expect(authorization.sessionSpawnInstallation).toEqual({ installationId, accessClass: 'full',
+                    installationPublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                    installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
+
+                authorizationRequests.set(authorization.token, { target: authorization.binding.target, installationId,
+                    requestId: authorization.binding.requestId });
+                const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+                await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
+                const installedBearer = await auth.createToken(fixture.account.id, undefined,
+                    { kind: 'terminal', authority: 'account_automation', signIn: { existing: signIn.id } });
+                const dataKey = randomBytes(32);
+                const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
+                    sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
+                    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes,
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: shared.currentPolicyAt.getTime() }),
+                        material: { type: 'contentRoot', contentRoot: requester.rotatedRoot } }),
+                    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self',
+                        dataKey, contentRoot: requester.rotatedRoot, randomBytes })), encryptionMode: 'e2ee' };
+                const created = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth,
+                    headers: { authorization: `Bearer ${installedBearer}`,
+                        [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }),
+                        ...machineHeaders({ authorizationToken: authorization.token, effectActionId: spawnAction, method: 'POST',
+                            path: '/v1/sessions', body: birth, privateKey: fixture.keyPair.secretKey }) } });
+                expect(created.statusCode, created.body).toBe(200);
+                const sessionId: string = created.json().session.id;
+                // The same key in an ordinary start: that Machine isn't the person's own, so nobody there could open the Session.
+                const ordinary = await app.inject({ method: 'POST', url: '/v1/sessions', payload: { ...birth, tag: crypto.randomUUID() },
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}`,
+                        [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }) } });
+                expect(ordinary.statusCode, ordinary.body).toBe(400);
+                expect(ordinary.json()).toEqual({ error: 'invalid-params' });
+                expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(1);
+
+                const machineEnvelope = await sealRestrictedSpawnSessionDataKeyV1({ binding: authorization.binding,
+                    installation: authorization.sessionSpawnInstallation!, dataKey, sessionId, randomBytes });
+                if (!machineEnvelope) throw new Error('Expected the sender to accept the registered Full installation');
+                await expect(openMachineInstallationDataKeyEnvelopeV1({ envelope: machineEnvelope, installationXWing: shared.installation,
+                    recipient: { homeId, accountId: fixture.account.id, machineId, installationId },
+                    scope: { purpose: 'session', sessionId } })).resolves.toEqual(new Uint8Array(dataKey));
+                const stored = await app.inject({ method: 'POST', url: `/v1/access-keys/${sessionId}/${machineId}`,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { data: birth.dataEncryptionKey, machineEnvelope: encodeBase64(machineEnvelope) } });
+                expect(stored.statusCode, stored.body).toBe(200);
+                const publish = (accountBearer: string, proof?: string) => app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
+                    payload: { operation: 'set', sessionId, machineId, installationId, grants: [] },
+                    headers: { authorization: `Bearer ${accountBearer}`, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) } });
+                expect((await publish(bearer)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
+                const published = await publish(bearer, authorization.token);
+                expect(published.statusCode, published.body).toBe(200);
+
+                // Another person with Use on the same Machine reaches neither the Session nor its grants.
+                const other = await auth.createToken(classic.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                expect((await publish(other, authorization.token)).json()).toEqual({ ok: false, error: 'session_unavailable' });
+                const otherRead = await app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
+                    payload: { operation: 'read', sessionId, machineId, installationId }, headers: { authorization: `Bearer ${other}` } });
+                expect(otherRead.json()).toMatchObject({ ok: false });
+                expect((await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}`, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${other}` } })).statusCode).toBe(404);
+                expect((await app.inject({ method: 'GET', url: `/v1/access-keys/${sessionId}/${machineId}`,
+                    headers: { authorization: `Bearer ${other}` } })).statusCode).toBe(404);
+            } finally { await app.close(); }
+        });
+
+        it('refuses a Full installation whose custodian signature does not match its registered keys', async () => {
+            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { app, ...shared } = await sharedFullMachine('post-quantum E2EE');
+            try {
+                await shared.registerInstallationKey();
+                const sign = async (recoverySecret: Uint8Array) => {
+                    const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
+                        accountMlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url'),
+                        payload: { v: 1, homeId: shared.homeId, accountId: shared.fixture.account.id, machineId: shared.machineId,
+                            installationId: shared.installationId,
+                            installationEd25519Pk: Buffer.from(shared.fixture.keyPair.publicKey).toString('base64url'),
+                            installationXWingPk: Buffer.from(shared.installation.publicKey).toString('base64url') } });
+                    if (!installationBinding) throw new Error('Expected a signed installation');
+                    await db.machine.update({ where: { id: shared.machineId }, data: { installationBinding } });
+                    return (await shared.mint(spawnAction, shared.spawnInput)).response;
+                };
+                const mismatched = await sign(new Uint8Array(32).fill(99));
+                expect(mismatched.json()).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'machine_key_changed' } });
+                const current = await sign(new Uint8Array(32).fill(17 + 12));
+                expect(current.statusCode, current.body).toBe(200);
+                expect(current.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true }, sessionSpawnInstallation: {
+                    accessClass: 'full', installationBinding: {}, custodianRecipient: {} } });
+                // Signed or not, a Restricted installation still needs the signature.
+                await db.machine.update({ where: { id: shared.machineId }, data: { accessClass: 'restricted',
+                    installationBinding: getActivePrismaRuntime().DbNull } });
+                expect((await shared.mint(spawnAction, shared.spawnInput)).response.json())
+                    .toMatchObject({ code: 'requester_account_material_unavailable' });
+            } finally { await app.close(); }
+        });
+
+        it('admits a Team member\'s own start and keeps refusing their Agent\'s start and their background run', async () => {
+            const { app, ...shared } = await sharedFullMachine('plain', 'team');
+            try {
+                await shared.registerInstallationKey();
+                await shared.startAgentSession();
+                const started = (await shared.mint(spawnAction, shared.spawnInput)).response;
+                expect(started.statusCode, started.body).toBe(200);
+                expect(started.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true, restrictedTarget: true } });
+                const agent = (await shared.mint(spawnAction, shared.spawnInput, { agent: true })).response;
+                expect(agent.json()).toMatchObject({ code: 'pq_account_foreign_machine' });
+                expect((await shared.mint('execution.run.start', {})).response.json()).toMatchObject({ code: 'pq_account_foreign_machine' });
+            } finally { await app.close(); }
+        });
+
+        it('keeps the decision Project and database Actions have on that Machine', async () => {
+            const { app, ...shared } = await sharedFullMachine('plain', 'account', 'admin');
+            try {
+                await shared.registerInstallationKey();
+                for (const [actionId, input] of [
+                    ['projects.worker.status', {}],
+                    [ACTION_INVOKE_ACTION_ID_V1, { action: { pluginId: 'happier.database', localId: 'targets/list' }, input: {} }],
+                ] as const) {
+                    const mine = (await shared.mint(actionId, input)).response;
+                    const classic = (await shared.mint(actionId, input, { accountId: shared.classic.id })).response;
+                    expect(mine.statusCode, mine.body).toBe(200);
+                    expect(classic.statusCode, classic.body).toBe(200);
+                    for (const response of [mine, classic]) {
+                        expect(response.json().binding).not.toHaveProperty('restrictedTarget');
+                        expect(response.json().binding).not.toHaveProperty('restrictedSessionSpawnCodec');
+                    }
+                }
+            } finally { await app.close(); }
+        });
     });
 
     it('admits a Restricted installation only for its signed foreign Session spawn', async () => {
@@ -3886,6 +4206,7 @@ describe("external Action execution authorization", () => {
             registerSessionCreateOrLoadRoute(routes);
             accessKeysRoutes(routes);
             registerSessionSecretGrantRoutes(routes);
+            registerSessionPatchRoute(routes);
         });
         try {
             const actionId = 'session.spawn_new';
@@ -4052,6 +4373,53 @@ describe("external Action execution authorization", () => {
             expect(await attach(sessionId, false)).toMatchObject({ connected: false });
             expect(await attach(sibling.id, true)).toMatchObject({ connected: false });
             expect(await attach(sessionId, true)).toEqual({ connected: true });
+            // The running process makes its own Session's declared calls with the same proof as its live connection.
+            for (const id of [sessionId, sibling.id]) await db.sessionMessage.create({ data: { sessionId: id, seq: 1, localId: 'first:message',
+                messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `message in ${id}` } } } } });
+            const readMessage = (id: string, options: { bearer?: string; signedPath?: string; route?: string } = {}) => {
+                const url = `/v2/sessions/${id}` + (options.route ?? `/messages/by-local-id/${encodeURIComponent('first:message')}`);
+                return app.inject({ method: 'GET', url, headers: {
+                    ...(options.bearer === '' ? {} : { authorization: `Bearer ${options.bearer ?? installedBearer}` }),
+                    ...machineHeaders({ authorizationToken: executionAuthorization.token, effectActionId: actionId, method: 'GET',
+                        path: options.signedPath ?? bindRestrictedSessionSocketSigningPathV1(id), body: undefined, privateKey: fixture.keyPair.secretKey }),
+                } });
+            };
+            const ownMessage = await readMessage(sessionId);
+            expect(ownMessage.statusCode, ownMessage.body).toBe(200);
+            expect(ownMessage.json()).toMatchObject({ message: { localId: 'first:message',
+                content: { t: 'plain', v: { content: { text: `message in ${sessionId}` } } } } });
+            const ownPage = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/messages?scope=all&afterSeq=0`, headers: {
+                authorization: `Bearer ${installedBearer}`, ...machineHeaders({ authorizationToken: executionAuthorization.token, effectActionId: actionId,
+                    method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId), body: undefined, privateKey: fixture.keyPair.secretKey }) } });
+            expect(ownPage.statusCode, ownPage.body).toBe(200);
+            expect(ownPage.body).toContain(`message in ${sessionId}`);
+            const capability = await readMessage(sessionId, { route: '/messages/reply-capability' });
+            expect(capability.statusCode, capability.body).toBe(200);
+            // A listed write through a route that carries several tuple modes is admitted for its listed mode only.
+            const patch = (mode: string) => app.inject({ method: 'PATCH', url: `/v2/sessions/${sessionId}`, payload: { mode }, headers: {
+                authorization: `Bearer ${installedBearer}`, ...machineHeaders({ authorizationToken: executionAuthorization.token, effectActionId: actionId,
+                    method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId), body: undefined, privateKey: fixture.keyPair.secretKey }) } });
+            const sharedEditor = await patch('shared_editor');
+            expect(sharedEditor.statusCode, sharedEditor.body).toBe(400);
+            expect(sharedEditor.json()).toEqual({ error: 'Invalid parameters' });
+            const owner = await patch('owner');
+            expect(owner.statusCode, owner.body).toBe(403);
+            expect(owner.json()).toEqual({ error: 'credential_scope_denied' });
+            const ownMessagePath = `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent('first:message')}`;
+            const bareMessage = await app.inject({ method: 'GET', url: ownMessagePath, headers: { authorization: `Bearer ${installedBearer}` } });
+            expect(bareMessage.statusCode, bareMessage.body).toBe(403);
+            // Give the sibling the same placement so its different birth is the deciding refusal.
+            await db.session.update({ where: { id: sibling.id }, data: {
+                runtimeMachineTarget: { homeId, accountId: requester.id, sessionId: sibling.id, machineId, installationId },
+            } });
+            for (const refused of [await readMessage(sibling.id),
+                await readMessage(sibling.id, { signedPath: bindRestrictedSessionSocketSigningPathV1(sessionId) }),
+                await readMessage(sessionId, { bearer: otherBearer }), await readMessage(sessionId, { bearer: '' }),
+                await readMessage(sessionId, { route: '/system-records' }),
+                await installed('GET', `${ownMessagePath}/reply`)]) {
+                expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+                expect(refused.body).not.toContain('message in');
+            }
             const envelopePath = `/v1/access-keys/${sessionId}/${machineId}`;
             const key = await installed('GET', envelopePath);
             expect(key.statusCode, key.body).toBe(200);
@@ -4083,10 +4451,6 @@ describe("external Action execution authorization", () => {
                 if (event === 'ephemeral' && typeof room === 'string') notices.push({ room, payload,
                     committed: db.machineSecretGrant.count({ where: { ...target, resourceId } }) });
             } }) });
-            // Give the sibling the same placement so its different birth is the deciding refusal.
-            await db.session.update({ where: { id: sibling.id }, data: {
-                runtimeMachineTarget: { homeId, accountId: requester.id, sessionId: sibling.id, machineId, installationId },
-            } });
             const ordinary = await app.inject({ method: 'POST', url: grantPath, payload: { ...setGrant, grants: [] },
                 headers: { authorization: `Bearer ${issuerBearer}` } });
             expect(ordinary.statusCode, ordinary.body).toBe(200);
@@ -21491,5 +21855,224 @@ describe("external Action execution authorization", () => {
         } finally {
             await unqualifiedApp.close();
         }
+    });
+
+    describe('a guest Session process on another person\'s Restricted Machine makes its own Session\'s declared calls', () => {
+        // G, the person who started the Session, is not M, the Machine's owner. Every admitted call acts as G,
+        // for G's running Session only, with the same proof as the process's live connection.
+        async function startGuestSession() {
+            const fixture = await createFixture({ qualifiedPat: false });
+            const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+            const homeId = await getOrCreateServerIdentityId();
+            const machineId = fixture.machine.id;
+            const installationId = fixture.machine.installationId!;
+            const installedBearer = await auth.createToken(fixture.account.id, {
+                restrictedMachine: { v: 1, homeId, machineId, installationId },
+            }, { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
+            await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: guest.id, role: 'member' } });
+            await db.machine.update({ where: { id: machineId }, data: {
+                accessClass: 'restricted', active: true, operationProtocolCapabilitiesRevision: 1, signInId: signIn.id,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            } });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: fixture.account.id, machineId,
+                principal: { kind: 'team', teamId: fixture.team.id }, level: 'view',
+            }))).toMatchObject({ kind: 'saved' });
+            const guestBearer = await auth.createToken(guest.id, undefined, {
+                signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+            });
+            const { accessKeysRoutes } = await import('@/app/api/routes/accessKeys/accessKeysRoutes');
+            const { sessionPendingRoutes } = await import('@/app/api/routes/session/pendingRoutes');
+            const { registerSessionTurnMutationRoute } = await import('@/app/api/routes/session/registerSessionTurnMutationRoute');
+            const { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const { sealMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
+            const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+                startSocket(routes);
+                registerSessionCreateOrLoadRoute(routes);
+                accessKeysRoutes(routes);
+                sessionPendingRoutes(routes);
+                registerSessionTurnMutationRoute(routes);
+                registerSessionSystemRecordRoutes(routes);
+            });
+            const actionId = 'session.spawn_new';
+            const envelope: ExternalActionRequestEnvelopeV1 = { ...fixture.envelope, input: {
+                directory: { kind: 'path', path: '/workspace' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            } };
+            const executionAuthorization = await mint(app, fixture, actionId, envelope, guestBearer);
+            const spawnPath = EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId;
+            const spawn = { v: 1, machineId, envelope, executionAuthorization };
+            const admitted = await app.inject({ method: 'POST', url: spawnPath, payload: spawn, headers: {
+                authorization: `Bearer ${installedBearer}`, ...machineHeaders({ authorizationToken: executionAuthorization.token,
+                    effectActionId: actionId, method: 'POST', path: spawnPath, body: spawn, privateKey: fixture.keyPair.secretKey }) } });
+            expect(admitted.statusCode, admitted.body).not.toBe(403);
+            const signed = (method: 'GET' | 'POST', path: string, body?: unknown) => machineHeaders({
+                authorizationToken: executionAuthorization.token, effectActionId: actionId, method, path, body,
+                privateKey: fixture.keyPair.secretKey });
+            const birth = {
+                tag: deriveRestrictedSpawnSessionCreationTagV1(executionAuthorization.binding),
+                metadataLayoutVersion: 1,
+                sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+                dataEncryptionKey: null, encryptionMode: 'plain',
+            };
+            const born = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth,
+                headers: { authorization: `Bearer ${installedBearer}`, ...signed('POST', '/v1/sessions', birth) } });
+            expect(born.statusCode, born.body).toBe(200);
+            const sessionId: string = born.json().session.id;
+            // G's other Session on the same Machine and placement, so its different birth is the deciding refusal.
+            const sibling = await db.session.create({ data: { accountId: guest.id, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            await db.session.update({ where: { id: sibling.id }, data: {
+                runtimeMachineTarget: { homeId, accountId: guest.id, sessionId: sibling.id, machineId, installationId } } });
+            // M's own Session: a different person's Session.
+            const ownersSession = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            for (const id of [sessionId, sibling.id, ownersSession.id]) await db.sessionMessage.create({ data: { sessionId: id, seq: 1,
+                localId: 'first:message', messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `message in ${id}` } } } } });
+
+            const installationXWingSeed = randomBytes(32);
+            const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
+            const recoverySecret = randomBytes(32);
+            const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
+                .toString('base64url');
+            const installation = { v: 1 as const, homeId, accountId: fixture.account.id, machineId, installationId,
+                installationEd25519Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                installationXWingPk: Buffer.from(installationXWingPublicKey).toString('base64url') };
+            const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret, accountMlDsa65Pk, randomBytes });
+            await db.machine.update({ where: { id: machineId }, data: {
+                installationBinding, installationXWingPublicKey: Buffer.from(installationXWingPublicKey) } });
+            const sealedKey = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: randomBytes(32),
+                binding: installationBinding, expected: installation, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
+            if (!sealedKey) throw new Error('Expected the signed installation to accept the Session envelope');
+            for (const id of [sessionId, sibling.id]) {
+                const bind = await app.inject({ method: 'POST', url: `/v1/access-keys/${id}/${machineId}`,
+                    headers: { authorization: `Bearer ${guestBearer}` }, payload: { data: 'requester-only-access-key',
+                        ...(id === sessionId ? { machineEnvelope: Buffer.from(sealedKey).toString('base64') } : {}) } });
+                expect(bind.statusCode, bind.body).toBe(200);
+            }
+            const serverUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const runtimeProof = (id: string) => signed('GET', bindRestrictedSessionSocketSigningPathV1(id));
+            const connectGuestSocket = async () => {
+                const client = connectSocket(serverUrl, {
+                    path: '/v1/updates', transports: ['websocket'], reconnection: false, timeout: 5000,
+                    auth: { token: installedBearer, clientType: 'session-scoped', sessionId, machineId,
+                        restrictedSessionExecution: runtimeProof(sessionId) },
+                });
+                await new Promise<void>((resolve, reject) => {
+                    client.once('connect', () => resolve());
+                    client.once('connect_error', reject);
+                });
+                return client;
+            };
+            return { app, fixture, guest, sessionId, sibling, ownersSession, installedBearer, runtimeProof, connectGuestSocket };
+        }
+
+        it('declares every read accepted for a guest\'s own Session', async () => {
+            const { RESTRICTED_SESSION_RUNTIME_CALLS_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const reads = RESTRICTED_SESSION_RUNTIME_CALLS_V1.filter(call => call.method === 'GET').map(call => call.route);
+            // REVIEW-B 12-15 11:00 accepted these reads for the guest's own Session.
+            expect(reads).toEqual(expect.arrayContaining([
+                '/v1/sessions/:sessionId/messages',
+                '/v2/sessions/:sessionId/messages/by-local-id/:localId',
+                '/v2/sessions/:sessionId/pending',
+                '/v2/sessions/:sessionId/execution-runs/:runId/pending',
+                '/v2/sessions/:sessionId/messages/reply-capability',
+                '/v1/sessions/:sessionId/turns',
+            ]));
+        });
+
+        it('admits each declared read for its own Session as the guest, and refuses it for any other Session like a missing one', async () => {
+            const { RESTRICTED_SESSION_RUNTIME_CALLS_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const reads = RESTRICTED_SESSION_RUNTIME_CALLS_V1.filter(call => call.method === 'GET').map(call => call.route);
+            const guestSession = await startGuestSession();
+            const { app, sessionId, sibling, ownersSession, installedBearer, runtimeProof } = guestSession;
+            try {
+                const query: Readonly<Record<string, string>> = {
+                    '/v1/sessions/:sessionId/messages': '?scope=all&afterSeq=0',
+                    '/v2/sessions/:sessionId/pending': '?includeDiscarded=true',
+                    '/v2/sessions/:sessionId/system-records/record': '?owner=host&namespace=surface&kind=layout.v1&localId=layout',
+                    // The legacy latest-record read has no surface namespace; a Session's own synopsis is one it reads.
+                    '/v2/sessions/:sessionId/system-records/latest': '?namespace=memory&kind=synopsis.v1',
+                };
+                const urlFor = (route: string, id: string) => route.replace(':sessionId', encodeURIComponent(id))
+                    .replace(':localId', encodeURIComponent('first:message')).replace(':runId', 'run-of-this-session')
+                    .replace(':turnId', 'turn-of-this-session').replace(':requestId', 'request-of-this-session') + (query[route] ?? '');
+                const call = (route: string, id: string, proofFor: string | null = id) => app.inject({ method: 'GET', url: urlFor(route, id),
+                    headers: { authorization: `Bearer ${installedBearer}`, ...(proofFor === null ? currentAccountStoredContentCompatibilityHeaders : runtimeProof(proofFor)) } });
+                const refusal = (response: Awaited<ReturnType<typeof call>>) => ({ status: response.statusCode, body: response.json() });
+                for (const route of reads) {
+                    const own = await call(route, sessionId);
+                    expect([401, 403], `${route} ${own.body}`).not.toContain(own.statusCode);
+                    // A read of one record that this Session doesn't have reaches its route and answers not found.
+                    const oneRecord = route.includes(':runId') || route.endsWith('/record') || route.includes(':requestId');
+                    if (!oneRecord) expect(own.statusCode, `${route} ${own.body}`).toBe(200);
+                    else expect(own.body, route).not.toMatch(/Route \w+:/u);
+                    if (route.includes('messages') && !route.endsWith('reply-capability')) expect(own.body).toContain(`message in ${sessionId}`);
+
+                    const missing = await call(route, crypto.randomUUID());
+                    expect(missing.statusCode, `${route} ${missing.body}`).toBeGreaterThanOrEqual(400);
+                    // This Session's proof is checked before any Session is looked up, so on another Session it is
+                    // refused exactly as on a missing one.
+                    const missingWithThisProof = await call(route, crypto.randomUUID(), sessionId);
+                    for (const [label, response, expected] of [
+                        ['G\'s other Session', await call(route, sibling.id), missing],
+                        ['G\'s other Session with this Session\'s proof', await call(route, sibling.id, sessionId), missingWithThisProof],
+                        ['M\'s Session', await call(route, ownersSession.id), missing],
+                    ] as const) {
+                        expect(refusal(response), `${route}: ${label}`).toEqual(refusal(expected));
+                        expect(response.body).not.toContain('message in');
+                    }
+                    const bare = await call(route, sessionId, null);
+                    expect(bare.statusCode, `${route} without the proof`).toBe(403);
+                }
+                const reply = await call('/v2/sessions/:sessionId/messages/by-local-id/:localId/reply', sessionId);
+                expect(reply.statusCode, reply.body).toBeGreaterThanOrEqual(400);
+                expect(reply.body).not.toContain('message in');
+            } finally { await app.close(); }
+        });
+
+        it('records the guest process\'s usage for the guest, never the Machine owner, and only for its own Session', async () => {
+            const { app, fixture, guest, sessionId, sibling, connectGuestSocket } = await startGuestSession();
+            const client = await connectGuestSocket();
+            try {
+                const usage = (id: string, externalKey: string) => ({
+                    sessionId: id, observedAt: 1_000, agentId: 'codex', source: 'runtime', scope: 'turn_delta', isCumulative: false,
+                    externalKey, modelId: 'gpt-5.4',
+                    tokens: { input: 6, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 },
+                    cost: { reportedUsd: 0.1, estimatedUsd: 0, currency: 'USD' },
+                });
+                expect(await client.timeout(5000).emitWithAck('usage-event', usage(sessionId, 'guest-turn')))
+                    .toMatchObject({ success: true });
+                expect(await client.timeout(5000).emitWithAck('usage-event', usage(sibling.id, 'other-session')))
+                    .toEqual({ success: false, error: 'Forbidden' });
+                expect(await db.usageEvent.findMany({ select: { accountId: true, sessionId: true } }))
+                    .toEqual([{ accountId: guest.id, sessionId }]);
+                expect(guest.id).not.toBe(fixture.account.id);
+            } finally {
+                client.close();
+                await app.close();
+            }
+        });
+
+        it('lets the guest process observe edits of its own Session only', async () => {
+            const { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT } = await import('@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1');
+            const { app, sessionId, sibling, connectGuestSocket } = await startGuestSession();
+            const client = await connectGuestSocket();
+            try {
+                expect(await client.timeout(5000).emitWithAck(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT,
+                    { v: 1, sessionIds: [sessionId], pendingMessageEdits: [] })).toMatchObject({ v: 1, ok: true });
+                expect(await client.timeout(5000).emitWithAck(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT,
+                    { v: 1, sessionIds: [sibling.id], pendingMessageEdits: [] })).toEqual({ v: 1, ok: false, errorCode: 'INVALID_REQUEST' });
+            } finally {
+                client.close();
+                await app.close();
+            }
+        });
     });
 });

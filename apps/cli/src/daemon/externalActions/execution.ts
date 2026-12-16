@@ -6,6 +6,7 @@ import { isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSI
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readSessionOperationGetRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2";
+import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { isManagedControllerCodecRootV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareManagedMachineSetupApplyInput } from '@happier-dev/cli-common/machines/managed';
 import { createRequesterBoundDeploymentActionDeps, needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
@@ -644,7 +645,8 @@ resolveServerFeaturesSnapshot?: () =>
             || http.accountId !== binding.accountId || http.serverId !== params.serverId
             || http.serverIdentityId !== binding.serverIdentityId
             || http.accountEncryptionMode !== binding.accountEncryptionMode
-            || !openManagedControllerActionCodecV1({ authorization, machineId: params.machineId,
+            // A Session start was opened once, at admission.
+            || !readRestrictedSessionBirthCarrier(authorization) && !openManagedControllerActionCodecV1({ authorization, machineId: params.machineId,
               installationId: installation.installationId, serverIdentityId: binding.serverIdentityId,
               installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') })) return undefined;
           return { signal: context?.signal ?? new AbortController().signal,

@@ -91,7 +91,7 @@ describe('Send now on an inactive shared Session', () => {
         }
         const resume = await createExternalActionAccountHttpBoundary({
             serverUrl, serverIdentityId, accountId, machineId,
-            ...(owner ? {} : { custodian: { accountId: 'session-owner', displayName: 'Owner' } }),
+            ...(owner ? {} : { custodian: { accountId: 'session-owner', displayName: 'Owner' }, accessClass: 'full' as const }),
             actionId: 'session.open', tokenEpoch: 0, encryption: author, requesterInvocation: 'credentials',
             execute(input, context) {
                 expect(input).toMatchObject({ sessionId, intent: 'resume' });

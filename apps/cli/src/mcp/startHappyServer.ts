@@ -79,6 +79,8 @@ export type HappyMcpSessionClient = {
     prepareWorkspaceWritesPolicy?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['prepareWorkspaceWritesPolicy'];
     sessionId: string;
     getServerBinding(): SessionClientServerBinding;
+    /** False when another person started this Session without a sign-in on this Machine. */
+    hasOwnerMetadataAuthority?: import('@/api/session/sessionClient').ApiSessionClient['hasOwnerMetadataAuthority'];
     getMachineAdmissionTransport?: import('@/api/session/sessionClient').ApiSessionClient['getMachineAdmissionTransport'];
     mutateSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['mutateSessionMessageReply'];
     publishSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['publishSessionMessageReply'];

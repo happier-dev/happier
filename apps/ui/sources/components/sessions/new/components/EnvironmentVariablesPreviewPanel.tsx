@@ -2,6 +2,7 @@ import React from 'react';
 import { View, ScrollView, Platform, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '@happier-dev/protocol/profiles/environmentVariables';
 import { Typography } from '@/constants/Typography';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
@@ -23,7 +24,7 @@ export interface EnvironmentVariablesPreviewPanelProps {
 }
 
 function isSecretLike(name: string) {
-    return /TOKEN|KEY|SECRET|AUTH|PASS|PASSWORD|COOKIE/i.test(name);
+    return SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name);
 }
 
 const ENV_VAR_TEMPLATE_REF_REGEX = /\$\{([A-Z_][A-Z0-9_]*)(?::[-=][^}]*)?\}/g;

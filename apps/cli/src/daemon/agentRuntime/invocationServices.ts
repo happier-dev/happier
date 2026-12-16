@@ -1532,6 +1532,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   } } : {}),
                   ...(nativeLaunchOperation ? { operation: nativeLaunchOperation } : {}),
                   ...(requester ? { requester } : {}),
+                  scopedSession: tracked.scopedSessionRequester !== undefined,
                   references: {
                     ...(invocationContext.profileId ? { profileId: invocationContext.profileId } : {}),
                     ...(invocationContext.secretReferenceOverlay ? { secretReferenceOverlay: invocationContext.secretReferenceOverlay } : {}),

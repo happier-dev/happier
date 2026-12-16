@@ -45,6 +45,7 @@ export type MachineAccessActionResultById = {
             resourceMode: 'e2ee' | 'plain';
             accessState: 'key_pending' | 'ready' | 'refused';
             effectiveAccessClass?: 'full' | 'restricted' | undefined;
+            sessionStart?: 'scoped' | undefined;
             reason?: 'access_denied' | 'content_unpublished' | 'custodian_only' | 'custodian_protected' | 'daemon_upgrade_required' | 'data_key_not_required' | 'encryption_material_unavailable' | 'invalid_recipient_envelope' | 'machine_key_changed' | 'machine_unavailable' | 'pq_account_foreign_machine' | 'principal_ineligible' | 'principal_not_found' | 'recipient_binding_changed' | 'recipient_encryption_incompatible' | 'recipient_key_pending' | 'unsupported_operation' | undefined;
         };
         canManage: boolean;

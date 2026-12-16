@@ -1382,7 +1382,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         const response = deferred<void>();
         let requestSignal: AbortSignal | null | undefined;
         let issued = 0;
-        guestResumeHttp = { machine: createPlainMachineRowFixture({ id: machine.id, accountId: 'custodian', machine }),
+        guestResumeHttp = { machine: { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'custodian', machine }), accessClass: 'full' },
             request: async (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/actions/session.open/execution-authorization') {

@@ -122,6 +122,11 @@ export const ActionCliProjectionSchema = lazyZodSchema(() => z.strictObject({
    * subset while retaining canonical fields that have no friendly shorthand.
    */
   wholeInputSchema: z.optional(ZodSchemaLike),
+  /**
+   * Whole-object schema for a request the Home signed for this exact Action. It may carry fields only the
+   * requester's transport adds (never typed argv); the executor chooses it from the authorization it admitted.
+   */
+  signedWholeInputSchema: z.optional(ZodSchemaLike),
   inputHints: z.optional(ActionInputHintsSchema),
   flagAliases: z.optional(z.array(z.strictObject({
     path: ActionInputPathSchema,

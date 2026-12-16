@@ -21,7 +21,6 @@ import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSess
 import { auth } from '@/app/auth/auth';
 import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { eventRouter } from '@/app/events/eventRouter';
-import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -73,9 +72,6 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             sessionId: target.sessionId, machineId: target.machineId, lockAuthority: true });
         if (admission?.installationId !== target.installationId) return failure('machine_unavailable');
         const { machineId } = target;
-        if (await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId }) !== 'restricted') {
-            return failure('machine_unavailable');
-        }
         const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accessClass: true } });
         const recipient = await readMachineInstallationRecipientInTx(tx, { machineId });
         if (recipient.status !== 'available'
@@ -107,7 +103,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                     || Boolean(binding.restrictedSessionSpawnCodec && key?.machineEnvelope);
             }
         }
-        // A Team grant can restrict this requester on a Full Machine only for the signed Session birth.
+        // On a Full Machine only the signed Session birth may receive grants.
         if (machine?.accessClass !== 'restricted' && !signedPublication) return failure('machine_unavailable');
 
         const credentials = request.grants.map(grant => grant.credential);

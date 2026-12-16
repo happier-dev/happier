@@ -1,5 +1,8 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -35,6 +38,10 @@ export function createUiSessionDeleteAction(account: LazyActionAccountContext | 
             const target = context.externalActionTarget;
             if (target && (target.kind !== 'machine' || target.machineId !== machineId)) {
                 return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
+            }
+            // That Machine runs the Session without the person's sign-in, so the delete doesn't go there. Files it made for the Session stay.
+            if (isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), account.serverId, machineId))) {
+                return completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata);
             }
             const args = { actionId: 'session.delete' as const, input, context: { ...context,
                 serverId: account.serverId, runtimeAccountId: account.accountId,

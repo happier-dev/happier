@@ -2,6 +2,8 @@ import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions
 import { backoff } from '@/utils/time';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SessionRuntimeActivitySnapshotAckSchema, SessionRuntimeActivitySnapshotRequestSchema, type SessionRuntimeActivitySnapshotAck, type SessionRuntimeActivitySnapshotRequest } from '@happier-dev/protocol/sessions/runtime/activity/transport';
+import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema, type SessionMetadataOwnerPatchV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { PatchSessionMetadataEnvelopeTupleResult } from '@/session/transport/http/sessionsHttp';
 
 type AckableSocket = {
     emitWithAck(event: string, ...args: unknown[]): Promise<unknown>;
@@ -29,6 +31,60 @@ function createSessionStateUpdateError(message: string, code: string, retryable:
     error.code = code;
     error.retryable = retryable;
     return error;
+}
+
+/**
+ * Commits one layout-1 owner tuple over a restricted Session socket. A
+ * restricted Session process holds this Session's key but not its owner's
+ * Account credentials, so it reaches the tuple owner through the socket bound
+ * to its Session instead of the Account-authenticated HTTP route. The answers
+ * mirror that route's tuple results; refusals become coded, non-retryable errors.
+ */
+export async function commitSessionMetadataTupleOnSocketWithAck(opts: {
+    socket: AckableSocket;
+    signal?: AbortSignal;
+    sessionId: string;
+    patch: SessionMetadataOwnerPatchV1;
+}): Promise<PatchSessionMetadataEnvelopeTupleResult> {
+    const answer = await emitSocketWithAck<unknown>({
+        socket: opts.socket,
+        event: 'update-state',
+        timeoutMs: null,
+        signal: opts.signal,
+        payload: { sid: opts.sessionId, patch: opts.patch },
+    });
+    const committed = SessionMetadataTuplePatchSuccessV1Schema.safeParse(answer);
+    if (committed.success) {
+        return {
+            success: true,
+            metadataLayoutVersion: committed.data.metadataLayoutVersion,
+            sharedMetadata: { version: committed.data.sharedMetadata.version },
+            ...(committed.data.agentState ? { agentState: { version: committed.data.agentState.version } } : {}),
+        };
+    }
+    const conflict = SessionMetadataVersionConflictV1Schema.safeParse(answer);
+    if (conflict.success) {
+        return {
+            success: false,
+            error: 'session_metadata_version_conflict',
+            metadataLayoutVersion: conflict.data.metadataLayoutVersion,
+            sharedMetadata: { version: conflict.data.sharedMetadata.version },
+            ...(conflict.data.agentState ? { agentState: { version: conflict.data.agentState.version } } : {}),
+        };
+    }
+    const refusal = typeof answer === 'object' && answer !== null && !Array.isArray(answer)
+        ? answer as Readonly<Record<string, unknown>> : null;
+    if (refusal?.code === 'metadata_privacy_upgrade_required') {
+        throw createSessionStateUpdateError('Session metadata requires a privacy-compatible server',
+            'metadata_privacy_upgrade_required', false);
+    }
+    if (refusal?.error === 'session-not-found') {
+        throw createSessionStateUpdateError('Session not found', 'session_not_found', false);
+    }
+    if (refusal?.error === 'forbidden') {
+        throw createSessionStateUpdateError('Session metadata tuple refused for this Session runtime', 'forbidden', false);
+    }
+    throw createSessionStateUpdateError('Session metadata tuple update failed', 'session_metadata_update_failed', false);
 }
 
 export async function updateSessionRuntimeActivityProjectionWithAck(opts: {

@@ -18,6 +18,7 @@ import {
   type ProjectAccountRowKeyV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { completeTerminalConnectForTest } from '@happier-tests/ui-terminal-enrollment';
+import { resolveCliAccountScopedPredecessorMaterial } from '../../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { decodeStoredCredentials, type StoredCredentials } from '../../../../../apps/cli/src/persistence';
 import { createCliActionExecutorFromCredentials } from '../../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
@@ -158,13 +159,20 @@ export async function startProjectDaemonFixture(params: Readonly<{
       }
       return { auth, terminal: await createTestTerminalAuth(server.baseUrl, auth) };
     }
+    async function createPredecessorAccount() {
+      const auth = await createTestAccountRecoveryAuth(server.baseUrl, await createTestAuth(server.baseUrl));
+      return { auth, terminal: await createTestTerminalAuth(server.baseUrl, auth) };
+    }
     async function createAccount(name: string, options: Readonly<{
       /** A plain Account holds no Account encryption material on any of its devices. */
       encryptionMode?: 'plain';
+      /** An Account from before post-quantum enrollment. */
+      encryption?: 'predecessor';
     }> = {}) {
       const plain = options.encryptionMode === 'plain';
       const cliAuthMode = plain ? 'tokenOnly' as const : 'dataKey' as const;
-      const { auth, terminal } = plain ? await createPlainAccount() : await createPqEnrolledTestAccount(server.baseUrl, serverId);
+      const { auth, terminal } = plain ? await createPlainAccount()
+        : options.encryption === 'predecessor' ? await createPredecessorAccount() : await createPqEnrolledTestAccount(server.baseUrl, serverId);
       const decodedCredentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: terminal, mode: cliAuthMode }));
       if (!decodedCredentials) throw new Error('Project Account terminal credentials unavailable');
       const credentials = decodedCredentials;
@@ -279,6 +287,17 @@ export async function startProjectDaemonFixture(params: Readonly<{
         const personSignIn = { ...personActionConnection, accountSecret: auth.accountSigningSeed,
           ...(plain ? { accountEncryptionMode: 'plain' as const } : {}) };
         const cliActionsByToken = new Map<string, Promise<Awaited<ReturnType<typeof createCliActions>>>>();
+        const cliActionsFor = (cliCredentials: StoredCredentials) => {
+          let actions = cliActionsByToken.get(cliCredentials.token);
+          if (!actions) {
+            actions = createCliActions(cliCredentials).catch(error => {
+              cliActionsByToken.delete(cliCredentials.token);
+              throw error;
+            });
+            cliActionsByToken.set(cliCredentials.token, actions);
+          }
+          return actions;
+        };
         const account = { name, auth, terminal, credentials,
           ...await createCliActions(credentials),
           uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: cliAuthMode }), cliAuthMode,
@@ -293,15 +312,13 @@ export async function startProjectDaemonFixture(params: Readonly<{
             if (!cliCredentials || readAccountIdFromToken(cliCredentials.token) !== accountId) {
               throw new Error('Enrolled CLI credentials unavailable for this Account');
             }
-            let actions = cliActionsByToken.get(cliCredentials.token);
-            if (!actions) {
-              actions = createCliActions(cliCredentials).catch(error => {
-                cliActionsByToken.delete(cliCredentials.token);
-                throw error;
-              });
-              cliActionsByToken.set(cliCredentials.token, actions);
-            }
-            return await actions;
+            return await cliActionsFor(cliCredentials);
+          },
+          /** A CLI signed in with the Account itself; it reads the Account as it is at first use. */
+          async actionsFromAccountCli() {
+            const cliCredentials = decodeStoredCredentials(account.uiCredentials);
+            if (!cliCredentials) throw new Error('Account CLI credentials unavailable');
+            return await cliActionsFor(cliCredentials);
           },
           async readProjectOrganizationRevision(project: Omit<Extract<ProjectAccountRowKeyV1, { kind: 'project-organization' }>, 'kind'>) {
             const key = { kind: 'project-organization' as const, ...project };
@@ -319,8 +336,10 @@ export async function startProjectDaemonFixture(params: Readonly<{
             return result.row.revision;
           },
           readSessionMetadata(sessionId: string) {
+            if (plain) return fetchSessionMetadataV2({ baseUrl: server.baseUrl, token: auth.token, sessionId, accountEncryptionMode: 'plain' });
+            const material = resolveCliAccountScopedPredecessorMaterial(credentials);
             return fetchSessionMetadataV2({ baseUrl: server.baseUrl, token: auth.token, sessionId,
-              ...(plain ? { accountEncryptionMode: 'plain' as const } : { machineKeys: [auth.accountMachineKey] }) });
+              machineKeys: [auth.accountMachineKey], ...(material ? { accountEncryptionMaterials: [material] } : {}) });
           },
           async executeViaVoiceSpawn(input: unknown) {
             const { connectUiPersonActionClient } = await import('@happier-tests/ui-action-client');

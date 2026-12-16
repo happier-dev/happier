@@ -53,7 +53,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
     });
     fields = { ...plain, dataEncryptionKey: null };
   } else if (mode === 'e2ee' && binding.restrictedSessionSpawnCodec) {
-    const birth = readRestrictedSessionBirthCarrier(authorization);
+    const birth = readRestrictedSessionBirthCarrier(authorization)?.birth;
     if (!birth) return null;
     const sessionKey = decodeBase64(birth.sessionDataKey);
     try {

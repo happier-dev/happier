@@ -400,7 +400,7 @@ export async function readAccountResourceRecipientAdmissionsInTx(
             let installation: ResourceCurrentAccountRecipientV1["installation"] | null = null;
             if (installationScope?.accountId === account.id) {
                 const current = await readBoundMachineInstallationRecipientInTx(tx, installationScope.machineId);
-                if (current.status === "available"
+                if (current.status === "available" && current.binding
                     && current.recipient.homeId === homeId && current.recipient.accountId === account.id
                     && current.recipient.installationId === installationScope.installationId) {
                     const { accountSignature: _signature, ...expected } = current.binding;
@@ -418,10 +418,14 @@ export async function readAccountResourceRecipientAdmissionsInTx(
 
 export type MachineInstallationRecipientReadiness =
     | Readonly<{ status: "available"; recipient: MachineInstallationRecipientV1;
-        binding: MachineInstallationBindingV1; installationXWingPublicKey: Uint8Array }>
+        /** Absent when a Full Machine's custodian has not signed its keys. */
+        binding?: MachineInstallationBindingV1; installationXWingPublicKey: Uint8Array }>
     | Readonly<{ status: "unavailable"; reason: "machine_unavailable" | "installation_unbound" }>;
 
-/** Machine arm of the recipient owner. Registration verifies the signed binding and replacement clears it. */
+/**
+ * Machine arm of the recipient owner. Registration verifies the signed binding and replacement clears it.
+ * A Full Machine may receive with the key it registered; a Restricted one needs its custodian's signature.
+ */
 export async function readMachineInstallationRecipientInTx(
     tx: Tx,
     input: Readonly<{ machineId: string }>,
@@ -433,10 +437,18 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     const machine = await tx.machine.findUnique({
         where: { id: machineId },
         select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true,
-            installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+            accessClass: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
     });
     if (!machine || classifyMachineAvailabilityState(machine) !== "available") {
         return { status: "unavailable", reason: "machine_unavailable" };
+    }
+    if (machine.installationBinding === null && machine.accessClass === "full") {
+        const homeId = await readCurrentServerIdentityId(process.env, tx);
+        if (!homeId || !machine.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey) {
+            return { status: "unavailable", reason: "installation_unbound" };
+        }
+        return { status: "available", installationXWingPublicKey: new Uint8Array(machine.installationXWingPublicKey),
+            recipient: { homeId, accountId: machine.accountId, machineId, installationId: machine.installationId } };
     }
     const binding = MachineInstallationBindingV1Schema.safeParse(machine.installationBinding);
     const { installationPublicKey, installationXWingPublicKey } = machine;

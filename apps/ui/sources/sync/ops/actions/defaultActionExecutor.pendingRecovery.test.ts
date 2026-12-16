@@ -207,7 +207,7 @@ describe('registered UI Pending recovery Action delivery', () => {
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId: 'session.open', machineId: 'pending-machine', tokenEpoch: 0,
             custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
-            requesterInvocation: 'credentials',
+            requesterInvocation: 'credentials', accessClass: 'full',
             failure: () => currentStopAt > 20 ? { errorCode: 'held_by_person', error: 'Session is held after explicit Stop' } : null,
             execute(input, { requestId }) {
                 expect(input).toMatchObject({ sessionId: 'session', intent: 'resume', resumeRequest: {

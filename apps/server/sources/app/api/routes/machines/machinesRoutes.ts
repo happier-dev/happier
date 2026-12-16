@@ -102,9 +102,12 @@ import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRout
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { parseStoredMachinePresenceTransitions } from '@/app/presence/machinePresenceTransitions';
 import {
+    isPostQuantumAccount,
     listMachineCandidatesInTx,
     listScopedTeamMachineCandidatesInTx,
+    postQuantumAccountSelect,
     readAccessibleMachineOpeningsInTx,
+    readSessionStartOnMachine,
     resolveEffectiveMachineAccessClassesInTx,
 } from '@/app/machines/machineAccess';
 
@@ -182,6 +185,10 @@ async function readAccessibleMachineProjectionsInTx(
     const accessClasses = input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1'
         ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
         : undefined;
+    // One requester read serves every foreign Machine whose class alone does not decide the start.
+    const postQuantumRequester = accessClasses !== undefined && [...openings].some(([id, opening]) => !opening.owned
+        && accessClasses.get(id) !== 'restricted' && opening.machine.accessClass !== 'restricted')
+        && isPostQuantumAccount(await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect }));
     const openingRows = [...openings.values()].map(opening => opening.machine);
     const includeOrdinaryBodies = input.projection === undefined || preparedBirth;
     const children = includeOrdinaryBodies ? await projectMachineDevcontainerChildrenInTx(tx, openingRows) : null;
@@ -199,9 +206,13 @@ async function readAccessibleMachineProjectionsInTx(
         if (!opening) return [];
         const { machine } = opening;
         const accessClass = accessClasses?.get(machineId) ?? (accessClasses && machine.accessClass === 'restricted' ? 'restricted' : undefined);
+        const sessionStart = accessClasses && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId,
+            custodianAccountId: machine.accountId, effectiveAccessClass: accessClasses.get(machineId) ?? null,
+            installationAccessClass: machine.accessClass, postQuantumRequester });
         const row = {
             ...serializeAccessibleMachineRow(machine, {
                 ...opening,
+                ...(sessionStart ? { access: { ...opening.access, sessionStart } } : {}),
                 devcontainerChild: children?.get(machine.id) ?? null,
                 deploymentApp: apps?.get(machine.id) ?? null,
                 omitBodies: input.projection === 'actionBootstrap',

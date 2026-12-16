@@ -501,6 +501,8 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
         requesterOperationRead?: true;
         telemetryCollectorCodec?: true;
+        /** The select route proved an exact person's Session start: no Agent, Workflow, handoff or retained root. */
+        directSessionStart?: true;
         nativePurpose?: 'machine_npm_profile_acquisition';
         carrier?: 'select' | 'home_relay';
         driveCallerMachineId?: string | null;
@@ -874,7 +876,13 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             serverId: await initializeServerIdentityCache(), target: input.envelope.target }); }
         catch { return { kind: 'denied', code: 'unsupported_operation' }; }
     }
+    // A replay consumes the signed start; only the mint decides it.
+    const scopedSessionStart = native
+        ? native.restrictedSessionSpawnCodec === true && native.actionId === input.actionId
+            && native.accountId === input.actorAccountId && native.machineId === input.machineId
+        : input.directSessionStart === true && !sessionSpawnAdmission?.managedPresetAcquisition;
     const ordinary = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
+        ...(scopedSessionStart ? { scopedSessionStart } : {}),
         driveCallerMachineId: input.driveCallerMachineId,
         callerAuthority: input.callerAuthority ?? input.authentication?.authenticationAuthority
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined),

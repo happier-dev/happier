@@ -7,6 +7,7 @@ import type {
     ArtifactSharingResourceV1,
     SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
+import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
@@ -80,6 +81,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     processEnv: NodeJS.ProcessEnv;
     launchProfileArtifacts?: ReadonlyMap<string, ArtifactSharingResourceV1>;
+    /** The launch profile another person's start brought; no Account on this Machine holds it. */
+    suppliedLaunchProfile?: AiLaunchProfile;
     /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
@@ -132,7 +135,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         );
         const accountSnapshot = input.accountSettingsSnapshot ?? readAccountSettingsSnapshot();
         const profileValidation = validateSpawnProfileEnvironment({
-            rawSettings: readProfileSettingsFromAccountSnapshot(accountSnapshot),
+            rawSettings: input.suppliedLaunchProfile ? { profiles: [input.suppliedLaunchProfile] }
+                : readProfileSettingsFromAccountSnapshot(accountSnapshot),
             profileCatalog: accountSnapshot?.profileCatalog,
             profileId: input.options.profileId,
             artifactsById: input.launchProfileArtifacts,

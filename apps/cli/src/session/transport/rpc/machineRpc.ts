@@ -38,10 +38,11 @@ import { fetchAccountProfile } from '@/api/accountProfile';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, isActionAboutSessionV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -573,7 +574,12 @@ export async function callExactMachineRpc(params: Readonly<{
     if (!machineId) throw new Error('Machine id is required');
     // Deferred private inputs are prepared only after target admission. Ask for
     // the same class fact during that existing read, before preparation can run.
-    const includeAccessClass = params.prepareRequest !== undefined || Boolean(params.request
+    // An Agent's Action to another Machine arrives wrapped with its target; what it acts on is inside.
+    const wrappedAction = params.externalAction ? TargetedActionRpcRequestV1Schema.safeParse(params.request) : null;
+    const actsOnSession = params.externalAction !== undefined && isActionAboutSessionV1({
+      actionId: params.externalAction.effectActionId, input: wrappedAction?.success ? wrappedAction.data.input : params.request,
+      target: params.externalAction.context.externalActionTarget });
+    const includeAccessClass = actsOnSession || params.prepareRequest !== undefined || Boolean(params.request
       && typeof params.request === 'object' && 'requesterBootstrap' in params.request);
     const moveAuthorization = params.externalAction?.context.externalActionExecutionAuthorization;
     const reviewedChild = readHostAdmittedReviewedChildV1(params.externalAction?.context) ?? undefined;
@@ -822,6 +828,10 @@ export async function callExactMachineRpc(params: Readonly<{
           ? privateRequest.input.executionTarget.machineId : privateRequest.input.targetMachineId;
         if (params.method !== expectedMethod || targetMachineId !== machineId) throw new MachineRpcTargetNotCurrentError(machineId, 'private_target_mismatch');
         const bootstrap = privateRequest.requesterBootstrap;
+        // The bootstrap carries the requester's sign-in, and this Machine runs their Sessions without it.
+        if (machineTarget.access?.sessionStart === 'scoped') {
+          throw createActionExecuteFailureError(refuseActionOnSessionWithoutRequesterSignInV1());
+        }
         requireMachineRequesterCustodyAccessV1({
           requesterAccountId: params.externalAction?.context.externalActionExecutionAuthorization?.binding.accountId
             ?? readAccountIdFromToken(params.credentials.token) ?? '',
@@ -884,6 +894,10 @@ export async function callExactMachineRpc(params: Readonly<{
               || Reflect.get(request, 'kind') === 'requester_session_handoff_workspace_capture_v1');
           let foreignCustodian = false;
           if (seal && transportAuthorization && !hasPrivateBootstrap && !deploymentArchive && needsPrivateCustody) {
+            // An Agent on the requester's own Machine acts on a Session there too, as its Stop does.
+            if (actsOnSession && machineTarget.access?.sessionStart === 'scoped') {
+              throw createActionExecuteFailureError(refuseActionOnSessionWithoutRequesterSignInV1());
+            }
             const encodedKey = machineTarget.installationPublicKey;
             if (!moveChild && (machineTarget.installationId !== transportAuthorization.binding.installationId
               || transportAuthorization.binding.machineId !== machineId)) {

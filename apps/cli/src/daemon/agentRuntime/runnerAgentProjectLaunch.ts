@@ -94,6 +94,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     executionRun?: RetainedExecutionRunControl & Readonly<{ runId: string }>;
     prepareNativeOperation?: (cwd: string, signal: AbortSignal, correlationId: string) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
     disposeNativeOperation?: () => Promise<void>;
+    /** Another person's scoped Session. Its start gave it no Project, and no Account here may prepare one for it. */
+    scopedSession?: boolean;
     isCurrent(): boolean | Promise<boolean>;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     /** The native invocation's already-qualified installed Account Agent.
@@ -136,6 +138,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         ...(input.requester ? { requesterSessionBootstrap: input.requester.bootstrap } : {}) };
     const prepare: HostAgentNativeLaunchPreparation = async (signal, cwd, environment, prepareMemberProjectAccess) => {
         await assertCurrent();
+        // A guest's Git identity: the repository's own, never the Machine owner's.
+        if (input.scopedSession) return { gitIdentity: { person: null, isCustodian: false } };
         if (!owner) {
             const installedAccount = !ingress.requesterSessionBootstrap && !ingress.callerInputAuthorization && !ingress.machineAdmission;
             const runtime = await observe('runtime_resolution', () => installedAccount

@@ -317,12 +317,15 @@ export async function insertLayout1SessionRowInTx(
     if (writesSelfEnvelope && (namesComputer || !isAccountClassicalSealRetired(params.ownerAccount))) {
         const launch = prepared.launch;
         if (!birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId) throw new SessionOwnerEnvelopeError();
-        await lockMachinePublicationInTx(tx, birthMachineId);
-        const target = await readOwnSessionContentRootTargetInTx(tx, {
-            accountId: prepared.accountId, machineId: birthMachineId, installationId: launch.installationId,
-        });
-        if (target === 'upgrade-pending') throw new SessionContentRootUpgradePendingError();
-        if (target !== 'ready') throw new SessionOwnerEnvelopeError();
+        // A scoped start seals the Machine its own copy of the Session key, so that Machine never opens this one.
+        if (!prepared.restrictedSpawnBirth) {
+            await lockMachinePublicationInTx(tx, birthMachineId);
+            const target = await readOwnSessionContentRootTargetInTx(tx, {
+                accountId: prepared.accountId, machineId: birthMachineId, installationId: launch.installationId,
+            });
+            if (target === 'upgrade-pending') throw new SessionContentRootUpgradePendingError();
+            if (target !== 'ready') throw new SessionOwnerEnvelopeError();
+        }
     }
     const plainManagedDirectory = effectiveEncryptionMode === 'plain' && prepared.ownerMetadata.t === 'plain'
         && readSessionDirectoryKind(prepared.ownerMetadata.v.workspace) === 'managed';

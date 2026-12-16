@@ -561,7 +561,7 @@ describe('default Action executor Session lifecycle contracts', () => {
       machineListByServerId: { [serverId]: [...storage.getState().machineListByServerId[serverId]!, shared] } });
     const received: unknown[] = [];
     await answerExternalActionAccountForHome(homes, serverId, { machineId: shared.id, actionId: 'session.fork', tokenEpoch: 0,
-      custodian: { accountId: 'bob', displayName: 'Bob' }, requesterInvocation: 'credentials',
+      custodian: { accountId: 'bob', displayName: 'Bob' }, accessClass: 'full', requesterInvocation: 'credentials',
       execute: input => { received.push(input); return receiver(input); } });
     installSession({ metadata: { path: '/repo', host: 'shared.local', machineId: shared.id, flavor: 'codex' } });
     installSession({ id: 'sess_child', metadata: { path: '/repo', host: 'shared.local', machineId: shared.id,

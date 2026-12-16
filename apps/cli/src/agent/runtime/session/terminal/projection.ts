@@ -25,6 +25,7 @@ type TerminalProjectionSession = Readonly<{
     updateMetadata: (updater: (metadata: Metadata) => Metadata) => Promise<void> | void;
     updateAgentState: (updater: (state: AgentState) => AgentState) => Promise<void> | void;
     canWriteOwnerMetadata?: () => boolean;
+    hasOwnerMetadataAuthority?: () => boolean;
 }>;
 
 type CreateTerminalRuntimeProjectionHostServiceParams = Readonly<{
@@ -106,7 +107,8 @@ async function publishProviderSessionId(
     }
     let published = true;
     await writeSessionOwnerRuntimeFacts({
-        session: { canWriteOwnerMetadata: () => session.canWriteOwnerMetadata?.() !== false },
+        session: { canWriteOwnerMetadata: () => session.canWriteOwnerMetadata?.() !== false,
+            hasOwnerMetadataAuthority: () => session.hasOwnerMetadataAuthority?.() !== false },
         facts: { nativeResumeIdentity: { providerSessionId } },
         writeLocally: async () => {
             published = await writeSessionStateFieldWithMetadataPort({

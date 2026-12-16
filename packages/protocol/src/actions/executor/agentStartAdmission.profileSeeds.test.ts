@@ -4,6 +4,7 @@ import { ApprovalRequestSchema, type ApprovalRequest } from '../../approvals/app
 import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../actionExecutor.js';
+import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionApi.js';
 import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js';
 import { createProfileOperations } from '../../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../../profiles/profileRecordSchemaV1.js';
@@ -77,6 +78,30 @@ describe('Profile seeds at new Session admission', () => {
     }
     expect(catalogReads).toBeGreaterThan(0);
     expect(diagnostics).toContainEqual({ phase: 'agent_start_context', refusalReason: 'profile_unavailable' });
+  });
+
+  it("takes another person's signed start as admitted, without reading the installed Account's Profiles", async () => {
+    let spawned: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | undefined;
+    const executor = createActionExecutor({
+      profileActionExecute: async () => { throw new Error('The installed Account must not answer for another person'); },
+      sessionSpawnNew: async input => {
+        spawned = input;
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const target = { kind: 'machine', machineId: 'machine' } as const;
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start',
+      binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+        accountId: 'requester', custodianAccountId: 'machine-owner', serverIdentityId: 'home', machineId: target.machineId,
+        installationId: 'installation', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target, restrictedTarget: true } });
+    const result = await executor.execute('session.spawn_new', { creationKey: 'scoped-start', profileId: 'requester-profile',
+      initialToolCalls: 'hidden', executionTarget: { serverId: 'home', machineId: target.machineId }, directory: { kind: 'path', path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    { surface: 'ui', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' }, externalActionExecutionAuthorization,
+      // The receiving daemon continues the start its verified ingress admitted.
+      externalActionContinuation: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(spawned?.admittedInput).toMatchObject({ profileId: 'requester-profile', initialToolCalls: 'hidden' });
   });
 
   it.each(['user', 'inherited', 'role', 'fresh'] as const)('adds the final Profile seeds once and keeps explicit exclusions (%s)', async caller => {

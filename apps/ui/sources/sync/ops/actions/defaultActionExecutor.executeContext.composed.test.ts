@@ -301,7 +301,7 @@ describe('withDefaultActionExecuteContext', () => {
         let effects = 0;
         await answerExternalActionAccountForHome(harness, serverId, {
             actionId, sessionId, machineId: 'shared-machine', tokenEpoch: 0, requesterInvocation: 'required',
-            custodian: { accountId: 'machine-custodian', displayName: 'Machine custodian' }, sharedMachineRole: 'use',
+            custodian: { accountId: 'machine-custodian', displayName: 'Machine custodian' }, sharedMachineRole: 'use', accessClass: 'full',
             execute(input, context) {
                 effects += 1;
                 expect(input).toMatchObject({ sessionId, ...operands });

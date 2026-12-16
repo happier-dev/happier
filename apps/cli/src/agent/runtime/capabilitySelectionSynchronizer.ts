@@ -33,6 +33,7 @@ export type CapabilitySelectionSynchronizerInput = Readonly<{
     getMetadataSnapshot: () => Metadata | null;
     updateMetadataAsCurrentPublisher: (update: (metadata: Metadata) => Metadata) => Promise<void>;
     canWriteOwnerMetadata?: () => boolean;
+    hasOwnerMetadataAuthority?: () => boolean;
   }>;
   /**
    * A Session-key-only runner can't open these owner keys. It reads them through its daemon,
@@ -65,7 +66,8 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
   };
   const write = async (fact: CapabilitySelectionApplyFact) => {
     await writeSessionOwnerRuntimeFacts({
-      session: { canWriteOwnerMetadata: () => input.session.canWriteOwnerMetadata?.() ?? true },
+      session: { canWriteOwnerMetadata: () => input.session.canWriteOwnerMetadata?.() ?? true,
+        hasOwnerMetadataAuthority: () => input.session.hasOwnerMetadataAuthority?.() ?? true },
       facts: { capabilitySelectionApply: fact },
       writeLocally: () => input.session.updateMetadataAsCurrentPublisher(metadata => applyCapabilitySelectionApply(metadata, fact)),
       publishToDaemon: input.ownerMetadata?.publish,

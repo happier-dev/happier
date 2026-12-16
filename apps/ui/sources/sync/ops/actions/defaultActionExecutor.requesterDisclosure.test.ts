@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -44,15 +47,37 @@ async function addHomeWithMachineAccessClass(options: Parameters<typeof harness.
 
 function answerMachineAccessClass(
     serverId: string,
-    machine: Readonly<{ id: string }>,
+    machine: Readonly<{ id: string; access?: object }>,
     accessClass: () => 'full' | 'restricted' = () => 'full',
+    /** The Home's answer that this person's start carries no sign-in. */
+    scopedStart?: () => boolean,
 ): void {
     function project(init: RequestInit | undefined) {
         return new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1'
-            ? { ...machine, accessClass: accessClass() } : machine;
+            ? { ...machine, accessClass: accessClass(),
+                ...(machine.access && scopedStart?.() ? { access: { ...machine.access, sessionStart: 'scoped' as const } } : {}) } : machine;
     }
     harness.answer(serverId, '/v1/machines', { select: (_input, { init }) => ({ body: [project(init)] }) });
     harness.answer(serverId, `/v1/machines/${machine.id}`, { select: (_input, { init }) => ({ body: { machine: project(init) } }) });
+}
+
+/** Account KV as the Home stores it, so the told-once row one pass writes is the row the next pass reads. */
+function answerAccountKvRows(serverId: string, seeded: readonly Readonly<{ key: string; value: string }>[] = []): string[] {
+    const rows = new Map(seeded.map(row => [row.key, { ...row, version: 1 }]));
+    const written: string[] = [];
+    harness.answer(serverId, 'POST /v1/kv', { select: body => {
+        const { mutations } = body as { mutations: { key: string; value: string }[] };
+        return { body: { success: true, results: mutations.map(({ key, value }) => {
+            written.push(key);
+            const version = (rows.get(key)?.version ?? 0) + 1;
+            rows.set(key, { key, value, version });
+            return { key, version };
+        }) } };
+    } });
+    harness.answer(serverId, 'POST /v1/kv/bulk', { select: body => ({
+        body: { values: (body as { keys: string[] }).keys.flatMap(key => rows.get(key) ?? []) },
+    }) });
+    return written;
 }
 
 // The receiving daemon owns the Ask for its own work: Home mints the requester authorization, and the daemon
@@ -662,6 +687,76 @@ describe('requester credential disclosure at the human Action front door', () =>
         if (!restrict) expect(spawned, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
         if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
         expect(machineDispatch).not.toHaveBeenCalled();
+    });
+
+    // An encrypted Restricted start, and any start by a post-quantum Account, carries no sign-in, so the person's Before rules are settled here and the Home
+    // signs the result. `[]` means "checked, none apply"; when nobody could read the rules, the start stops here and says so.
+    it.each(['restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted start that carries no sign-in (%s)', async scenario => {
+        // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
+        await loadSyncSingletonForTests();
+        // One Home per case: an Action index already read for this Account would answer the unreadable case.
+        const homeId = `srv_encrypted_restricted_${scenario}`;
+        const token = createAccountTokenForTests('bob', { currentAccount: true });
+        const credentials = { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+        const serverId = await harness.addHome({ name: 'Team Home', serverUrl: `https://encrypted-restricted-${scenario}.test`,
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        const features = createRootLayoutFeaturesResponse({
+            features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: homeId }, guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
+        });
+        Reflect.set(features.features, 'workflows', { enabled: true });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, scenario === 'rules-unreadable'
+            ? { status: 500, body: { error: 'internal_error' } } : { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const principal = { kind: 'team' as const, teamId: 'team' };
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
+            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
+        const asks = scenario === 'answers-restrict' || scenario === 'full-post-quantum';
+        let accessClass: 'full' | 'restricted' = asks ? 'full' : 'restricted';
+        const startsScoped = () => accessClass === 'restricted' || scenario === 'full-post-quantum';
+        answerMachineAccessClass(serverId, machine, () => accessClass, startsScoped);
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
+            machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: accessClass,
+                ...(startsScoped() ? { sessionStart: 'scoped' } : {}) },
+            ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted: accessClass === 'restricted' }],
+        } }) });
+        // Continue records the told-once row, so the core executor's own pass doesn't ask again.
+        answerAccountKvRows(serverId);
+        harness.answer(serverId, 'PUT /v1/machines/alice-machine/access', { select: () => {
+            accessClass = 'restricted';
+            return { body: { kind: 'saved', grant: { machineId: 'alice-machine', principal, level: 'view', accessClass: 'full' },
+                readiness: 'ready', canPrepareKeys: false } };
+        } });
+        // The Home's own answer is proved in machines.restrictedAppStart; here only what this app asks it to sign matters.
+        const sent: unknown[] = [];
+        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
+            sent.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).restrictedSpawnBeforeActionSelection);
+            return { status: 403, body: { error: 'credential_scope_denied' } };
+        } });
+        const { t } = await import('@/text');
+        choiceAnswer.text = scenario === 'full-post-quantum' ? t('machines.sharing.accessClass.firstUseContinue')
+            : t('machines.sharing.accessClass.firstUseRestrict');
+        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+            executionTarget: { serverId: homeId, machineId: 'alice-machine' },
+            directory: { kind: 'path', path: '/workspace/project' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }), { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
+        expect(choiceAnswer.titles).toHaveLength(asks ? 1 : 0);
+        expect(sent, JSON.stringify(result)).toEqual(scenario === 'rules-unreadable' ? [] : [[]]);
+        expect(result).toMatchObject(scenario === 'rules-unreadable'
+            ? { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+                failureCause: { nativeErrorReason: 'action_automation_selection_unavailable' } }
+            : { ok: false, errorCode: 'credential_scope_denied' });
     });
 
     // P03 R11 ruling: the rare review→confirm path re-dispatches as a fresh invocation and may re-read

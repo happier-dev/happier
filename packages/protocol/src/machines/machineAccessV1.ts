@@ -62,6 +62,8 @@ export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.strictObjec
   custodian: MachineCustodianV1Schema, role: MachineAccessRoleV1Schema,
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
   effectiveAccessClass: z.optional(MachineAccessClassV1Schema),
+  /** Home's decision that the caller's Session starts here without their Account credentials. */
+  sessionStart: z.optional(z.literal('scoped')),
   /** Safe presentation cause; accessState remains the readiness authority. */
   reason: z.optional(MachineAccessRefusalCodeV1Schema),
 }));

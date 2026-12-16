@@ -232,19 +232,20 @@ export function appendSessionRollbackRanges(metadata: Metadata, ranges: readonly
 
 /**
  * The one choice for a runner's owner facts: write them itself when it holds the owner key,
- * otherwise send them to its daemon, which seals them with the person's key.
+ * otherwise send them to its daemon, which seals them with the person's key. A Session another
+ * person started here without their sign-in has neither: only that person can open these facts,
+ * so they stay in this process (`not_kept`) and the Session goes on without them.
  */
 export async function writeSessionOwnerRuntimeFacts(input: Readonly<{
-  session: Pick<ApiSessionClient, 'canWriteOwnerMetadata'>;
+  session: Pick<ApiSessionClient, 'canWriteOwnerMetadata' | 'hasOwnerMetadataAuthority'>;
   facts: SessionOwnerRuntimeFacts;
   writeLocally: () => Promise<void>;
   publishToDaemon?: PublishSessionOwnerRuntimeFacts | undefined;
-}>): Promise<void> {
-  if (!input.publishToDaemon || input.session.canWriteOwnerMetadata()) {
-    await input.writeLocally();
-    return;
-  }
-  await input.publishToDaemon(input.facts);
+}>): Promise<'kept' | 'not_kept'> {
+  if (!input.session.hasOwnerMetadataAuthority()) return 'not_kept';
+  if (!input.publishToDaemon || input.session.canWriteOwnerMetadata()) await input.writeLocally();
+  else await input.publishToDaemon(input.facts);
+  return 'kept';
 }
 
 /** ONE merge, both keys; the workflow key keeps its exact released name and shape. */

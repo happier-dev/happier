@@ -608,6 +608,38 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         }, { authentication: 'real' });
     });
 
+    it('tells a sender through the grants read when its start carries no sign-in', async () => {
+        const { owner, recipient, other, machine } = await fixture();
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const url = `/v1/machines/${machine.id}/access`;
+            const bearers = new Map(await Promise.all([owner, recipient, other].map(async ({ id }) =>
+                [id, await auth.createToken(id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })] as const)));
+            const actionHeaders = (id: string) => ({ ...headers(id), authorization: `Bearer ${bearers.get(id)}` });
+            const share = async (accountId: string, accessClass: 'full' | 'restricted') => {
+                const saved = await app.inject({ method: 'PUT', url, headers: actionHeaders(owner.id),
+                    payload: { principal: { kind: 'account', accountId }, level: 'view', accessClass } });
+                expect(saved.json(), saved.body).toMatchObject({ kind: 'saved' });
+            };
+            const sessionStart = async (id: string, query = '?includeAccessClass=1') => {
+                const response = await app.inject({ method: 'GET', url: url + query, headers: actionHeaders(id) });
+                expect(response.statusCode, response.body).toBe(200);
+                return MachineAccessGrantsListResponseV1Schema.parse(response.json()).access.sessionStart;
+            };
+            await share(recipient.id, 'full');
+            await share(other.id, 'full');
+            // Predecessor encryption keeps the sign-in on a Full share; a post-quantum Account never sends it.
+            expect(await sessionStart(recipient.id)).toBeUndefined();
+            await db.account.update({ where: { id: recipient.id }, data: { accountScopedWriteV2At: new Date() } });
+            expect(await sessionStart(recipient.id)).toBe('scoped');
+            expect(await sessionStart(recipient.id, '')).toBeUndefined();
+            expect(await sessionStart(other.id)).toBeUndefined();
+            await share(other.id, 'restricted');
+            expect(await sessionStart(other.id)).toBe('scoped');
+            await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee', accountScopedWriteV2At: new Date() } });
+            expect(await sessionStart(owner.id)).toBeUndefined();
+        }, { authentication: 'real' });
+    });
+
     it('resolves Group and direct Machine grant classes and keeps member choices scoped to their grants', async () => {
         const { owner, recipient, other, machine } = await fixture();
         const team = await db.team.create({ data: { name: 'Machine sharing Team' } });

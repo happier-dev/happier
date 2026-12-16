@@ -1,5 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { configuration } from '@/configuration';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { releaseUnretainedRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionRuntimeContextLifetime';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -51,6 +56,33 @@ function setup(source: 'borrowed' | 'recovered' | 'temporary') {
   });
   return { ...original, identity, tracked, resolveRuntime, releaseRuntime };
 }
+
+describe('runner isolation identity of a scoped Session', () => {
+  it.each([
+    { label: 'runs as the person its start was signed for', installed: true },
+    { label: 'refuses once that installation is gone', installed: false },
+  ])('$label', async ({ installed }) => {
+    const home = await mkdtemp(join(tmpdir(), 'scoped-session-identity-'));
+    const previous = configuration.installationIdentityFile;
+    Object.assign(configuration, { installationIdentityFile: join(home, 'installation-identity.json') });
+    onTestFinished(async () => {
+      Object.assign(configuration, { installationIdentityFile: previous });
+      await rm(home, { recursive: true, force: true });
+    });
+    const { installationId } = await readOrCreateInstallationIdentity();
+    const requester = { ...attribution, installationId: installed ? installationId : 'earlier-installation' };
+    // This Machine holds no sign-in for that person: there is no requester runtime to find.
+    const identity = createRunnerIsolationIdentity({
+      signal: new AbortController().signal, serverId: attribution.serverId, serverBaseUrl: 'http://home.test',
+      machineId: origin.machineId, sessionId, credentials: { token: 'fixture', encryption: null },
+      custodianAccountId: 'custodian', origin, readOrigin: async () => origin, isCurrent: () => true,
+      resolveRuntime: async () => null, releaseRuntime: async () => {},
+      tracked: { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: sessionId,
+        scopedSessionRequester: { attribution: requester, homeServerIdentityId: origin.serverIdentityId } },
+    });
+    expect(await identity.resolve()).toEqual(installed ? { kind: 'isolated', requester, separationRequired: true } : unavailable);
+  });
+});
 
 describe('runner isolation identity requester custody', () => {
   it('keeps borrowed custody across prefetch and repeated native launches', async () => {

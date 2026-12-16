@@ -133,6 +133,27 @@ describe('deliverSessionEndMutation', () => {
         expect(mutation.observedAt).toBe(1_000);
     });
 
+    it("ends another person's Session over the socket after reading the end proof with its detail proof", async () => {
+        vi.mocked(axios.post).mockRejectedValue({ response: { status: 404 } });
+        const detailProof = { 'x-happier-machine-signature': 'detail-proof' };
+        // Home admits this process's Session read only with the proof the daemon signed for that read.
+        const signature = (config: unknown) => (config as { headers?: Record<string, unknown> } | undefined)?.headers?.['x-happier-machine-signature'];
+        vi.mocked(axios.get).mockImplementation(async (url, config) => {
+            if (url.endsWith('/v2/sessions/s1') && signature(config) === 'detail-proof') {
+                return { status: 200, data: { session: { id: 's1', active: true, activeAt: 0 } } } as never;
+            }
+            throw { response: { status: 404 } };
+        });
+        const socket = { connected: true, emit: vi.fn(), emitWithAck: vi.fn(async () => ({ ok: true, applied: true })) };
+
+        await expect(deliverSessionEndMutation({ token: 'machine-bearer', socket, mutation, sessionDetailProof: detailProof }))
+            .resolves.toBe(true);
+
+        expect(socket.emitWithAck).toHaveBeenCalledWith('session-end', { sid: 's1', time: legacyDeliveryAttemptAt });
+        expect(vi.mocked(axios.get).mock.calls.filter(([url]) => url.endsWith('/v1/sessions'))
+            .every(([, config]) => signature(config) === undefined)).toBe(true);
+    });
+
     it('confirms unsupported HTTP session-end through socket ack after observing the current publisher', async () => {
         vi.mocked(axios.post).mockRejectedValue({ response: { status: 404 } });
         const socket = {

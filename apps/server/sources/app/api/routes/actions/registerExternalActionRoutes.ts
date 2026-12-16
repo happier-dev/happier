@@ -1,4 +1,4 @@
-import { readStoredMachineInstallationBinding, verifyRestrictedMachineProof } from "@/app/machines/installationProof";
+import { readStoredMachineInstallationBinding } from "@/app/machines/installationProof";
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readAdmittedManagedCreationChildInTx, type ManagedCreationChildAdmission, type ManagedCreationEnrollmentPolicy } from '@/app/auth/externalActionManagedAdmission';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -53,7 +53,7 @@ import {
 import { ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
-import { readActiveMachineAdmissionInTx, readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from "@/app/machines/machineAccess";
+import { isPostQuantumAccount, postQuantumAccountSelect, readActiveMachineAdmissionInTx, readRestrictedTargetForAccountCustody, readSessionStartOnMachine, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from "@/app/machines/machineAccess";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
@@ -101,6 +101,7 @@ import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActi
 import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { ExternalActionSubmittedUnknownCauseV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import type { Fastify } from "../../types";
@@ -309,6 +310,7 @@ type RootRelayRefusal = Readonly<{
     kind: 'refused';
     refusalCode: ExternalActionHttpErrorCode;
     authorizationRefusal?: ExternalActionAuthorizationRefusalPhase;
+    failureCause?: ActionFailureCauseV1;
 }>;
 
 /** The relay's typed refusal carries the existing scope code and the deciding phase. */
@@ -425,7 +427,7 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
         const refusal = readRestrictedRequesterAccountRefusalV1({ ...root,
             restrictedTarget: readRestrictedTargetForAccountCustody(effectiveAccessClass),
         }, 'forwarded_context');
-        if (refusal) return { kind: 'refused', refusalCode: refusal.errorCode };
+        if (refusal) return { kind: 'refused', refusalCode: refusal.errorCode, failureCause: refusal.failureCause };
     }
     if (request.authTokenLegacy === true && !(isExternalActionWorkflowActionIdV1(actionId) && root.workflowActionOrigin)
         && (request.authTokenKind !== 'account' || !root.sessionActionOrigin || !root.sessionActionSource
@@ -877,15 +879,15 @@ export function registerExternalActionRoutes(
                 return sendExternalActionHttpError(reply, "request_too_large");
             }
             const homeId = await getOrCreateServerIdentityId();
-            let requesterMode: Readonly<{ accountId: string; mode: 'plain' | 'e2ee' }> | undefined;
+            let requesterMode: Readonly<{ accountId: string; mode: 'plain' | 'e2ee'; postQuantum: boolean }> | undefined;
             if ('authentication' in principal || actionId.data === 'session.pending.resetStart.set') {
-                const account = await db.account.findUnique({ where: { id: principal.accountId }, select: { encryptionMode: true } });
+                const account = await db.account.findUnique({ where: { id: principal.accountId }, select: postQuantumAccountSelect });
                 const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
-                if (mode?.status !== 'ready' || !isExternalActionRequestVersionAllowedForAccountModeV1({
+                if (!account || mode?.status !== 'ready' || !isExternalActionRequestVersionAllowedForAccountModeV1({
                     accountEncryptionMode: mode.mode, envelopeVersion: body.data.envelope.v })) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
-                requesterMode = { accountId: principal.accountId, mode: mode.mode };
+                requesterMode = { accountId: principal.accountId, mode: mode.mode, postQuantum: isPostQuantumAccount(account) };
             }
             if (body.data.sessionActionOrigin) {
                 const installedPrincipal = await readInstalledSessionRequestPrincipal(app, actionId.data, body.data, principal);
@@ -1044,6 +1046,13 @@ export function registerExternalActionRoutes(
                 if (denied) return sendExternalActionJson(reply, 403,
                     projectExternalActionMachineReachDeniedV1(denied.details, body.data.envelope.requestId));
             }
+            // Only a person's own start can travel sealed to the installation. Agents, Workflows,
+            // handoffs and retained roots keep the admission they have.
+            const directSessionStart = actionId.data === 'session.spawn_new' && body.data.envelope.v === 2
+                && target.kind === 'machine' && target.machineId === receivingMachineId
+                && 'authentication' in principal && principal.authentication.kind === 'account'
+                && !body.data.sessionActionOrigin && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
+                && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = handoffContinuation
                 ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffContinuation.binding)
                 : !requesterOperationRead && continuation?.admission ? continuation.admission.machineAdmission
@@ -1053,6 +1062,7 @@ export function registerExternalActionRoutes(
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}) })
                 : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: principal.accountId,
                     machineId: receivingMachineId, actionId: actionId.data, envelope: body.data.envelope, carrier: 'select',
+                    ...(directSessionStart ? { directSessionStart } : {}),
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}),
                     ...(requesterOperationRead ? { requesterOperationRead } : {}),
                     ...(telemetryCollectorCodec ? { telemetryCollectorCodec } : {}),
@@ -1101,31 +1111,42 @@ export function registerExternalActionRoutes(
                     ? machine.installationPublicKey : undefined;
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
+                const scopedPersonStart = directSessionStart && !admission.sessionPresetAcquisition;
+                const restrictedSessionSpawnCodec = actionId.data === 'session.spawn_new' && requesterMode?.mode === 'e2ee'
+                    && readSessionStartOnMachine({ requesterAccountId: principal.accountId, custodianAccountId: admission.custodianAccountId,
+                        effectiveAccessClass, installationAccessClass: machine?.accessClass,
+                        postQuantumRequester: scopedPersonStart && requesterMode.postQuantum }) === 'scoped';
+                if (restrictedSessionSpawnCodec && machine && !machine.installationXWingPublicKey) {
+                    // Only an updated Happier registers the key this start is sealed to.
+                    return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
+                        undefined, undefined, undefined, undefined,
+                        projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'daemon_upgrade_required' }));
+                }
                 const sessionSpawnInstallation = actionId.data === 'session.spawn_new' && machine?.installationId
                     && machine.installationXWingPublicKey ? {
                         installationId: machine.installationId,
                         installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
                         installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
+                        accessClass: machine.accessClass,
                         ...readStoredMachineInstallationBinding(machine.installationBinding),
                     } : undefined;
-                const restrictedSessionSpawnCodec = actionId.data === 'session.spawn_new'
-                    && (effectiveAccessClass === 'restricted' || machine?.accessClass === 'restricted')
-                    && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
                 const custodianRecipient = restrictedSessionSpawnCodec
                     ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
                         .get(admission.custodianAccountId)
                     : undefined;
-                if (restrictedSessionSpawnCodec && (body.data.envelope.v !== 2 || target.kind !== 'machine'
-                    || target.machineId !== receivingMachineId || !('authentication' in principal) || principal.authentication.kind !== 'account'
-                    || body.data.sessionActionOrigin || body.data.workflowActionOrigin || continuation || handoffAdmission
-                    || handoffContinuation || handoffPreflight || admission.sessionPresetAcquisition || nativeCredentialSpawnChild
-                    || !sessionSpawnInstallation?.installationBinding || !custodianRecipient
-                    || !await verifyRestrictedMachineProof({ binding: sessionSpawnInstallation.installationBinding,
-                        expected: { v: 1, homeId, accountId: admission.custodianAccountId, machineId: receivingMachineId,
-                            installationId: sessionSpawnInstallation.installationId,
-                            installationEd25519Pk: sessionSpawnInstallation.installationPublicKey,
-                            installationXWingPk: sessionSpawnInstallation.installationXWingPublicKey },
-                        accountMlDsa65Pk: custodianRecipient.signedXWingRecipient.binding.mlDsa65Pk }))) {
+                // The sender checks the same recipient the same way before it seals anything.
+                if (restrictedSessionSpawnCodec && (!scopedPersonStart || !sessionSpawnInstallation
+                    || !await verifyRestrictedSpawnSessionRecipientV1({
+                        binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
+                            custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
+                            machineId: receivingMachineId, installationId: sessionSpawnInstallation.installationId },
+                        installation: { ...sessionSpawnInstallation, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {
+                    // Signed, and still refused: the keys this Machine registered are not the ones its owner signed.
+                    if (scopedPersonStart && custodianRecipient && sessionSpawnInstallation?.installationBinding) {
+                        return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
+                            undefined, undefined, undefined, undefined,
+                            projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'machine_key_changed' }));
+                    }
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
                 }
                 const { authority: _authority, ...provenance } = principal;
@@ -1419,7 +1440,8 @@ export function registerExternalActionRoutes(
                 const relay = await readAdmittedRootRelay(app, request, actionId.data, wrapped.data);
                 if (relay.kind === 'refused') {
                     return relay.authorizationRefusal === undefined
-                        ? sendExternalActionHttpError(reply, relay.refusalCode, wrapped.data.envelope.requestId)
+                        ? sendExternalActionHttpError(reply, relay.refusalCode, wrapped.data.envelope.requestId,
+                            undefined, undefined, undefined, undefined, relay.failureCause)
                         : sendExternalActionCredentialScopeRefusal(reply, request, relay.authorizationRefusal, wrapped.data.envelope.requestId);
                 }
                 admittedRoot = relay;

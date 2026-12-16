@@ -65,6 +65,14 @@ export function createRunnerIsolationIdentity(input: Readonly<{
         return { runtime: borrowed, identity: await resolveRequesterSessionExecutionIdentityForHost(context) };
       }
 
+      // Another person's scoped Session has no requester custody here, and never runs as the installed Account.
+      const scoped = input.tracked.scopedSessionRequester;
+      if (scoped) {
+        return { runtime: null, identity: selectHostRequesterExecutionIdentity({ sessionRequester: scoped.attribution,
+          sessionRequesterHomeServerIdentityId: scoped.homeServerIdentityId,
+          hostHomeServerIdentityId: context.hostHomeServerIdentityId, sessionCustodianAccountId: input.custodianAccountId }) };
+      }
+
       const acquired = await input.resolveRuntime?.(input.signal);
       if (acquired) {
         try {

@@ -96,6 +96,10 @@ export interface TrackedSession {
   ownerRemainderCapture?: OwnerRemainderCapture;
   /** Live private Account ports; never serialized in a marker or respawn descriptor. */
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
+  /** The person a scoped Session was started for. In memory only: after a daemon restart its next native launch is refused. */
+  scopedSessionRequester?: import('./spawn/scopedSessionLaunch').ScopedSessionRequester;
+  /** The custom Agent a scoped Session's start brought. In memory only, like its requester. */
+  scopedSessionAgent?: import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp').SessionSuppliedAcpDefinition;
   /** Safe admitted launch facts, restored only through verified process adoption. */
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   startedBy: 'daemon' | string;

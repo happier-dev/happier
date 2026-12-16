@@ -32,6 +32,10 @@ async function createRestrictedMachineStartupClient() {
       }
       await updateMachineRegistration(current => ({ ...current, accountId, machineId, confirmedByServer: true }));
     },
+    /** A Full Machine registered at its Home without an Account signature over its keys. */
+    async installUnsigned(input: Readonly<{ accountId: string; machineId: string }>) {
+      await updateMachineRegistration(current => ({ ...current, ...input, confirmedByServer: true }));
+    },
     attachSession(origin: string, token: string, sessionId: string) {
       return runWithServerHttpBaseUrl(origin, () =>
         resolveExistingSessionAttachContext({ token, sessionId, credentials: { token, encryption: null } }));

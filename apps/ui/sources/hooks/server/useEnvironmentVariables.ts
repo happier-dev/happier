@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useMemo } from 'react';
+import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '@happier-dev/protocol/profiles/environmentVariables';
 import { machineBash, machinePreviewEnv, type EnvPreviewSecretsPolicy, type PreviewEnvValue } from '@/sync/ops';
 import {
     buildEnvironmentVariableShellFallbackCommand,
@@ -7,8 +8,6 @@ import {
 
 // Re-export pure utility functions from envVarUtils for backwards compatibility
 export { resolveEnvVarSubstitution, extractEnvVarReferences } from './envVarUtils';
-
-const SECRET_NAME_REGEX = /TOKEN|KEY|SECRET|AUTH|PASS|PASSWORD|COOKIE/i;
 
 interface EnvironmentVariables {
     [varName: string]: string | null; // null = variable not set in daemon environment
@@ -169,12 +168,12 @@ export function useEnvironmentVariables(
             // Fallback (older daemon): use bash probing for non-sensitive variables only.
             // Never fetch secret-like values into UI memory via bash.
             const sensitiveKeysSet = new Set(options?.sensitiveKeys ?? []);
-            const safeVarNames = validVarNames.filter((name) => !SECRET_NAME_REGEX.test(name) && !sensitiveKeysSet.has(name));
+            const safeVarNames = validVarNames.filter((name) => !SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name) && !sensitiveKeysSet.has(name));
 
             // Mark excluded keys as hidden (conservative).
             validVarNames.forEach((name) => {
                 if (safeVarNames.includes(name)) return;
-                const isForcedSensitive = SECRET_NAME_REGEX.test(name);
+                const isForcedSensitive = SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name);
                 metaResults[name] = {
                     value: null,
                     isSet: true,

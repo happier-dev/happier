@@ -2314,6 +2314,7 @@ async function runHostedSessionRuntime(
   let modelTransitionMetadataSession: Pick<
     ApiSessionClient,
     | 'canWriteOwnerMetadata'
+    | 'hasOwnerMetadataAuthority'
     | 'checkCurrentPublisherAuthority'
     | 'getMetadataSnapshot'
     | 'updateMetadataAsCurrentPublisher'
