@@ -15,7 +15,7 @@ describe('Account deployment purge (SQLite)', () => {
 
     it('visits each owned Source identity once for purge preflight with retained Defaults', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const sourceIds = new Set(Array.from({ length: 24 }, () => randomUUID()));
+        const sourceIds = new Set<string>(Array.from({ length: 24 }, () => randomUUID()));
         await db.projectSource.createMany({ data: [...sourceIds].map(id => ({
             id, name: 'Retained Source with cleared Defaults', createdByAccountId: account.id,
             owner: { kind: 'account', accountId: account.id }, attachments: [], audience: [],
