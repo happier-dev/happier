@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { measuredStorageCost, measuredVoice } from '@happier-dev/protocol/home/economics';
+import { HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 } from '@happier-dev/protocol/home/governance';
 
 /** Own testkit modules, not the barrel: the barrel binds the real transports before the Home boundaries exist. */
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -100,7 +101,11 @@ const ANALYSIS: Readonly<Record<string, unknown>> = {
   cohorts: { view: 'cohorts', groups: [{
     key: '2027-05', observedAccounts: 4, accountsWithPositiveRevenue: 0, revenue: [], recordedCostCents: null, costsPartial: false,
   }] },
-  accounts: { view: 'accounts', accounts: RANKED, incomparableAccounts: 0 },
+  accounts: {
+    view: 'accounts',
+    accounts: RANKED.map(row => ({ ...row, profile: homeAccountRowFixture(row.accountId).profile })),
+    incomparableAccounts: 0,
+  },
   alerts: { view: 'alerts', accountsAboveRevenue: 2, payingAccountsAboveRevenue: 1, incomparableAccounts: 0,
     accountsWithPartialCosts: 0, feesEstimated: false },
 };
@@ -350,16 +355,13 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(harness.requestsFor(ANALYSIS_PATH).map((request) => (request.input as { view: string }).view))
       .toEqual(['byPlan', 'cohorts', 'alerts', 'accounts']);
 
-    expect(harness.requestsFor(namesPath).map(request => request.input)).toEqual([
-      { filter: { accountIds: expect.arrayContaining(['account-loss', 'account-free', 'account-even',
-        'account-profit', 'account-small-0', 'account-small-1']) }, limit: 6 },
-    ]);
+    expect(harness.requestsFor(namesPath)).toHaveLength(0);
     await press(screen, 'home-economics-highest-cost-all');
     await waitForHomeGovernance(() => {
-      expect(harness.requestsFor(namesPath)[1]?.input).toEqual({
-        filter: { accountIds: ['account-small-2', 'account-small-3', 'account-small-4'] }, limit: 3,
-      });
+      const highestCost = textUnder(screen.findByTestId('home-economics-highest-cost-table'));
+      expect(highestCost).toContain('account-small-4');
     });
+    expect(harness.requestsFor(namesPath)).toHaveLength(0);
 
     // The Account's month is read only when it is opened, and the page's header leads back.
     expect(harness.requestsFor(detailPath)).toHaveLength(0);
@@ -372,9 +374,38 @@ describe('HomeAdministrationEconomicsScreen', () => {
     await waitForHomeGovernance(() => {
       expect(textUnder(screen.findByTestId('home-economics-account-header'))).toContain('account-loss');
     });
-    expect(harness.requestsFor(namesPath)[2]?.input).toEqual({ filter: { accountIds: ['account-loss'] }, limit: 1 });
+    expect(harness.requestsFor(namesPath).map(request => request.input))
+      .toEqual([{ filter: { accountIds: ['account-loss'] }, limit: 1 }]);
     await press(screen, 'home-economics-back-to-accounts');
     await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-highest-cost-table'); });
+  });
+
+  it('opens a named Accounts ranking beyond the Billing page size in one Economics read', async () => {
+    const home = await addHome();
+    const accounts = Array.from({ length: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 + 1 }, (_, index) => {
+      const accountId = `account-ranked-${index}`;
+      return {
+        accountId,
+        profile: { ...homeAccountRowFixture(accountId).profile, name: `Ranked person ${index}` },
+        costCents: 500 - index,
+        netRevenueCents: 50,
+        lossCents: 450 - index,
+        feeEstimated: false,
+        measuredMask: measuredVoice | measuredStorageCost,
+      };
+    });
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    harness.answer(home, ANALYSIS_PATH, { body: { view: 'accounts', accounts, incomparableAccounts: 0 } });
+    const billingPath = '/v1/home/billing/people/list';
+    harness.answer(home, billingPath, { body: { items: [], nextCursor: null } });
+
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:accounts');
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-economics-above-revenue-table'))).toContain(accounts.at(-1)!.profile.name);
+    });
+    expect(harness.requestsFor(ANALYSIS_PATH)).toHaveLength(1);
+    expect(harness.requestsFor(billingPath)).toHaveLength(0);
   });
 
   it('exports the selected month using the owner’s Home', async () => {

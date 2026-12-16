@@ -395,6 +395,7 @@ export type HomeGovernanceActionResultById = {
             lossCents: number;
             feeEstimated: boolean;
             measuredMask: number;
+            profile?: undefined | ActionDtoShape_6fa7d8910005663e;
         }[];
         incomparableAccounts: number;
     } | {

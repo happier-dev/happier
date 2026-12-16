@@ -70,14 +70,7 @@ export function HomeEconomicsAccounts(props: Readonly<{
     const aboveRevenue = React.useMemo(() => shown.filter((row) => row.lossCents > 0), [shown]);
     const highestCost = React.useMemo(() => [...shown].sort((a, b) => b.costCents - a.costCents), [shown]);
     const displayedHighestCost = React.useMemo(() => showAll ? highestCost : highestCost.slice(0, HIGHEST_COST_SHOWN), [highestCost, showAll]);
-    const displayedIds = React.useMemo(() => Array.from(new Set([
-        ...aboveRevenue.map(row => row.accountId),
-        ...displayedHighestCost.map(row => row.accountId),
-    ])), [aboveRevenue, displayedHighestCost]);
-    const { byAccountId } = useHomeBillingPlanFacts(context.scope, displayedIds, context.projection.capabilities.manageHomeSettings);
     const viewerAccountId = context.scope.accountId;
-    const names = React.useCallback((id: string) => accountName(viewerAccountId, id, byAccountId.get(id)?.profile),
-        [byAccountId, viewerAccountId]);
     const facts = React.useMemo<FactStripFact[]>(() => {
         const paying = ranked.filter((row) => row.netRevenueCents > 0);
         const above = ranked.filter((row) => row.lossCents > 0);
@@ -147,7 +140,7 @@ export function HomeEconomicsAccounts(props: Readonly<{
                     <SurfaceStateCard testID="home-economics-above-revenue-none" kind="success" size="line"
                         title={t('homeGovernance.economics.costAboveRevenueNone')} />
                 ) : (
-                    <AccountTable testID="home-economics-above-revenue-table" rows={aboveRevenue} names={names}
+                    <AccountTable testID="home-economics-above-revenue-table" rows={aboveRevenue} viewerAccountId={viewerAccountId}
                         label={t('homeGovernance.economics.costAboveRevenue')} onOpen={onOpenAccount} />
                 )}
             </ItemGroup>
@@ -163,7 +156,7 @@ export function HomeEconomicsAccounts(props: Readonly<{
                 {highestCost.length === 0 ? (
                     <SurfaceStateCard kind="empty" size="line" title={t('homeGovernance.economics.filterNone')} />
                 ) : (
-                    <AccountTable testID="home-economics-highest-cost-table" names={names}
+                    <AccountTable testID="home-economics-highest-cost-table" viewerAccountId={viewerAccountId}
                         rows={displayedHighestCost}
                         label={t('homeGovernance.economics.highestCostTitle')} onOpen={onOpenAccount} />
                 )}
@@ -177,7 +170,7 @@ function AccountTable(props: Readonly<{
     testID: string;
     label: string;
     rows: readonly RankedAccount[];
-    names: (accountId: string) => AccountName;
+    viewerAccountId: string;
     onOpen: (accountId: string) => void;
 }>) {
     const { theme } = useUnistyles();
@@ -192,7 +185,7 @@ function AccountTable(props: Readonly<{
     ], []);
     const model = React.useMemo(() => {
         const money = (cents: number) => formatMinorAmount(cents, 'usd', locale, { exact: true });
-        const people = props.rows.map((row) => props.names(row.accountId));
+        const people = props.rows.map((row) => accountName(props.viewerAccountId, row.accountId, row.profile));
         return {
             people,
             ids: props.rows.map((row) => row.accountId),
@@ -213,7 +206,7 @@ function AccountTable(props: Readonly<{
                 ];
             }),
         };
-    }, [locale, props.names, props.rows]);
+    }, [locale, props.rows, props.viewerAccountId]);
     return (
         <View testID={props.testID}>
             <HappierDataTable

@@ -148,6 +148,16 @@ capture authorizes grant delivery to a managed backup or restore. Ordinary
 bindings without a managed backup keep their existing capture shape. There is
 no database migration.
 
+## Home Economics ranked Account labels (unreleased 0.3)
+
+The signed Economics Accounts analysis returns neutral display profiles beside
+the ranked Accounts from the same Home read snapshot. The current reader
+accepts older responses without profiles and uses its existing unnamed Account
+label when the viewer is looking at another Account.
+Earlier strict development readers require a matching 0.3 Home and reader for
+the enriched result. The request, stored data and released 0.2 contracts are
+unchanged.
+
 ## Hosted Product Analytics (unreleased 0.3)
 
 The Environment header projects the active telemetry placement from existing Home state.

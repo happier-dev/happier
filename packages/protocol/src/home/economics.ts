@@ -1,5 +1,7 @@
 import { z } from 'zod/mini';
 
+import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
+
 const cents = z.number().check(z.int());
 
 export const measuredVoice = 1;
@@ -68,6 +70,7 @@ const economicsGroup = z.strictObject({
 });
 const rankedAccount = z.strictObject({
     accountId: z.string(),
+    profile: z.optional(AccountDisplayProfileV1Schema),
     costCents: cents,
     netRevenueCents: cents,
     lossCents: cents,

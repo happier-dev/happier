@@ -228,7 +228,11 @@ describe('owner Economics period read on SQLite', () => {
         ];
         const accountIds: string[] = [];
         for (const { costCents, netRevenueCents, currency } of ranked) {
-            const account = await db.account.create({ data: { publicKey: randomUUID() } });
+            const account = await db.account.create({ data: {
+                publicKey: randomUUID(),
+                ...(netRevenueCents === 750 ? { name: 'Ada Mercer' } : {}),
+                ...(netRevenueCents === 3_000 ? { username: 'balanced-account' } : {}),
+            } });
             accountIds.push(account.id);
             await db.billingRevenueEntry.create({ data: {
                 id: `ranking:${account.id}`, accountId: account.id, provider: 'polar', kind: 'order', externalId: account.id,
@@ -254,8 +258,10 @@ describe('owner Economics period read on SQLite', () => {
             expect(await analyze('accounts')).toMatchObject({
                 view: 'accounts', incomparableAccounts: 1,
                 accounts: [
-                    { accountId: accountIds[0], costCents: 1_000, netRevenueCents: 750, lossCents: 250 },
-                    { accountId: accountIds[1], costCents: 3_000, netRevenueCents: 3_000, lossCents: 0 },
+                    { accountId: accountIds[0], costCents: 1_000, netRevenueCents: 750, lossCents: 250,
+                        profile: { name: 'Ada Mercer' } },
+                    { accountId: accountIds[1], costCents: 3_000, netRevenueCents: 3_000, lossCents: 0,
+                        profile: { name: null, username: 'balanced-account' } },
                     { accountId: accountIds[2], costCents: 5_000, netRevenueCents: 6_000, lossCents: -1_000 },
                 ],
             });

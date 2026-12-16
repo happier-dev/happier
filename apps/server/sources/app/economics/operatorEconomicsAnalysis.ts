@@ -4,6 +4,7 @@ import {
     type HomeEconomicsAnalysisV1,
 } from '@happier-dev/protocol/home/economics';
 
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '@/app/account/profile/accountDisplayProfile';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
@@ -106,7 +107,9 @@ async function groupByAccountFact(
         .map(group => ({ ...group, revenue: [...group.revenue.values()].sort((a, b) => a.currency.localeCompare(b.currency)) }));
 }
 
-/** Projects the admitted tab from the same corrected period facts as Account detail and CSV. */
+/** Projects the admitted tab from the same corrected period facts as Account detail and CSV.
+ * Account rankings include their display profiles from the same read snapshot.
+ */
 export async function readOperatorEconomicsAnalysis(input: HomeEconomicsAnalysisInputV1): Promise<HomeEconomicsAnalysisV1> {
     const { fromDay, toDay, view } = input;
     return await inReadSnapshot(async tx => {
@@ -122,7 +125,24 @@ export async function readOperatorEconomicsAnalysis(input: HomeEconomicsAnalysis
                 const accounts: RankedAccount[] = [];
                 const { incomparableAccounts } = compareCostsToRevenue(subjects, accounts);
                 accounts.sort((a, b) => b.lossCents - a.lossCents || a.accountId.localeCompare(b.accountId));
-                return { view, accounts, incomparableAccounts };
+                const orderedIds = accounts.map(account => account.accountId);
+                const profiles = new Map<string, NonNullable<RankedAccount['profile']>>();
+                for (const ids of portableQueryChunks({ values: orderedIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+                    // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One set read per provider bind-limit chunk.
+                    const rows = await tx.account.findMany({
+                        where: { id: { in: [...ids] } },
+                        select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+                    });
+                    for (const row of rows) profiles.set(row.id, projectAccountDisplayProfileV1(row));
+                }
+                return {
+                    view,
+                    accounts: accounts.map(account => {
+                        const profile = profiles.get(account.accountId);
+                        return profile ? { ...account, profile } : account;
+                    }),
+                    incomparableAccounts,
+                };
             }
             case 'alerts':
                 return { view, ...compareCostsToRevenue(subjects) };
