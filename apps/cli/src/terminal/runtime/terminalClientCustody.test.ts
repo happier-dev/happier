@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { basename } from 'node:path';
 
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
@@ -69,14 +71,23 @@ describe('native terminal client invocation custody', () => {
   it.skipIf(process.platform !== 'linux')('preserves exact Linux executable and argv admission', async () => {
     const fingerprint = readProcessInstanceFingerprintSync(process.pid);
     if (!fingerprint) throw new Error('Test process has no OS-instance identity');
-    const invocation = { command: process.execPath, args: ['native-client', 'exact-native-session'] };
+    const script = 'setInterval(() => {}, 1000)';
+    const invocation = { command: process.execPath, args: ['-e', script, 'exact-native-session'] };
     const launcher = { pid: process.pid, processInstanceFingerprint: fingerprint };
-    const processes = { shellPid: process.ppid, foregroundProcesses: [
-      { pid: process.pid, argv: [process.execPath, 'terminal_launch_spec_runner.cjs'] },
-      { pid: process.pid + 1, argv: [invocation.command, ...invocation.args] },
-    ] };
-    expect(await proveTerminalClientCustody({ launcher, processes, invocation, env: {} })).toBe(true);
-    expect(await proveTerminalClientCustody({ launcher, processes,
-      invocation: { ...invocation, args: ['native-client', 'different-native-session'] }, env: {} })).toBe(false);
+    const native = spawn(invocation.command, invocation.args, { stdio: 'ignore' });
+    const closed = once(native, 'close');
+    try {
+      if (!native.pid) throw new Error('Test provider did not start');
+      const processes = { shellPid: process.ppid, foregroundProcesses: [
+        { pid: process.pid, argv: [process.execPath, 'terminal_launch_spec_runner.cjs'] },
+        { pid: native.pid, argv: [invocation.command, ...invocation.args] },
+      ] };
+      expect(await proveTerminalClientCustody({ launcher, processes, invocation, env: {} })).toBe(true);
+      expect(await proveTerminalClientCustody({ launcher, processes,
+        invocation: { ...invocation, args: ['-e', script, 'different-native-session'] }, env: {} })).toBe(false);
+    } finally {
+      native.kill();
+      await closed;
+    }
   });
 });

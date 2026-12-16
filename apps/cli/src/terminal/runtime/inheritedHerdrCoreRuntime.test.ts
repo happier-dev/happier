@@ -1,14 +1,32 @@
-import { execFileSync, spawn } from 'node:child_process';
-
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
 import { logger } from '@/ui/logger';
 
 import { resolveInheritedHerdrCoreRuntime } from './inheritedHerdrCoreRuntime';
 
-const processGroupOfThisProcess = (): number =>
-  Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim());
+const { observeTerminalProcesses } = vi.hoisted(() => ({ observeTerminalProcesses: vi.fn() }));
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const actualExecFile = promisify(actual.execFile);
+  const execFile = Object.assign(actual.execFile.bind(null), {
+    [promisify.custom]: (file: string, args: string[], ...options: []) => {
+      if (file === 'ps' && args?.includes('tty=')) return observeTerminalProcesses(args);
+      return actualExecFile(file, args, ...options);
+    },
+  });
+  return { ...actual, execFile };
+});
+
+const processGroup = process.pid;
+
+function observeControllingTerminal(tty: string) {
+  observeTerminalProcesses.mockResolvedValue({
+    stdout: `${process.ppid} 1 ${process.ppid} pts/3\n${process.pid} ${process.ppid} ${processGroup} ${tty}\n`, stderr: '',
+  });
+}
 
 const hcEnv = (socketPath: string, terminalId = 't7'): NodeJS.ProcessEnv => ({
   HC_TERMINAL_ID: terminalId,
@@ -18,6 +36,8 @@ const hcEnv = (socketPath: string, terminalId = 't7'): NodeJS.ProcessEnv => ({
 
 // herdr-core runs on Unix sockets only; the resolver's native Windows bypass is covered by an injected platform.
 describe.skipIf(process.platform === 'win32')('resolveInheritedHerdrCoreRuntime', () => {
+  beforeEach(() => observeControllingTerminal('pts/3'));
+
   it('adopts the herdr-core terminal this process runs in, keeping its own core environment', async () => {
     await withHerdrCoreApi(async (api) => {
       // The terminal's root program is a real ancestor of this process.
@@ -29,7 +49,7 @@ describe.skipIf(process.platform === 'win32')('resolveInheritedHerdrCoreRuntime'
       expect(runtime).toMatchObject({
         mode: 'herdr_core',
         requested: 'herdr_core',
-        herdrCore: { socketPath: api.socketPath, terminalId: 't7', sessionName: `adopted-t7-${process.ppid}-${processGroupOfThisProcess()}` },
+        herdrCore: { socketPath: api.socketPath, terminalId: 't7', sessionName: `adopted-t7-${process.ppid}-${processGroup}` },
       });
       expect(runtime?.attachmentId).toEqual(expect.any(String));
       // Claude Code reports its status to herdr-core from this terminal; the identity stays in place.
@@ -39,16 +59,20 @@ describe.skipIf(process.platform === 'win32')('resolveInheritedHerdrCoreRuntime'
     });
   });
 
+  it.each(['pts/4', '??'])('requires the ancestor to share the wrapper controlling terminal (%s)', async (tty) => {
+    await withHerdrCoreApi(async (api) => {
+      api.addTerminal({ address: 't7', pid: process.ppid, argv: ['bash', '-l'] });
+      observeControllingTerminal(tty);
+
+      await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) })).resolves.toBeNull();
+    });
+  });
+
   it('does not adopt a terminal this process does not run in, as when the variables leaked into tmux', async () => {
     await withHerdrCoreApi(async (api) => {
-      const unrelated = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)'], { stdio: 'ignore' });
-      try {
-        api.addTerminal({ address: 't7', pid: unrelated.pid ?? null });
-        await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) }))
-          .resolves.toBeNull();
-      } finally {
-        unrelated.kill();
-      }
+      api.addTerminal({ address: 't7', pid: process.pid + process.ppid });
+      await expect(resolveInheritedHerdrCoreRuntime({ terminalRuntime: null, env: hcEnv(api.socketPath) }))
+        .resolves.toBeNull();
     });
   });
 

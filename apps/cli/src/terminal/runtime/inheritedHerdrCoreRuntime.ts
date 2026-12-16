@@ -4,15 +4,14 @@ import { createHerdrCoreClient } from '@/integrations/herdrCore/client';
 import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
 import { logger } from '@/ui/logger';
 
-import { readProcessAncestry, readProcessGroup } from './processAncestry';
+import { readProcessAncestry } from './processAncestry';
 import type { TerminalRuntimeFlags } from './terminalRuntimeFlags';
 
 /**
  * Adopt the herdr-core (`hc`) terminal a terminal-started session runs in, as Herdr panes are adopted.
  * herdr-core puts `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal's environment, and
  * programs it did not start (tmux panes, nested sessions) can inherit them. So the terminal is adopted
- * only when the core still runs it and its program is an ancestor of this process; an unusable core
- * leaves the usual host in place with a warning.
+ * only when the core still runs it, and its program is an ancestor with the same controlling TTY.
  */
 export async function resolveInheritedHerdrCoreRuntime(params: Readonly<{
   terminalRuntime: TerminalRuntimeFlags | null;
@@ -30,30 +29,29 @@ export async function resolveInheritedHerdrCoreRuntime(params: Readonly<{
     socketPath, actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
   });
   let terminal;
+  let processGroup: number | null = null;
   try {
     await client.assertSupportedCore();
     terminal = await client.get(terminalId);
+    if (terminal?.state === 'live' && terminal.pid !== null) {
+      processGroup = (await readProcessAncestry()).processGroupInAncestorTerminal(process.pid, terminal.pid);
+    }
   } catch (error) {
     // A process running in an hc terminal cannot outlive the core that owns it, so an unusable core
     // almost always means variables inherited by another program (a tmux server, for example).
     logger.warn(
-      `[herdr-core] HC_TERMINAL_ID names herdr-core terminal ${terminalId}, but its herdr-core could not be used; `
+      `[herdr-core] Could not verify the current herdr-core terminal ${terminalId}; `
       + 'starting in the usual terminal host instead. If this shell does run in that terminal, check '
       + '`hc server status` and `hc update`.',
-      { error: error instanceof Error ? error.message : String(error) },
+      { error: error instanceof Error ? error.name : 'unknown' },
     );
     return params.terminalRuntime;
   }
   const pid = terminal?.state === 'live' ? terminal.pid : null;
-  if (!terminal || pid === null || !(await readProcessAncestry()).descendsFrom(process.pid, pid)) {
+  if (!terminal || pid === null || processGroup === null) {
     logger.infoFile('[herdr-core] Not adopting the terminal named by HC_TERMINAL_ID; this process does not run in it', {
       terminalId, state: terminal?.state ?? 'missing',
     });
-    return params.terminalRuntime;
-  }
-  const processGroup = await readProcessGroup(process.pid);
-  if (processGroup === null) {
-    logger.warn(`[herdr-core] Could not read this process's group, so herdr-core terminal ${terminalId} is not used; starting in the usual terminal host instead.`);
     return params.terminalRuntime;
   }
   return {
