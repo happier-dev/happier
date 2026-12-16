@@ -393,3 +393,41 @@ it('heads a pushed fixed finding as Fixed under "Review" in the bar, names its r
     await screen.unmount();
   }
 });
+
+it('gives the phone finding page its own bottom: the decision bar folds the tab bar and the page follows the keyboard', async () => {
+  // Plan 04 C merged B: a phone pushes the finding with a pinned decision bar and safe-area/keyboard handling; DESIGN.md
+  // "a page with its own bottom bar folds the tab bar".
+  const { usePageBarFoldsChrome } = await import('@/components/navigation/mobile/chrome/pageBarChromeFold');
+  let folds: boolean | null = null;
+  function TabBarProbe() {
+    folds = usePageBarFoldsChrome();
+    return null;
+  }
+  const reviewId = 'phone-bottom-review';
+  const root = buildReviewCommentFixture({ id: 'phone-bottom-root', threadId: 'phone-bottom-root', reviewId,
+    accountId: 'alice', state: 'open', roundOrdinal: 1, findingIdentity: 'e'.repeat(64),
+    finding: { id: 'phone-bottom-finding', title: 'Totals drop repeated values', summary: 'Sums a set', severity: 'high', category: 'correctness' } });
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Phone bottom', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Phone bottom' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { KeyboardAwareScrollView } = await import('@/components/ui/keyboardAvoidance/KeyboardAwareScrollView');
+  const screen = await fixture.render(<>
+    <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} focusThreadId={root.id} />
+    <TabBarProbe />
+  </>);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:decision-bar')).not.toBeNull());
+    expect(folds).toBe(true);
+    // The clarification field is on this page: its one scroller is the shared keyboard owner's.
+    expect(screen.findAllByType(KeyboardAwareScrollView as never)).toHaveLength(1);
+  } finally {
+    await screen.unmount();
+  }
+});

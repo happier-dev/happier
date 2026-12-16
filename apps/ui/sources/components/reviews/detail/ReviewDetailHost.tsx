@@ -799,11 +799,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const facts = findingFacts(row);
     const decisionBar = row.decision !== null && row.decisionEditable !== false;
     // The pushed finding is its own page (lab `detail-finding-390`): its title is the page title under its severity
-    // and place in the Review, its facts line names where and who, and its decision waits in the bottom bar.
+    // and place in the Review, its facts line names where and who, and its decision waits in the bottom bar. The
+    // clarification field is on this page, so its scroller follows the software keyboard (plan 04 C merged B).
     return (
       <View style={{ flex: 1 }}>
         {canEdit && scope && decisionBar ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
-        <ItemList testID="review-detail:finding-page" pageColumn="wide">
+        <ItemList testID="review-detail:finding-page" pageColumn="wide" keyboardAware>
           {homeNotice}
           <PageHeader title={row.finding.title} alwaysShowTitle navigationTitle={t('detailsSurface.review.title')}
             testID="review-detail:finding-page:header"
