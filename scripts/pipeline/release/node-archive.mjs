@@ -5,8 +5,6 @@
 import { mkdir } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 
-import { extractFirstPartyReleaseArchiveToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
-
 function parseArgs(argv) {
   const kv = new Map();
   for (let i = 0; i < argv.length; i += 1) {
@@ -41,6 +39,7 @@ function shouldExcludeArchiveEntry(pathLike) {
 }
 
 export async function extractNodeArchive({ archivePath, extractDir }) {
+  const { extractFirstPartyReleaseArchiveToDirectory } = await import('@happier-dev/release-runtime/archiveExtraction');
   const resolvedArchivePath = resolve(archivePath);
   await extractFirstPartyReleaseArchiveToDirectory({
     archivePath: resolvedArchivePath,

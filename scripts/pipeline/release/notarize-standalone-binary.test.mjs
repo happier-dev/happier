@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -35,6 +36,24 @@ function writeMachOFixture(filePath, suffix, fileType = 2) {
   writeFileSync(filePath, Buffer.concat([header, Buffer.from(suffix)]));
   chmodSync(filePath, 0o755);
 }
+
+test('the Darwin codesign runner loads from control without archive dependencies', (t) => {
+  const control = mkdtempSync(path.join(os.tmpdir(), 'happier-codesign-control-'));
+  t.after(() => rmSync(control, { recursive: true, force: true }));
+  for (const relativePath of [
+    'scripts/pipeline/release/notarize-standalone-binary.mjs',
+    'scripts/pipeline/release/node-archive.mjs',
+    'packages/cli-common/cliDistBuildManifest.cjs',
+  ]) {
+    const localPath = path.join(control, relativePath);
+    mkdirSync(path.dirname(localPath), { recursive: true });
+    copyFileSync(new URL(`../../../${relativePath}`, import.meta.url), localPath);
+  }
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { runCodesignWithRetry } from './scripts/pipeline/release/notarize-standalone-binary.mjs';
+    if (typeof runCodesignWithRetry !== 'function') process.exit(1);
+  `], { cwd: control });
+});
 
 test('Darwin payload Mach-O discovery is exhaustive, deterministic, inside-out, and ignores executable scripts', () => {
   const payloadDir = mkdtempSync(path.join(os.tmpdir(), 'happier-darwin-payload-discovery-'));
