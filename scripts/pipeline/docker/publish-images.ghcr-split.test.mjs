@@ -14,7 +14,7 @@ function run(cmd, args, opts) {
   });
 }
 
-test('docker publish splits buildx pushes by registry when pushing to dockerhub + ghcr', () => {
+test('docker publish builds each selected image once with tags for both registries', () => {
   const repoRoot = process.cwd();
   const scriptPath = path.join(repoRoot, 'scripts/pipeline/docker/publish-images.mjs');
 
@@ -27,14 +27,14 @@ test('docker publish splits buildx pushes by registry when pushing to dockerhub 
     },
   });
 
-  assert.match(out, /--tag\s+happierdev\/relay-server:dev\b/);
-  assert.match(out, /--tag\s+ghcr\.io\/happier-dev\/relay-server:dev\b/);
-
-  const relayBuildInvocations = out.match(/docker buildx build[\s\S]*?--target\s+relay-server/g) ?? [];
-  assert.ok(
-    relayBuildInvocations.length >= 2,
-    `expected >=2 relay-server buildx invocations (one per registry), got ${relayBuildInvocations.length}\n${out}`,
-  );
+  const builds = out.split('\n').filter((line) => line.includes('docker buildx build'));
+  for (const [image, selector] of [['relay-server', '--target relay-server'], ['dev-box', 'docker/dev-box/Dockerfile']]) {
+    const matching = builds.filter((line) => line.includes(selector));
+    assert.equal(matching.length, 1, image);
+    assert.ok(matching[0].includes(`--tag happierdev/${image}:dev `));
+    assert.ok(matching[0].includes(`--tag ghcr.io/happier-dev/${image}:dev `));
+    assert.match(matching[0], /--sbom=true .*--provenance=true/);
+  }
 });
 
 test('docker publish fails when a selected registry push fails', () => {
@@ -107,6 +107,6 @@ if (args[0] === 'buildx' && args[1] === 'inspect') process.stdout.write('Driver:
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line));
-  assert.ok(calls.some((args) => args.includes('happierdev/relay-server:dev')), 'Docker Hub push should run first');
-  assert.ok(calls.some((args) => args.includes('ghcr.io/happier-dev/relay-server:dev')), 'GHCR push should run');
+  assert.ok(calls.some((args) => args.includes('happierdev/relay-server:dev')
+    && args.includes('ghcr.io/happier-dev/relay-server:dev')), 'Both registries must be in the failed Buildx invocation');
 });

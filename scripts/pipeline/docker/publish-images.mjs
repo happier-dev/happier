@@ -581,29 +581,12 @@ async function main() {
     return uniq(tags);
   };
 
-  /** @type {ReadonlyArray<Readonly<{ registry: 'dockerhub' | 'ghcr'; tags: string[]; base: string }>>} */
-  const relayTagSets = uniq(
-    /** @type {Array<Readonly<{ registry: 'dockerhub' | 'ghcr'; tags: string[]; base: string }>>} */ ([
-      basesByRegistry.dockerhub
-        ? { registry: 'dockerhub', base: basesByRegistry.dockerhub.relayBase, tags: buildTagsForBase(basesByRegistry.dockerhub.relayBase) }
-        : null,
-      basesByRegistry.ghcr
-        ? { registry: 'ghcr', base: basesByRegistry.ghcr.relayBase, tags: buildTagsForBase(basesByRegistry.ghcr.relayBase) }
-        : null,
-    ]).filter(Boolean),
-  );
-
-  /** @type {ReadonlyArray<Readonly<{ registry: 'dockerhub' | 'ghcr'; tags: string[]; base: string }>>} */
-  const devBoxTagSets = uniq(
-    /** @type {Array<Readonly<{ registry: 'dockerhub' | 'ghcr'; tags: string[]; base: string }>>} */ ([
-      basesByRegistry.dockerhub
-        ? { registry: 'dockerhub', base: basesByRegistry.dockerhub.devBase, tags: buildTagsForBase(basesByRegistry.dockerhub.devBase) }
-        : null,
-      basesByRegistry.ghcr
-        ? { registry: 'ghcr', base: basesByRegistry.ghcr.devBase, tags: buildTagsForBase(basesByRegistry.ghcr.devBase) }
-        : null,
-    ]).filter(Boolean),
-  );
+  const registryBases = Object.values(basesByRegistry);
+  const relayTags = registryBases.flatMap(({ relayBase }) => [
+    ...buildTagsForBase(relayBase),
+    ...(hostedRelay ? [`${relayBase}:${hostedRelay.image.split(':').at(-1)}`] : []),
+  ]);
+  const devBoxTags = registryBases.flatMap(({ devBase }) => buildTagsForBase(devBase));
 
   const sqliteHelperTagSets = Object.values(basesByRegistry).map((bases) => ({
     base: bases.sqliteHelperBase,
@@ -728,20 +711,15 @@ async function main() {
       ...optionalBuildArgs,
     ];
 
-    for (const tagSet of relayTagSets) {
-      // The public relay image is the hosted API/worker image: one build, plus its exact hosted tag.
-      const digest = await runBuildxForTags(uniq([
-        ...tagSet.tags,
-        ...(hostedRelay ? [`${tagSet.base}:${hostedRelay.image.split(':').at(-1)}`] : []),
-      ]), {
-        target: 'relay-server',
-        file: 'Dockerfile',
-        cacheScope: 'relay-server',
-        extraArgs,
-        captureDigest: Boolean(hostedRelay) && tagSet.registry === 'ghcr',
-      });
-      if (digest && hostedRelay) hostedRelay.image += `@${digest}`;
-    }
+    // Publish the public and exact hosted tags from the same API/worker image.
+    const digest = await runBuildxForTags(uniq(relayTags), {
+      target: 'relay-server',
+      file: 'Dockerfile',
+      cacheScope: 'relay-server',
+      extraArgs,
+      captureDigest: Boolean(hostedRelay),
+    });
+    if (digest && hostedRelay) hostedRelay.image += `@${digest}`;
 
     if (!noPush) try {
       const tracked = maybeTrackSentryRelease({
@@ -790,14 +768,12 @@ async function main() {
 
   if (buildDevBox) {
     const extraArgs = dockerReleaseArtifactInputsToBuildArgs(releaseArtifactInputs, 'dev-box');
-    for (const tagSet of devBoxTagSets) {
-      await runBuildxForTags(tagSet.tags, {
-        target: '',
-        file: 'docker/dev-box/Dockerfile',
-        cacheScope: 'dev-box',
-        extraArgs,
-      });
-    }
+    await runBuildxForTags(uniq(devBoxTags), {
+      target: '',
+      file: 'docker/dev-box/Dockerfile',
+      cacheScope: 'dev-box',
+      extraArgs,
+    });
   }
 
   const buildHostedChannelTags = (base) => [

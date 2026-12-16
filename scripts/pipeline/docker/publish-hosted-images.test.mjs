@@ -35,7 +35,7 @@ for (const [channel, pushLatest] of [['dev', 'true'], ['stable', 'false'], ['alp
       }
     }
     assert.equal(images.api, images.worker);
-    assert.equal(stdout.split('\n').filter((line) => line.includes('--target relay-server ')).length, 2, 'one generic build per registry, shared by both roles');
+    assert.equal(stdout.split('\n').filter((line) => line.includes('--target relay-server ')).length, 1, 'one build shared by both registries and roles');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
