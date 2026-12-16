@@ -8,11 +8,35 @@ import { resolveZellijSocketDir } from '@/integrations/zellij/socketDir';
 import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol';
+import { readSessionRunnerLockStatus } from '@/daemon/sessionRunnerLock';
+import { probeSessionRunnerPresence } from './isSessionRunnerActive';
 import { incompleteStopSession, type StopSessionResult } from './stopSessionContract';
 
 function readHostPid(metadata: Readonly<{ hostPid?: unknown }>): number | null {
   const pid = metadata.hostPid;
   return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+/**
+ * The recorded hostPid is the last runner to write metadata. A resumed runner claims the session runner
+ * lock before it connects or rewrites hostPid, so a dead hostPid proves nothing while that lock names a
+ * live replacement: both must show the runner gone.
+ */
+async function proveRunnerAbsent(params: Readonly<{
+  metadata: Readonly<{ hostPid?: unknown }>;
+  sessionId: string;
+  happyHomeDir: string;
+}>): Promise<'absent' | 'not_proven' | 'missing_host_pid'> {
+  const pid = readHostPid(params.metadata);
+  if (pid === null) return 'missing_host_pid';
+  if (isPidAliveBySignal(pid)) return 'not_proven';
+  const presence = await probeSessionRunnerPresence({
+    sessionId: params.sessionId,
+    trackedSessions: [],
+    readSessionRunnerLockStatus: async ({ sessionId }) =>
+      await readSessionRunnerLockStatus({ sessionId, happyHomeDir: params.happyHomeDir }),
+  });
+  return presence.state === 'runner_absent' ? 'absent' : 'not_proven';
 }
 
 function readNonEmptyString(value: unknown): string | null {
@@ -52,13 +76,11 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   // createSessionMetadata omits terminal when no terminal runtime was requested.
   if (metadata.terminal === undefined || (parsedTerminal.success && parsedTerminal.data.mode === 'plain')) {
     if (params.expectedAttachmentId) return incompleteStopSession('attachment_mismatch');
-    const pid = readHostPid(metadata);
-    if (pid === null) return incompleteStopSession('missing_topology_proof');
     // Only the owning machine can prove this runner absent. The RPC server captures
     // publisher authority before Stop and fences the inactive transition after this proof.
-    return !isPidAliveBySignal(pid)
-      ? { status: 'stopped' }
-      : incompleteStopSession('tracked_runner_absent');
+    const runner = await proveRunnerAbsent({ metadata, sessionId: params.sessionId, happyHomeDir: params.happyHomeDir });
+    if (runner === 'missing_host_pid') return incompleteStopSession('missing_topology_proof');
+    return runner === 'absent' ? { status: 'stopped' } : incompleteStopSession('tracked_runner_absent');
   }
   if (!parsedTerminal.success) return null;
   const terminal = parsedTerminal.data;
@@ -68,8 +90,8 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   if (serviceability?.v === 1 && serviceability.retired === true && !expectedAttachmentId) {
     // The attachment was already released, as a borrowed terminal is when its runner is lost while the
     // person's shell lives on. No terminal probe can speak for the session then: only the runner can.
-    const pid = readHostPid(metadata);
-    return pid !== null && !isPidAliveBySignal(pid) ? { status: 'stopped' } : null;
+    const runner = await proveRunnerAbsent({ metadata, sessionId: params.sessionId, happyHomeDir: params.happyHomeDir });
+    return runner === 'absent' ? { status: 'stopped' } : null;
   }
   if (
     !serviceability

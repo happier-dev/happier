@@ -1,8 +1,12 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { TerminalHostAdapter } from '@/integrations/terminalHost/_types';
 import type { Credentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { acquireSessionRunnerLock } from '@/daemon/sessionRunnerLock';
 
 import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
 
@@ -224,6 +228,77 @@ describe('recoverStrandedTerminalControlServiceability', () => {
     expect(probe).toHaveBeenCalledWith(4321, 0);
     expect(evaluateLiveness).not.toHaveBeenCalled();
     expect(retire).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['plain', { machineId: 'machine-current', hostPid: 4321 }, { status: 'incomplete', reason: 'tracked_runner_absent' }],
+    ['borrowed', createMetadata({
+      hostPid: 4321,
+      terminal: {
+        mode: 'tmux',
+        tmux: { target: 'happy-session:owned-pane' },
+        controlServiceabilityV1: {
+          v: 1, attachmentId: 'attachment-1', state: 'unknown', observedAt: 100, reason: 'attachment_retired', retired: true,
+        },
+      },
+    }), null],
+  ])('does not stop a %s session whose replacement runner has started but not yet rewritten hostPid', async (_kind, metadata, expected) => {
+    // A resumed runner claims the session runner lock before it connects or writes metadata, so
+    // in that window the metadata still names the dead predecessor while the replacement is live.
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-stop-recovery-'));
+    const realKill = process.kill.bind(process);
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid === 4321) throw Object.assign(new Error('process probe'), { code: 'ESRCH' });
+      return realKill(pid, signal);
+    }) as typeof process.kill);
+    const lock = await acquireSessionRunnerLock({ sessionId: 'session-1', happyHomeDir });
+    expect(lock.ok).toBe(true);
+    const retire = vi.fn(async () => 'retired' as const);
+    try {
+      await expect(recoverStrandedTerminalControlServiceability({
+        credentials,
+        currentMachineId: 'machine-current',
+        happyHomeDir,
+        sessionId: 'session-1',
+        loadTerminalHostAdapters: async () => ({}),
+        fetchSession: async () => createRawSession(metadata),
+        retireExactTerminalControlServiceability: retire,
+      })).resolves.toEqual(expected);
+      expect(retire).not.toHaveBeenCalled();
+    } finally {
+      if (lock.ok) await lock.release();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('still stops when the only runner lock is the stale one a killed predecessor left behind', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-stop-recovery-'));
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+      if (pid === 4321) throw Object.assign(new Error('process probe'), { code: 'ESRCH' });
+      return true;
+    }) as typeof process.kill);
+    const stale = await acquireSessionRunnerLock({
+      sessionId: 'session-1',
+      happyHomeDir,
+      pid: 4321,
+      getCurrentProcessCommandHash: async () => null,
+      getProcessInstanceFingerprint: () => null,
+    });
+    expect(stale.ok).toBe(true);
+    try {
+      await expect(recoverStrandedTerminalControlServiceability({
+        credentials,
+        currentMachineId: 'machine-current',
+        happyHomeDir,
+        sessionId: 'session-1',
+        loadTerminalHostAdapters: async () => ({}),
+        fetchSession: async () => createRawSession({ machineId: 'machine-current', hostPid: 4321 }),
+        retireExactTerminalControlServiceability: vi.fn(async () => 'retired' as const),
+      })).resolves.toEqual({ status: 'stopped' });
+    } finally {
+      if (stale.ok) await stale.release();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
   });
 
   it('does not claim success when a replacement wins the exact retirement fence', async () => {
