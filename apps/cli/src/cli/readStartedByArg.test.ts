@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { partitionProviderSessionArgs } from './providerSessionArgPartition';
 import { readStartedByArg } from './readStartedByArg';
 
 describe('readStartedByArg', () => {
@@ -19,5 +20,15 @@ describe('readStartedByArg', () => {
       .toEqual({ present: false, value: null });
     expect(readStartedByArg(['claude', '--append-system-prompt', 'x', '--started-by', 'daemon'], optionValueCount))
       .toEqual({ present: true, value: 'daemon' });
+  });
+
+  it('uses the last wrapper origin in both dispatch and the provider session', () => {
+    const args = ['claude', '--started-by', 'terminal', '--started-by=daemon', '--', '--started-by=terminal'];
+
+    expect(readStartedByArg(args)).toEqual({ present: true, value: 'daemon' });
+    expect(partitionProviderSessionArgs({ args, providerSubcommand: 'claude' })).toMatchObject({
+      startedBy: 'daemon',
+      providerArgs: ['--', '--started-by=terminal'],
+    });
   });
 });

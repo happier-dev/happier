@@ -9,7 +9,7 @@ import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
 import { prepareProfileSessionStart } from '@/cli/profileDefaultAgentRouting';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
 import { resolveInheritedHerdrCoreRuntime } from '@/terminal/runtime/inheritedHerdrCoreRuntime';
-import { readStartedByArg } from './readStartedByArg';
+import { readStartedByArg, type StartedByArg } from './readStartedByArg';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { argvForHeadlessTmuxChild, extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
 import { applyDaemonAutostartEnvForSession } from '@/daemon/ensureDaemon';
@@ -17,7 +17,7 @@ import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSele
 import packageJson from '../../package.json';
 import { fail } from '@happier-dev/cli-common/output';
 import {
-  argvBeforeOptionTerminator, argvOptionIndices, readRootPromptFlag, type ArgvOptionValueCount,
+  argvBeforeOptionTerminator, argvOptionIndices, readRootPromptFlag,
 } from '@/cli/commands/shared/argvFlags';
 
 function getCommandHandler(command: string | undefined): CommandHandler | undefined {
@@ -34,12 +34,10 @@ function isRegisteredSessionCommand(command: string | undefined, entry: AgentCat
 
 function applySessionInvocationEnvironment(
   entry: AgentCatalogEntry | undefined,
-  args: readonly string[],
-  optionValueCount: ArgvOptionValueCount | undefined,
+  startedBy: StartedByArg,
 ): void {
   applyDaemonAutostartEnvForSession({
-    args,
-    optionValueCount,
+    startedBy,
     env: process.env,
     autostartInInteractiveTerminal: entry?.autostartDaemonInInteractiveTerminal,
   });
@@ -90,13 +88,12 @@ function editDistance(a: string, b: string): number {
 /** The innermost terminal a session command runs in: a Herdr pane, else a herdr-core terminal. */
 async function resolveInheritedTerminalRuntime(
   terminalRuntime: TerminalRuntimeFlags | null,
-  args: readonly string[],
-  optionValueCount: ArgvOptionValueCount | undefined,
+  startedBy: StartedByArg,
 ): Promise<TerminalRuntimeFlags | null> {
   const herdr = await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env });
-  return await resolveInheritedHerdrCoreRuntime({
-    terminalRuntime: herdr, env: process.env, startedBy: readStartedByArg(args, optionValueCount).value,
-  });
+  return startedBy.present && startedBy.value === null
+    ? herdr
+    : await resolveInheritedHerdrCoreRuntime({ terminalRuntime: herdr, env: process.env, startedBy: startedBy.value });
 }
 
 export async function dispatchCli(params: Readonly<{
@@ -198,7 +195,7 @@ export async function dispatchCli(params: Readonly<{
 
     try {
       // Let the child resolve implicit profiles before it sets daemon policy.
-      if (commandHandler) applySessionInvocationEnvironment(agent, optionArgs, optionValueCount);
+      if (commandHandler) applySessionInvocationEnvironment(agent, readStartedByArg(args, optionValueCount));
       const { startHappyHeadlessInTmux } = await import('@/terminal/tmux/startHappyHeadlessInTmux');
       const childArgs = initialPrompt !== undefined && parsed
         ? argvForHeadlessTmuxChild(inputArgs, tmux, parsed.providerPositionalIndices)
@@ -247,8 +244,13 @@ export async function dispatchCli(params: Readonly<{
   const startsSession = !commandHandler || isRegisteredSessionCommand(command, agent);
   // Help and version requests start nothing, so they never resolve or contact a terminal host.
   const launchesSession = startsSession && !helpRequested && !versionRequested;
+  let sessionTerminalRuntime = terminalRuntime;
   if (launchesSession) {
-    applySessionInvocationEnvironment(agent ?? (!commandHandler ? defaultEntry : undefined), optionArgs, optionValueCount);
+    const startedBy = parsed
+      ? { present: parsed.startedBy !== undefined, value: parsed.startedBy ?? null }
+      : readStartedByArg(args, optionValueCount);
+    applySessionInvocationEnvironment(agent ?? (!commandHandler ? defaultEntry : undefined), startedBy);
+    sessionTerminalRuntime = await resolveInheritedTerminalRuntime(terminalRuntime, startedBy);
   }
   const commandArgs = initialPrompt !== undefined || (firstAgent && invocationPolicy)
     ? { args: inputArgs, omittedArgIndices }
@@ -259,9 +261,7 @@ export async function dispatchCli(params: Readonly<{
       rawArgv,
       initialPrompt,
       ...(sessionStart ? { sessionStart } : {}),
-      terminalRuntime: launchesSession
-        ? await resolveInheritedTerminalRuntime(terminalRuntime, args, optionValueCount)
-        : terminalRuntime,
+      terminalRuntime: sessionTerminalRuntime,
     });
     return;
   }
@@ -275,8 +275,6 @@ export async function dispatchCli(params: Readonly<{
     rawArgv,
     initialPrompt,
     ...(sessionStart ? { sessionStart } : {}),
-    terminalRuntime: launchesSession
-      ? await resolveInheritedTerminalRuntime(terminalRuntime, args, optionValueCount)
-      : terminalRuntime,
+    terminalRuntime: sessionTerminalRuntime,
   });
 }

@@ -1,6 +1,5 @@
 import { logger } from '@/ui/logger';
-import { readStartedByArg } from '@/cli/readStartedByArg';
-import type { ArgvOptionValueCount } from '@/cli/commands/shared/argvFlags';
+import type { StartedByArg } from '@/cli/readStartedByArg';
 
 import { isDaemonRunningCurrentlyInstalledHappyVersion } from '@/daemon/controlClient';
 import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
@@ -34,12 +33,11 @@ export function shouldAutoStartDaemonAfterAuth(
 }
 
 export function applyDaemonAutostartEnvForSession(params: Readonly<{
-  args: readonly string[];
+  startedBy: StartedByArg;
   env: NodeJS.ProcessEnv;
   autostartInInteractiveTerminal?: boolean;
-  optionValueCount?: ArgvOptionValueCount;
 }>): void {
-  const startedBy = readStartedByArg(params.args, params.optionValueCount);
+  const { startedBy } = params;
   const current = (params.env.HAPPIER_SESSION_AUTOSTART_DAEMON ?? '').toString().trim();
   if (!current && params.autostartInInteractiveTerminal === false
     && startedBy.value !== 'daemon' && !(startedBy.present && startedBy.value === null)
