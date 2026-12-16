@@ -168,6 +168,7 @@ let structuredMeta: unknown;
 let browserRuntime: SessionBrowserContextRuntime | null = null;
 const httpReads: ServedHomeRequest[] = [];
 let httpSessionAvailable = true;
+let machineIds: readonly string[] = ['m1'];
 let sessionMetadata: ReturnType<typeof createSessionMetadataHttpBoundary>;
 let initialHistoryResponse: Promise<Response> | undefined;
 let pendingAdmissionResponse: Promise<void> | undefined;
@@ -283,6 +284,7 @@ beforeEach(async ({ task }) => {
     latestToolResult = undefined;
     structuredMeta = undefined;
     httpSessionAvailable = true;
+    machineIds = ['m1'];
     initialHistoryResponse = undefined;
     pendingAdmissionResponse = undefined;
     pendingActionApproval = undefined;
@@ -341,11 +343,12 @@ beforeEach(async ({ task }) => {
             if (request.path === managedMachineActionEndpointPathV1('machines.managed.list')) {
                 return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
             }
-            if (request.path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: 'm1', accountId: 'account-1' })]);
-            if (request.path === '/v1/machines/m1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-1' }) });
+            if (request.path === '/v1/machines') return Response.json(machineIds.map(id => createPlainMachineRowFixture({ id, accountId: 'account-1' })));
+            const registeredMachineId = machineIds.find(id => request.path === `/v1/machines/${id}`);
+            if (registeredMachineId) return Response.json({ machine: createPlainMachineRowFixture({ id: registeredMachineId, accountId: 'account-1' }) });
             if (request.path === '/v1/machines/read-batch') {
-                const { machineIds } = MachineReadBatchRequestV1Schema.parse(request.body);
-                return Response.json(MachineReadBatchResponseV1Schema.parse({ results: machineIds.map(machineId => machineId === 'm1'
+                const { machineIds: requestedMachineIds } = MachineReadBatchRequestV1Schema.parse(request.body);
+                return Response.json(MachineReadBatchResponseV1Schema.parse({ results: requestedMachineIds.map(machineId => machineIds.includes(machineId)
                     ? { machineId, status: 'found', machine: createPlainMachineRowFixture({ id: machineId, accountId: 'account-1' }) }
                     : { machineId, status: 'not_found' }) }));
             }
@@ -1357,7 +1360,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(screen.findAllByType(SessionMessageDetailsView)).toHaveLength(1));
         expect(composer()).toHaveLength(0); expect(screen.findAllByType(SessionExecutionRunInfoCard)).toHaveLength(0);
     });
-    it('does not refetch the selected Run as the parent agent streams text', async () => {
+    it('does not refetch the selected Run on parent text deltas or unrelated committed messages', async () => {
         runState = liveRun(); publishMarker();
         const publishParentText = (text: string, updatedAtMs: number) => getStorage().getState().applyMessages('s1', [{
             id: 'parent-stream', localId: 'parent-stream', createdAt: 3, seq: 3, role: 'agent', isSidechain: false,
@@ -1376,6 +1379,15 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             );
         }
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(1);
+        expect(info().run).toEqual(runState);
+        await act(async () => {
+            getStorage().getState().applyMessages('s1', [{
+                id: 'parent-unrelated', localId: null, createdAt: 4, seq: 4,
+                role: 'user', isSidechain: false, content: { type: 'text', text: 'Parent prompt' },
+            }]);
+        });
+        const reads = calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length - 1;
+        expect(reads).toBe(0);
         expect(info().run).toEqual(runState);
     });
 
@@ -1835,9 +1847,10 @@ describe('Neighboring user Run Stop admission', () => {
         const profile = getServerProfileById(serverId);
         expect(profile?.serverIdentityId).toBe(serverId);
         const original = boundary.call.getMockImplementation()!;
-        boundary.call.mockImplementation(async (method, input) => method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST
-            ? daemonRunListReply()
-            : original(method, input));
+        boundary.call.mockImplementation(async (method, input) => {
+            if (method !== RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST) return original(method, input);
+            return boundary.requests.at(-1)?.targetId === 'm1' ? daemonRunListReply() : { runs: [] };
+        });
         getStorage().setState({ machineListStatusByServerId: { [serverId]: 'idle' } });
         if (surface === 'subagent') {
             const { SessionSubagentRow } = await import('@/components/sessions/agents/list/SessionSubagentRow');
@@ -1897,6 +1910,24 @@ describe('Neighboring user Run Stop admission', () => {
         ]);
         expect(calls(RPC_METHODS.STOP_SESSION)).toEqual([]);
         expect(calls(RPC_METHODS.KILL_SESSION)).toEqual([]);
+    });
+
+    it('refreshes only the stopped Run Machine after admitted Runs Stop', async () => {
+        machineIds = ['m1', 'm2'];
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-1' }, machineIds.map(id =>
+            createHydratedPlainMachineFixture({ id, accountId: 'account-1', machine: { activeAt: Date.now() } })));
+        const runLists = () => boundary.requests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST);
+        const stop = await mountStopSurface('runs');
+        await vi.waitFor(() => expect(runLists().map(request => request.targetId).sort()).toEqual(['m1', 'm2']));
+        const beforeStop = runLists().length;
+        await stop();
+        expect(boundary.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toEqual([
+            { serverUrl: home.homes.home!.serverUrl, targetId: 's1', method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
+                payload: { runId: 'run_1' } },
+        ]);
+        await vi.waitFor(() => expect(runLists().length).toBeGreaterThan(beforeStop));
+        const refreshedMachines = runLists().slice(beforeStop).map(request => request.targetId);
+        expect(refreshedMachines).toEqual(['m1']);
     });
 
     it.each(['runs', 'machine'] as const)('preserves %s explicit Session fallback after an issued Run Stop fails', async surface => {

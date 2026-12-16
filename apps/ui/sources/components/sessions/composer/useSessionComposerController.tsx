@@ -2109,10 +2109,11 @@ export function useSessionComposerController({
     const staleSessionRunnerRuntimeState = React.useMemo(
         () => readStaleSessionRunnerRuntimeState({
             metadata: staleSessionRunnerMetadata,
+            sessionActive: session.active,
             sessionId,
             machineId: staleSessionRunnerMachineId,
         }),
-        [sessionId, staleSessionRunnerMachineId, staleSessionRunnerMetadata],
+        [session.active, sessionId, staleSessionRunnerMachineId, staleSessionRunnerMetadata],
     );
     const usageLimitRecoveryResetAtMs = React.useMemo(() => readUsageLimitRecoveryResetAtMs({
         issue: session.lastRuntimeIssue ?? null,

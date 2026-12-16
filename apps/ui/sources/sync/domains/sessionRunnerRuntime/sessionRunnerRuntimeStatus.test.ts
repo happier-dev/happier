@@ -42,6 +42,7 @@ const staleRuntimeState = {
 describe('session runner runtime status reader', () => {
     it('projects additive stored metadata fields without losing actionable runner identity', () => {
         expect(readStaleSessionRunnerRuntimeState({
+            sessionActive: true,
             metadata: {
                 [SESSION_RUNNER_RUNTIME_METADATA_KEY]: {
                     ...staleRuntimeState,
@@ -91,17 +92,20 @@ describe('session runner runtime status reader', () => {
 
     it('keeps canonical stale state visible when restart is busy or unavailable', () => {
         expect(readStaleSessionRunnerRuntimeState({
+            sessionActive: true,
             metadata: { [SESSION_RUNNER_RUNTIME_METADATA_KEY]: staleRuntimeState },
             sessionId: 's1',
             machineId: 'm1',
         })?.runner.pid).toBe(123);
 
         expect(readStaleSessionRunnerRuntimeState({
+            sessionActive: true,
             metadata: { [SESSION_RUNNER_RUNTIME_METADATA_KEY]: { ...staleRuntimeState, versionState: 'current' } },
             sessionId: 's1',
             machineId: 'm1',
         })).toBeNull();
         expect(readStaleSessionRunnerRuntimeState({
+            sessionActive: true,
             metadata: {
                 [SESSION_RUNNER_RUNTIME_METADATA_KEY]: {
                     ...staleRuntimeState,
@@ -116,6 +120,7 @@ describe('session runner runtime status reader', () => {
             disabledReason: 'turn_in_progress',
         });
         expect(readStaleSessionRunnerRuntimeState({
+            sessionActive: true,
             metadata: {
                 [SESSION_RUNNER_RUNTIME_METADATA_KEY]: {
                     ...staleRuntimeState,
@@ -126,16 +131,19 @@ describe('session runner runtime status reader', () => {
             machineId: 'm1',
         })?.plannedRestart.disabledReason).toBe('unsupported_backend');
         expect(readStaleSessionRunnerRuntimeState({
+            sessionActive: true,
             metadata: { [SESSION_RUNNER_RUNTIME_METADATA_KEY]: staleRuntimeState },
             sessionId: 'other-session',
             machineId: 'm1',
         })).toBeNull();
         expect(readStaleSessionRunnerRuntimeState({
+            sessionActive: true,
             metadata: { [SESSION_RUNNER_RUNTIME_METADATA_KEY]: { ...staleRuntimeState, machineId: null } },
             sessionId: 's1',
             machineId: 'm1',
         })).toBeNull();
         expect(readStaleSessionRunnerRuntimeState({
+            sessionActive: true,
             metadata: { [SESSION_RUNNER_RUNTIME_METADATA_KEY]: { ...staleRuntimeState, machineId: 'other-machine' } },
             sessionId: 's1',
             machineId: 'm1',
@@ -173,6 +181,7 @@ describe('session runner runtime status reader', () => {
 
         for (const state of cases) {
             expect(readStaleSessionRunnerRuntimeState({
+                sessionActive: true,
                 metadata: { [SESSION_RUNNER_RUNTIME_METADATA_KEY]: state },
                 sessionId: 's1',
             })).toBeNull();

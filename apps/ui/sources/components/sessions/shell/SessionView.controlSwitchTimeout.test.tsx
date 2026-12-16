@@ -1023,4 +1023,41 @@ describe('SessionView (control switch timeout)', () => {
 
     await screen.unmount();
   });
+
+  it('does not request runner status or display a stale runner notice for an inactive Session', async () => {
+    const metadata = buildStaleRunnerMetadata();
+    const stale = metadata[SESSION_RUNNER_RUNTIME_METADATA_KEY];
+    resetSession({ active: false, serverId: runtime.serverId, metadata });
+    runnerStatusReply.mockResolvedValue({
+      ...stale,
+      runner: { pid: null, runtimeId: null, cliVersion: null, entrypointVersion: null,
+        processCommandHash: null, entrypointSource: 'unknown', startedBy: 'unknown', startingMode: 'unknown' },
+      versionState: 'unknown',
+      statusSource: 'unknown',
+      plannedRestart: { supported: false, eligible: false, disabledReason: 'no_tracked_process' },
+    });
+
+    const screen = await renderSessionView({ routeServerId: runtime.serverId });
+    await flushHookEffects({ cycles: 1, turns: 2 });
+    expect.soft(sessionRunnerStatusGetSpy).not.toHaveBeenCalled();
+    expect(screen.findByTestId('session-staleRunner-version')).toBeNull();
+    expect(findStatusBadge('stale-session-runner')).toBeUndefined();
+
+    await screen.unmount();
+  });
+
+  it('keeps runner status demand and the stale notice on an active Session', async () => {
+    const metadata = buildStaleRunnerMetadata();
+    const stale = (metadata as Record<string, unknown>)[SESSION_RUNNER_RUNTIME_METADATA_KEY];
+    resetSession({ active: true, metadata });
+    runnerStatusReply.mockResolvedValue(stale);
+
+    const screen = await renderSessionView({ routeServerId: runtime.serverId });
+    await flushHookEffects({ cycles: 1, turns: 2 });
+    expect(sessionRunnerStatusGetSpy).toHaveBeenCalledWith({
+      sessionId: 's1', machineId: 'm1', serverId: runtime.serverId, signal: expect.any(AbortSignal),
+    });
+    expect(Boolean(screen.findByTestId('session-staleRunner-version') || findStatusBadge('stale-session-runner'))).toBe(true);
+    await screen.unmount();
+  });
 });

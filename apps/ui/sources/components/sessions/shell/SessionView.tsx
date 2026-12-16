@@ -1290,7 +1290,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const setProgramsOpen = React.useCallback((open: boolean) => setProgramsPanel(open
         ? { key: programsKey, fromOverflow: false } : null), [programsKey]);
     const sessionRunnerRuntimeStatusRetention = useSessionRunnerRuntimeStatusRetention({
-        enabled: Boolean(session),
+        enabled: Boolean(session?.active),
         active: surfacePresentedSignal,
         accountLifetime: sessionAccountBinding,
         serverId: currentSessionRouteServerId,

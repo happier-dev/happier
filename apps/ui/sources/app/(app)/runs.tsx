@@ -496,7 +496,7 @@ export default function RunsScreen() {
                                     }
                           } finally {
                             setStoppingRunAddressKey(null);
-                            if (refreshRuns && execution.isCurrent()) await load();
+                            if (refreshRuns && execution.isCurrent()) await load(undefined, { serverId, machineId });
                           }
                         };
 

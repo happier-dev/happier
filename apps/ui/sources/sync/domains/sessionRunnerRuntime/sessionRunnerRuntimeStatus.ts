@@ -53,9 +53,11 @@ export function readSessionRunnerRuntimeStateForTarget(input: Readonly<{
 
 export function readStaleSessionRunnerRuntimeState(input: Readonly<{
     metadata: unknown;
+    sessionActive: boolean;
     sessionId?: string | null;
     machineId?: string | null;
 }>): SessionRunnerRuntimeStateV1 | null {
+    if (!input.sessionActive) return null;
     const state = readSessionRunnerRuntimeStateForTarget(input);
     if (!state) return null;
     const stateMachineId = readNonEmptyString(state.machineId);

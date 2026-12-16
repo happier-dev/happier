@@ -48,6 +48,7 @@ import { Text } from '@/components/ui/text/Text';
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import type { Message, ToolCall } from "@happier-dev/session-core/messages";
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { findTranscriptExecutionRunState } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
 import { buildExecutionRunPublicStateFromTranscriptState } from '@/sync/domains/session/subagents/executionRuns/executionRunPublicStateFromTranscript';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -224,17 +225,25 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         props.sessionId ?? '',
         { enabled: props.sessionId !== null && hasQualifiedSession, textUpdates: false },
     );
+    const previousTranscriptFallback = React.useRef<ExecutionRunTranscriptFallback | null>(null);
     const transcriptFallback = React.useMemo<ExecutionRunTranscriptFallback | null>(() => {
         const transcriptState = findTranscriptExecutionRunState(sessionMessages, props.runId);
-        if (!transcriptState) return null;
-        const run = buildExecutionRunPublicStateFromTranscriptState(transcriptState);
-        if (!run) return null;
-        const matchingMessage = sessionMessages.find((message) => message.id === transcriptState.toolMessageRouteId) ?? null;
-        return {
-            run,
-            latestToolResult: matchingMessage && matchingMessage.kind === 'tool-call' ? matchingMessage.tool?.result : undefined,
-            message: matchingMessage,
+        const run = transcriptState ? buildExecutionRunPublicStateFromTranscriptState(transcriptState) : null;
+        if (!run || !transcriptState) {
+            previousTranscriptFallback.current = null;
+            return null;
+        }
+        const message = sessionMessages.find((row) => row.id === transcriptState.toolMessageRouteId) ?? null;
+        const previous = previousTranscriptFallback.current;
+        const stableRun = retainDeep(previous?.run, run);
+        if (previous?.run === stableRun && previous.message === message) return previous;
+        const next = {
+            run: stableRun,
+            latestToolResult: message?.kind === 'tool-call' ? message.tool?.result : undefined,
+            message,
         };
+        previousTranscriptFallback.current = next;
+        return next;
     }, [props.runId, sessionMessages]);
 
     // One Run address owns the loaded tree. A load for the address already on
