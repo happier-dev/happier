@@ -307,7 +307,7 @@ describe('AppScopeRightSidebar', () => {
         storage.getState().applyMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
     });
 
-    it('asks the Home for the Account census and releases the in-page rail once it answers without App tabs', async () => {
+    it('asks the Home for the Account census and opens the in-page rail only once the census names App tabs', async () => {
         const { AppScopePaneHost } = await import('@/components/appShell/panes/AppScopePaneHost');
         const { PANE_ACTION_RAIL_WIDTH } = await import('@/components/appShell/panes/PaneActionRailContext');
         // Every state keeps a Machine nobody has asked: its catalog stays establishing while the page is open.
@@ -342,7 +342,8 @@ describe('AppScopeRightSidebar', () => {
             const pendingWidth = readRailWidth();
             await screen.update(scene('filled'));
             expect(screen.findByTestId('app-scope-right-sidebar-rail:more')).not.toBeNull();
-            expect([pendingWidth, readRailWidth()]).toEqual([PANE_ACTION_RAIL_WIDTH, PANE_ACTION_RAIL_WIDTH]);
+            // No tab is known to exist while the census is pending, so the page keeps its full width until one does.
+            expect([pendingWidth, readRailWidth()]).toEqual([0, PANE_ACTION_RAIL_WIDTH]);
             await screen.update(scene('empty'));
             expect.soft(readRailWidth()).toBe(0);
             await waitForHomeGovernance(() => {
