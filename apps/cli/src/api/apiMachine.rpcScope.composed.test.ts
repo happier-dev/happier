@@ -1448,10 +1448,17 @@ describe('ApiMachineClient RPC scope on the server registration harness', () => 
         const installation = await readOrCreateInstallationIdentity();
         installedDatabase.current = createInstalledMachineRpcDatabaseBoundary({ machineId: 'machine-1', ownerAccountId: 'account-1', installation });
         onTestFinished(() => { installedDatabase.current = null; });
+        // Home HTTP is the boundary: an installed receiver binds each admission to its authenticated custodian.
+        const homeReads = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: 'account-1' } };
+            throw new Error(`Unexpected Home read: ${path}`);
+        });
+        onTestFinished(() => homeReads.mockRestore());
         const client = new ApiMachineClient('test-token', {
             id: 'machine-1', encryptionMode: 'plain', metadata: null, metadataVersion: 0,
             daemonState: null, daemonStateVersion: 0,
-        });
+        }, undefined, { resolveCurrentServerIdentityId: () => 'srv_registration_home' });
         // Observe the existing private transport owner without adding a production inspection API.
         const manager: unknown = Reflect.get(client, 'rpcHandlerManager');
         expect(manager).toBeInstanceOf(RpcHandlerManager);
@@ -1494,7 +1501,8 @@ describe('ApiMachineClient RPC scope on the server registration harness', () => 
             });
             const serverSocket = await connectedServerSocket;
             clientSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request: RpcRequest, ack: (result: unknown) => void) => {
-                void manager.handleRequest(request).then(ack);
+                // ApiMachineClient stamps requests from its authenticated Home socket the same way.
+                void manager.handleRequest(request, undefined, 'authenticated_home_socket').then(ack);
             });
             manager.onSocketConnect(clientSocket);
             const methods = emit.mock.calls
@@ -1543,9 +1551,9 @@ describe('ApiMachineClient RPC scope on the server registration harness', () => 
                 const logPath = join(logDir, 'session.log');
                 const contents = 'first line\nlast line\n';
                 await writeFile(logPath, contents, 'utf8');
-                // This registration fixture has no installed Machine/Home
-                // custody or currentness proof. Account authentication alone
-                // must not grant private log bytes. Authorized reads remain
+                // These diagnostics are registered without a filesystem
+                // admission owner. Machine admission alone must not
+                // grant private log bytes. Authorized reads remain
                 // covered by rpcHandlers.diagnostics.test.ts.
                 const response = await caller.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL,
                     { method, params: { path: logPath, maxBytes: 1024 } });

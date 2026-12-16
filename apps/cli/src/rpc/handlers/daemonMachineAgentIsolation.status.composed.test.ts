@@ -1,6 +1,7 @@
 import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -20,7 +21,7 @@ import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/instal
 import { createInstalledMachineRpcDatabaseBoundary, createInstalledMachineRpcRelay } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
-import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import * as control from '@/daemon/controlClient';
 import * as publication from '@/daemon/multiDaemon';
 import * as sockets from '@/api/session/sockets';
@@ -28,7 +29,7 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAgentIsolationEffectsBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 
@@ -177,6 +178,17 @@ describe('installed own Machine isolation status admission', () => {
         invoke: (method, request, options) => f.rpcHandlerManager.invokeLocal(method, request, options) } });
     const target = { kind: 'machine' as const, machineId: f.machineId,
       ...(actionId === 'machines.command.run' ? { project: { machineId: f.machineId, directory: f.directory } } : {}) };
+    // As in daemon startup, the receiving Machine opens the signed CALL's sealed requester context itself.
+    f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
+      stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+      currentServerId: f.serverId, currentServerHttpBaseUrl: f.serverHttpBaseUrl, executor: receiver,
+      resolveTarget: async () => target, externalActionMachineRequestPrivateKey: f.installation.privateKey,
+      prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
+        purpose: request.purpose ?? { kind: 'external_action' }, machineId: f.machineId, serverId: f.serverId,
+        serverHttpBaseUrl: f.serverHttpBaseUrl, ownCredentials: credentials,
+        isRetainedCustodyCurrent: async () => f.isHomeCurrent(),
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: f.homeServerIdentityId, machineId: f.machineId }),
+        createExecutor: () => receiver }) } });
     const publicationFacts = { pid: process.pid, httpPort: 4321, controlToken: 'fixture-control', accountId: 'requester', machineId: f.machineId };
     vi.spyOn(publication, 'resolveLiveDaemonControlTargetForServer').mockResolvedValue(publicationFacts);
     vi.spyOn(publication, 'resolveLiveDaemonExternalActionEndpoint').mockResolvedValue(publicationFacts);
@@ -184,7 +196,14 @@ describe('installed own Machine isolation status admission', () => {
       stopSession: async () => { throw new Error('No process stop expected'); }, spawnSession: async () => { throw new Error('No spawn expected'); },
       requestShutdown() { throw new Error('No shutdown expected'); }, onHappySessionWebhook() {},
       externalActionApi: { currentServerId: f.serverId, currentAccountId: 'requester', executor: receiver,
-        verifyPat: async () => { throw new Error('No PAT expected'); }, resolveTarget: async () => target } });
+        verifyPat: async () => { throw new Error('No PAT expected'); }, resolveTarget: async () => target,
+        // Root control sends an Action that needs Home's Machine proof through the same signed dispatch as startup.
+        executeOriginalAccountAction: request => dispatchOriginalAccountAction({ credentials,
+          serverHttpBaseUrl: f.serverHttpBaseUrl, serverIdentityId: f.homeServerIdentityId,
+          actionId: request.actionId, input: request.input, requestId: request.actionRequestId ?? randomUUID(),
+          target: request.target ?? { kind: 'machine', machineId: f.machineId },
+          invocation: { caller: { kind: 'host' }, surface: request.surface ?? 'cli', authority: request.authority },
+          authority: request.authority, signal: request.signal }) } });
     onTestFinished(() => app.close());
     vi.spyOn(control, 'requestDaemonSignedRootActionExecution').mockImplementation(async request =>
       (await app.inject({ method: 'POST', url: '/actions/root/execute', headers: { 'x-happier-daemon-token': 'fixture-control' }, payload: request })).json());
