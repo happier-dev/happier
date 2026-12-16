@@ -6,8 +6,13 @@ import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema
   splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { computeExternalActionRequestEnvelopeDigestV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2,
+  sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema,
   DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -30,7 +35,9 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { encodeRequesterCredentials } from '@/persistence';
+import { createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { executeExternalAction } from '../externalActions/executeExternalAction';
@@ -45,6 +52,10 @@ it.each([
   ['providers.models.projection', 'requester'],
   ['providers.models.refresh', 'requester'],
   ['providers.connections.describe', 'requester'],
+  ['providers.connections.describe', 'Machine draft'],
+  ['providers.connections.describe', 'Machine draft with withheld Settings'],
+  ['providers.connections.describe', 'saved Machine connection'],
+  ['providers.connections.describe', 'saved Machine connection with withheld Settings'],
   ['providers.connections.enabled.set', 'requester'],
   ['providers.connections.enabled.set', 'custodian only'],
   ['providers.models.list', 'requester'],
@@ -58,13 +69,16 @@ it.each([
   ['sessions.spawn.connected_services.list', 'requester'],
   ['session.runtime.refresh', 'exact Provider restart'],
 ] as const)('uses requester Account policy through the real daemon factory (%s, %s)', async (actionId, catalogOwner) => {
+  const draft = catalogOwner === 'Machine draft' || catalogOwner === 'Machine draft with withheld Settings';
+  const saved = catalogOwner === 'saved Machine connection' || catalogOwner === 'saved Machine connection with withheld Settings';
+  const withheld = catalogOwner === 'Machine draft with withheld Settings' || catalogOwner === 'saved Machine connection with withheld Settings';
   const exactRestart = actionId === 'session.runtime.refresh';
   const inventory = actionId === 'sessions.spawn.connected_services.list';
   const enable = actionId === 'providers.connections.enabled.set';
   const bindingStatus = actionId === 'providers.binding.status';
   // Inventory consumes the executing daemon's active Agent declaration.
   const controller = inventory ? pluginReloadController : createPluginReloadController();
-  const fixture = await createManagedRunLaunchFixture({ controller, physicalGateway: true,
+  const fixture = await createManagedRunLaunchFixture({ controller, physicalGateway: true, includeBundledDeclarations: draft,
     ...(inventory ? { connectedAccounts: [{ purpose: 'inference', service: 'accounts', materializationKinds: ['httpHeaders'] as const }] } : {}) });
   const homeId = 'srv_requester_provider';
   const endpoint = 'https://requester-provider.test';
@@ -74,9 +88,14 @@ it.each([
   const requesterSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
     approvalWaivedSurfaces: { 'providers.models.refresh': ['ui'], 'providers.connections.enabled.set': ['ui'],
       'providers.probe': ['ui'], 'providers.binding.status': ['agent'] } } });
-  const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'requester-a', tokenEpoch: 0,
-    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+  const authentication = saved ? { kind: 'terminal', tokenEpoch: 0 } as const : { kind: 'account', tokenEpoch: 0 } as const;
+  const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'requester-a', tokenEpoch: authentication.tokenEpoch,
+    provenance: { v: 1, kind: authentication.kind, authority: readExternalActionBindingAuthority({ authentication }) } })).toString('base64url')}.signature`;
   const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'worker-b' })).toString('base64url')}.signature`;
+  const encryptedRequester = withheld ? { token: requesterToken, encryption: { type: 'legacy' as const, secret: randomBytes(32) } } : null;
+  const readEncrypted = encryptedRequester && createAccountEncryptionCurrentnessRequestFixture(encryptedRequester);
+  let requesterSettingsReads = 0;
+  let requesterSecretMaterialReads = 0;
   let authorizationAccepted = true;
   let purposeReachable = true;
   let privateCustodianReads = 0;
@@ -122,7 +141,13 @@ it.each([
     if (options?.headers?.Authorization === `Bearer ${custodianToken}`) privateCustodianReads++;
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/profile') return { status: 200, data: { id: 'requester-a' } };
-    if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
+    if (path === '/v1/account/saved-secrets/resources/materials') {
+      requesterSecretMaterialReads++;
+      return { status: 200, data: { resources: [] } };
+    }
+    if (path === '/v1/account/encryption/currentness' && readEncrypted) {
+      return { status: 200, data: { ...(await readEncrypted()).data, settingsVersion: 1, accountScopedWriteV2At: 1 } };
+    }
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
@@ -134,8 +159,13 @@ it.each([
       expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: callerSession }) };
     }
-    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: requesterSettings } } };
+    if (path === '/v2/account/settings') {
+      requesterSettingsReads++;
+      if (withheld) throw new Error('Shared Machine must not load the encrypted requester Settings');
+      return { status: 200, data: { version: 1, content: { t: 'plain', v: requesterSettings } } };
+    }
     if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+      if (draft || saved) expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       requesterCatalogReads++;
       return { status: 200, data: { status: 'present', revision: catalogRevision,
         content: { t: 'plain', v: requesterCatalog } } };
@@ -223,6 +253,8 @@ it.each([
         const connections = createRuntimeProviderConnectionServices({ machineId: fixture.machineId,
           happyHomeDir: fixture.happyHomeDir, credentials: context.savedSecretOperationContext.credentials,
           operationContext: context.savedSecretOperationContext, featureGate: { isEnabled: id => id === 'providers' },
+          // Resolve the public draft at the DNS boundary without contacting the vendor.
+          ...(draft ? { resolveAddresses: async () => ['1.1.1.1'] } : {}),
           runtimeSummary: input => services.summary(input, scope),
           resolveManagedPurposeBindingIntent: context.resolveManagedPurposeBindingIntent,
           resolveRegistry: async () => {
@@ -276,6 +308,75 @@ it.each([
       bindingSession = createOwnedSession('binding-session', metadata);
     }
     const target = { kind: 'machine', machineId: fixture.machineId } as const;
+    if ((draft || saved) && actionId === 'providers.connections.describe') {
+      const ingress = host.runtime.externalActionIngressOwner!;
+      const preview = { connectionId: 'pc_openrouter', contributionKey: 'happier.provider.openrouter/openrouter',
+        displayName: null, selectedCandidateId: null };
+      const connectionId = 'run-gateway';
+      const input = draft ? { machineId: fixture.machineId, authoringPreview: preview }
+        : { machineId: fixture.machineId, connectionId };
+      const binding = { serverIdentityId: homeId, accountId: 'requester-a', authentication, actionId,
+        requestId: draft ? 'explicit-machine-draft' : 'explicit-saved-machine-connection', target } as const;
+      const transport = encryptedRequester ? prepareRecipientSealedExternalActionTransportV2({
+        foreignCustodian: true, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      }, randomBytes) : undefined;
+      if (encryptedRequester && !transport) throw new Error('Expected installation-sealed invocation');
+      const envelope = transport
+        ? sealExternalActionRequestV2({ input, binding, ...transport, randomBytes,
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })
+        : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target, input });
+      const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-provider-root', binding: {
+        ...binding, machineId: fixture.machineId, installationId: installation.installationId,
+        custodianAccountId: 'worker-b', admittedMachineRole: saved ? 'use' : 'manage',
+        accountEncryptionMode: encryptedRequester ? 'e2ee' : 'plain',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        ...('machineRuntimeDemand' in envelope && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+      } });
+      // Project a current decision on the requester device. The receiving installation cannot read its Settings.
+      const invocation = projectExternalActionRequesterInvocationV1({ actionId, target, authentication,
+        account: { accountId: binding.accountId, serverId: homeId },
+        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } },
+        requesterPolicy: { requestId: binding.requestId, input, settings: requesterSettings.actionsSettingsV1, settingsVersion: 1 },
+      });
+      if (!invocation || 'ok' in invocation) throw new Error('Requester could not project the Machine describe decision');
+      const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
+        installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes,
+        credentials: encryptedRequester ? encodeRequesterCredentials(encryptedRequester, {
+          requesterAccountId: binding.accountId, targetOwnerAccountId: 'worker-b' }) : { token: requesterToken },
+        ...(transport ? { invocation, transportMaterial: transport.material } : {}),
+      });
+      const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+        // The person initiated this CLI call, but Home forwards a terminal root at automation authority.
+        principal: { accountId: binding.accountId, authentication, authority: readExternalActionBindingAuthority(root.binding) }, surface: 'cli',
+        currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
+        currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
+        externalActionMachineRequestPrivateKey: installation.privateKey, executor: ingress.executor,
+        prepareRequesterAccountContext: prepare, resolveTarget: ingress.resolveTarget, resolveEncryption: ingress.resolveEncryption,
+        verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
+          installationId: installation.installationId, privateKey: installation.privateKey, serverHttpBaseUrl: endpoint }),
+      });
+      expect(outcome.kind).toBe('response');
+      if (outcome.kind !== 'response') throw new Error('Machine describe refused before the installed executor');
+      expect(privateCustodianReads).toBe(0);
+      if (transport && envelope.v === 2) {
+        expect(openExternalActionResponseV2({ envelope: outcome.response, request: envelope, binding, material: transport.material }))
+          .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+            details: { requirement: 'requester_account_settings' },
+            failureCause: { phase: 'requester.settings', nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } });
+        expect(requesterSettingsReads).toBe(0);
+        expect(requesterCatalogReads).toBe(0);
+        expect(requesterSecretMaterialReads).toBe(0);
+        expect(providerDispatches).toBe(0);
+      } else {
+        expect(outcome.response).toMatchObject({ execution: { ok: true, result: { status: 'success',
+          connections: [{ connectionId, authorized: true }],
+          ...(draft ? { authoringPreview: { status: 'resolved', connectionId: preview.connectionId,
+            contributionKey: preview.contributionKey } } : {}),
+        } } });
+        expect(requesterCatalogReads).toBeGreaterThan(0);
+      }
+      return;
+    }
     {
       const purpose = { consumer: { pluginId: fixture.gateway!.pluginId, localId: 'gateway' }, purpose: 'upstream' };
       const actionInput = exactRestart ? { sessionId: 'binding-session', machineId: fixture.machineId, mode: 'force_current_cli',
