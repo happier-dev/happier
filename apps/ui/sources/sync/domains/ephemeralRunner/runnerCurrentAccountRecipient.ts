@@ -4,8 +4,8 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import type { RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { isLegacyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { decodeBase64 } from '@/encryption/base64';
+import { isLegacyAuthCredentials, isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { Encryption } from '@/sync/encryption/encryption';
 
@@ -30,6 +30,8 @@ export async function withRunnerCurrentAccountRecipient<T>(input: Readonly<{
     let seed: Uint8Array | undefined;
     if (current.signedXWingRecipient.binding.v === 2) {
         if (isLegacyAuthCredentials(input.credentials) && input.credentials.recoveryLocator !== locator) return null;
+        if (isRotatedContentAuthCredentials(input.credentials)
+            && encodeBase64(decodeBase64(input.credentials.rotatedContent.recoveryLocator, 'base64'), 'base64url') !== locator) return null;
         const root = await input.encryption.borrowAdmittedRotatedContentRoot(computeAccountEncryptionMigrateKeyFingerprintV1(
             decodeBase64(current.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'),
         ));

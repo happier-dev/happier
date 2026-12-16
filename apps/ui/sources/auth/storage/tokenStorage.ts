@@ -1,5 +1,5 @@
-import type { AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials } from './authCredentials';
-export type { AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, AccountE2eeMaterialCustody } from './authCredentials';
+import type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials } from './authCredentials';
+export type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials, AccountE2eeMaterialCustody } from './authCredentials';
 import { Platform } from 'react-native';
 import tweetnacl from 'tweetnacl';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -7,6 +7,7 @@ import { z } from 'zod/mini';
 import * as zMini from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
+import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountEncryptionMigrateRequestBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AuthEntryProviderPresentationV1Schema } from '@happier-dev/protocol/auth/entry';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams/invitation';
@@ -881,6 +882,7 @@ const AuthCredentialsSchema = z.pipe(z.strictObject({
         machineKey: CredentialStringSchema,
         contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
     })),
+    rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
     custody: z.optional(z.literal('historical')),
 }).check(z.superRefine((record, context) => {
     // Known material fields select the credential shape; dropping additive
@@ -888,10 +890,12 @@ const AuthCredentialsSchema = z.pipe(z.strictObject({
     if ((Object.hasOwn(record, 'secret') && record.secret === undefined)
         || (Object.hasOwn(record, 'encryption') && record.encryption === undefined)
         || (Object.hasOwn(record, 'secret') && Object.hasOwn(record, 'encryption'))
+        || (Object.hasOwn(record, 'rotatedContent') && (record.rotatedContent === undefined
+            || Object.hasOwn(record, 'secret') || Object.hasOwn(record, 'encryption')))
         || (Object.hasOwn(record, 'recoveryLocator') && (!record.secret || record.recoveryLocator === undefined))
         || (Object.hasOwn(record, 'legacyContentKey') && (!record.recoveryLocator || record.legacyContentKey === undefined))
         || (Object.hasOwn(record, 'custody') && (record.custody === undefined
-            || (record.secret === undefined && record.encryption === undefined)))) {
+            || (record.secret === undefined && record.encryption === undefined && record.rotatedContent === undefined)))) {
         context.addIssue({ code: 'custom', message: 'Invalid credential material shape' });
     }
 })), z.transform((record): AuthCredentials => {
@@ -902,6 +906,7 @@ const AuthCredentialsSchema = z.pipe(z.strictObject({
             ...(record.recoveryLocator ? { recoveryLocator: record.recoveryLocator } : {}),
             ...(record.legacyContentKey ? { legacyContentKey: record.legacyContentKey } : {}) }
         : record.encryption !== undefined ? { token: record.token, encryption: record.encryption, ...refresh, ...custody }
+        : record.rotatedContent !== undefined ? { token: record.token, rotatedContent: record.rotatedContent, ...refresh, ...custody }
             : { token: record.token, ...refresh };
 }));
 const StoredAuthCredentialsSchema = createStoredReadSchema(AuthCredentialsSchema);
@@ -1044,12 +1049,27 @@ export function isDataKeyAuthCredentials(
 export function isTokenOnlyAuthCredentials(
     credentials: AuthCredentials,
 ): credentials is TokenOnlyAuthCredentials {
-    return !isLegacyAuthCredentials(credentials) && !isDataKeyAuthCredentials(credentials);
+    return !holdsAccountE2eeMaterial(credentials);
+}
+
+export function isRotatedContentAuthCredentials(
+    credentials: AuthCredentials,
+): credentials is RotatedContentAuthCredentials {
+    const material = (credentials as { rotatedContent?: unknown }).rotatedContent;
+    if (!material || typeof material !== 'object') return false;
+    const record = material as Record<string, unknown>;
+    return isNonEmptyString(record.contentRoot) && isNonEmptyString(record.recoveryLocator);
+}
+
+/** The one classification of Account E2EE material; anything else is keyless. */
+export function holdsAccountE2eeMaterial(credentials: AuthCredentials): credentials is AccountE2eeAuthCredentials {
+    return isLegacyAuthCredentials(credentials) || isDataKeyAuthCredentials(credentials)
+        || isRotatedContentAuthCredentials(credentials);
 }
 
 /** The custody input to the shared Account mode admission decision. */
 export function readAccountE2eeCustody(credentials: AuthCredentials): AccountE2eeCustody {
-    if (!isLegacyAuthCredentials(credentials) && !isDataKeyAuthCredentials(credentials)) return 'absent';
+    if (!holdsAccountE2eeMaterial(credentials)) return 'absent';
     return credentials.custody === 'historical' ? 'historical' : 'active';
 }
 
@@ -1060,9 +1080,9 @@ export function needsPairingContentRelink(credentials: AuthCredentials | null): 
 
 /** Same material, reclassified by this device; never changes the key bytes. */
 export function withAccountE2eeCustody(
-    credentials: LegacyAuthCredentials | DataKeyAuthCredentials,
+    credentials: AccountE2eeAuthCredentials,
     custody: 'active' | 'historical',
-): LegacyAuthCredentials | DataKeyAuthCredentials {
+): AccountE2eeAuthCredentials {
     const { custody: _previous, ...material } = credentials;
     return custody === 'historical' ? { ...material, custody } : material;
 }
@@ -1997,6 +2017,12 @@ export function areCredentialsEqual(left: AuthCredentials | null, right: AuthCre
             && left.encryption.publicKey === right.encryption.publicKey
             && left.encryption.machineKey === right.encryption.machineKey
             && left.encryption.contentRoot === right.encryption.contentRoot;
+    }
+    if (isRotatedContentAuthCredentials(left) || isRotatedContentAuthCredentials(right)) {
+        return isRotatedContentAuthCredentials(left)
+            && isRotatedContentAuthCredentials(right)
+            && left.rotatedContent.contentRoot === right.rotatedContent.contentRoot
+            && left.rotatedContent.recoveryLocator === right.rotatedContent.recoveryLocator;
     }
     return true;
 }
@@ -3028,7 +3054,7 @@ function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, i
             if (key.length !== 32 || publicKey.length !== 32) return incoming;
             const derived = tweetnacl.box.keyPair.fromSecretKey(key).publicKey;
             if (!derived.every((value, index) => value === publicKey[index])) return incoming;
-        } else return incoming;
+        } else if (!isRotatedContentAuthCredentials(previous)) return incoming;
     } catch { return incoming; }
     let previousAccountId: string;
     let nextAccountId: string;

@@ -6,7 +6,7 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { isDataKeyAuthCredentials, isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { isDataKeyAuthCredentials, isLegacyAuthCredentials, isRotatedContentAuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
 import { isHomeCredentialCurrent, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -62,6 +62,10 @@ export function resolveAccountScopedCryptoMaterialFromCredentials(
         contentRoot: assert32Bytes('content root', decodeBase64(contentRoot, 'base64')),
       }),
     };
+  }
+  if (isRotatedContentAuthCredentials(credentials)) {
+    if (!allowCurrentOnly) throw new Error('Account recovery history is unavailable');
+    return { type: 'contentRoot', contentRoot: assert32Bytes('content root', decodeBase64(credentials.rotatedContent.contentRoot, 'base64')) };
   }
   throw new Error('Account encryption material is unavailable for token-only credentials');
 }

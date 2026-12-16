@@ -7,6 +7,7 @@ import { parseTokenPayload } from '@/utils/auth/parseToken';
 import {
     isDataKeyAuthCredentials,
     isLegacyAuthCredentials,
+    isRotatedContentAuthCredentials,
     readAccountE2eeCustody,
     type AuthCredentials,
 } from './tokenStorage';
@@ -61,6 +62,15 @@ function fingerprintAuthCredentials(credentials: AuthCredentials): string {
             fingerprintCredentialPart(credentials.secret),
             credentials.recoveryLocator ? fingerprintCredentialPart(credentials.recoveryLocator) : '',
             credentials.legacyContentKey ? fingerprintCredentialPart(credentials.legacyContentKey) : '',
+            ...custody,
+        ].join('\u0000');
+    }
+    if (isRotatedContentAuthCredentials(credentials)) {
+        return [
+            'rotated-content',
+            fingerprintBearerScope(credentials.token),
+            fingerprintCredentialPart(credentials.rotatedContent.contentRoot),
+            fingerprintCredentialPart(credentials.rotatedContent.recoveryLocator),
             ...custody,
         ].join('\u0000');
     }

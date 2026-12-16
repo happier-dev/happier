@@ -16,7 +16,7 @@ import {
     normalizeAccountSettingsForLocalStorage,
     openAccountSettingsStoredContent,
 } from '@/sync/domains/settings/accountSettingsNormalization';
-import { readAccountE2eeCustody, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isRotatedContentAuthCredentials, readAccountE2eeCustody, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -132,6 +132,11 @@ function areCredentialsCurrent(
             && 'encryption' in current
             && expected.encryption.publicKey === current.encryption.publicKey
             && expected.encryption.machineKey === current.encryption.machineKey;
+    }
+    if (isRotatedContentAuthCredentials(expected) || isRotatedContentAuthCredentials(current)) {
+        return isRotatedContentAuthCredentials(expected)
+            && isRotatedContentAuthCredentials(current)
+            && expected.rotatedContent.contentRoot === current.rotatedContent.contentRoot;
     }
     return true;
 }

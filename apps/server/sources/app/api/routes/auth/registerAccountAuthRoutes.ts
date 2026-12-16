@@ -296,7 +296,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 publicKey: z.string(),
                 pairId: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
                 homeServerIdentityId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
-                responseKind: z.optional(z.enum(["tokenOnly", "dataKey"])),
+                responseKind: z.optional(z.enum(["tokenOnly", "dataKey", "rotatedContent"])),
             }),
             response: {
                 200: responseSuccessSchema,
@@ -425,6 +425,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 tx, accountId: request.userId, account,
                 responseBase64: request.body.response,
                 responseKind,
+                allowRotatedTerminal: true,
             });
             if (policy.status === "rejected") {
                 return { status: "policy_rejected", reason: policy.reason } as const;

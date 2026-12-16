@@ -2,7 +2,7 @@ import { createAccountCompletionTarget } from '@/auth/flows/accountCompletion';
 import type { HomeQrEnrollmentTarget } from '@/auth/flows/qrStart';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveTerminalPairingCurrentness } from '@/auth/terminal/approveTerminalPairing';
-import { resolveProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
+import { resolveTerminalProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -63,7 +63,7 @@ async function completeWithCapturedCredentials(input: Readonly<{
     }
     if (!credentials) throw new InvalidTrustedHomeQrRequestError();
     const mode = await resolveTerminalPairingCurrentness({ target: context.target, targetCredentials: credentials, signal: input.signal });
-    const material = await resolveProvisioningMaterial(credentials, mode);
+    const material = await resolveTerminalProvisioningMaterial(credentials, mode);
     if (input.signal.aborted) {
         throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
     }

@@ -18,6 +18,7 @@ import type { RunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunner/
 import {
     isDataKeyAuthCredentials,
     isLegacyAuthCredentials,
+    isRotatedContentAuthCredentials,
     isTokenOnlyAuthCredentials,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
@@ -156,10 +157,11 @@ async function deriveClassicalCreatorEndpointFactsRecipient(input: Readonly<{
     /** The Home's projection of this Account's own published recipient. */
     homeRecipient: RunnerEndpointFactsRecipientV1;
 }>): Promise<RunnerEndpointFactsRecipientV1> {
-    if (isLegacyAuthCredentials(input.credentials) && input.credentials.recoveryLocator) {
+    if (isRotatedContentAuthCredentials(input.credentials)
+        || (isLegacyAuthCredentials(input.credentials) && input.credentials.recoveryLocator)) {
         throw new RunnerCreatorRecipientAuthorityError('runner_account_signing_authority_unavailable');
     }
-    // The three credential shapes are mutually exclusive, but token-only is a
+    // The remaining credential shapes are mutually exclusive, but token-only is a
     // structural supertype of both key-bearing shapes, so only the exact
     // key-bearing checks narrow. They therefore run before the token-only
     // remainder; the accepted outcome per shape is unchanged.

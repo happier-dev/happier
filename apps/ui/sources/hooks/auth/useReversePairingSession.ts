@@ -6,7 +6,7 @@ import { authQRStart, type HomeQrEnrollmentTarget, type QRAuthKeyPair } from '@/
 import { authQRWait, runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { resolveReversePairingHome } from '@/auth/pairing/resolveReversePairingHome';
-import { isDataKeyAuthCredentials, needsPairingContentRelink, TokenStorage } from '@/auth/storage/tokenStorage';
+import { isDataKeyAuthCredentials, isRotatedContentAuthCredentials, needsPairingContentRelink, TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { pairingRequest } from '@/sync/api/account/apiPairingAuth';
@@ -337,8 +337,8 @@ export function useReversePairingSession(params: Readonly<{
                 }
                 return;
             }
-            if (repairAccountId && (!isDataKeyAuthCredentials(result.credentials)
-                || result.credentials.encryption.contentRoot === undefined
+            if (repairAccountId && (!(isRotatedContentAuthCredentials(result.credentials)
+                || (isDataKeyAuthCredentials(result.credentials) && result.credentials.encryption.contentRoot !== undefined))
                 || parseToken(result.credentials.token) !== repairAccountId)) {
                 publish(attempt, { phase: 'invalid', descriptor });
                 return;

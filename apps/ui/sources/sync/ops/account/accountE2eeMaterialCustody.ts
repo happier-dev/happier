@@ -1,7 +1,6 @@
 import type { AuthContextType } from '@/auth/context/AuthContext';
 import {
-    isDataKeyAuthCredentials,
-    isLegacyAuthCredentials,
+    holdsAccountE2eeMaterial,
     readAccountE2eeCustody,
     withAccountE2eeCustody,
     type AuthCredentials,
@@ -19,7 +18,7 @@ export async function persistAccountE2eeMaterialCustody(params: Readonly<{
     persistCredentials: AuthContextType['loginWithCredentials'];
 }>): Promise<boolean> {
     const { credentials, captured } = params;
-    if (!isLegacyAuthCredentials(credentials) && !isDataKeyAuthCredentials(credentials)) return false;
+    if (!holdsAccountE2eeMaterial(credentials)) return false;
     if (readAccountE2eeCustody(credentials) === params.custody) return true;
     const next = withAccountE2eeCustody(credentials, params.custody);
     captured.prepareCredentialAdoption(next);

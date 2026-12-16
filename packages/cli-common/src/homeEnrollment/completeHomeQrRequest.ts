@@ -1,6 +1,6 @@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { PairingContentRelinkRequiredError, type PairingProvisioningResponse } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { PairingContentRelinkRequiredError, type HomeQrProvisioningMaterial } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import {
   sealHomeQrProvisioningResponseV2,
   type HomeQrProvisioningContextV2,
@@ -37,7 +37,7 @@ export async function completeHomeQrRequest(params: Readonly<{
   target: HomeQrCompletionTarget;
   context: Omit<HomeQrProvisioningContextV2, 'requesterPublicKey'>;
   requesterPublicKey: Uint8Array;
-  material: PairingProvisioningResponse;
+  material: HomeQrProvisioningMaterial;
   randomBytes: (length: number) => Uint8Array;
   signal?: AbortSignal;
 }>): Promise<'completed' | 'already_completed'> {

@@ -276,7 +276,13 @@ export async function authQRWait(
 
                     const credentials: AuthCredentials = material.type === 'tokenOnly'
                         ? { token }
-                        : {
+                        : material.type === 'rotatedContent' ? {
+                            token,
+                            rotatedContent: {
+                                contentRoot: encodeBase64(material.contentRoot),
+                                recoveryLocator: encodeBase64(material.recoveryLocator),
+                            },
+                        } : {
                             token,
                             encryption: {
                                 machineKey: encodeBase64(material.key),

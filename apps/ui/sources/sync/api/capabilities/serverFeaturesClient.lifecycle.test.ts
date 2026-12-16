@@ -497,7 +497,7 @@ it('keeps the main-selection snapshot and render count stable across an identica
     }
 });
 
-it.each(['focused', 'endpoint'] as const)('keeps accepted stored-content requirements during a %s refresh, then applies conclusive incompatibility', async (projection) => {
+it.each(['focused', 'endpoint'] as const)('keeps accepted stored-content requirements during a %s refresh or a refused sign-in, then applies conclusive incompatibility', async (projection) => {
     const home = await upsertAndActivateServer({ serverUrl: `https://requirements-${projection}.example.test` });
     const payload = (currentProtocolVersion: number) => createRootLayoutFeaturesResponse({ capabilities: {
         accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion,
@@ -529,6 +529,13 @@ it.each(['focused', 'endpoint'] as const)('keeps accepted stored-content require
         await refreshing;
     }
     expect(compatibility().status).toBe('available');
+
+    for (const status of [401, 403]) {
+        boundary.fetch.mockImplementation(async url => String(url).endsWith('/v1/features')
+            ? new Response(null, { status }) : Response.json({ ok: true }));
+        await observe();
+        expect(compatibility().status, `refused sign-in ${status}`).toBe('available');
+    }
 
     const cancellationReceived = createDeferred<void>();
     boundary.fetch.mockImplementation(async (url, init) => {

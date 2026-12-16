@@ -205,9 +205,12 @@ function armSnapshotRetry(cacheKey: string): void {
 
 function reconcileServerRequirements(serverUrl: string | null, snapshot: ServerFeaturesSnapshot): void {
     // A pending or retryable observation does not retract accepted protocol
-    // support. Conclusive replacement still withdraws incompatible/absent
+    // support, and neither does a refused sign-in: it describes the credential,
+    // not the server. Conclusive replacement still withdraws incompatible/absent
     // requirements before subscribers can admit another stored-content read.
     if (!serverUrl || isServerFeaturesProbeRetryable(snapshot)) return;
+    if (snapshot.status === 'error' && snapshot.reason === 'response_status'
+        && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403)) return;
     recordAccountStoredContentServerRequirements({
         serverUrl,
         requirements: snapshot.status === 'ready'

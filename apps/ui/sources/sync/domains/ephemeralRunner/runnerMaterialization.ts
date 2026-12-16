@@ -59,8 +59,7 @@ import { decryptBox } from '@/encryption/libsodium';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import {
-    isDataKeyAuthCredentials,
-    isLegacyAuthCredentials,
+    holdsAccountE2eeMaterial,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -459,7 +458,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         if (!input.encryption || !input.custody.machineContentKey || !launchManifest.machineContentKeyBinding) {
             throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         }
-        if (!isDataKeyAuthCredentials(input.credentials) && !isLegacyAuthCredentials(input.credentials)) {
+        if (!holdsAccountE2eeMaterial(input.credentials)) {
             throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         }
         sessionKey = getRandomBytes(32);

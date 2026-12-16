@@ -1,4 +1,4 @@
-import { isLegacyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isLegacyAuthCredentials, isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { loadRunnerCreatorMachineContentKeyTrust } from '@/sync/domains/ephemeralRunner/runnerCreatorMachineContentKeyTrust';
@@ -78,8 +78,9 @@ export async function resolveRunnerMachineContentKeyTrustV1(params: Readonly<{
         };
     }
 
-    const currentOnly = isLegacyAuthCredentials(params.credentials) && !!params.credentials.recoveryLocator
-        && !params.credentials.legacyContentKey;
+    const currentOnly = isRotatedContentAuthCredentials(params.credentials)
+        || (isLegacyAuthCredentials(params.credentials) && !!params.credentials.recoveryLocator
+            && !params.credentials.legacyContentKey);
     let predecessor: AccountScopedCryptoMaterial | undefined;
     if (!currentOnly) {
         try {

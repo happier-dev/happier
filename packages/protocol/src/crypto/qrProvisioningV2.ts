@@ -20,7 +20,7 @@ import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 import {
   claimPairingProvisioningResponse,
   sealPairingProvisioningResponse,
-  type PairingProvisioningResponse,
+  type HomeQrProvisioningMaterial,
   type PairingProvisioningClaim,
   PAIRING_CONTENT_RELINK_REQUIRED,
 } from './pairingProvisioning.js';
@@ -174,7 +174,7 @@ function homeQrProvisioningContext(context: HomeQrProvisioningContextV2) {
 
 export function sealHomeQrProvisioningResponseV2(
   context: HomeQrProvisioningContextV2,
-  material: PairingProvisioningResponse,
+  material: HomeQrProvisioningMaterial,
   randomBytes: (length: number) => Uint8Array,
 ): Uint8Array {
   assertHomeQrBindingContextV2(context);
@@ -185,7 +185,7 @@ export function claimHomeQrProvisioningResponseV2(
   context: HomeQrProvisioningContextV2,
   payload: Uint8Array,
   nowMs: number,
-): PairingProvisioningClaim {
+): PairingProvisioningClaim<HomeQrProvisioningMaterial> {
   if (!HOME_QR_INVITE_DIRECTIONS_V2.includes(context.direction)) return { ok: false, reason: 'wrong_pairing_transcript' };
   return claimPairingProvisioningResponse(homeQrProvisioningContext(context), payload, nowMs);
 }
@@ -194,7 +194,7 @@ export function openHomeQrProvisioningResponseV2(
   context: HomeQrProvisioningContextV2,
   payload: Uint8Array,
   nowMs: number,
-): PairingProvisioningResponse | null {
+): HomeQrProvisioningMaterial | null {
   const claim = claimHomeQrProvisioningResponseV2(context, payload, nowMs);
   return claim.ok ? claim.material : null;
 }

@@ -21,7 +21,10 @@ export type RotatedTerminalProvisioningMaterial = Readonly<{
   recoveryLocator: Uint8Array;
 }>;
 
-type StandardTerminalProvisioningMaterial = (PairingProvisioningResponse | RotatedTerminalProvisioningMaterial)
+/** What a trusted device can hand another of the person's own devices by Home QR. */
+export type HomeQrProvisioningMaterial = PairingProvisioningResponse | RotatedTerminalProvisioningMaterial;
+
+type StandardTerminalProvisioningMaterial = HomeQrProvisioningMaterial
   & Readonly<{ accountMlDsa65PublicKey?: Uint8Array }>;
 
 export type RestrictedTerminalProvisioningMaterial = Readonly<{
@@ -144,8 +147,8 @@ export function sealPairingProvisioningResponse(
     plaintext.set(material.key, TOKEN_ONLY_PLAINTEXT_BYTES);
     plaintext.set(material.contentRoot, CONTENT_ROOT_OFFSET);
   } else if (material.type === 'rotatedContent') {
-    if (context.suite !== 'terminal-v3' || material.contentRoot.length !== KEY_BYTES || material.recoveryLocator.length !== KEY_BYTES) {
-      throw new Error('Invalid rotated terminal provisioning material');
+    if (material.contentRoot.length !== KEY_BYTES || material.recoveryLocator.length !== KEY_BYTES) {
+      throw new Error('Invalid rotated provisioning material');
     }
     magic = ROTATED_TERMINAL_MAGIC;
     plaintext = new Uint8Array(DATA_KEY_PLAINTEXT_BYTES + (pin?.length ?? 0));
@@ -196,7 +199,7 @@ export function claimPairingProvisioningResponse(
   context: PairingProvisioningContext & Readonly<{ suite: 'home-qr-v2' }>,
   payload: Uint8Array,
   nowMs: number,
-): PairingProvisioningClaim;
+): PairingProvisioningClaim<HomeQrProvisioningMaterial>;
 export function claimPairingProvisioningResponse(
   context: PairingProvisioningContext,
   payload: Uint8Array,
@@ -210,7 +213,7 @@ export function claimPairingProvisioningResponse(
     allowAccountSigningKeyPin: terminal,
     supportsRestrictedMachine: terminal && supportsRestrictedMachine,
   });
-  if (!variant || (variant.type === 'rotatedContent' && !terminal)) {
+  if (!variant) {
     return { ok: false, reason: 'unknown_pairing_envelope' };
   }
 

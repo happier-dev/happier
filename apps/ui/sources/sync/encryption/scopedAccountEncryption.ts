@@ -6,6 +6,7 @@ import {
     areCredentialsEqual,
     isDataKeyAuthCredentials,
     isLegacyAuthCredentials,
+    isRotatedContentAuthCredentials,
     readAccountE2eeCustody,
     subscribeHomeCredentialMutations,
     type AuthCredentials,
@@ -165,6 +166,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     const credentials = params.credentials;
     const material: AuthCredentials | null = isDataKeyAuthCredentials(credentials)
         ? { ...credentials, encryption: { ...credentials.encryption } }
+        : isRotatedContentAuthCredentials(credentials) ? { ...credentials, rotatedContent: { ...credentials.rotatedContent } }
         : isLegacyAuthCredentials(credentials) ? { ...credentials } : null;
     if (!material) return null;
     let owner: AccountEncryptionOwner;

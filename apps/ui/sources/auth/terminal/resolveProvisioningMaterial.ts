@@ -14,6 +14,7 @@ import {
     type AuthCredentials,
     isDataKeyAuthCredentials,
     isLegacyAuthCredentials,
+    isRotatedContentAuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
 
@@ -78,19 +79,22 @@ export async function resolveTerminalProvisioningMaterial(
         rotatedBinding: currentness.rotatedContentKeyFingerprint !== undefined,
     });
     if (variant !== 'rotatedContent') return await resolveProvisioningMaterial(credentials, currentness);
-    if (!isLegacyAuthCredentials(credentials) || !credentials.recoveryLocator) throw new PairingContentRelinkRequiredError();
-    const secret = decodeBase64(credentials.secret, 'base64url');
     let contentRoot: Uint8Array;
-    try {
-        contentRoot = deriveAccountContentRootV2(secret);
-    } finally {
-        secret.fill(0);
+    let recoveryLocator: Uint8Array;
+    if (isRotatedContentAuthCredentials(credentials)) {
+        contentRoot = decodeBase64(credentials.rotatedContent.contentRoot, 'base64');
+        recoveryLocator = decodeBase64(credentials.rotatedContent.recoveryLocator, 'base64');
+    } else {
+        if (!isLegacyAuthCredentials(credentials) || !credentials.recoveryLocator) throw new PairingContentRelinkRequiredError();
+        const secret = decodeBase64(credentials.secret, 'base64url');
+        try {
+            contentRoot = deriveAccountContentRootV2(secret);
+        } finally {
+            secret.fill(0);
+        }
+        recoveryLocator = decodeBase64(credentials.recoveryLocator, 'base64url');
     }
-    const material = {
-        type: 'rotatedContent' as const,
-        contentRoot,
-        recoveryLocator: decodeBase64(credentials.recoveryLocator, 'base64url'),
-    };
+    const material = { type: 'rotatedContent' as const, contentRoot, recoveryLocator };
     if (await matchesRotatedTerminalProvisioningCurrentness(material, currentness)) return material;
     contentRoot.fill(0);
     throw new PairingContentRelinkRequiredError();

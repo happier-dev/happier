@@ -18,7 +18,7 @@ import { isSessionAccessOwner, type NormalizedSessionAccessProjection } from './
 import { ComposerOptionsInputV1Schema, projectComposerOptionsInputV1, type ComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
-import { isDataKeyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isDataKeyAuthCredentials, isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { MetadataSchema, type Metadata } from '@happier-dev/session-core/state';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { isSessionContentReadable, type SessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
@@ -159,13 +159,15 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     const secret = 'secret' in credentials ? credentials.secret : undefined;
     const machineKey = isDataKeyAuthCredentials(credentials) ? credentials.encryption.machineKey : undefined;
     const publicKey = isDataKeyAuthCredentials(credentials) ? credentials.encryption.publicKey : undefined;
+    const rotatedRoot = isRotatedContentAuthCredentials(credentials) ? credentials.rotatedContent.contentRoot : undefined;
     const accountEncryptionIdentity = params.accountCurrentness
         ? 'version' in params.accountCurrentness ? projectAccountEncryptionIdentity(params.accountCurrentness) : params.accountCurrentness
         : undefined;
     const matchesCredentials = (candidate: AuthCredentials) => candidate.token === token
         && ('secret' in candidate ? candidate.secret : undefined) === secret
         && (isDataKeyAuthCredentials(candidate) ? candidate.encryption.machineKey : undefined) === machineKey
-        && (isDataKeyAuthCredentials(candidate) ? candidate.encryption.publicKey : undefined) === publicKey;
+        && (isDataKeyAuthCredentials(candidate) ? candidate.encryption.publicKey : undefined) === publicKey
+        && (isRotatedContentAuthCredentials(candidate) ? candidate.rotatedContent.contentRoot : undefined) === rotatedRoot;
     const isCurrentAuthority = (next: SessionOwnerMetadataAuthority) => (next.accountMode ?? next.accountCurrentness?.mode) === accountMode
         && matchesCredentials(credentials) && matchesCredentials(next.credentials)
         && (accountEncryptionIdentity

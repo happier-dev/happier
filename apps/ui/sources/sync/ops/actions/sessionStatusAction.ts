@@ -14,7 +14,7 @@ import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributi
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveAmbientProviderConnectionForModelIntent, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
-import { isDataKeyAuthCredentials, isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { holdsAccountE2eeMaterial, isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { readMachineAgentsForScope, refreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
@@ -82,8 +82,8 @@ export async function readUiSessionStatus(
     const summary = projectSessionSummaryV1({ row: { ...session, ...(invocation ? { effectiveAccess: invocation } : {}) },
       metadata: presentationMetadata, permissionMode: resolvePermissionIntentFromSessionMetadata(presentationMetadata)?.intent,
       ...(system ? { systemPurpose: system.key ?? null } : {}),
-      encryption: isDataKeyAuthCredentials(account.credentials) ? { type: 'dataKey' }
-        : isLegacyAuthCredentials(account.credentials) ? { type: 'legacy' } : null });
+      encryption: isLegacyAuthCredentials(account.credentials) ? { type: 'legacy' }
+        : holdsAccountE2eeMaterial(account.credentials) ? { type: 'dataKey' } : null });
     const workspaceContext = includeAcceptedWorkspace === true ? readSessionAcceptedWorkspaceContext(session,
       account.accountLifetime.scope, await createUiProjectAccountRowsClient(account).read(signal)) : undefined;
     const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata);

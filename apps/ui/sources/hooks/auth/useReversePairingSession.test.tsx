@@ -64,7 +64,7 @@ let homeDescriptor = descriptor;
 let profileId = '';
 let features = createRootLayoutFeaturesResponse();
 // Release holds after each test, including continuations that deliberately
-// survive presentation teardown after the Home accepts their requester tuple.
+// survive presentation teardown while the requester adopts an opened approval.
 const heldResponses: Array<ReturnType<typeof createDeferred<Response>>> = [];
 
 function json(status: number, body: unknown): Response {
@@ -182,9 +182,11 @@ afterEach(async () => {
 
 describe('useReversePairingSession', () => {
     it.each([
-        { approval: 'same Account', responseAccountId: 'original-account', phase: 'succeeded' },
-        { approval: 'another Account', responseAccountId: 'another-account', phase: 'invalid' },
-    ])('only updates rootless encrypted access with approval from the same Account ($approval)', async ({ responseAccountId, phase }) => {
+        { approval: 'same Account', material: 'dataKey', responseAccountId: 'original-account', phase: 'succeeded' },
+        { approval: 'another Account', material: 'dataKey', responseAccountId: 'another-account', phase: 'invalid' },
+        { approval: 'same Account', material: 'rotatedContent', responseAccountId: 'original-account', phase: 'succeeded' },
+        { approval: 'another Account', material: 'rotatedContent', responseAccountId: 'another-account', phase: 'invalid' },
+    ] as const)('only updates rootless encrypted access with approval from the same Account ($approval, $material)', async ({ material, responseAccountId, phase }) => {
         const accountId = 'original-account';
         const key = new Uint8Array(32).fill(17);
         const contentRoot = new Uint8Array(32).fill(81);
@@ -206,13 +208,16 @@ describe('useReversePairingSession', () => {
         }));
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
         const newToken = tokenForAccount(responseAccountId, 'current');
-        heldResponses[0]!.resolve(await authorized(readyInvite(hook), newToken, { type: 'dataKey', key, contentRoot }));
+        const recoveryLocator = new Uint8Array(32).fill(29);
+        heldResponses[0]!.resolve(await authorized(readyInvite(hook), newToken, material === 'dataKey'
+            ? { type: 'dataKey', key, contentRoot } : { type: 'rotatedContent', contentRoot, recoveryLocator }));
 
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe(phase));
         expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, scope)).toEqual(
-            phase === 'succeeded'
-                ? { token: newToken, encryption: { ...oldCredentials.encryption, contentRoot: encodeBase64(contentRoot) } }
-                : oldCredentials,
+            phase !== 'succeeded' ? oldCredentials
+                : material === 'dataKey'
+                    ? { token: newToken, encryption: { ...oldCredentials.encryption, contentRoot: encodeBase64(contentRoot) } }
+                    : { token: newToken, rotatedContent: { contentRoot: encodeBase64(contentRoot), recoveryLocator: encodeBase64(recoveryLocator) } },
         );
     });
 
@@ -319,15 +324,21 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
-    it('keeps the invite visible but transfers cancellation authority after requester registration', async () => {
+    it('keeps the registered invite visible and cancellable until trusted approval', async () => {
         const hook = await mount();
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
-        expect(hook.getCurrent().presentation.phase).toBe('ready');
-        expect(hook.getCurrent().canCancel).toBe(false);
+        const invite = readyInvite(hook);
+        expect(hook.getCurrent().canCancel).toBe(true);
         const signal = requestsFor('/v2/auth/account/request')[1]?.signal;
+        const lateApproval = await authorized(invite, 'cancelled-home-token');
+
         await act(async () => hook.getCurrent().cancel());
-        expect(signal?.aborted).toBe(false);
-        expect(hook.getCurrent().presentation.phase).toBe('ready');
+        expect(signal?.aborted).toBe(true);
+        expect(hook.getCurrent().presentation).toEqual({ phase: 'retryable_error', descriptor, partialCommit: null });
+        await act(async () => heldResponses[0]!.resolve(lateApproval));
+        await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {
+            serverId: descriptor.homeServerIdentityId,
+        })).resolves.toBeNull();
         await hook.unmount();
     });
 
@@ -381,7 +392,6 @@ describe('useReversePairingSession', () => {
         const hook = await mount();
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
         const invite = readyInvite(hook);
-        expect(hook.getCurrent().canCancel).toBe(false);
         expect(requestsFor('/v1/auth/pairing/start')).toEqual([]);
         const focused = await profiles.upsertServerProfile({ serverUrl: 'https://another-home.example.test', source: 'manual' });
         await profiles.setActiveServerId(focused.id);
@@ -429,17 +439,24 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
-    it('detaches presentation without aborting server-authoritative completion and adoption', async () => {
-        const hook = await mount();
-        await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
-        const invite = readyInvite(hook);
-        const signal = requestsFor('/v2/auth/account/request')[1]?.signal;
-        await hook.unmount();
-        expect(signal?.aborted).toBe(false);
-        await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'immutable-home-token')));
-        await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {
+    it('finishes adoption after presentation detaches once trusted approval opens', async () => {
+        const adoptionMayProceed = createDeferred<undefined>();
+        const hook = await mount(() => adoptionMayProceed.promise);
+        const readCredentials = () => TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {
             serverId: descriptor.homeServerIdentityId,
-        })).toEqual({ token: 'immutable-home-token' }));
+        });
+        try {
+            await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
+            const invite = readyInvite(hook);
+            await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'immutable-home-token')));
+            await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('adding'));
+            expect(hook.getCurrent().canCancel).toBe(false);
+            await expect(readCredentials()).resolves.toBeNull();
+            await hook.unmount();
+        } finally {
+            await act(async () => adoptionMayProceed.resolve(undefined));
+        }
+        await vi.waitFor(async () => expect(await readCredentials()).toEqual({ token: 'immutable-home-token' }));
         expect(profiles.getServerProfileById(profileId)?.homeConnectionDescriptor).toEqual(descriptor);
     });
 
@@ -492,7 +509,8 @@ describe('useReversePairingSession', () => {
         expect(requestsFor('/v1/auth/pairing/request')[1]?.body).toEqual(requestsFor('/v1/auth/pairing/request')[0]?.body);
         expect(requestsFor('/v1/auth/pairing/start')).toEqual([]);
         expect(hook.getCurrent().presentation.phase).toBe('ready');
-        expect(hook.getCurrent().canCancel).toBe(false);
+        expect(http.poll).toHaveBeenCalledOnce();
+        expect(hook.getCurrent().canCancel).toBe(true);
         await hook.unmount();
     });
 

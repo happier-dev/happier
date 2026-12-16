@@ -31,7 +31,26 @@ export type DataKeyAuthCredentials = Readonly<{
     }>;
 }> & AccountE2eeMaterialCustody;
 
+/**
+ * The Account's current content access, received from a trusted device after the recovery key was
+ * replaced. It opens and seals current content; it never carries the recovery key or its authority.
+ */
+export type RotatedContentAuthCredentials = Readonly<{
+    token: string;
+    refreshCredential?: string;
+    /** Both members are canonical padded base64. */
+    rotatedContent: Readonly<{
+        contentRoot: string;
+        recoveryLocator: string;
+    }>;
+}> & AccountE2eeMaterialCustody;
+
+/** Every shape that holds Account E2EE material on this device. */
+export type AccountE2eeAuthCredentials =
+    | LegacyAuthCredentials
+    | DataKeyAuthCredentials
+    | RotatedContentAuthCredentials;
+
 export type AuthCredentials =
     | TokenOnlyAuthCredentials
-    | LegacyAuthCredentials
-    | DataKeyAuthCredentials;
+    | AccountE2eeAuthCredentials;

@@ -301,6 +301,8 @@ export async function restoreServerAccountForTest(params: Readonly<{
     accountId?: string;
     /** Genuine synthetic credentials for tests exercising encrypted Account/Session owners. */
     credentials?: AuthCredentials;
+    /** `credentials` were read from device storage at boot: restore them as stored, without writing or rolling back. */
+    credentialsFromStorage?: true;
     /** Other saved Homes remain signed out in a single-Home boundary fixture. */
     credentialScope?: 'restored-home';
     /** Warm Account replacement uses the real serialized switch, not cold restore. */
@@ -365,7 +367,8 @@ export async function restoreServerAccountForTest(params: Readonly<{
     const restoredHomeUrl = canonicalizeServerUrl(home.serverUrl);
     // Device SDK storage is the boundary; the actual credential owner decides
     // Home qualification, legacy migration and mutation lifetime before activation.
-    const credentialWrite = await TokenStorage.setCredentialsForServerUrlWithRollback(home.serverUrl, { serverId: params.serverIdentityId ?? home.id }, credentials);
+    const credentialWrite = params.credentialsFromStorage ? { rollback: async () => {} }
+        : await TokenStorage.setCredentialsForServerUrlWithRollback(home.serverUrl, { serverId: params.serverIdentityId ?? home.id }, credentials);
     if (!credentialWrite) {
         webLocks?.restore();
         throw new Error('Test Home credentials could not be stored');

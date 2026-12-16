@@ -15,7 +15,7 @@ import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import { Switch } from '@/components/ui/forms/Switch';
 import { HappyError } from '@/utils/errors/errors';
-import { homeAccountCredentialScope, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
+import { holdsAccountE2eeMaterial, homeAccountCredentialScope, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionMode, getAccountEncryptionModeScopeKey } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -77,7 +77,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     // The presentation follows the Account, Home and key material. Reclassifying
     // this device's custody re-reads the mode without blanking its last value.
     const accountEncryptionScope = auth.credentials
-        ? getAccountEncryptionModeScopeKey(isLegacyAuthCredentials(auth.credentials) || isDataKeyAuthCredentials(auth.credentials)
+        ? getAccountEncryptionModeScopeKey(holdsAccountE2eeMaterial(auth.credentials)
             ? withAccountE2eeCustody(auth.credentials, 'active') : auth.credentials, activeServer)
         : null;
 

@@ -9,6 +9,7 @@ import {
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { encodeBase64 } from '@/encryption/base64';
+import { holdsAccountE2eeMaterial } from '@/auth/storage/tokenStorage';
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -602,7 +603,7 @@ export function createApiTokenSettingsController(
                     publishEncryptionAvailability(currentness.mode !== 'e2ee'
                         ? 'plain'
                         : currentness.recipientEnvelopeReadiness?.status === 'available'
-                            && ('secret' in credentials || 'encryption' in credentials)
+                            && holdsAccountE2eeMaterial(credentials)
                             ? 'ready'
                             : 'unavailable',
                     currentness.mode === 'e2ee' && issuesApiTokenContentRoot({ currentness }));

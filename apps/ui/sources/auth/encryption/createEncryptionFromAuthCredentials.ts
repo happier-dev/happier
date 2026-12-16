@@ -11,6 +11,7 @@ import {
     type AuthCredentials,
     isDataKeyAuthCredentials,
     isLegacyAuthCredentials,
+    isRotatedContentAuthCredentials,
 } from '@/auth/storage/tokenStorage';
 
 export { AccountEncryptionMaterialUnavailableError };
@@ -26,12 +27,15 @@ async function readRotatedAccountContentRoot(
     admission?: RotatedAccountAdmission,
 ): Promise<Uint8Array> {
     let root: Uint8Array;
-    if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator) {
-        const locator = decodeBase64(credentials.recoveryLocator, 'base64url');
-        if (locator.byteLength !== 32 || (admission
-            && computeAccountEncryptionMigrateKeyFingerprintV1(locator) !== admission.signingKeyFingerprint)) {
-            throw new AccountEncryptionMaterialUnavailableError('The recovery key does not identify this Account');
-        }
+    const locator = isRotatedContentAuthCredentials(credentials) ? decodeBase64(credentials.rotatedContent.recoveryLocator, 'base64')
+        : isLegacyAuthCredentials(credentials) && credentials.recoveryLocator ? decodeBase64(credentials.recoveryLocator, 'base64url') : null;
+    if (locator && (locator.byteLength !== 32 || (admission
+        && computeAccountEncryptionMigrateKeyFingerprintV1(locator) !== admission.signingKeyFingerprint))) {
+        throw new AccountEncryptionMaterialUnavailableError('The recovery key does not identify this Account');
+    }
+    if (isRotatedContentAuthCredentials(credentials)) {
+        root = decodeBase64(credentials.rotatedContent.contentRoot, 'base64');
+    } else if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator) {
         const secret = decodeBase64(credentials.secret, 'base64url');
         try {
             if (secret.byteLength !== 32) throw new AccountEncryptionMaterialUnavailableError('Invalid recovery key length');
@@ -86,6 +90,10 @@ export async function createEncryptionFromAuthCredentials(
         } finally {
             contentRoot?.fill(0);
         }
+    }
+
+    if (isRotatedContentAuthCredentials(credentials)) {
+        return Encryption.createForRotatedAccount({ readContentRoot: () => readRotatedAccountContentRoot(credentials) });
     }
 
     if (!isLegacyAuthCredentials(credentials)) {

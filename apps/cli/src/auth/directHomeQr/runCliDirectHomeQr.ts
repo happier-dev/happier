@@ -1,4 +1,4 @@
-import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError, type PairingProvisioningResponse } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError, type HomeQrProvisioningMaterial } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -244,7 +244,7 @@ async function readCliHomeQrMaterial(
   runtime: CliHomeQrTarget,
   request: ReturnType<typeof cliHomeQrRequest>,
   signal?: AbortSignal,
-): Promise<PairingProvisioningResponse> {
+): Promise<HomeQrProvisioningMaterial> {
   let currentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentnessFromServer>>;
   try {
     currentness = await fetchAccountEncryptionCurrentnessFromServer({
@@ -267,10 +267,7 @@ async function readCliHomeQrMaterial(
     throw new DirectHomeQrCompletionError(retryable ? 'retryable' : 'invalid');
   }
   try {
-    if (currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint) throw new PairingContentRelinkRequiredError();
-    const material = await resolveTerminalProvisioningMaterial(runtime.credentials, currentness);
-    if (material.type === 'rotatedContent') throw new PairingContentRelinkRequiredError();
-    return material;
+    return await resolveTerminalProvisioningMaterial(runtime.credentials, currentness);
   } catch (error) {
     if (error instanceof PairingContentRelinkRequiredError) throw error;
     throw new TerminalProvisioningMaterialInvalidError();

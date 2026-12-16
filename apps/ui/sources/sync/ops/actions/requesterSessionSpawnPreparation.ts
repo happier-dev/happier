@@ -3,7 +3,7 @@ import { MachineAccessGrantsListResultV1Schema, type MachineAccessClassV1 } from
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { deriveRecoveryContentKey, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { deriveRecoveryContentKey, isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
 type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
@@ -67,6 +67,7 @@ export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2e
         token: credentials.token,
         ...(accountMode === 'e2ee' && 'secret' in credentials ? { encryption: deriveRecoveryContentKey(credentials.secret) } : {}),
         ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey } } : {}),
+        ...(accountMode === 'e2ee' && isRotatedContentAuthCredentials(credentials) ? { rotatedContent: credentials.rotatedContent } : {}),
     });
 }
 

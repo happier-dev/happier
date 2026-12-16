@@ -591,9 +591,18 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
         expect(Object.keys(request)).toEqual(['request']);
         return { body: { v: 1, result: { status: 'accepted', localId: request.request.localId } } };
     } });
-    const executor = createDefaultActionExecutor();
-    const execute = requireApproval ? executor.executeConfirmed : executor.execute;
-    const result = await execute('template.instantiate', {
+    let confirmations = 0;
+    const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async review => {
+        expect(requireApproval).toBe(true);
+        expect(events).toEqual([]);
+        expect(review).toMatchObject({ actionId: 'template.instantiate', input: {
+            source: { kind: 'artifact', serverId, artifactId: sourceId },
+            expectedVersion: '1.0.0', expectedRevision: source.revision,
+        }, context: { surface: 'ui', authority: 'present_user', serverId } });
+        confirmations++;
+        return true;
+    } });
+    const result = await executor.execute('template.instantiate', {
         source: { kind: 'artifact', serverId, artifactId: sourceId }, expectedVersion: '1.0.0', expectedRevision: source.revision,
         setup: { software: [], accounts: [], mcpServers: [{ key: 'docs', selection: { action: 'bind',
             inputs: { topic: { t: 'literal', v: 'guide' } } } }] },
@@ -601,22 +610,8 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
             directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, memoryEnabled: false,
             ...(mode === 'e2ee' ? { initialAccess: { grants: [{ subject: { kind: 'team', teamId: 'team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}) },
     }, { surface: 'ui', authority: 'present_user', serverId });
-    if (requireApproval) {
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-        const approval = ActionApprovalRequestCreatedResultSchema.parse(result.ok ? result.result : null);
-        const decided = await createDefaultActionExecutor().execute('approval.request.decide',
-            { artifactId: approval.artifactId, decision: 'approve' }, { surface: 'ui', authority: 'present_user', serverId });
-        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
-        const reader = await captureLazyActionAccountContext(serverId);
-        try {
-            const stored = await reader.homeHubArtifactTransport.read(approval.artifactId);
-            const settled = ApprovalRequestSchema.parse(JSON.parse(typeof stored?.body === 'string' ? stored.body : 'null'));
-            expect(settled.execution, JSON.stringify(settled.execution)).toMatchObject({ ok: true,
-                result: { type: 'success', sessionId: 'browser-template-bot', initialInput: { status: 'accepted' } } });
-        } finally { reader.dispose(); }
-    } else {
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'browser-template-bot', initialInput: { status: 'accepted' } } });
-    }
+    expect(confirmations).toBe(requireApproval ? 1 : 0);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'browser-template-bot', initialInput: { status: 'accepted' } } });
     const response = boundary.handle('https://browser-template.test/v2/sessions/browser-template-bot', {});
     const stored = await response!.json();
     const owner = readOwnerMetadata(stored.session.ownerMetadata);

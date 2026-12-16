@@ -3,7 +3,7 @@ import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/cr
 import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
-import { isDataKeyAuthCredentials, isLegacyAuthCredentials, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isDataKeyAuthCredentials, isLegacyAuthCredentials, isRotatedContentAuthCredentials, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { subscribeAccountSettingsPersistenceMutations } from '@/sync/domains/state/accountSettingsPersistence';
@@ -192,6 +192,7 @@ export function buildHomeRemoteAlertPreparedCredential(
     const storedRoot = isDataKeyAuthCredentials(credentials) ? credentials.encryption.contentRoot : undefined;
     if (storedRoot !== undefined && readCanonicalPaddedBase64DecodedLength(storedRoot) !== 32) return null;
     const rotated = Boolean(accountEncryption.rotatedContentKeyFingerprint
+        || isRotatedContentAuthCredentials(credentials)
         || (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator));
     let material: AccountScopedContentCryptoMaterial;
     try {
