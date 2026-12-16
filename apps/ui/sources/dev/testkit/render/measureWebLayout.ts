@@ -191,22 +191,29 @@ function expandSizeShorthands(markup: string): string {
     });
 }
 
-function serialize(container: HTMLElement, width: number): string {
+function serializeStyles(container: HTMLElement): string {
     // react-native-web inserts its rules through the CSSOM (`insertRule`), so a style element's text
     // can be empty while its sheet holds every rule.
-    const styles = Array.from(container.ownerDocument.querySelectorAll('style')).map((element) => {
+    return expandSizeShorthands(Array.from(container.ownerDocument.querySelectorAll('style')).map((element) => {
         const rules = element.sheet?.cssRules;
         return rules !== undefined && rules.length > 0
             ? Array.from(rules).map((rule) => rule.cssText).join('\n')
             : element.textContent ?? '';
-    }).join('\n');
+    }).join('\n'));
+}
+
+function serializeMarkup(container: HTMLElement): string {
+    return expandSizeShorthands(shippedLineHeights(container).innerHTML);
+}
+
+function serialize(container: HTMLElement, width: number): string {
     // The live document owns theme variables and input modality. Preserve its
     // root attributes through the browser boundary, using the DOM's serializer.
     const html = container.ownerDocument.documentElement.cloneNode(false) as HTMLElement;
     const openingHtml = html.outerHTML.replace(/<\/html>$/u, '');
-    return `<!doctype html>${openingHtml}<head><meta charset="utf-8"><style>${expandSizeShorthands(styles)}</style>`
+    return `<!doctype html>${openingHtml}<head><meta charset="utf-8"><style>${serializeStyles(container)}</style>`
         + '<style>html,body{margin:0;font-family:Inter,Arial,sans-serif;-webkit-font-smoothing:antialiased}</style>'
-        + `</head><body><div id="root" style="display:flex;flex-direction:column;width:${width}px">${expandSizeShorthands(shippedLineHeights(container).innerHTML)}</div></body></html>`;
+        + `</head><body><div id="root" style="display:flex;flex-direction:column;width:${width}px">${serializeMarkup(container)}</div></body></html>`;
 }
 
 export async function measureWebLayout(container: HTMLElement, options: Readonly<{
@@ -422,5 +429,94 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
             await profile?.close();
             if (profileDir !== undefined) rmSync(profileDir, { recursive: true, force: true });
         }
+    }
+}
+/**
+ * A live change replayed in one browser page, so the change's CSS transitions run as they do in the app: the settled page
+ * loads at `from`, `change` re-renders jsdom (a window resize, an owner widening its card), and the browser then takes the new
+ * viewport, rules and markup by patching its document in place, keeping every element whose position, tag and test id
+ * still match, as React does. Each element named in `testIds` must keep its browser identity, or the replay throws.
+ * `during` is measured `frames` animation frames later, as a screenshot taken right after the change sees it; `settled`
+ * once every running animation has finished. `pageScrollWidth` is the page's sideways extent just after the change.
+ */
+export async function measureWebLayoutChange(container: HTMLElement, options: Readonly<{
+    from: Readonly<{ width: number; height: number }>;
+    to: Readonly<{ width: number; height: number }>;
+    change: () => Promise<void>;
+    testIds: readonly string[];
+    frames?: number;
+    /** Optional visual evidence of the `during` and `settled` measurements. */
+    screenshotPaths?: Readonly<{ during?: string; settled?: string }>;
+}>): Promise<Readonly<{
+    during: ReadonlyMap<string, WebLayoutRect>;
+    settled: ReadonlyMap<string, WebLayoutRect>;
+    pageScrollWidth: number;
+}>> {
+    const { chromium } = await import('playwright');
+    const cdpUrl = process.env.HAPPIER_TEST_CHROMIUM_CDP_URL;
+    const executablePath = resolveChromiumExecutable();
+    const browser = cdpUrl ? await chromium.connectOverCDP(cdpUrl)
+        : await chromium.launch(executablePath === undefined ? {} : { executablePath });
+    const page = await browser.newPage({ viewport: { width: options.from.width, height: options.from.height } });
+    try {
+        await page.setContent(serialize(container, options.from.width));
+        await page.evaluate((testIds: readonly string[]) => {
+            for (const testId of testIds) {
+                const element = document.querySelector(`[data-testid="${testId}"]`);
+                if (element === null) throw new Error(`measureWebLayoutChange: no element with data-testid "${testId}" before the change`);
+                (element as Element & { webLayoutChangeKept?: boolean }).webLayoutChangeKept = true;
+            }
+        }, options.testIds);
+        await options.change();
+        await page.setViewportSize({ width: options.to.width, height: options.to.height });
+        const measure = () => page.evaluate((testIds: readonly string[]) => testIds.map((testId) => {
+            const element = document.querySelector(`[data-testid="${testId}"]`);
+            if (element === null) throw new Error(`measureWebLayoutChange: no element with data-testid "${testId}" after the change`);
+            const r = element.getBoundingClientRect();
+            return [testId, { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }] as const;
+        }), options.testIds);
+        await page.evaluate(async ({ styles, markup, width, frames, testIds }) => {
+            document.head.querySelector('style')!.textContent = styles;
+            const root = document.getElementById('root')!;
+            root.style.width = `${width}px`;
+            const next = document.createElement('div');
+            next.innerHTML = markup;
+            const same = (current: ChildNode, target: ChildNode) => current.nodeType === target.nodeType
+                && (current.nodeType !== Node.ELEMENT_NODE || ((current as Element).tagName === (target as Element).tagName
+                    && (current as Element).getAttribute('data-testid') === (target as Element).getAttribute('data-testid')));
+            const patchChildren = (current: Element, target: Element) => {
+                const have = Array.from(current.childNodes);
+                Array.from(target.childNodes).forEach((node, index) => {
+                    const existing = have[index];
+                    if (existing === undefined) current.appendChild(node.cloneNode(true));
+                    else if (!same(existing, node)) current.replaceChild(node.cloneNode(true), existing);
+                    else if (node.nodeType === Node.ELEMENT_NODE) patchElement(existing as Element, node as Element);
+                    else if (existing.textContent !== node.textContent) existing.textContent = node.textContent;
+                });
+                for (let index = have.length - 1; index >= target.childNodes.length; index -= 1) have[index]!.remove();
+            };
+            const patchElement = (current: Element, target: Element) => {
+                for (const { name } of Array.from(current.attributes)) if (!target.hasAttribute(name)) current.removeAttribute(name);
+                for (const { name, value } of Array.from(target.attributes)) if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+                patchChildren(current, target);
+            };
+            patchChildren(root, next);
+            for (const testId of testIds) {
+                const element = document.querySelector(`[data-testid="${testId}"]`) as (Element & { webLayoutChangeKept?: boolean }) | null;
+                if (element?.webLayoutChangeKept !== true) throw new Error(`measureWebLayoutChange: "${testId}" did not keep its element through the change`);
+            }
+            for (let frame = 0; frame < frames; frame += 1) await new Promise(resolve => requestAnimationFrame(resolve));
+        }, { styles: serializeStyles(container), markup: serializeMarkup(container), width: options.to.width,
+            frames: options.frames ?? 2, testIds: options.testIds });
+        const during = await measure();
+        const pageScrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        if (options.screenshotPaths?.during) await page.screenshot({ path: options.screenshotPaths.during });
+        await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished)).then(() => undefined));
+        const settled = await measure();
+        if (options.screenshotPaths?.settled) await page.screenshot({ path: options.screenshotPaths.settled });
+        return { during: new Map(during), settled: new Map(settled), pageScrollWidth };
+    } finally {
+        await page.close();
+        await browser.close();
     }
 }

@@ -293,6 +293,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     });
     const dimensions = aside === null ? cardDimensions
         : { ...cardDimensions, width: cardDimensions.width + MODAL_CARD_ASIDE_WIDTH_PX };
+    // A fullscreen page's width changes only with the window, so it follows the window at once both ways, into the
+    // phone page and back out to the centred card: a frame drawn mid-travel overflowed a phone (Artifact History at 390).
+    const committedFullscreen = React.useRef(fullscreen);
+    React.useEffect(() => { committedFullscreen.current = fullscreen; }, [fullscreen]);
+    const widthTravels = Platform.OS === 'web' && !fullscreen && !committedFullscreen.current;
 
     // A sheet its modal can dismiss draws the grabber and follows a downward drag (lab A2p).
     const sheetDismiss = useSheetDismiss();
@@ -490,7 +495,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         maxWidth: dimensions.width,
                         // A card whose owner changes its width (a command surface widening for a detail
                         // column) travels to the new width instead of jumping; reduced motion snaps.
-                        ...(Platform.OS === 'web' ? {
+                        ...(widthTravels ? {
                             transitionProperty: 'width, max-width',
                             transitionDuration: `${reducedMotion ? 0 : motionTokens.durationMs.base}ms`,
                             transitionTimingFunction: motionTokens.easingCss.standard,
