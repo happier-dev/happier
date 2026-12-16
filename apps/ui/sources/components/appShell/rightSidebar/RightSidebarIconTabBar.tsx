@@ -10,7 +10,6 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
 import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
 import { usePaneActionRail } from '@/components/appShell/panes/PaneActionRailContext';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 /** The drawn tab square; the platform touch floor grows only its press frame. */
 const RIGHT_SIDEBAR_TAB_SIZE_PX = 32;
@@ -36,8 +35,7 @@ export function RightSidebarIconTabBar<TTabId extends string>(props: Readonly<{
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const hasActionRail = usePaneActionRail();
-    const presented = useLayoutPresentationActive();
-    const focusBoundary = usePaneRegionFocusBoundary('rightTabs', Platform.OS === 'web' && presented && !hasActionRail);
+    const focusBoundary = usePaneRegionFocusBoundary('rightTabs', Platform.OS === 'web' && !hasActionRail);
     const testIDPrefix = props.testIDPrefix ?? 'right-sidebar-tab';
     const [controlsMap] = React.useState(() => new Map<string, { focus: () => void }>());
     const controls = React.useRef(controlsMap);

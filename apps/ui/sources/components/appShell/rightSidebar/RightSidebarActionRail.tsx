@@ -20,7 +20,6 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import { useVerticalRailNavigation } from '@/components/ui/navigation/useVerticalRailNavigation';
 import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { resolveNavigationOverflow, resolveNavigationPlacements, type DetailNavigationAddress, type NavigationDefaultPlacement, type NavigationPlacement, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
@@ -261,11 +260,10 @@ function OverflowTrigger(props: Readonly<{ actions: readonly RightSidebarRailAct
 export function RightSidebarActionRail(props: RightSidebarActionRailProps): React.ReactElement {
     const { preferences } = useNavigationSurfacePlacement(props.surfaceId);
     const railContext = React.useContext(PaneActionRailContext);
-    const presented = useLayoutPresentationActive();
     const moreHostRef = React.useRef<HTMLElement | null>(null);
     moreHostRef.current = railContext?.vacantMoreHost ?? null;
     const focusBoundary = usePaneRegionFocusBoundary(
-        'rightTabs', Platform.OS === 'web' && presented && (railContext?.visible ?? true), moreHostRef,
+        'rightTabs', Platform.OS === 'web' && (railContext?.visible ?? true), moreHostRef,
     );
     const customize = (resolvedActions: readonly RightSidebarRailAction[]) => {
         if (props.onOpenCustomizer) { props.onOpenCustomizer(); return; }

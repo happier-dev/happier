@@ -3,6 +3,7 @@ import * as React from 'react';
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { findFirstWebFocusableElement } from '@/keyboard/webFocusableElements';
+import { allSignals, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { paneRegionFocus, type PaneKeyboardRegion } from './paneRegionFocus';
 export { focusPaneRegion } from './paneRegionFocus';
 
@@ -24,6 +25,10 @@ export function usePaneRegionFocusBoundary(
     fallback = false,
 ) {
     const destinationFocusedSignal = useDestinationFocusSignal();
+    // A region registers only while its surface is presented and its destination focused. Both are followed by
+    // subscription, so a retained tab's hide or show registers and withdraws the region without rendering its owner.
+    const presentation = useLayoutPresentationSignal();
+    const registrationSignal = React.useMemo(() => allSignals(destinationFocusedSignal, presentation), [destinationFocusedSignal, presentation]);
     const node = React.useRef<FocusReturnTarget>(null);
     const lastTarget = React.useRef<FocusReturnTarget>(null);
     const currentVisible = React.useRef(visible);
@@ -65,15 +70,15 @@ export function usePaneRegionFocusBoundary(
                 };
             }, fallback);
         };
-        let current = destinationFocusedSignal.get();
+        let current = registrationSignal.get();
         let stop = start(current);
-        const unsubscribe = destinationFocusedSignal.subscribe(() => {
-            if (destinationFocusedSignal.get() === current) return;
-            current = destinationFocusedSignal.get();
+        const unsubscribe = registrationSignal.subscribe(() => {
+            if (registrationSignal.get() === current) return;
+            current = registrationSignal.get();
             stop?.();
             stop = start(current);
         });
         return () => { unsubscribe(); stop?.(); };
-    }, [additionalRootRef, entry, region, visible, destinationFocusedSignal, fallback]);
+    }, [additionalRootRef, entry, region, visible, registrationSignal, fallback]);
     return { ref, onFocusCapture, onFocus: onFocusCapture };
 }

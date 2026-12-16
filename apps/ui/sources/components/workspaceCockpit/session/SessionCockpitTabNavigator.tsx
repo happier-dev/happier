@@ -21,7 +21,7 @@ import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { PanePresentationProvider, usePanePresentation, type PanePresentation } from '@/components/appShell/panes/panePresentation';
 import { RightSidebarActionsContext, type RightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import { buildActiveDetailsRouteParams, buildSessionDetailsTabHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
-import { useOptionalWorkspaceNavigation, type WorkspacePhoneControls } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue, type WorkspacePhoneControls } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useDestinationParamsSelector, useDestinationPathname, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useSessionViewerPresentingReader } from '@/components/sessions/viewer/SessionViewerDestinationScope';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
@@ -376,6 +376,9 @@ export function SessionCockpitSceneNavigationBoundary({ cockpit, surface = 'chat
     return <SessionCockpitSurfaceNavigationProvider value={value}>{children}</SessionCockpitSurfaceNavigationProvider>;
 }
 
+/** Only the phone controls are read here, so a workspace tab change that leaves them alone renders nothing. */
+const selectWorkspacePhone = (workspace: WorkspaceNavigationContextValue | null): WorkspacePhoneControls | null => workspace?.phone ?? null;
+
 export function SessionCockpitPanePresentationBoundary(props: React.PropsWithChildren<Readonly<{
     cockpit: boolean;
     scopeId: string;
@@ -389,7 +392,7 @@ export function SessionCockpitPanePresentationBoundary(props: React.PropsWithChi
     const router = useDestinationRouter();
     // Read when a page opens, so workspace edits never re-create this presenter for every pane opener.
     const workspacePhone = React.useRef<WorkspacePhoneControls | null>(null);
-    workspacePhone.current = useOptionalWorkspaceNavigation()?.phone ?? null;
+    workspacePhone.current = useOptionalWorkspaceNavigation(selectWorkspacePhone);
     // A tab press re-renders each scene with fresh navigator helpers and catalog; they are read when a pane opens,
     // so the presentation every pane-scope reader holds (transcript rows included) keeps its identity.
     const latestProps = React.useRef({ props, router });

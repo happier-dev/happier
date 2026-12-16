@@ -453,7 +453,9 @@ vi.mock('react-native-reanimated/lib/module/publicGlobals.js', createReanimatedS
 // mounted navigation container. Route unit tests use this deterministic boundary by default;
 // navigation-specific tests can override it locally with the same testkit factory.
 vi.mock('expo-router/build/react-navigation/native/index', () => createReactNavigationNativeMock());
-vi.mock('@react-navigation/native', () => createReactNavigationNativeMock());
+// The Session cockpit builds its tab navigator from this specifier, so its screens must render; the expo-router copy
+// above keeps the inert default for the routes that only read navigation state.
+vi.mock('@react-navigation/native', () => createReactNavigationNativeMock({ renderInitialNavigatorScreen: true }));
 
 // `react-native-typography` relies on React Native's platform resolution (e.g. systemWeights.web.js),
 // which Node/Vitest cannot resolve via CJS `require("../helpers/systemWeights")`. Provide a minimal
