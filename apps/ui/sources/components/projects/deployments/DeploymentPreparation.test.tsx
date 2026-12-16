@@ -5,10 +5,11 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, standardCleanup, waitForTestEvent, createPlainProjectAccountRowListFixture } from '@/dev/testkit';
 import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { ScmStatusSnapshotResponseSchema, createScmCapabilities } from '@happier-dev/protocol/scm';
 import { DeploymentPrepareInputV1Schema, type DeploymentPrepareResultV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
+import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -16,6 +17,7 @@ import { createHydratedPlainMachineFixture, createReadyMachineAgentInventoryFixt
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import type { DeploymentDraftFrame } from './DeploymentEnvironmentDraft';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -56,18 +58,32 @@ const selectedRecipe = {
 // Load the actual lazy Action graph during collection, outside the interaction's deadline.
 await import('@/sync/ops/actions/defaultActionExecutor');
 
-async function fixture() {
+async function fixture({ observedWithoutCompose = false } = {}) {
   await homes.reset();
   router.resetParams(); router.spies.push.mockClear();
   const serverId = await homes.addHome({ name: 'Preparation', serverUrl: 'https://preparation-entry.test',
     accountId: 'owner', serverIdentityId: `srv_${'7'.repeat(32)}`, currentAccount: true });
-  const source = { id: 'project', revision: 3, name: 'App', defaultRef: 'preparation-ready-branch', audience: [], createdByAccountId: 'owner',
+  const source = ProjectSourceV1Schema.parse({
+    id: 'project', revision: 3, name: 'App', defaultRef: 'preparation-ready-branch',
+    owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-      repository: { nameWithOwner: 'owner/app', visibility: 'private' }, protocol: 'https' } };
-  homes.answer(serverId, '/v1/projects/sources/project', { body: { ok: true, source, canManage: true } });
-  homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({
-    workspaceRefs: [{ id: 'checkout', serverId, machineId: 'workspace-machine', rootPath: '/app', label: 'App checkout',
-      createdAtMs: 1, source: { sourceId: 'project', revision: 3 } }] }) });
+      repository: { nameWithOwner: 'owner/app', visibility: 'private' }, protocol: 'https' },
+  });
+  homes.answer(serverId, 'GET /v1/projects/sources/project', { body: { ok: true, source, canManage: true } });
+  const sourceRevision = { sourceId: source.id, revision: source.revision };
+  const workspaceRefs = [{
+    id: 'checkout', serverId, machineId: 'workspace-machine', rootPath: '/app', label: 'App checkout',
+    createdAtMs: 1, source: sourceRevision,
+    ...(observedWithoutCompose ? {
+      repositoryObservation: {
+        source: sourceRevision, observedAtMs: 2, coverage: 'complete' as const,
+        rootFiles: { dockerfile: 'absent' as const, compose: 'absent' as const }, applications: [],
+      },
+    } : {}),
+  }];
+  homes.answer(serverId, 'POST /v1/account/project-rows/list', {
+    body: createPlainProjectAccountRowListFixture({ workspaceRefs }),
+  });
   scm.reply = ScmStatusSnapshotResponseSchema.parse({ success: true, snapshot: {
     projectKey: 'workspace-machine:/app', fetchedAt: 1,
     repo: { isRepo: true, rootPath: '/app', backendId: 'git', mode: '.git' }, capabilities: createScmCapabilities(),
@@ -85,7 +101,7 @@ async function fixture() {
   storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: 'workspace-machine', accountId: 'owner',
     machine: { active: true, activeAt: Date.now() } })], true, { sourceServerId: serverId });
   clearDaemonMergedProjectionCacheForTests();
-  return { serverId, account };
+  return { serverId, account, workspaceRefs };
 }
 async function waitReady(screen: Awaited<ReturnType<typeof renderAccountScreen>>) {
   await waitForTestEvent(screen.subscribe, () => {
@@ -111,38 +127,60 @@ afterEach(async () => {
 });
 
 describe('deployment preparation entry', () => {
-  it('shows what Happier recognized in the chosen checkout before an agent is asked (lab f1prep)', async () => {
+  function recognitionCheckouts(serverId: string) {
+    const source = { sourceId: 'project', revision: 3 };
+    return [{ id: 'checkout', serverId, machineId: 'workspace-machine', rootPath: '/app', label: 'App checkout',
+      createdAtMs: 1, lastOpenedAtMs: 1, source }, {
+      id: 'managed-checkout', serverId, rootPath: '/guest-app', label: 'Managed checkout', createdAtMs: 2, lastOpenedAtMs: 2,
+      source, v: 2 as const, kind: 'managed' as const, managedId: 'managed-app',
+      controller: { machineId: 'controller-machine', installationId: 'controller-installation' },
+    }];
+  }
+
+  async function answerApplicationRecognition(serverId: string, coverage: 'partial' | 'complete' = 'partial') {
+    const { readProjectManifestDocument } = await import('@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument');
+    const { ProjectDefinitionInspectOutputSchema } = await import('@happier-dev/protocol/actions/projectDefinitionActionFamily');
+    const inspected: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, {
+      actionId: 'projects.inspect', machineId: 'workspace-machine', installationId: 'workspace-installation',
+      tokenEpoch: 0, requesterInvocation: 'none',
+      execute(input) {
+        inspected.push(input);
+        return ProjectDefinitionInspectOutputSchema.parse({
+          definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument('{ "version": 1 }\n') },
+          detection: { entries: [], toolchains: [], devcontainers: [], coverage, diagnostics: [],
+            rootFiles: { dockerfile: 'present', compose: 'present' }, environmentExample: 'present', healthPath: '/healthz',
+            applications: coverage === 'complete' ? [] : [{ file: 'package.json', framework: 'Next.js',
+              runtime: { name: 'Node.js', version: '22' }, build: null,
+              start: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'start' }, port: 3000 }] },
+          importCandidates: [],
+        });
+      },
+    });
+    return inspected;
+  }
+
+  it('recognizes the direct checkout in Prepare before an agent is asked (lab f1prep)', async () => {
     const { serverId, account } = await fixture();
     const { DeploymentPreparationEntry } = await import('./DeploymentPreparation');
-    const { readProjectManifestDocument } = await import('@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument');
-    const { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
-    const inspected: unknown[] = [];
-    // The Action root discovers the checkout Machine's custody before it admits the read.
-    const { createPlainMachineRowFixture } = await import('@/dev/testkit');
-    const machine = createPlainMachineRowFixture({ id: 'workspace-machine', accountId: 'owner' });
-    homes.answer(serverId, '/v1/machines', { body: [machine] });
-    homes.answer(serverId, 'GET /v1/machines/workspace-machine', { body: { machine } });
-    // The Home's Action route is the boundary; the UI's read, its Action admission and the sheet stay real.
-    homes.answer(serverId, '/v1/actions/projects.inspect', { select: body => {
-      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
-      inspected.push(envelope.input);
-      return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect', requestId: envelope.requestId,
-        execution: { ok: true, result: {
-          definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument('{ "version": 1 }\n') },
-          detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'partial', diagnostics: [],
-            rootFiles: { dockerfile: 'present', compose: 'present' }, environmentExample: 'present', healthPath: '/healthz',
-            applications: [{ file: 'package.json', framework: 'Next.js', runtime: { name: 'Node.js', version: '22' },
-              build: null, start: null, port: 3000 }] },
-          importCandidates: [] } } }) };
-    } });
+    homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({
+      workspaceRefs: recognitionCheckouts(serverId),
+    }) });
+    const inspected = await answerApplicationRecognition(serverId);
     const screen = await renderAccountScreen(<ModalProvider><DeploymentPreparationEntry
       lifetime={account.accountLifetime} projectSourceId="project" mode="prepare" /></ModalProvider>);
     try {
       await screen.pressByTestIdAsync('project-deployments.prepare.open');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('App checkout'));
       // Settles on what the read reported: recognized rows, nothing recognized, or a refused read.
-      await waitForTestEvent(screen.subscribe, () => ['recognized.package.json', 'recognized.none', 'recognized.failed']
-        .some(id => screen.findByTestId(`project-deployments.prepare.${id}`)), Boolean);
-      expect(screen.findByTestId('project-deployments.prepare.recognized.package.json'), screen.getTextContent()).not.toBeNull();
+      await waitForHomeGovernance(() => {
+        expect(['recognized.package.json', 'recognized.none', 'recognized.failed']
+          .some(id => screen.findByTestId(`project-deployments.prepare.${id}`)), screen.getTextContent()).toBe(true);
+      });
+      const refusal = screen.findAll(node => node.props.testID === 'project-deployments.prepare.recognized.failed'
+        && typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode);
+      expect(refusal, screen.getTextContent()).toEqual([]);
+      expect(screen.findByTestId('project-deployments.prepare.recognized.package.json')).not.toBeNull();
       const text = screen.getTextContent();
       expect(text).toContain('Next.js');
       expect(text).toContain(t('projects.deployments.preparation.listensOn', { port: 3000 }));
@@ -158,28 +196,56 @@ describe('deployment preparation entry', () => {
         read: { kind: 'applications' } });
     } finally { await screen.unmount(); account.dispose(); }
   });
+
+  it.each([false, true])('recognizes the direct checkout for Railpack suggestions (stepped=%s)', async stepped => {
+    const { serverId, account } = await fixture();
+    const { DeploymentEnvironmentDraft } = await import('./DeploymentEnvironmentDraft');
+    const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+    const inspected = await answerApplicationRecognition(serverId);
+    const { profileScope, projectAccountRows } = storage.getState();
+    const { scope } = account.accountLifetime;
+    storage.setState({ profileScope: scope });
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: recognitionCheckouts(serverId) });
+    const frames: DeploymentDraftFrame[] = [];
+    const currentFrame = () => frames.at(-1);
+    const screen = await renderAccountScreen(<ModalProvider><DeploymentEnvironmentDraft lifetime={account.accountLifetime}
+      sourceId="project" initialMachineId="workspace-machine" phone={false} actions={null}
+      prepareRailpack={{ scope, recognized: null }}
+      {...(stepped ? { steps: { onFrame: frame => frames.push(frame), onExit: () => {} } } : {})}
+      onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} /></ModalProvider>);
+    try {
+      if (stepped) {
+        await waitForHomeGovernance(() => expect(currentFrame()).toMatchObject({
+          step: 'where', primary: { disabled: false }, runsOn: { kind: 'machine' },
+          source: { title: 'App', repository: true },
+        }));
+        await act(async () => currentFrame()!.press());
+        await waitForHomeGovernance(() => expect(currentFrame()?.step).toBe('configure'));
+      } else {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('preparation-ready-branch'));
+      }
+      await waitForHomeGovernance(() => {
+        if (stepped) {
+          expect(screen.findAll(node => node.props.testID === 'project-deployments.draft.railpack.start'
+            && node.props.value === 'start'), screen.getTextContent()).not.toHaveLength(0);
+        } else {
+          expect(screen.findAll(node => node.props.testID === 'project-deployments.draft.railpack.start.row'
+            && typeof node.props.subtitle === 'string' && node.props.subtitle.startsWith('start ·')),
+            screen.getTextContent()).not.toHaveLength(0);
+        }
+      });
+      expect(inspected).toEqual([expect.objectContaining({
+        workspace: expect.objectContaining({ workspaceId: 'checkout', machineId: 'workspace-machine', rootPath: '/app' }),
+        read: { kind: 'applications' },
+      })]);
+    } finally { await screen.unmount(); account.dispose(); storage.setState({ profileScope, projectAccountRows }); }
+  });
   // DESIGN-ACCEPT-OWNED-1202 §2 Q8: the draft's checkout ref is a new object whenever workspace refs publish; the read is
   // about that checkout, so it settles once instead of restarting (133 projects.inspect in a minute, "Loading" forever).
   it('reads a checkout once and settles while its ref object is republished with the same checkout', async () => {
     const { serverId, account } = await fixture();
     const { useRecognizedApplications } = await import('./DeploymentPreparation');
-    const { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
-    const { readProjectManifestDocument } = await import('@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument');
-    const { createPlainMachineRowFixture } = await import('@/dev/testkit');
-    const machine = createPlainMachineRowFixture({ id: 'workspace-machine', accountId: 'owner' });
-    homes.answer(serverId, '/v1/machines', { body: [machine] });
-    homes.answer(serverId, 'GET /v1/machines/workspace-machine', { body: { machine } });
-    const inspected: unknown[] = [];
-    homes.answer(serverId, '/v1/actions/projects.inspect', { select: body => {
-      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
-      inspected.push(envelope.input);
-      return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect', requestId: envelope.requestId,
-        execution: { ok: true, result: {
-          definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument('{ "version": 1 }\n') },
-          detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
-            rootFiles: { dockerfile: 'present', compose: 'present' }, applications: [] },
-          importCandidates: [] } } }) };
-    } });
+    const inspected = await answerApplicationRecognition(serverId, 'complete');
     const statuses: string[] = [];
     let bump!: () => void;
     function Reader() {
@@ -259,7 +325,8 @@ describe('deployment preparation entry', () => {
   });
 
   it.each([false, true])('prepares from the repository creation draft before creating an Environment (phone=%s)', async phone => {
-    const { serverId, account } = await fixture();
+    const { serverId, account, workspaceRefs } = await fixture({ observedWithoutCompose: true });
+    const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
     const { DeploymentEnvironmentDraft } = await import('./DeploymentEnvironmentDraft');
     const sessionRef = { serverId, sessionId: 'draft-prepare-session' };
     let received: unknown;
@@ -268,13 +335,16 @@ describe('deployment preparation entry', () => {
         received = DeploymentPrepareInputV1Schema.parse(raw);
         return { kind: 'handedOff', sessionRef };
       } });
+    const { profileScope, projectAccountRows } = storage.getState();
+    storage.setState({ profileScope: account.accountLifetime.scope });
+    applyProjectAccountRowsFixture(storage, { workspaceRefs });
     const screen = await renderAccountScreen(<ModalProvider><DeploymentEnvironmentDraft lifetime={account.accountLifetime}
       sourceId="project" phone={phone} actions={null} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} /></ModalProvider>);
     try {
-      await waitForTestEvent(screen.subscribe, () => {
+      await waitForHomeGovernance(() => {
         expect(screen.getTextContent()).toContain('preparation-ready-branch');
+        expect(screen.findByTestId('project-deployments.prepare.open')).not.toBeNull();
       });
-      expect(screen.findByTestId('project-deployments.prepare.open')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.import.open')).not.toBeNull();
       await screen.pressByTestIdAsync('project-deployments.prepare.open');
       await waitReady(screen);
@@ -290,7 +360,11 @@ describe('deployment preparation entry', () => {
         executionTarget: { serverId: `srv_${'7'.repeat(32)}`, machineId: 'workspace-machine' },
         directory: { kind: 'path', path: '/app' } } });
       expect(homes.artifacts(serverId).list()).toEqual([]);
-    } finally { await screen.unmount(); account.dispose(); }
+    } finally {
+      await screen.unmount();
+      account.dispose();
+      storage.setState({ profileScope, projectAccountRows });
+    }
   });
 
   it.each(['source', 'account'] as const)('withdraws the retained handoff when its %s context changes', async replacement => {

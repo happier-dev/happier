@@ -524,7 +524,7 @@ export function DeploymentPlatformTargetEditor(
   }, [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod, newParent]);
   const inspectsOutput = seededValues.sourceMethod === 'upload'
     && create?.fields.some(field => field.path === deploymentCreateOutputDirectoryPath) === true;
-  const checkout = useOwnSourceCheckout(inspectsOutput ? props.environment.projectSourceId : '', props.lifetime.scope.serverId);
+  const checkout = useOwnSourceCheckout(inspectsOutput ? props.environment.projectSourceId : '', props.lifetime.scope.serverId, 'machine');
   const inspection = useRecognizedApplications(props.lifetime, checkout, inspectsOutput).read;
   const outputDirectory = inspection?.status === 'ready' ? inspection.facts.staticOutputDirectory : undefined;
   const values = React.useMemo(() => outputDirectory !== undefined && getValueAtPath(seededValues, deploymentCreateOutputDirectoryPath) === undefined

@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { DeploymentPrepareInputV1Schema, type DeploymentPrepareResultV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Button } from '@happier-dev/plugin-ui/components';
@@ -26,7 +26,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { selectSourceCheckoutWorkspaceRefs } from '@/sync/domains/workspaces/workspaceRefs';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { machineScmStatusSnapshot } from '@/sync/ops/scm/machineScm';
@@ -71,7 +71,7 @@ function PreparationProposal() {
 }
 
 /** Lab f1prep: what the checkout's own files declare (projects.inspect), read once per chosen checkout. Never a guess. */
-export function useRecognizedApplications(lifetime: ServerAccountScopeLifetime | null, workspace: WorkspaceRefV1 | null, enabled: boolean) {
+export function useRecognizedApplications(lifetime: ServerAccountScopeLifetime | null, workspace: MachineWorkspaceRefV1 | null, enabled: boolean) {
     const [read, setRead] = React.useState<(RecognizedRepositoryRead & Readonly<{ workspaceId: string }>) | null>(null);
     const [retry, setRetry] = React.useState(0);
     const workspaceId = enabled ? workspace?.id ?? null : null;
@@ -149,7 +149,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
     const sourceRead = useProjectSource(lifetime, projectSourceId);
     const source = sourceRead.source?.source ?? null;
     const repository = readProjectSourceRepositoryIdentityV1(source?.repository);
-    const [workspaces, setWorkspaces] = React.useState<readonly WorkspaceRefV1[] | null>(null);
+    const [workspaces, setWorkspaces] = React.useState<readonly MachineWorkspaceRefV1[] | null>(null);
     const [readFailure, setReadFailure] = React.useState<string | null>(null);
     const [retry, setRetry] = React.useState(0);
     React.useEffect(() => {
@@ -164,8 +164,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
                 }
                 const rows = await createUiProjectAccountRowsClient(account).read(cancellation.signal);
                 if (!cancellation.signal.aborted) {
-                    setWorkspaces(rows.workspaceRefs.filter(ref => areServerProfileIdentifiersEquivalent(ref.serverId, lifetime.scope.serverId)
-                        && ref.source?.sourceId === projectSourceId));
+                    setWorkspaces(selectSourceCheckoutWorkspaceRefs(rows.workspaceRefs, projectSourceId, lifetime.scope.serverId, 'machine'));
                     setReadFailure(null);
                 }
             } catch (error) { if (!cancellation.signal.aborted) setReadFailure(failureCode(error)); }
@@ -196,7 +195,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
         props.onSessionAvailable(session, readAtHandoff); props.onClose(); router.push(buildScopedSessionRouteHref(session));
     };
     const confirm = async () => {
-        if (!chosen || !chosen.machineId || !source || !repository || busy) return;
+        if (!chosen || !source || !repository || busy) return;
         const chosenMachineId = chosen.machineId;
         setBusy(true); setRefused(null); setPartial(null);
         const cancellation = new AbortController();

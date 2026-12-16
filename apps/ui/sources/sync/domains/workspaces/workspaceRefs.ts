@@ -1,6 +1,6 @@
 import { randomUUID } from '@/platform/randomUUID';
 import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
-import { isManagedWorkspaceRefV2, WorkspaceRefV1WriteSchema, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, WorkspaceRefV1WriteSchema, type MachineWorkspaceRefV1, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveWorkspaceRefV1, createWorkspaceRefResolverV1, enrichWorkspaceRefV1, resolveWorkspaceProjectKeyV1, projectWorkspaceRefV1, normalizeWorkspaceRootPathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveProjectAccountWorkspaceRefRemovalV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 
@@ -74,9 +74,23 @@ export function selectSourceCheckoutWorkspaceRefs(
     workspaceRefs: readonly WorkspaceRefV1[],
     sourceId: string,
     serverId: string,
+    target: 'machine',
+): MachineWorkspaceRefV1[];
+export function selectSourceCheckoutWorkspaceRefs(
+    workspaceRefs: readonly WorkspaceRefV1[],
+    sourceId: string,
+    serverId: string,
+    target?: 'machine',
+): WorkspaceRefV1[];
+export function selectSourceCheckoutWorkspaceRefs(
+    workspaceRefs: readonly WorkspaceRefV1[],
+    sourceId: string,
+    serverId: string,
+    target?: 'machine',
 ): WorkspaceRefV1[] {
     return workspaceRefs.filter((ref) => ref.source?.sourceId === sourceId
-        && areServerProfileIdentifiersEquivalent(ref.serverId, serverId));
+        && areServerProfileIdentifiersEquivalent(ref.serverId, serverId)
+        && (target !== 'machine' || !isManagedWorkspaceRefV2(ref)));
 }
 
 export function resolveWorkspaceRefById(workspaceRefs: readonly WorkspaceRefV1[], id: string, serverId?: string) {

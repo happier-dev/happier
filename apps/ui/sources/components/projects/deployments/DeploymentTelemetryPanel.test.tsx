@@ -2534,9 +2534,15 @@ describe('Environment Telemetry capability views', () => {
       label: 'Release checkout', createdAtMs: 1, lastOpenedAtMs: null,
       source: { sourceId: projectSourceId, revision: source.sourceRevision },
     };
+    const managedCheckout = {
+      id: 'managed-release-checkout', serverId, rootPath: '/guest-release',
+      label: 'Managed release checkout', createdAtMs: 1, lastOpenedAtMs: 2,
+      source: checkout.source, v: 2 as const, kind: 'managed' as const, managedId: 'managed-release',
+      controller: { machineId: 'controller-machine', installationId: 'controller-installation' },
+    };
     let checkoutAvailable = false;
     homes.answer(serverId, `GET ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}`, {
-      select: () => ({ body: createPlainProjectAccountRowListFixture({ workspaceRefs: checkoutAvailable ? [checkout] : [] }) }),
+      select: () => ({ body: createPlainProjectAccountRowListFixture({ workspaceRefs: checkoutAvailable ? [managedCheckout, checkout] : [managedCheckout] }) }),
     });
     homes.answer(serverId, `GET /v1/machines/${checkout.machineId}`, {
       body: { machine: createPlainMachineRowFixture({ id: checkout.machineId, accountId }) },
@@ -2645,13 +2651,14 @@ describe('Environment Telemetry capability views', () => {
         expect.objectContaining({ points: expect.arrayContaining([expect.objectContaining({ y: 0.25 }), expect.objectContaining({ y: 0.75 })]) }),
       ]));
       expect(scmReads()).toHaveLength(0);
+      await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [managedCheckout] }));
       await screen.pressByTestIdAsync(`${testId}.kpi.impact.diff`);
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId('product-deployment-diff.checkout')).not.toBeNull();
       });
       expect(scmReads()).toHaveLength(0);
       checkoutAvailable = true;
-      await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout] }));
+      await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout, managedCheckout] }));
       await waitForHomeGovernance(() => {
         expect(screen.getTextContent()).toContain(t('deploymentTelemetry.product.impact.commits', { count: 3, files: 2 }));
       });

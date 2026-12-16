@@ -2881,7 +2881,7 @@ const MORE_RAILPACK_FIELDS: readonly DeploymentRailpackFieldKey[] = ['root', 'fr
 function DeploymentRailpackAuthorFields({ lifetime, sourceId, hint, ...fields }: Omit<
   React.ComponentProps<typeof DeploymentRailpackFields>, 'testID' | 'recognized'
 > & Readonly<{ lifetime: ServerAccountScopeLifetime | null; sourceId: string; hint: RecognizedRepositoryRead | null }>) {
-  const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '');
+  const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '', 'machine');
   const recognized = useRecognizedApplications(lifetime, checkout, hint === null);
   return <DeploymentRailpackFields {...fields} testID="project-deployments.draft.railpack" recognized={hint ?? recognized.read} />;
 }
@@ -2899,7 +2899,7 @@ function SteppedRailpackBuildFields(props: Omit<
   const { lifetime, sourceId, hint, builderCustomized, builderField, reviewSetupItem, ...fields } = props;
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-  const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '');
+  const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '', 'machine');
   const recognizedRead = useRecognizedApplications(lifetime, checkout, hint === null);
   const recognized = hint ?? recognizedRead.read;
   const { hints } = resolveDeploymentRailpackHints(recognized, fields.value.root);

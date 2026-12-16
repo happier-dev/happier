@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { selectSourceCheckoutWorkspaceRefs } from '@/sync/domains/workspaces/workspaceRefs';
 import {
@@ -18,6 +19,16 @@ import { t } from '@/text';
 export function useOwnSourceCheckout(
   projectSourceId: string,
   serverId: string,
+  target: 'machine',
+): MachineWorkspaceRefV1 | null;
+export function useOwnSourceCheckout(
+  projectSourceId: string,
+  serverId: string,
+): WorkspaceRefV1 | null;
+export function useOwnSourceCheckout(
+  projectSourceId: string,
+  serverId: string,
+  target?: 'machine',
 ): WorkspaceRefV1 | null {
   const refs = useWorkspaceRefs();
   return React.useMemo(
@@ -26,15 +37,15 @@ export function useOwnSourceCheckout(
         Array.isArray(refs) ? refs : [],
         projectSourceId,
         serverId,
+        target,
       ).reduce<WorkspaceRefV1 | null>(
         (latest, ref) =>
-          latest === null ||
-          (ref.lastOpenedAtMs ?? 0) > (latest.lastOpenedAtMs ?? 0)
+          latest === null || (ref.lastOpenedAtMs ?? 0) > (latest.lastOpenedAtMs ?? 0)
             ? ref
             : latest,
         null,
       ),
-    [refs, projectSourceId, serverId],
+    [refs, projectSourceId, serverId, target],
   );
 }
 

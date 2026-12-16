@@ -1612,11 +1612,12 @@ it('does not republish the modal footer after an unrelated editor render', async
   }
 });
 
-it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
+it.each(['vercel', 'pages', 'pages-checkout', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
   const settings = fixture === 'workers-settings';
   const uploadCard = fixture === 'workers-upload-card';
   const card = settings || uploadCard;
-  const provider = fixture === 'vercel' || fixture === 'pages' ? fixture : 'workers';
+  const pagesCheckout = fixture === 'pages-checkout';
+  const provider = pagesCheckout ? 'pages' : fixture === 'vercel' || fixture === 'pages' ? fixture : 'workers';
   const plugin = provider === 'vercel' ? await import('../../../../../../packages/plugins/deploy-vercel/src/index')
     : await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
   const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
@@ -1632,8 +1633,8 @@ it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'
   const serverId = await homes.addHome({ name: 'Create notice', serverUrl: `https://${provider}-create-notice.test`,
     serverIdentityId: `srv_${serverIdentity.repeat(32)}`, accountId, currentAccount: true });
   const context = await captureLazyActionAccountContext(serverId);
-  const projectSourceId = settings ? 'workers-source' : '';
-  if (settings) homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
+  const projectSourceId = settings ? 'workers-source' : pagesCheckout ? 'pages-source' : '';
+  if (projectSourceId) homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
     id: projectSourceId, revision: 1, name: 'Worker', owner: { kind: 'account', accountId }, audience: [],
     createdByAccountId: accountId, defaultRef: 'main', repository: {
       provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, protocol: 'https',
@@ -1663,6 +1664,9 @@ it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'
     catch { return { ok: false, code: 'invalid_parameters' }; }
   });
   const prepared = vi.fn();
+  const { storage } = await import('@/sync/domains/state/storage');
+  const { profileScope, projectAccountRows } = storage.getState();
+  const inspectedOutput: unknown[] = [];
   try {
     await publishMachineInventoryForTest(context, [createMachineFixture({ id: machineId, installationId, activeAt: Date.now(), access: {
       custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
@@ -1677,6 +1681,33 @@ it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'
             ? [{ value: 'a'.repeat(43), label: 'Production' }, { value: 'b'.repeat(43), label: 'Alternate' }]
             : value ? [{ value, label: value }] : [] };
       } });
+    if (pagesCheckout) {
+      const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+      const { ProjectDefinitionInspectOutputSchema } = await import('@happier-dev/protocol/actions/projectDefinitionActionFamily');
+      const { readProjectManifestDocument } = await import('@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument');
+      const source = { sourceId: projectSourceId, revision: 1 };
+      storage.setState({ profileScope: context.accountLifetime.scope });
+      applyProjectAccountRowsFixture(storage, { workspaceRefs: [
+        { id: 'pages-checkout', serverId, machineId: 'pages-checkout-machine', rootPath: '/pages',
+          createdAtMs: 1, lastOpenedAtMs: 1, source },
+        { id: 'managed-pages', serverId, rootPath: '/guest-pages', createdAtMs: 2, lastOpenedAtMs: 2,
+          source, v: 2, kind: 'managed', managedId: 'managed-pages',
+          controller: { machineId: 'managed-controller', installationId: 'managed-installation' } },
+      ] });
+      await answerExternalActionAccountForHome(homes, serverId, {
+        actionId: 'projects.inspect', machineId: 'pages-checkout-machine', installationId: 'pages-checkout-installation',
+        additionalMachines: [{ machineId, installationId }], tokenEpoch: 0, requesterInvocation: 'none',
+        execute(input) {
+          inspectedOutput.push(input);
+          return ProjectDefinitionInspectOutputSchema.parse({
+            definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument('{ "version": 1 }\n') },
+            detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
+              applications: [], staticOutputDirectory: 'dist/app' },
+            importCandidates: [],
+          });
+        },
+      });
+    }
     const { View } = await import('react-native');
     const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
       environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
@@ -1707,6 +1738,24 @@ it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'
       const nameField = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'resourceName');
       await waitForHomeGovernance(() => expect(nameField(), screen.getTextContent()).toBeDefined());
       await act(async () => nameField()!.props.onPatch({ ...nameField()!.props.input, resourceName: 'notice-site' }));
+    }
+    if (pagesCheckout) {
+      const sourceMethodField = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'sourceMethod');
+      await waitForHomeGovernance(() => expect(sourceMethodField()).toBeDefined());
+      await act(async () => {
+        const field = sourceMethodField()!;
+        field.props.onPatch({ ...field.props.input, sourceMethod: 'upload' });
+      });
+      const outputFolder = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'outputDirectory');
+      await waitForHomeGovernance(() => {
+        expect(outputFolder(), screen.getTextContent()).toBeDefined();
+        expect(outputFolder()?.props.input.outputDirectory, screen.getTextContent()).toBe('dist/app');
+      });
+      expect(inspectedOutput).toEqual([expect.objectContaining({ workspace: expect.objectContaining({
+        workspaceId: 'pages-checkout', machineId: 'pages-checkout-machine', rootPath: '/pages',
+      }), read: { kind: 'applications' } })]);
+      await screen.unmount();
+      return;
     }
     if (provider === 'pages') {
       const outputFolder = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'outputDirectory');
@@ -1766,6 +1815,7 @@ it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'
     await kit.dispose();
     await installed.dispose();
     context.dispose();
+    if (pagesCheckout) storage.setState({ profileScope, projectAccountRows });
   }
 });
 

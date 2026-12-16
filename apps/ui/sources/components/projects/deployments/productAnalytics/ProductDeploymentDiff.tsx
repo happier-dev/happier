@@ -1,4 +1,5 @@
 import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
@@ -7,7 +8,6 @@ import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { scmReviewComparisonOfCaptured } from '@/sync/domains/scm/diffSummary/selection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 import { DeploymentSourceCheckoutRow, useOwnSourceCheckout } from '../DeploymentSourceCheckoutRow';
 import { useDeploymentRepositoryComparison } from '../useDeploymentRepositoryComparison';
@@ -21,14 +21,14 @@ type Props = Readonly<{
 /** Mounted only when the person asks to view the changes between the two releases. */
 export function ProductDeploymentDiff(props: Props) {
   const { serverId } = props.lifetime.scope;
-  const workspace = useOwnSourceCheckout(props.projectSourceId, serverId);
+  const workspace = useOwnSourceCheckout(props.projectSourceId, serverId, 'machine');
   return workspace
     ? <ProductDeploymentCheckoutDiff {...props} workspace={workspace} />
     : <DeploymentSourceCheckoutRow testID="product-deployment-diff.checkout" projectSourceId={props.projectSourceId}
         serverId={serverId} checkout={null} purpose={t('projects.deployments.editors.comparisonNeedsCheckout')} />;
 }
 
-function ProductDeploymentCheckoutDiff({ lifetime, range, workspace }: Props & { workspace: WorkspaceRefV1 }) {
+function ProductDeploymentCheckoutDiff({ lifetime, range, workspace }: Props & { workspace: MachineWorkspaceRefV1 }) {
   const router = useRouter();
   const { serverId, accountId } = lifetime.scope;
   const active = lifetime.isCurrent();
