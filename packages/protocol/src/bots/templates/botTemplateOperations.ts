@@ -157,20 +157,21 @@ function summary(draft: BotTemplateDraftV1): BotTemplateDraftResultV1['summary']
 async function readRecreatedDraftSkills(port: BotTemplateOperationPortV1, metadata: Readonly<Record<string, unknown>>,
   context: ActionExecutorContext): Promise<BotTemplateDraftV1['candidates']['skills']> {
   const saved = readSessionCapabilitySelectionFromMetadataV1(metadata);
-  const skills: BotTemplateDraftV1['candidates']['skills'] = [];
-  for (const skillId of saved.skills.forceIncludeSkillIds) {
-    if (readSessionCapabilityOverrideV1(saved, 'skill', skillId) !== 'on') continue;
-    const read = port.recipient?.content?.skillsRead ?? failure('unsupported_action');
+  const selectedSkillIds = saved.skills.forceIncludeSkillIds.filter(
+    skillId => readSessionCapabilityOverrideV1(saved, 'skill', skillId) === 'on',
+  );
+  if (!selectedSkillIds.length) return [];
+  const read = port.recipient?.content?.skillsRead ?? failure('unsupported_action');
+  return Promise.all(selectedSkillIds.map(async (skillId, index) => {
     const raw = await read({ skillId, includeFileContents: true, signal: context.signal }, context);
     context.signal?.throwIfAborted();
     const refused = readOperationFailure(raw);
     if (refused) throw refused;
     const skill = SkillReadResultV1Schema.safeParse(raw);
     if (!skill.success || !skill.data.fileContents) return failure('invalid_result');
-    skills.push({ key: `skill-${skills.length + 1}`, title: skill.data.name, bundleSchemaId: 'skills.skill_md_v1',
-      entries: skill.data.fileContents, selection: 'as_is' });
-  }
-  return skills;
+    return { key: `skill-${index + 1}`, title: skill.data.name, bundleSchemaId: 'skills.skill_md_v1',
+      entries: skill.data.fileContents, selection: 'as_is' } satisfies BotTemplateDraftV1['candidates']['skills'][number];
+  }));
 }
 
 /** The admitted release supplies the same download bytes for granted and one-time link previews. */

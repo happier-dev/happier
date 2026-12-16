@@ -50,7 +50,7 @@ function fixture(options?: { grant?: () => Promise<void>; signedInLink?: BotTemp
 }
 
 describe('template Actions through the executor', () => {
-  it('recreates and reopens a missing private draft with only the source Bot’s saved Skill', async () => {
+  it('reads both saved Skills before either settles and reopens the draft in selection order', async () => {
     const records = new Map<string, PromptLibraryStoredArtifact>();
     let metadata: Readonly<Record<string, unknown>> = {};
     const readArtifact = async (id: string) => records.get(id) ?? null;
@@ -79,7 +79,10 @@ describe('template Actions through the executor', () => {
       })(actionId, input, { surface: context.surface ?? null, invocationServices: context.invocationServices }, context.signal);
     const skillsRead: NonNullable<ActionExecutorDeps['skillsRead']> = ({ signal, ...request }) =>
       readSkillInLibrary({ store: { read: readArtifact }, request, signal });
-    const f = fixture({ readSourceMetadata: () => metadata, recipient: { content: { skillsRead },
+    let readSelectedSkill = skillsRead;
+    const f = fixture({ readSourceMetadata: () => metadata, recipient: { content: {
+      skillsRead: (request, readContext) => readSelectedSkill(request, readContext),
+    },
       readSession: async () => ({ metadata, revision: 1 }),
       writeInstance: async () => { throw new Error('Recreate only writes a private draft'); } } });
     const context = { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'author' } as const;
@@ -91,20 +94,54 @@ describe('template Actions through the executor', () => {
     };
     const first = await createSkill('older');
     const selected = await createSkill('selected');
+    const alsoSelected = await createSkill('also-selected');
     await createSkill('elsewhere');
     expect(await setSkill(first.skillId, 'on', context)).toMatchObject({ ok: true, state: 'on' });
     expect(await f.run('template.draft', { sourceSessionRef, content })).toMatchObject({ ok: true, result: { draftArtifactId: draftId } });
     await f.boundary.transport.delete(draftId);
     expect(await setSkill(first.skillId, 'off', context)).toMatchObject({ ok: true, state: 'off' });
     expect(await setSkill(selected.skillId, 'on', context)).toMatchObject({ ok: true, state: 'on' });
+    expect(await setSkill(alsoSelected.skillId, 'on', context)).toMatchObject({ ok: true, state: 'on' });
     const savedSkill = SkillReadResultV1Schema.parse(await skillsRead({ skillId: selected.skillId, includeFileContents: true }, context));
+    const secondSavedSkill = SkillReadResultV1Schema.parse(await skillsRead({ skillId: alsoSelected.skillId, includeFileContents: true }, context));
     expect(savedSkill.skillMd).toContain('Use selected.');
-    const recreated = await f.run('template.draft', { sourceSessionRef, content, candidates: { memoryRules: [], skills: [] } });
-    expect(recreated).toMatchObject({ ok: true, result: { draftArtifactId: draftId, summary: { includes: { skills: 1 } } } });
+    expect(secondSavedSkill.skillMd).toContain('Use also-selected.');
+    const firstReadStarted = Promise.withResolvers<void>();
+    const releaseFirstRead = Promise.withResolvers<void>();
+    const secondReadFinished = Promise.withResolvers<void>();
+    const started: string[] = [];
+    readSelectedSkill = async (request, readContext) => {
+      if ('skillId' in request) started.push(request.skillId);
+      if ('skillId' in request && request.skillId === selected.skillId) {
+        firstReadStarted.resolve();
+        await releaseFirstRead.promise;
+      }
+      try {
+        return await skillsRead(request, readContext);
+      } finally {
+        if ('skillId' in request && request.skillId === alsoSelected.skillId) secondReadFinished.resolve();
+      }
+    };
+    const draftInput = { sourceSessionRef, content, candidates: { memoryRules: [], skills: [] } };
+    const recreating = f.run('template.draft', draftInput);
+    await Promise.race([firstReadStarted.promise, recreating]);
+    const startedBeforeEitherSettled = [...started];
+    if (startedBeforeEitherSettled.includes(alsoSelected.skillId)) await secondReadFinished.promise;
+    releaseFirstRead.resolve();
+    expect(await recreating).toMatchObject({ ok: true, result: { draftArtifactId: draftId, summary: { includes: { skills: 2 } } } });
     const stored = await f.boundary.forAccount('author').read(draftId);
     expect(stored && readBotTemplateArtifactV1(stored)).toMatchObject({ state: 'draft', candidates: {
-      skills: [expect.objectContaining({ title: 'selected', entries: savedSkill.fileContents })],
+      skills: [expect.objectContaining({ key: 'skill-1', title: 'selected', entries: savedSkill.fileContents }),
+        expect.objectContaining({ key: 'skill-2', title: 'also-selected', entries: secondSavedSkill.fileContents })],
     } });
+    expect(started).toEqual([selected.skillId, alsoSelected.skillId]);
+
+    readSelectedSkill = skillsRead;
+    await f.boundary.transport.delete(draftId);
+    records.delete(alsoSelected.skillId);
+    expect(await f.run('template.draft', draftInput)).toMatchObject({ ok: false, errorCode: 'not_found' });
+    expect(await f.boundary.forAccount('author').read(draftId)).toBeNull();
+    expect(startedBeforeEitherSettled).toEqual([selected.skillId, alsoSelected.skillId]);
   });
 
   it('rejects malformed draft art and carries normalized art through release and recipient preview', async () => {
