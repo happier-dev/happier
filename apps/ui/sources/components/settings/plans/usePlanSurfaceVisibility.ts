@@ -22,8 +22,10 @@ export function usePlanSurfaceVisibility(): PlanSurfaceVisibility {
 }
 
 /** Both feature decisions fail closed, and only the plan presentation needs the paid-plan decision. */
-export function usePlanSurfaceAvailability(): Omit<PlanSurfaceVisibility, 'paidPlans'> {
-    const { plans: plansDecision, supporter: supporterDecision } = useFeatureDecisions(PLAN_SURFACE_FEATURES);
+export function usePlanSurfaceAvailability(
+    scopeKind: 'main_selection' | 'runtime' = 'main_selection',
+): Omit<PlanSurfaceVisibility, 'paidPlans'> {
+    const { plans: plansDecision, supporter: supporterDecision } = useFeatureDecisions(PLAN_SURFACE_FEATURES, { scopeKind });
     const plans = plansDecision?.state === 'enabled';
     const supporter = supporterDecision?.state === 'enabled';
     return { visible: plans || supporter, plans, supporter, resolved: plansDecision != null && supporterDecision != null };

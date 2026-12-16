@@ -10,8 +10,10 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { Item } from '@/components/ui/lists/Item';
 import { CreditsScreen } from '@/components/settings/credits/CreditsScreen';
 import { renderScreen } from '@/dev/testkit';
+import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -113,6 +115,45 @@ describe('PlanSupporterScreen', () => {
     let summary: () => Response;
     let planReads = 0;
     let lastPlanPath = '';
+
+    it('does not request a plan from Dev Purchases when the Home hides Plans and Supporter', async () => {
+        const { default: PurchasesDevScreen } = await import('@/app/(app)/dev/purchases');
+        const { serverId } = getActiveServerSnapshot();
+        const features = createRootLayoutFeaturesResponse({
+            features: { plans: { enabled: false }, supporter: { enabled: false } },
+        });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        respond = () => new Response('{}', { status: 404 });
+
+        const screen = await renderScreen(<PurchasesDevScreen />);
+        try {
+            await flush();
+            expect(planReads).toBe(0);
+            expect(screen.getTextContent()).not.toContain('Refresh Purchases');
+            expect(screen.getTextContent()).not.toContain('No active paid plan');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([404, 503])('distinguishes a cold Dev Purchases failure (%s) from a ready Free plan and permits retry', async (status) => {
+        const { default: PurchasesDevScreen } = await import('@/app/(app)/dev/purchases');
+        respond = () => new Response('{}', { status });
+        const screen = await renderScreen(<PurchasesDevScreen />);
+        try {
+            await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe(status === 404 ? 'unavailable' : 'error'));
+            expect(screen.getTextContent()).not.toContain('No active paid plan');
+            expect(screen.getTextContent()).not.toContain('Inactive');
+            respond = () => Response.json(freeOnCloud([]));
+            const refresh = screen.findAllByType(Item).find(node => node.props.title === 'Refresh Purchases');
+            await pressTestInstanceAsync(refresh, 'Refresh Purchases');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('No active paid plan'));
+            expect(screen.getTextContent()).toContain('Free');
+            expect(planReads).toBe(2);
+        } finally {
+            await screen.unmount();
+        }
+    });
 
     it.each([true, false])('uses plans.paid=%s for the ladder on a custom Home URL', async (paid) => {
         await upsertAndActivateServer({ serverUrl: 'https://qa-plans.example.test' });
