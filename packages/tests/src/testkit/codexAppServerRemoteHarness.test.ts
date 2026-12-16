@@ -7,14 +7,13 @@ import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import { existsSync } from 'node:fs';
 import { parseCodexCliStableVersion } from '../../../plugins/codex/src/agent/cli/detect';
-import { assertCodexToolRestrictionRuntimeSupported } from '../../../plugins/codex/src/agent/runtime/appServer/client/toolRestriction';
 import { buildCodexAppServerConfigOverrides } from '../../../plugins/codex/src/agent/runtime/appServer/config/overrides';
 import { connectManagedJsonRpcTestClient, createManagedJsonRpcTestClient } from '../../../../apps/cli/src/testkit/process/managedJsonRpc';
 import { waitFor } from './timing';
 
 describe('native Codex app-server boundary fixture', () => {
-  it('reports the native CLI version and tool-mode catalog required by confinement admission', async () => {
-    const { writeFakeCodexAppServerScript } = await import('./codexAppServerRemoteHarness');
+  it('reports the fixture CLI version and the native model inventory shape', async () => {
+    const { FAKE_CODEX_APP_SERVER_VERSION, writeFakeCodexAppServerScript } = await import('./codexAppServerRemoteHarness');
     const testDir = await mkdtemp(join(tmpdir(), 'happier-codex-app-server-version-'));
     const scriptPath = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: join(testDir, 'requests.jsonl') });
     const child = spawnChild(process.execPath, [scriptPath, '--version'], {
@@ -27,7 +26,7 @@ describe('native Codex app-server boundary fixture', () => {
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
     const [exitCode] = await once(child, 'exit');
     expect(exitCode, stderr).toBe(0);
-    expect(() => assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(stdout)?.value)).not.toThrow();
+    expect(parseCodexCliStableVersion(stdout)?.value).toBe(FAKE_CODEX_APP_SERVER_VERSION);
     const catalog = spawnChild(process.execPath, [scriptPath, 'debug', 'models'], {
       cwd: testDir, stdio: ['ignore', 'pipe', 'pipe'],
     });

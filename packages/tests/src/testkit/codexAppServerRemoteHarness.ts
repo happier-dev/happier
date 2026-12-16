@@ -19,6 +19,8 @@ import { resolveCliTestLaunchSpec } from './process/cliLaunchSpec';
 import { createSessionWithCiphertexts, fetchSessionV2, type SessionV2 } from './sessions';
 import { waitFor } from './timing';
 
+export const FAKE_CODEX_APP_SERVER_VERSION = '0.162.1';
+
 export type FakeCodexAppServerRequest = Readonly<{
   method?: string;
   params?: Record<string, unknown> | null;
@@ -122,7 +124,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'import { dirname } from "node:path";',
     `import WebSocketPackage from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('ws')).href)};`,
     'const { WebSocketServer } = WebSocketPackage;',
-    `const nativeVersion = ${JSON.stringify('0.162.1')};`,
+    `const nativeVersion = ${JSON.stringify(FAKE_CODEX_APP_SERVER_VERSION)};`,
     'if (process.argv.includes("--version")) { console.log(`codex-cli ${nativeVersion}`); process.exit(0); }',
     'if (process.argv[2] === "features") process.exit(0);',
     'if (process.argv[3] === "proxy") {',
