@@ -68,6 +68,75 @@ describe('published selected key-flow reads', () => {
         }
     });
 
+    it('does not report a saved flow up on complete evidence from only one selected route', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const capabilities = resolveDeploymentTelemetryCapabilitiesV1({ metrics: true, traces: true });
+        const routes = [{ method: 'GET', route: '/ready' }, { method: 'POST', route: '/checkout' }];
+        const healthChecks = {
+            async readSource() {
+                return { v: 1, subject: { kind: 'environment', environmentId: 'mixed-routes' }, checks: [{
+                    checkId: 'routes', kind: database.TELEMETRY_KEY_FLOW_HEALTH_KIND_V1,
+                    binding: { kind: 'healthCheck' }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1,
+                    config: { environmentId: 'mixed-routes', serviceName: 'checkout', measure: { kind: 'route', routes, statistic: 'errorRate' },
+                        windowMs: 1000, threshold: { operator: 'above', value: 0.1 } },
+                }] };
+            },
+        } satisfies Partial<PluginServices['healthChecks']>;
+        const deploymentTelemetry = { async readAssignments() {
+            return [{ environmentId: 'mixed-routes', tokenHash: null, capabilities }];
+        } } satisfies Partial<PluginServices['deploymentTelemetry']>;
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, healthChecks, deploymentTelemetry } });
+        let receiver: Awaited<ReturnType<typeof lease.runtime.acquireReceiver>> | undefined;
+        const label = (key: string, value: string) => ({ key, value: { stringValue: value } });
+        const resource = { attributes: [label('service.name', 'checkout')] };
+        const routeLabels = ({ method, route }: typeof routes[number], status: string) => [
+            label('http.request.method', method), label('http.route', route),
+            { key: 'http.response.status_code', value: { intValue: status } },
+        ];
+        const send = async (signal: 'metrics' | 'traces', body: unknown) => {
+            const response = await fetch(`${receiver!.endpoint}/v1/${signal}`, { method: 'POST',
+                headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+            expect(response.status).toBe(200);
+            expect(await response.json()).not.toHaveProperty('partialSuccess');
+        };
+        const sendHistogram = (route: typeof routes[number]) => send('metrics', { resourceMetrics: [{
+            resource, scopeMetrics: [{ metrics: [{ name: 'http.server.request.duration', unit: 's',
+                histogram: { aggregationTemporality: 1, dataPoints: [{ attributes: routeLabels(route, '200'),
+                    startTimeUnixNano: '1000000000', timeUnixNano: '2000000000', count: '100', explicitBounds: [0.1],
+                    bucketCounts: ['100', '0'] }] } }] }],
+        }] });
+        const run = () => host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1),
+            { sourceInstanceId: 'health:environment:mixed-routes', checkId: 'routes' },
+            { chosenMachine: { machineId: 'collector', installationId: 'installed' } });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(2000);
+        try {
+            receiver = await lease.runtime.acquireReceiver({ port: 0, context: { partition: 'environment:mixed-routes', capabilities } });
+            await send('traces', { resourceSpans: [{ resource, scopeSpans: [{ spans: [{
+                name: 'POST /checkout', traceId: '00112233445566778899aabbccddeeff', spanId: '0011223344556677', kind: 2,
+                startTimeUnixNano: '1500000000', endTimeUnixNano: '1600000000', attributes: routeLabels(routes[1]!, '500'),
+            }] }] }] });
+            expect(await run()).toMatchObject({ status: 'unknown',
+                measurements: { basis: 'sampled_spans', completeness: 'unknown' } });
+            await sendHistogram(routes[0]!);
+            expect(await run()).toMatchObject({ status: 'unknown',
+                measurements: { basis: 'mixed_telemetry', completeness: 'unknown', reasons: ['sampled_traffic'] } });
+            await sendHistogram(routes[1]!);
+            expect(await run()).toMatchObject({ status: 'up',
+                measurements: { basis: 'metric_points', completeness: 'complete', requestCount: 200, value: 0 } });
+        } finally {
+            vi.useRealTimers();
+            await receiver?.release();
+            await host.dispose();
+            await lease.release();
+            fixture.close();
+        }
+    });
+
     it('preserves a remote Spend collector failure in the saved check response', async () => {
         const failure = { ok: false, status: 'failed', code: 'collector_unavailable',
             reason: 'collector_read_failed', cause: { source: 'transport', code: 'disconnected', message: 'Collector disconnected' } } as const;

@@ -176,6 +176,7 @@ export type CaptureHttpSpanSummary = Readonly<{
  p50Ms: number;
  p95Ms: number;
  serviceNames: readonly (string | null)[];
+ routeCount?: number;
 }>;
 
 type CaptureHttpSpanSelection = Pick<CaptureListInput, 'worktree' | 'serviceName' | 'serviceVersion' | 'endpoints' | 'excludeServiceNames'>
@@ -497,8 +498,10 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
     predicates.push(excludedServices);
     params.push(JSON.stringify([...input.excludeServiceNames]));
    }
+   const routeFields = input.endpoints === undefined ? '' : ',endpointMethod,endpointRoute';
+   const routeCount = input.endpoints === undefined ? '' : ',(SELECT COUNT(*) FROM (SELECT DISTINCT endpointMethod,endpointRoute FROM selected)) AS routeCount';
    const statement = `WITH selected AS MATERIALIZED (
- SELECT id,at,serviceName,durationMs,CASE WHEN outcome = 'error' OR httpStatusCode >= 500 THEN 1 ELSE 0 END AS error
+ SELECT id,at,serviceName,durationMs,CASE WHEN outcome = 'error' OR httpStatusCode >= 500 THEN 1 ELSE 0 END AS error${routeFields}
  FROM captureSummaries WHERE ${predicates.join(' AND ')}
 ), ranked AS (
  SELECT durationMs,error,ROW_NUMBER() OVER (ORDER BY durationMs) AS rank,COUNT(*) OVER () AS total FROM selected
@@ -508,7 +511,7 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
 SELECT COUNT(*) AS requestCount,AVG(error) AS errorRate,
  MAX(CASE WHEN rank = (total + 1) / 2 THEN durationMs END) AS p50Ms,
  MAX(CASE WHEN rank = (total * 95 + 99) / 100 THEN durationMs END) AS p95Ms,
- (SELECT json_group_array(serviceName ORDER BY at DESC,id DESC) FROM producerReads WHERE position = 1) AS producers
+ (SELECT json_group_array(serviceName ORDER BY at DESC,id DESC) FROM producerReads WHERE position = 1) AS producers${routeCount}
 FROM ranked HAVING COUNT(*) > 0`;
    // Preserve the existing paged read when the combined producer list cannot fit the host database envelope.
    const inputBytes = params.reduce<number>((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value) : 8),

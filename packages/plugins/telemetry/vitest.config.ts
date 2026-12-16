@@ -20,6 +20,6 @@ const reactNativeWebAliases = [
 export default defineConfig({
  root: import.meta.dirname,
  resolve: { alias: reactNativeWebAliases, dedupe: ['react', 'react-dom'] },
- plugins: [createWorkspacePackageSourcesPlugin(['plugin-sdk','plugin-ui','protocol','database-protocol','databases','triage-protocol','triage-sources','deployment-protocol','cli-common','channels-protocol'].map(name => ({ packageName: `@happier-dev/${name}`, packageSourceRoot: resolve(import.meta.dirname, '../..', name, 'src') })))],
+ plugins: [createWorkspacePackageSourcesPlugin(['analytics','plugin-sdk','plugin-ui','protocol','database-protocol','databases','triage-protocol','triage-sources','deployment-protocol','cli-common','channels-protocol'].map(name => ({ packageName: `@happier-dev/${name}`, packageSourceRoot: resolve(import.meta.dirname, '../..', name, 'src') })))],
  test: { ...resolveVitestWorkers(), environment: 'node', include: ['src/**/*.test.ts', 'src/**/*.test.tsx'] },
 });

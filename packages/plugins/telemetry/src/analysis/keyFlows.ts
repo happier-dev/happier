@@ -27,12 +27,25 @@ export function selectKeyFlowHttpHistogram(input: KeyFlowSelection & Pick<KeyFlo
     return input.points.filter(point => point.metricType === 'histogram' && point.name === 'http.server.request.duration'
         && (input.serviceName === undefined || point.serviceName === input.serviceName)
         && (input.serviceVersion === undefined || point.serviceVersion === input.serviceVersion)
-        && (!routes || routes.has(keyFlowRouteKey(point.dimensions['http.request.method'] ?? point.dimensions['http.method'], point.dimensions['http.route']))));
+        && (!routes || routes.has(keyFlowMetricRoute(point))));
+}
+
+export function keyFlowMetricRoute(point: NormalizedMetricPoint): string {
+    return keyFlowRouteKey(point.dimensions['http.request.method'] ?? point.dimensions['http.method'], point.dimensions['http.route']);
+}
+
+export function keyFlowRoutesWithoutHistogram(
+    routes: Extract<KeyFlowSelection['measure'], { kind: 'route' }>['routes'],
+    histogram: readonly NormalizedMetricPoint[],
+) {
+    const measured = new Set(histogram.map(keyFlowMetricRoute));
+    return routes.filter(route => !measured.has(keyFlowRouteKey(route.method, route.route)));
 }
 
 function selectKeyFlowHttpEvidence(input: KeyFlowWindowInput) {
     const histogram = selectKeyFlowHttpHistogram(input);
-    const routes = input.measure.kind === 'route' ? new Set(input.measure.routes.map(item => keyFlowRouteKey(item.method, item.route))) : undefined;
+    const unmeasured = input.measure.kind === 'route' ? keyFlowRoutesWithoutHistogram(input.measure.routes, histogram) : undefined;
+    const routes = unmeasured && new Set(unmeasured.map(item => keyFlowRouteKey(item.method, item.route)));
     const measuredServices = input.serviceName === undefined && input.measure.kind === 'http' && input.measure.statistic === 'requests'
         ? new Set(histogram.map(point => point.serviceName)) : undefined;
     const spans = input.spans.filter(span => span.kind === 'span' && span.spanKind === 2
@@ -40,7 +53,7 @@ function selectKeyFlowHttpEvidence(input: KeyFlowWindowInput) {
         && !measuredServices?.has(span.serviceName ?? undefined)
         && span.at >= input.window.since && span.at < input.window.until
         && (!routes || routes.has(keyFlowRouteKey(span.endpointMethod, span.endpointRoute))) && typeof span.durationMs === 'number');
-    return { histogram, spans };
+    return { histogram, spans, routes };
 }
 
 /** Authored emitted identities only: no URL inference, learned routes or correlation engine. */
@@ -66,7 +79,13 @@ export function analyzeKeyFlowEvidence(input: KeyFlowWindowInput): {
             completeness: result.status === 'inconclusive' ? 'unknown' : result.status, reasons: [...result.reasons] } };
     }
     const measure = input.measure;
-    const { histogram, spans } = selectKeyFlowHttpEvidence(input);
+    const { histogram, spans, routes } = selectKeyFlowHttpEvidence(input);
+    if (histogram.length && routes?.size) {
+        // Samples cannot complete the histogram population of the remaining routes.
+        const hasSamples = Boolean(input.spanSummary) || spans.length > 0;
+        return { measurements: { ...empty(input, [hasSamples ? 'sampled_traffic' : 'no_traffic']),
+            basis: hasSamples ? 'mixed_telemetry' : 'metric_points' } };
+    }
     if (histogram.length) {
         const latency = analyzeMetricWindow(histogram, { ...input.window,
             statistic: measure.statistic === 'p50' ? 'p50' : 'p95' });
@@ -108,6 +127,13 @@ export function analyzeKeyFlowEvidence(input: KeyFlowWindowInput): {
     // Trace samples are observed traffic, never a claim about the full request population.
     const sample = input.spanSummary === undefined ? summarizeSampledSpans(spans) : input.spanSummary;
     if (!sample) return { measurements: empty(input, ['no_traffic']) };
+    if (routes) {
+        const observedRoutes = sample.routeCount ?? new Set(spans.map(span =>
+            keyFlowRouteKey(span.endpointMethod, span.endpointRoute))).size;
+        if (observedRoutes < routes.size) {
+            return { measurements: { ...empty(input, ['no_traffic']), basis: 'sampled_spans' } };
+        }
+    }
     const { requestCount, p50Ms, p95Ms, errorRate, serviceNames } = sample;
     return { measurements: { measure: measure.statistic, value: measure.statistic === 'requests' ? requestCount
         : measure.statistic === 'errorRate' ? errorRate : measure.statistic === 'p50' ? p50Ms : p95Ms,

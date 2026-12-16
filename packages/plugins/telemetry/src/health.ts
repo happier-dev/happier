@@ -22,7 +22,7 @@ import { localCaptureBackground } from './background.js';
 import type { CaptureRuntime } from './runtime.js';
 import type { CaptureHttpSpanSummary, CaptureSummary } from './store/capture.js';
 import { telemetryPartition } from './telemetry/assignments.js';
-import { analyzeKeyFlow, analyzeKeyFlowEvidence, evaluateKeyFlow, keyFlowRouteKey, selectKeyFlowHttpHistogram, type KeyFlowMeasurements } from './analysis/keyFlows.js';
+import { analyzeKeyFlow, analyzeKeyFlowEvidence, evaluateKeyFlow, keyFlowMetricRoute, keyFlowRouteKey, keyFlowRoutesWithoutHistogram, selectKeyFlowHttpHistogram, type KeyFlowMeasurements } from './analysis/keyFlows.js';
 import type { MetricInterval } from './analysis/metrics.js';
 import { keyFlowConfigSchema, keyFlowReadInputSchema, keyFlowReadResultSchema, type KeyFlowReadInput } from './healthSchemas.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
@@ -65,22 +65,21 @@ function trafficMetricName(measure: TrafficReadInput['measure']) {
 
 async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficReadInput, worktree: string,
     points: readonly NormalizedMetricPoint[], includeTrend = true) {
-    const wanted = input.measure.kind === 'route'
-        ? new Set(input.measure.routes.map(route => keyFlowRouteKey(route.method, route.route))) : undefined;
-    const selectedPoints = wanted ? points.filter(point => wanted.has(keyFlowRouteKey(
-        point.dimensions['http.request.method'] ?? point.dimensions['http.method'], point.dimensions['http.route']))) : points;
+    const selectedPoints = input.measure.kind === 'route' ? selectKeyFlowHttpHistogram({ ...input, points }) : points;
     const spans: CaptureSummary[] = [];
     let spanSummary: CaptureHttpSpanSummary | null | undefined;
     if (input.measure.kind !== 'runtime') {
         const histogram = selectKeyFlowHttpHistogram({ ...input, points: selectedPoints });
+        const endpoints = input.measure.kind === 'route' ? keyFlowRoutesWithoutHistogram(input.measure.routes, histogram) : undefined;
         const mixTraffic = input.serviceName === undefined && input.measure.kind === 'http' && input.measure.statistic === 'requests';
-        if (selectedPoints.length === 0 || mixTraffic) {
+        if (endpoints ? endpoints.length > 0 : selectedPoints.length === 0 || mixTraffic) {
             const selection = { worktree, serviceName: input.serviceName, serviceVersion: input.serviceVersion,
-                excludeServiceNames: new Set(histogram.map(point => point.serviceName)),
-                endpoints: input.measure.kind === 'route' ? input.measure.routes : undefined,
-                since: input.since, until: input.until };
-            // A chart of sampled spans still needs the individual observations. A mixed population has no comparable trend.
-            if (!includeTrend || histogram.length > 0) spanSummary = await runtime.store.summarizeHttpSpans(selection);
+                excludeServiceNames: endpoints ? undefined : new Set(histogram.map(point => point.serviceName)),
+                endpoints, since: input.since, until: input.until };
+            // Detail needs individual spans for the route breakdown. Finite checks need only the aggregate.
+            if (!includeTrend || (endpoints === undefined && histogram.length > 0)) {
+                spanSummary = await runtime.store.summarizeHttpSpans(selection);
+            }
             if (spanSummary === undefined) {
                 let before: Readonly<{ at: number; id: string }> | undefined;
                 do {
@@ -110,7 +109,7 @@ async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficRead
             const pointGroups = new Map<string, typeof points[number][]>();
             const spanGroups = new Map<string, CaptureSummary[]>();
             for (const point of selectedPoints) {
-                const key = keyFlowRouteKey(point.dimensions['http.request.method'] ?? point.dimensions['http.method'], point.dimensions['http.route']);
+                const key = keyFlowMetricRoute(point);
                 const group = pointGroups.get(key) ?? []; group.push(point); pointGroups.set(key, group);
             }
             for (const span of spans) {

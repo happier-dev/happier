@@ -20,6 +20,35 @@ describe('authored key-flow measured health', () => {
         expect(measured.producers).toEqual([{}]);
     });
 
+    it('does not report a multi-route flow healthy from one route histogram and another route sample', () => {
+        const ready = { method: 'GET', route: '/ready' };
+        const checkout = selector.measure.routes[0]!;
+        const input = {
+            ...selector, window,
+            measure: { kind: 'route' as const, routes: [ready, checkout], statistic: 'errorRate' as const },
+            spans: [request('checkout-error', 90, 'error')],
+        };
+        const histogram = (route: typeof ready, status: number, count: string): NormalizedMetricPoint => ({
+            metricType: 'histogram', name: 'http.server.request.duration', unit: 's', temporality: 'delta',
+            startTimeUnixNano: '1000000000', timeUnixNano: '2000000000', count,
+            bucketCounts: [count, '0', '0'], explicitBounds: [0.01, 0.1],
+            serviceName: 'checkout', dimensions: { 'http.request.method': route.method, 'http.route': route.route,
+                'http.response.status_code': status },
+        });
+        const threshold = { operator: 'above' as const, value: 0.1 };
+        const readyPoints = [histogram(ready, 200, '100')];
+        const mixed = analyzeKeyFlow({ ...input, points: readyPoints });
+        expect(evaluateKeyFlow(mixed, threshold, window.until, 'collector')).toMatchObject({
+            status: 'unknown', measurements: { basis: 'mixed_telemetry', completeness: 'unknown' },
+        });
+        expect(evaluateKeyFlow(analyzeKeyFlow({ ...input, points: readyPoints, spans: [] }), threshold, window.until, 'collector').status)
+            .toBe('unknown');
+        const complete = analyzeKeyFlow({ ...input, points: [...readyPoints, histogram(checkout, 200, '100')] });
+        expect(evaluateKeyFlow(complete, threshold, window.until, 'collector')).toMatchObject({
+            status: 'up', measurements: { basis: 'metric_points', completeness: 'complete', requestCount: 200, value: 0 },
+        });
+    });
+
     it('recovers measured error rate when retained cumulative error counts stop increasing', () => {
         const histogram = (status: number, count: string, at: string): NormalizedMetricPoint => ({ metricType: 'histogram',
             name: 'http.server.request.duration', unit: 's', temporality: 'cumulative', serviceName: 'checkout', serviceInstanceId: 'one',
