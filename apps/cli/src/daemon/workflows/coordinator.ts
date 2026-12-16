@@ -3286,7 +3286,7 @@ async function executeActionBlock(
     await context.deps.waitForNewWorkAdmission?.(context.signal);
     assertWorkflowAbortSignal(context);
     if (context.hasApprovedOperation !== false) {
-      stepAdmissionWitness = !context.cancelCleanup && row.lifecycle === 'admitting'
+      stepAdmissionWitness = !context.inCancelCleanup && row.lifecycle === 'admitting'
         ? context.deps.resolveActionStepWitness?.({ recordId: row.recordId, context: actionContext })
         : undefined;
     }

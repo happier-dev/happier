@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
 import {
   createWorkflowCoordinator,
@@ -12,7 +15,7 @@ import {
   projectWorkflowTerminalCustodySettlement,
 } from './production';
 import { isCleanlySettledWorkflowCoordinationResult } from '../automation/automationRunExecutor';
-import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 const executionTarget = { kind: 'session' } as const;
@@ -107,6 +110,57 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     expect(store.list().some((row) => row.blockId === 'run-failure')).toBe(false);
     expect(store.list().some((row) => row.blockId === 'after-work')).toBe(false);
     expect(store.list().some((row) => row.blockId === 'later')).toBe(false);
+  });
+
+  it('only resolves a preapproved Action witness before entering in-frame cancel cleanup', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const witnessRecordIds: string[] = [];
+    let listEffects = 0;
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      machinesList: async () => {
+        listEffects += 1;
+        return { items: [] };
+      },
+    });
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace,
+      executeStep: async () => ({ kind: 'cancelled', code: 'user_cancelled' }),
+      resolveActionStepWitness: ({ recordId }) => {
+        witnessRecordIds.push(recordId);
+        return undefined;
+      },
+      action: {
+        executor,
+        buildContext: async (input) => buildWorkflowActionContext(input),
+        observeRun: async () => { throw new Error('Listing has no execution Run'); },
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'cancel-cleanup-action-witness',
+      definition: definition([
+        { kind: 'action', id: 'list-before-cancel', actionId: 'machines.list', input: {} },
+        {
+          kind: 'group',
+          id: 'group',
+          body: [step('cancel')],
+          always: [{ kind: 'action', id: 'list-during-cleanup', actionId: 'machines.list', input: {} }],
+        },
+      ]),
+      inputs: {},
+      executionTarget,
+      authorization,
+      hasApprovedOperation: true,
+    });
+
+    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled' });
+    expect(listEffects).toBe(2);
+    const ordinary = store.list().find((row) => row.blockId === 'list-before-cancel');
+    expect(ordinary?.lifecycle).toBe('completed');
+    expect(store.list().find((row) => row.blockId === 'list-during-cleanup')?.lifecycle).toBe('completed');
+    expect(witnessRecordIds).toEqual([ordinary?.recordId]);
   });
 
   it('D-R1: pushed Cancel abort signal runs cleanup and keeps Cancelled even when Group cleanup fails', async () => {
