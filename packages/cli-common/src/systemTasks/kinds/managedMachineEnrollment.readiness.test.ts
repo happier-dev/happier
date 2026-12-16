@@ -20,7 +20,7 @@ const target = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerI
 
 const confirmLinger = { status: 0, stdout: 'linger_enabled\n', stderr: '' };
 
-function retryGuest(operation: AbortController | undefined, readyAtMs: number, standaloneSignal?: AbortSignal) {
+function retryGuest(operation: AbortController | undefined, readyAtMs: number, standaloneSignal?: AbortSignal, needsAuth = false) {
   let statusReads = 0;
   let installations = 0;
   const progress: string[] = [];
@@ -46,7 +46,7 @@ function retryGuest(operation: AbortController | undefined, readyAtMs: number, s
       if (command.includes("'daemon' 'status'")) {
         statusReads++;
         return { status: 0, stderr: '', stdout: JSON.stringify({ daemon: { pid: 5376, running: true, healthy: Date.now() >= readyAtMs },
-          service: { installed: true }, auth: { needsAuth: false, machineId: 'same-machine' } }) };
+          service: { installed: true }, auth: { needsAuth, machineId: 'same-machine' } }) };
       }
       return { status: 0, stdout: '', stderr: '' };
     } },
@@ -181,6 +181,19 @@ describe('retained native bootstrap readiness lifetime', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     operation.abort();
     await expect(cancelled).resolves.toMatchObject({ name: 'AbortError' });
+    const reads = retry.reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(retry.reads()).toBe(reads);
+  });
+
+  it('settles a guest whose sign-in was replaced with a typed sign-in outcome instead of waiting', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const retry = retryGuest(undefined, 0, new AbortController().signal, true);
+    let outcome: unknown = 'pending';
+    void retry.result.then(() => { outcome = 'ready'; }, (error: unknown) => { outcome = error; });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(outcome).toMatchObject({ code: 'not_authenticated' });
     const reads = retry.reads();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(retry.reads()).toBe(reads);

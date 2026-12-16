@@ -43,6 +43,10 @@ export async function waitForMachineOnline<T extends EnrollMachineDaemonStatus>(
       && (!opts.requireMachineControlReady || latest.daemonHealthy === true)) {
       return latest;
     }
+    // A running daemon without a usable sign-in stays that way until a person approves it again.
+    if (latest.daemonRunning && latest.needsAuth) {
+      throw new SystemTaskExecutionError('not_authenticated', 'This machine needs to be approved again before it can reconnect.');
+    }
     if ((!latest.daemonRunning && (sawRunning || latest.daemonPid != null))
       || (deadline !== null && Date.now() >= deadline)) {
       let logHint: string | null = null;
