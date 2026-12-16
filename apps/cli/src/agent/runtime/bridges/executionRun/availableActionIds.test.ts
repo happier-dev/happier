@@ -1,42 +1,40 @@
 import { describe, expect, it } from 'vitest';
 
+import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+
+import { createCodeRabbitAgentOutput } from '../../../../../../../packages/plugins/review-coderabbit/src/agent/reviews/agentOutput';
+import { createCodeRabbitReviewExecutionProfile } from '../../../../../../../packages/plugins/review-coderabbit/src/agent/reviews/profile';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 
 import { getExecutionRunAvailableActionIds } from './availableActionIds';
 import type { ExecutionRunState } from './executionRunTypes';
 
 describe('getExecutionRunAvailableActionIds', () => {
-  it('exposes retained review proposals only for the matching succeeded run', () => {
+  it('does not offer a second comment Action for a finding produced by the bundled CodeRabbit profile', () => {
+    const sourceCustody = { kind: 'managed', immutableGenerationId: 'immutable-coderabbit', installSource: 'archive' } as const;
+    const pluginId = 'happier.review.coderabbit';
     const catalog = buildExecutionRunProfileCatalog([{
-      pluginId: 'happier.review.coderabbit',
-      sourceCustody: { kind: 'managed', immutableGenerationId: 'immutable-coderabbit', installSource: 'archive' },
-      definition: {
-        id: 'review', intent: 'review', title: 'Review', promptAsset: 'review-prompt', compatibleAgents: ['coderabbit'],
-        defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
-        actions: [{ kind: 'hostAction', actionId: 'reviews.comments.create' }],
-      },
+      pluginId, sourceCustody, definition: createCodeRabbitReviewExecutionProfile(),
     }]);
-    const run = {
+    const output = createCodeRabbitAgentOutput();
+    output.write(new TextEncoder().encode([
+      { type: 'finding', severity: 'major', fileName: 'src/a.ts', startLine: 3, title: 'Handle failure', comment: 'Report the error.' },
+      { type: 'complete', status: 'review_completed', findings: 1 },
+    ].map(event => JSON.stringify(event)).join('\n')));
+    const review = JSON.parse(output.finish(0).output);
+    expect(review.findings).toHaveLength(1);
+    expect(review.proposedComments).toHaveLength(1);
+    const run: ExecutionRunState = {
       runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', sessionId: 'session_1', depth: 0,
-      intent: 'review', profileId: 'happier.review.coderabbit/review',
-      profileSourceCustody: { kind: 'managed', immutableGenerationId: 'immutable-coderabbit', installSource: 'archive' },
+      intent: 'review', profileId: `${pluginId}/review`, profileSourceCustody: sourceCustody,
       backendTarget: { kind: 'builtInAgent', agentId: 'coderabbit' }, backendId: 'coderabbit',
       instructions: 'Review', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
-      runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1,
+      runClass: 'bounded', ioMode: 'streaming', startedAtMs: 1, status: 'succeeded',
       structuredMeta: { kind: 'review_findings.v2', payload: {
-        runRef: { runId: 'other_run', callId: 'call_1', backendId: 'coderabbit' },
-        proposedComments: [{ body: 'x', anchor: { kind: 'file', filePath: 'src/a.ts' } }],
-      } }, status: 'succeeded',
-    } as ExecutionRunState;
-    expect(getExecutionRunAvailableActionIds(run, null, catalog)).not.toContain('reviews.comments.create');
-    const matchingRun: ExecutionRunState = {
-      ...run, structuredMeta: { ...run.structuredMeta!, payload: {
-        ...(run.structuredMeta!.payload as object), runRef: { runId: 'run_1', callId: 'call_1', backendId: 'coderabbit' },
+        ...review, runRef: { runId: 'run_1', callId: 'call_1', backendId: 'coderabbit' },
       } },
     };
-    expect(getExecutionRunAvailableActionIds(matchingRun, null, catalog)).toContain('reviews.comments.create');
-    expect(getExecutionRunAvailableActionIds({ ...matchingRun, status: 'running' }, null, catalog))
-      .not.toContain('reviews.comments.create');
+    expect(getExecutionRunAvailableActionIds(run, null, catalog)).not.toContain(REVIEW_COMMENT_CREATE_ACTION_ID_V1);
   });
   it('uses contributed execution-run profiles through the profile-id catalog lookup', () => {
     const catalog = buildExecutionRunProfileCatalog([
@@ -73,43 +71,4 @@ describe('getExecutionRunAvailableActionIds', () => {
     expect(getExecutionRunAvailableActionIds(run, null, catalog)).toContain('acme-review-promote');
   });
 
-  it('does not expose session-bound review comments for a detached run', () => {
-    const catalog = buildExecutionRunProfileCatalog([{
-      pluginId: 'acme.review',
-      sourceCustody: { kind: 'managed', immutableGenerationId: 'immutable-review', installSource: 'archive' },
-      definition: {
-        id: 'review', intent: 'review', title: 'Review', promptAsset: 'review-prompt', compatibleAgents: ['claude'],
-        defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
-        actions: [{ kind: 'hostAction', actionId: 'reviews.comments.create' }],
-      },
-    }]);
-    const run: ExecutionRunState = {
-      runId: 'run_1',
-      callId: 'call_1',
-      sidechainId: 'sidechain_1',
-      sessionId: null,
-      depth: 0,
-      intent: 'review',
-      profileId: 'acme.review/review',
-      profileSourceCustody: { kind: 'managed', immutableGenerationId: 'immutable-review', installSource: 'archive' },
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      backendId: 'claude',
-      instructions: 'Review this change',
-      permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral',
-      runClass: 'bounded',
-      ioMode: 'request_response',
-      structuredMeta: {
-        kind: 'review_findings.v2',
-        payload: {
-          runRef: { runId: 'run_1', callId: 'call_1', backendId: 'claude' },
-          proposedComments: [{ body: 'Fix.', anchor: { kind: 'file', filePath: 'src/a.ts' } }],
-        },
-      },
-      status: 'succeeded',
-      startedAtMs: 1,
-    };
-
-    expect(getExecutionRunAvailableActionIds(run, null, catalog)).not.toContain('reviews.comments.create');
-  });
 });

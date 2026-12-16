@@ -62,7 +62,8 @@ function directWriteCreate(input: ReviewCommentCreateRequestV1 & { projectId: st
         workspaceId: "workspace-1",
         sessionId: reviewAgentActor.sessionId,
         runId: "run-1",
-        engineId: "review-coderabbit",
+        engineId: reviewAgentActor.agentId,
+        findingIdentity: "a".repeat(64),
         ...input,
     };
     return {
@@ -70,27 +71,16 @@ function directWriteCreate(input: ReviewCommentCreateRequestV1 & { projectId: st
 
         currentIntent: {
             v: 1 as const,
-            kind: "execution_run_host_action" as const,
+            kind: "review_findings_materialization" as const,
             actionId: "reviews.comments.create" as const,
-            subjectFingerprint: "a".repeat(64),
             effectBodySha256Base64Url: createHash("sha256")
                 .update(stringifyReviewCommentPrincipalCanonicalJsonV1(boundInput))
                 .digest("base64url"),
             sessionId: reviewAgentActor.sessionId,
             runId: "run-1",
             callId: "call-1",
-            profileId: "review-coderabbit/review",
-            pluginId: "review-coderabbit",
             agentId: reviewAgentActor.agentId,
             projectId: boundInput.projectId,
-            workspaceId: "workspace-1",
-            sourceCustody: {
-                kind: "bundled_first_party" as const,
-                packagedRuntime: {
-                    kind: "cli_version_root" as const,
-                    versionRootId: "review-coderabbit-test-cli-root",
-                },
-            },
         },
         input: boundInput,
     };
@@ -975,7 +965,7 @@ describe("review comment operations", () => {
             ]);
     });
 
-    it("allows the Account's trusted plugin host action to create open comments without a grant", async () => {
+    it("allows the Account's signed Review finding to create open comments without a grant", async () => {
         const { operations } = createHarness();
         const result = await operations.create({ accountId: "account-1",
             ...directWriteCreate({ projectId: "project-1",
@@ -986,7 +976,7 @@ describe("review comment operations", () => {
         expect(result.comment).toMatchObject({ state: "open", author: reviewAgentActor });
     });
 
-    it("allows an admitted agent host action to propose comments without a grant", async () => {
+    it("allows a signed Review finding to propose comments without a grant", async () => {
         const { operations } = createHarness();
         const result = await operations.create({
             accountId: "account-1",

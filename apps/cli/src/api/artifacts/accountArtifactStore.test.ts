@@ -1852,7 +1852,7 @@ describe('createAccountArtifactStore', () => {
     });
     const context = { surface: 'cli', serverId: 'home', authority: 'present_user', runtimeAccountId: 'owner', expectedAccountId: 'owner' } as const;
     for (const selection of [{ kind: 'approval_request.v1' },
-      { kinds: ['approval_request.v1', 'target_action_approval.v1', 'execution_run_host_action_approval.v1'], approvalStates: ['open'] }]) {
+      { kinds: ['approval_request.v1', 'target_action_approval.v1'], approvalStates: ['open'] }]) {
       const result = await executor.execute('artifact.list', { ...selection, limit: 704 }, context);
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error(result.errorCode);

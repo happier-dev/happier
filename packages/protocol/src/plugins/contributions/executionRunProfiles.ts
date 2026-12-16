@@ -15,16 +15,10 @@ import {
   PluginLocalizedStringV2Schema,
 } from './publicTypes.js';
 
-export const PluginExecutionRunProfileActionReferenceV2Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('contributionAction'),
-    action: asProtocolZod(PluginContributionReferenceV2Schema),
-  }),
-  z.strictObject({
-    kind: z.literal('hostAction'),
-    actionId: z.literal('reviews.comments.create'),
-  }),
-]));
+export const PluginExecutionRunProfileActionReferenceV2Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('contributionAction'),
+  action: asProtocolZod(PluginContributionReferenceV2Schema),
+}));
 export type PluginExecutionRunProfileActionReferenceV2 = z.infer<typeof PluginExecutionRunProfileActionReferenceV2Schema>;
 
 const ProfileOptionsInputHintsSchema = createInputHintsSchemasWithStaticOptionsOnly(

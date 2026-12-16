@@ -44,7 +44,7 @@ describe('Artifact HTML private preview', () => {
         const codec = new ArtifactEncryption(dataKey);
         const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
         const body = JSON.stringify({ executionOriginV1: { externalActionExecutionAuthorization: { v: 1 } } });
-        for (const kind of ['approval_request.v1', 'target_action_approval.v1', 'execution_run_host_action_approval.v1']) {
+        for (const kind of ['approval_request.v1', 'target_action_approval.v1']) {
             const header = { kind, title: 'Review request', excerpt: body };
             const stored: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
                 dataEncryptionKey: envelope, header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await codec.encryptHeader(header),

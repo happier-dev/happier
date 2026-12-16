@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 
-import type { BackendTargetRefV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
-import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
+import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { refreshReviewNewRoundCostConsentV1, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readReviewProfileCostConsent } from '@/agent/executionRuns/profiles/review/costConsent';
@@ -11,10 +10,8 @@ import { ReviewNativeNewRoundInputV1Schema, resolveReviewRunContinuityV1 } from 
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, isReviewRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewTriageOverlaySchema } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -37,10 +34,6 @@ import type {
   ExecutionRunState,
 } from './executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
-import type {
-  ReviewCommentHostActionCandidate,
-  ReviewCommentHostActionMaterializationResult,
-} from '@/agent/executionRuns/profiles/review/hostActionMaterializer';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
@@ -48,15 +41,6 @@ import { resolveRetainedExecutionRunStartOptions } from './resolveExecutionRunRe
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
-}
-
-function backendTargetsEqual(left: BackendTargetRefV1, right: BackendTargetRefV1): boolean {
-  if (left.kind !== right.kind) return false;
-  return left.kind === 'builtInAgent' && right.kind === 'builtInAgent'
-    ? left.agentId === right.agentId
-    : left.kind === 'configuredAcpBackend' && right.kind === 'configuredAcpBackend'
-      ? left.backendId === right.backendId
-      : false;
 }
 
 type ApplyExecutionRunActionArgs = Readonly<{
@@ -78,10 +62,6 @@ type ApplyExecutionRunActionArgs = Readonly<{
   parentProvider: ACPProvider;
   onVoiceAgentWelcomed?: (runId: string, welcomedEpoch: number) => Promise<void> | void;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
-  materializeReviewHostAction?: (
-    readCurrentCandidate: () => ReviewCommentHostActionCandidate | null,
-    isRunActive: () => boolean,
-  ) => Promise<ReviewCommentHostActionMaterializationResult>;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   effectiveCallerPermissionMode?: string;
   reviewComments?: ReviewRunCommentService;
@@ -348,76 +328,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     structuredMeta: run.structuredMeta ?? null,
     controllerKind: args.controllers.get(args.runId)?.kind ?? null,
   }) ?? [];
-  if (run.status !== 'succeeded' && args.params.actionId === 'reviews.comments.create') {
-    return { ok: false, errorCode: 'execution_run_action_not_supported', error: 'Review comment proposals are not available for an incomplete run' };
-  }
   if (!availableActionIds.includes(args.params.actionId)) {
     return { ok: false, errorCode: 'execution_run_action_not_supported', error: 'Action is not available for this run' };
-  }
-  if (args.params.actionId === 'reviews.comments.create') {
-    if (!args.materializeReviewHostAction || !args.profileCatalog) {
-      return { ok: false, errorCode: 'execution_run_host_action_unavailable', error: 'Review host-action materialization is unavailable' };
-    }
-    const readCurrentCandidate = (): ReviewCommentHostActionCandidate | null => {
-      const current = args.runs.get(args.runId);
-      if (!current || current.status !== 'succeeded' || current.intent !== 'review') return null;
-      if (current.sessionId === null) return null;
-      const profileId = typeof current.profileId === 'string' ? current.profileId.trim() : '';
-      if (!profileId) return null;
-      const descriptor = args.profileCatalog?.profileDescriptorsById.get(profileId) ?? null;
-      if (!descriptor?.pluginId || !descriptor.definition.actions?.some(
-        (action) => action.kind === 'hostAction' && action.actionId === 'reviews.comments.create',
-      )) return null;
-      const retained = current.structuredMeta?.kind === 'review_findings.v2'
-        ? ReviewFindingsV2Schema.safeParse(current.structuredMeta.payload)
-        : null;
-      if (!retained?.success
-        || retained.data.runRef.runId !== current.runId
-        || retained.data.runRef.callId !== current.callId
-        || retained.data.runRef.backendId !== current.backendId
-        || (retained.data.runRef.backendTarget
-          && !backendTargetsEqual(retained.data.runRef.backendTarget, current.backendTarget))
-        || !retained.data.proposedComments?.length) return null;
-      return Object.freeze({
-        actionId: 'reviews.comments.create',
-        sessionId: current.sessionId,
-        runId: current.runId,
-        callId: current.callId,
-        profileId,
-        pluginId: descriptor.pluginId,
-        agentId: current.backendId,
-        proposals: retained.data.proposedComments,
-      });
-    };
-    let materialized: ReviewCommentHostActionMaterializationResult;
-    try {
-      materialized = await args.materializeReviewHostAction(readCurrentCandidate,
-        () => args.runs.get(args.runId)?.status === 'succeeded');
-    } catch (error) {
-      const normalized = normalizeActionExecutorThrownError(
-        error,
-        'execution.run.host_action',
-        'execution_run_host_action_failed',
-      );
-      const isUnclassifiedFallback = normalized.errorCode === 'execution_run_host_action_failed'
-        && parseActionExecuteFailure(error) === null;
-      return carryActionFailureDiagnostic(
-        readActionFailureEnvelope({
-          ...normalized,
-          ok: false,
-          ...(isUnclassifiedFallback ? { error: 'Review host-action materialization failed' } : {}),
-        }) ?? {
-          ok: false,
-          errorCode: normalized.errorCode,
-          error: isUnclassifiedFallback ? 'Review host-action materialization failed' : normalized.error,
-          failureCause: normalized.failureCause,
-        },
-        normalized,
-      );
-    }
-    return materialized.ok
-      ? { ok: true, result: materialized.result }
-      : materialized;
   }
   if (!profile.applyAction) {
     return { ok: false, errorCode: 'execution_run_action_not_supported', error: 'Unsupported action' };

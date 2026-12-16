@@ -141,7 +141,6 @@ export function readApprovalArtifactTitleInput(
     return { storedTitle, qualifiedActionId: parsed.request.qualifiedActionId, sessionIds };
   }
   const actionId = String(parsed.request.actionId);
-  if (parsed.family === 'execution_run_host_action') return { storedTitle, actionId, sessionIds };
   return {
     storedTitle,
     previewSummary: readApprovalPreviewSummary(parsed.request.preview, parsed.request),

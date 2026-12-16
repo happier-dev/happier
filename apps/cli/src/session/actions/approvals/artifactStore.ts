@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { setApprovalTraceArtifactId, timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 
-import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, buildExecutionRunHostActionApprovalArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import type { ApprovalRequest, ExecutionRunHostActionApprovalRequestV1, TargetActionApprovalRequestV1, PromptLibraryArtifactStore } from '@happier-dev/protocol';
+import type { ApprovalRequest, TargetActionApprovalRequestV1, PromptLibraryArtifactStore } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -33,10 +33,6 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { createCliApprovalCreation, type WorkflowDiscussionReplyApprovalSubject } from './creation';
 import { createTargetActionApprovalLifecycle } from './targetActionLifecycle';
 import { recoverExecutingApprovals } from './recoverExecuting';
-import {
-  executionRunHostActionApprovalRequestsEqual,
-  executionRunHostActionApprovalSubjectsEqual,
-} from '@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1';
 
 /** One adaptation of an already-readable Account Artifact for the Prompt owner. */
 export function projectAccountArtifactToPromptLibraryStoredArtifact(artifact: AccountArtifact | null): PromptLibraryStoredArtifact | null {
@@ -62,12 +58,6 @@ function readBuiltInApprovalArtifact(header: Record<string, unknown>, body: unkn
   if (typeof body !== 'string') return null;
   const parsed = approvalArtifactBodyMatchesHeaderV1(header, body);
   return parsed?.family === 'built_in' ? parsed.request : null;
-}
-
-function readExecutionRunHostActionApprovalArtifact(header: Record<string, unknown>, body: unknown): ExecutionRunHostActionApprovalRequestV1 | null {
-  if (typeof body !== 'string') return null;
-  const parsed = approvalArtifactBodyMatchesHeaderV1(header, body);
-  return parsed?.family === 'execution_run_host_action' ? parsed.request : null;
 }
 
 export function createCliApprovalsArtifactStore(params: Readonly<{
@@ -98,11 +88,6 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     initialRead?: Readonly<{ request: unknown }> }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
   createTargetActionExecutionUpdater: ReturnType<typeof createTargetActionApprovalLifecycle>['createTargetActionExecutionUpdater'];
   approvalsRecoverExecuting(args: Readonly<{ machineId: string }>): ReturnType<typeof recoverExecutingApprovals>;
-  executionRunHostActionApprovalsCreate(args: Readonly<{ request: ExecutionRunHostActionApprovalRequestV1;
-    onReady?: (created: Readonly<{ artifactId: string; request: ExecutionRunHostActionApprovalRequestV1 }>) => void;
-  }>): Promise<Readonly<{ artifactId: string }>>;
-  executionRunHostActionApprovalsGet(args: Readonly<{ artifactId: string }>): Promise<ExecutionRunHostActionApprovalRequestV1 | null>;
-  executionRunHostActionApprovalsUpdate(args: Readonly<{ artifactId: string; request: ExecutionRunHostActionApprovalRequestV1 }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
   promptLibraryStore: PromptLibraryArtifactStore;
   promptLibraryStoreForAuthorization: (authorizationHeaders: ArtifactRequestAuthorizationHeaders) => PromptLibraryArtifactStore;
   skillRules: SkillRulesActionPortV1;
@@ -313,40 +298,6 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     readPluginSkills,
     skillRules: createSkillRules(),
     skillRulesForAuthorization: createSkillRules,
-    executionRunHostActionApprovalsCreate: async ({ request, onReady }) => {
-      const artifactId = randomUUID();
-      onReady?.({ artifactId, request });
-      const res = await accountArtifactStore.create({ artifactId,
-        header: buildExecutionRunHostActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) });
-      return { artifactId: res.artifactId };
-    },
-    executionRunHostActionApprovalsGet: async ({ artifactId }) => {
-      const artifact = await readApprovalArtifact(artifactId);
-      if (!artifact) return null;
-      const header = artifact.header;
-      const parsed = readExecutionRunHostActionApprovalArtifact(header, artifact.body);
-      if (!parsed) return null;
-      return parsed;
-    },
-    executionRunHostActionApprovalsUpdate: async ({ artifactId, request }) => {
-      const current = await accountArtifactStore.readForUpdate(artifactId);
-      if (!current) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' };
-      const { artifact } = current;
-      const existingHeader = artifact.header;
-      const existing = readExecutionRunHostActionApprovalArtifact(existingHeader, artifact.body);
-      if (!existing || !executionRunHostActionApprovalSubjectsEqual(existing, request)) {
-        return { ok: false, errorCode: 'subject_mismatch', error: 'execution_run_host_action_approval_subject_mismatch' };
-      }
-      if (executionRunHostActionApprovalRequestsEqual(existing, request)) return { ok: true };
-      if (existing.status !== 'open'
-        || (request.status !== 'approved' && request.status !== 'rejected' && request.status !== 'canceled')
-        || request.updatedAtMs < existing.updatedAtMs) {
-        return { ok: false, errorCode: 'invalid_transition', error: 'execution_run_host_action_approval_invalid_transition' };
-      }
-      const updated = await current.update({
-        header: buildExecutionRunHostActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) });
-      return updated.ok ? { ok: true } : updated;
-    },
     ...targetLifecycle,
     targetActionApprovalsUpdate: ({ artifactId, request, initialRead }) => {
       const preview = initialRead?.request;

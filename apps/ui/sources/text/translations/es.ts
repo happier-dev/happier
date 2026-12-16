@@ -3082,7 +3082,6 @@ export const es: TranslationStructure = {
     confirmApproveBody: "Esto ejecutará la acción solicitada.",
     confirmRejectTitle: "¿Rechazar solicitud?",
     confirmRejectBody: "Esto rechazará la solicitud.",
-    proposedComments: ({ count }: { count: number }) => `${count} ${count === 1 ? "comentario propuesto" : "comentarios propuestos"}`,
     generation: ({ generation }: { generation: string }) => `Generación: ${generation}`,
     status: {
       open: "Pendiente",

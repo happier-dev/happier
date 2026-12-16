@@ -117,7 +117,6 @@ describe('executionRun intent profile registry', () => {
         id: 'review', intent: 'review', title: 'Acme review', promptAsset: 'review-prompt',
         compatibleAgents: ['reviewer'],
         defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
-        actions: [{ kind: 'hostAction', actionId: 'reviews.comments.create' }],
       },
     ]);
 
@@ -127,20 +126,6 @@ describe('executionRun intent profile registry', () => {
     expect(listExecutionRunProfileContributionDescriptors(catalog).map((entry) => entry.id)).toEqual([
       'review',
     ]);
-    expect(resolveExecutionRunIntentProfileFromCatalog(catalog, 'review', 'review').listAvailableActionIds?.({
-      start: { runId: 'run_1', callId: 'call_1' } as never,
-      structuredMeta: {
-        kind: 'review_findings.v2',
-        payload: {
-          runRef: { runId: 'run_1', callId: 'call_1' },
-          proposedComments: [{ body: 'Finding', anchor: { kind: 'file', filePath: 'src/auth.ts' } }],
-        },
-      },
-    })).toContain('reviews.comments.create');
-    expect(resolveExecutionRunIntentProfileFromCatalog(catalog, 'review', 'review').listAvailableActionIds?.({
-      start: { runId: 'run_1', callId: 'call_1' } as never,
-      structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'run_1', callId: 'call_1' }, proposedComments: [] } },
-    })).not.toContain('reviews.comments.create');
   });
 
   it('rejects duplicate contributed profile ids before they can shadow canonical lookup', () => {

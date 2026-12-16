@@ -1691,11 +1691,11 @@ binding reads consume that proof and the existing binding cancellation, tracked
 PID ownership and Account-scope lifetime; they do not repeat the Run-authority
 RPC. End/close releases the binding. Recovering a released binding is a new
 admission and never replays a model request.
-Review host Action admission and new grant caller references read the daemon's
-current registry through the authenticated tracked-runner service. Once approved,
-review comments retain that admitted subject and its exact prepared operands;
-signing and sending preserve the Account, body and machine-installation proof
-checks without comparing plugin source or policy again.
+New grant caller references read the daemon's current registry through the
+authenticated tracked-runner service. The native Review materializer publishes
+findings at bounded completion and as retained turns finish. It signs each
+finding for the admitted Account and exact effect body. Home verifies that proof
+and the originating Machine installation.
 Session and Run bridge lifecycle notifications likewise dispatch through the
 existing daemon contribution service, selecting the current registry for each
 event. Child-event metadata does not replace the issuing parent Session's

@@ -14,7 +14,6 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       ? 'Run a repository-wide DeepSec security audit.'
       : 'Review the current change with DeepSec.',
     promptAsset: repositoryAudit ? 'repository-security-audit-prompt' : 'review-prompt',
-    actions: [{ kind: 'hostAction' as const, actionId: 'reviews.comments.create' as const }],
     defaults: {
       retention: repositoryAudit ? 'resumable' as const : 'ephemeral' as const,
       runClass: 'bounded' as const,

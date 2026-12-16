@@ -16074,6 +16074,10 @@ unknown namespaces remain opaque and have no decision or authority semantics.
 Existing findings need no migration to remain readable. Persisted ReviewComment
 content remains owned by the comment format, rather than a server-readable index.
 
+Return native findings in the Run’s structured result. The host assigns comment
+identities and persists the findings in the Run’s Review scope when a bounded
+Review Run completes or a retained Review turn finishes.
+
 This is an unreleased development manifest addition requiring matching Protocol,
 SDK and host readers. It adds no runtime ABI epoch or mixed-development adapter.
 The [plugin execution-run guide](../apps/docs/content/docs/plugins/agent-runtimes/execution-runs.mdx)

@@ -30,7 +30,6 @@ export const CLAWPATCH_PLUGIN = definePlugin({
   executionRunProfiles: { review: {
     id: 'review', intent: 'review', title: 'clawpatch', description: 'Hunt for defects across repository slices.',
     promptAsset: 'review-prompt', compatibleAgents: ['clawpatch'],
-    actions: [{ kind: 'hostAction', actionId: 'reviews.comments.create' }],
     defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
     optionsSchema: { type: 'object', additionalProperties: false, properties: {
       provider: { type: 'string', title: 'Native provider' },

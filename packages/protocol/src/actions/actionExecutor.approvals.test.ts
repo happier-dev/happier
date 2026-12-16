@@ -7,6 +7,7 @@ import tweetnacl from 'tweetnacl';
 
 import { ApprovalRequestSchema, ApprovalRequestPublicSettlementSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema, StoredApprovalRequestSchema, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
 import { getActionSpec } from './actionSpecs.js';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext } from './actionExecutor.js';
@@ -891,6 +892,32 @@ function sharedRequesterCurrentUiContext(input: unknown): ActionExecutorContext 
 }
 
 describe('createActionExecutor (approvals)', () => {
+  it('refuses an unknown approval kind at decision and replay without updating the artifact', async () => {
+    // The artifact store may return persisted data from an unrecognized producer.
+    const request = TargetActionApprovalRequestV1Schema.parse({
+      v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli' }, requestedSurface: 'cli', qualifiedActionId: 'example.plugin/actions/run',
+      input: {}, sourceCustody: { kind: 'development', registeredRootId: 'root' },
+      policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Run',
+    });
+    const kind = 'unknown_approval_kind';
+    const approvalsGet = vi.fn().mockResolvedValue({ ...request, kind });
+    const approvalsUpdate = vi.fn().mockResolvedValue({ ok: true });
+    const executor = createExecutor({ approvalsGet, approvalsUpdate });
+
+    expect(await executor.execute('approval.request.decide', { artifactId: 'unknown', decision: 'approve' }))
+      .toMatchObject({ ok: false, errorCode: 'approval_invalid' });
+
+    const approved = TargetActionApprovalRequestV1Schema.parse({ ...request, status: 'approved', updatedAtMs: 2,
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' } });
+    approvalsGet.mockResolvedValue({ ...approved, kind });
+    expect(await executor.replayApprovedApprovalRequest({
+      artifactId: 'unknown', callerAuthority: 'present_user',
+      currentAccount: { accountId: 'alice', serverId: 'server-1', serverIdentityId: 'stable-home' },
+    })).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'approval_invalid' });
+    expect(approvalsUpdate).not.toHaveBeenCalled();
+  });
+
   it.each(['policy', 'explicit', 'missing-admitted-scope', 'other-person'] as const)(
     'replays the built-in Environment Ask with its admitted scope (%s)', async scenario => {
       const actionId = 'deployments.environments.update';

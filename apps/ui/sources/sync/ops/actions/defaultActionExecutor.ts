@@ -430,7 +430,6 @@ import {
 } from '@/sync/ops/workspaceSync';
 import { createSessionCheckpointActionDeps } from '@happier-dev/session-core/state';
 import { sessionRpcWithServerAccountScope, sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
-import { createExecutionRunHostApprovalReplay } from './executionRunHostApproval';
 import { createApprovalArtifactAccess } from './approvalReading';
 import { importBrowserProfileLoginsInContext } from './browserProfileLoginsImport';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -5832,14 +5831,6 @@ function deferActionPort<T>(create: () => T): () => T {
       },
       update: updateApprovalArtifact,
     }),
-
-    executionRunHostActionApprovalReplay: accountContext ? createExecutionRunHostApprovalReplay({
-      read: artifactId => accountContext.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false }),
-      decide: async ({ sessionId, artifactId, decision, signal }) => actionSessionRpc({
-        serverId: accountContext.serverId, sessionId, method: RPC_METHODS.APPROVAL_REQUEST_DECIDE,
-        payload: { artifactId, decision }, timeoutMs: null, ...(signal ? { signal } : {}),
-      }),
-    }) : undefined,
 
     approvalsResolveBlockingDecision: async ({ artifactId, request, decision, decisionAuthority }) =>
       await approvalCoordinator.resolveBlockingDecision({ artifactId, request, decision, decisionAuthority }),

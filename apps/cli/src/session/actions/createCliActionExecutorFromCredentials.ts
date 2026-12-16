@@ -95,7 +95,6 @@ import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { replayLiveCliApprovalOrigin } from './approvals/replayLiveOrigin';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { selectApprovalReplayCredentials } from './approvals/replayCredentials';
-import { createExecutionRunHostApprovalReplay } from './approvals/replayExecutionRunHost';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -1142,13 +1141,6 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               ...(signal ? { signal } : {}) });
           }) satisfies NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> }
           : {}),
-      ...(!machineAdmissionTransport && params.pluginActionExecutionOwner !== 'current_process' ? {
-        executionRunHostActionApprovalReplay: createExecutionRunHostApprovalReplay({ credentials, resolveServerFeaturesSnapshot,
-          serverId: approvalServerId, serverHttpBaseUrl: approvalServerApiUrl,
-          isCurrent: async () => hasStoredSessionCredentialProvenance(credentials)
-            && !invocationSignal?.aborted,
-        }),
-      } : {}),
       admitOpenApprovalDecision: ({ request }) => {
         if (readLiveCliApprovalOriginScope(request) !== null || readApprovalRequesterDecisionV1(request, 'approve')) return null;
         if (resolveApprovalReplayPlacement(request).kind === 'local') return { kind: 'local' };

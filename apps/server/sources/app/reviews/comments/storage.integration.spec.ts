@@ -199,35 +199,20 @@ function createSignedPrincipalHeader(params: Readonly<{
 }
 
 function createCurrentIntent(params: Readonly<{
-    pluginId: string;
-    agentId?: string;
     body: Readonly<Record<string, unknown>>;
-    fingerprintCharacter?: string;
 }>): ReviewCommentCurrentIntentV1 {
-    const agentId = params.agentId ?? "claude";
     return {
         v: 1,
-        kind: "execution_run_host_action",
+        kind: "review_findings_materialization",
         actionId: "reviews.comments.create",
-        subjectFingerprint: (params.fingerprintCharacter ?? "a").repeat(64),
         effectBodySha256Base64Url: createHash("sha256")
             .update(stringifyReviewCommentPrincipalCanonicalJsonV1(params.body))
             .digest("base64url"),
         sessionId: String(params.body.sessionId),
         runId: String(params.body.runId),
         callId: "call-1",
-        profileId: `${params.pluginId}/review`,
-        pluginId: params.pluginId,
-        agentId,
+        agentId: String(params.body.engineId),
         projectId: String(params.body.projectId),
-        workspaceId: String(params.body.workspaceId),
-        sourceCustody: {
-            kind: "bundled_first_party",
-            packagedRuntime: {
-                kind: "cli_version_root",
-                versionRootId: "review-coderabbit-test-cli-root",
-            },
-        },
     };
 }
 
@@ -2015,7 +2000,7 @@ describe("review comment durable storage", () => {
         expect(await db.reviewComment.count({ where: { reviewId: review.id } })).toBe(0);
     });
 
-    it("requires matching current intent for a signed plugin host action without a grant", async () => {
+    it("requires matching current intent for a signed native finding", async () => {
         const installationKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
         const account = await db.account.create({
             data: {
@@ -2069,14 +2054,15 @@ describe("review comment durable storage", () => {
             workspaceId: "workspace-1",
             sessionId: "session-1",
             runId: "run-1",
-            engineId: CODERABBIT_PLUGIN_ID,
+            engineId: "claude",
+            findingIdentity: "a".repeat(64),
             anchor: { kind: "line", filePath: "src/example.ts", line: 3 },
             snapshot: textSnapshot(),
             body: "Open this directly.",
             authorIntent: "open",
             clientMutationId: "mutation-plugin-open-trusted",
         };
-        const currentIntent = createCurrentIntent({ pluginId: CODERABBIT_PLUGIN_ID, body: createBody });
+        const currentIntent = createCurrentIntent({ body: createBody });
         const principalHeader = createSignedPrincipalHeader({
             actor: { kind: "agent", agentId: "claude", sessionId: "session-1" },
             currentIntent,
@@ -2164,7 +2150,8 @@ describe("review comment durable storage", () => {
             workspaceId: "workspace-2",
             sessionId: "session-1",
             runId: "run-1",
-            engineId: CODERABBIT_PLUGIN_ID,
+            engineId: "claude",
+            findingIdentity: "b".repeat(64),
             anchor: { kind: "line", filePath: "src/example.ts", line: 3 },
             snapshot: textSnapshot(),
             body: "Open this directly in another project.",
@@ -2173,7 +2160,7 @@ describe("review comment durable storage", () => {
         };
         const mismatchPrincipalHeader = createSignedPrincipalHeader({
             actor: { kind: "agent", agentId: "claude", sessionId: "session-1" },
-            currentIntent: createCurrentIntent({ pluginId: CODERABBIT_PLUGIN_ID, body: mismatchBody, fingerprintCharacter: "d" }),
+            currentIntent: createCurrentIntent({ body: mismatchBody }),
             keyPair: installationKeyPair,
             machineId: "machine-review-comments-trusted-grant",
             installationId: "installation-review-comments-trusted-grant",
@@ -2192,7 +2179,7 @@ describe("review comment durable storage", () => {
         expect(ReviewCommentCreateResponseV1Schema.parse(mismatch).comment.state).toBe("open");
     });
 
-    it("refuses signed plugin host actions after the exact machine installation is revoked", async () => {
+    it("refuses signed native findings after the exact machine installation is revoked", async () => {
         const installationKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const account = await db.account.create({
             data: {
@@ -2217,7 +2204,8 @@ describe("review comment durable storage", () => {
             workspaceId: "workspace-1",
             sessionId: "session-1",
             runId: "run-1",
-            engineId: EXTERNAL_PLUGIN_ID,
+            engineId: "claude",
+            findingIdentity: "c".repeat(64),
             anchor: { kind: "line", filePath: "src/example.ts", line: 3 },
             snapshot: textSnapshot(),
             body: "Open this directly before uninstall.",
@@ -2226,7 +2214,7 @@ describe("review comment durable storage", () => {
         };
         const firstHeader = createSignedPrincipalHeader({
             actor: { kind: "agent", agentId: "claude", sessionId: "session-1" },
-            currentIntent: createCurrentIntent({ pluginId: EXTERNAL_PLUGIN_ID, body: firstBody }),
+            currentIntent: createCurrentIntent({ body: firstBody }),
             keyPair: installationKeyPair,
             machineId: "machine-review-comments-external-grant-projection",
             installationId: "installation-review-comments-external-grant-projection",
@@ -2259,7 +2247,7 @@ describe("review comment durable storage", () => {
         };
         const secondHeader = createSignedPrincipalHeader({
             actor: { kind: "agent", agentId: "claude", sessionId: "session-1" },
-            currentIntent: createCurrentIntent({ pluginId: EXTERNAL_PLUGIN_ID, body: secondBody, fingerprintCharacter: "d" }),
+            currentIntent: createCurrentIntent({ body: secondBody }),
             keyPair: installationKeyPair,
             machineId: "machine-review-comments-external-grant-projection",
             installationId: "installation-review-comments-external-grant-projection",

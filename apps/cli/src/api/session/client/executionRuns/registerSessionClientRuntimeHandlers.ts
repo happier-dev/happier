@@ -4,7 +4,6 @@ import { mapSessionUpdatePostRpcRequest } from '@/session/services/cliMetadataAc
 import { registerDiscussionAgentPublisher } from '@/discussions/discussionAgentPublisher';
 import { registerSessionMessageReplyObservation } from '@/rpc/handlers/sessionMessageReply';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { createRunnerReviewHostPluginAuthorityReader } from '@/agent/executionRuns/profiles/review/pluginAuthority';
 import { projectExecutionRunSessionUpdateState } from '@/agent/runtime/bridges/executionRun/publicState';
 import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
@@ -1444,7 +1443,6 @@ export function registerSessionClientRuntimeHandlers(
         actionApprovalDeps: createExecutionRunRpcApprovalDeps({
             readCredentials: readOwnerAccountCredentials,
             isApprovalExecutionOriginCurrent,
-            resolveReviewHostPluginAuthority: createRunnerReviewHostPluginAuthorityReader(params.sessionId),
         }),
     });
     let executionRunsDisposal: Promise<void> | null = null;

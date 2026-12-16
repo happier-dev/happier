@@ -127,10 +127,6 @@ export async function createSessionRunSnapshotFixture(happyHomeDir: string) {
         executionRunProfiles: [{ id: 'captured-delegate', intent: 'delegate', title: 'Captured delegate',
           promptAsset: 'delegate-prompt', compatibleAgents: ['parent'],
           defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'requestResponse' } },
-          { id: 'captured-review', intent: 'review', title: 'Captured review',
-            promptAsset: 'delegate-prompt', compatibleAgents: ['parent'],
-            defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'requestResponse' },
-            actions: [{ kind: 'hostAction', actionId: 'reviews.comments.create' }] },
           { id: 'captured-retained-review', intent: 'review', title: 'Captured retained review',
             promptAsset: 'delegate-prompt', compatibleAgents: ['parent'],
             defaults: { retention: 'resumable', runClass: 'longLived', io: 'streaming' } }],
@@ -160,7 +156,7 @@ export async function createSessionRunSnapshotFixture(happyHomeDir: string) {
               await appendFile(join(request.cwd, 'native-inputs.jsonl'), JSON.stringify({
                 agentId: agent.id, text: input.input.text,
               }) + '\\n');
-              const review = input.input.text.includes('review-host-action-fixture');
+              const review = input.input.text.includes('retained-review-fixture');
               const secondOpinion = input.input.text.includes('second-opinion-role-fixture');
               const approvalReviewer = input.input.text.includes('Assess this pending tool request') || input.input.text.includes('pwd');
               if ((review || secondOpinion || approvalReviewer || input.input.text.includes('retained-snapshot-turn')) && input.delivery.kind === 'newTurn') {

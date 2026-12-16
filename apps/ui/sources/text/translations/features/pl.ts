@@ -6016,7 +6016,6 @@ const detailPageTranslations = { pl: {
                 workflowRun: 'Poprosiło uruchomienie przepływu pracy',
                 system: 'Poprosił Happier',
             },
-            proposalsDescription: 'Zostaną opublikowane w przeglądzie, jeśli zatwierdzisz.',
             requester: {
                 title: 'Kto potwierdza',
                 descriptionYou: 'To ty o to poprosiłeś, więc ty potwierdzasz.',

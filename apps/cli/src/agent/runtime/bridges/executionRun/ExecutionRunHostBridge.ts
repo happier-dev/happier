@@ -167,10 +167,6 @@ import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/pr
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
 import { normalizeStructuredQuestionPermissionAnswers } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
-import type {
-  ReviewCommentHostActionCandidate,
-  ReviewCommentHostActionMaterializationResult,
-} from '@/agent/executionRuns/profiles/review/hostActionMaterializer';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, markExecutionRunStartPreparationFailure } from './errors';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -454,10 +450,6 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
   happyHomeDir?: string;
   sessionInteractionHost?: NativeAgentSessionInteractionHostBinding;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
-  materializeReviewHostAction?: (
-    readCurrentCandidate: () => ReviewCommentHostActionCandidate | null,
-    isRunActive: () => boolean,
-  ) => Promise<ReviewCommentHostActionMaterializationResult>;
   reviewComments?: ReviewRunCommentService;
   checkConnectedServicesGenerationCurrent?: (input: Readonly<{
     runId: string;
@@ -531,7 +523,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly sessionInteractionHost: NativeAgentSessionInteractionHostBinding | null;
   private readonly readMachineMetadataSnapshot: ExecutionRunHostBridgeOptions['readMachineMetadataSnapshot'];
   private readonly prepareRunTeamCredentialProviderBinding: ExecutionRunTeamCredentialProviderBindingPreparer | null;
-  private readonly materializeReviewHostAction: ExecutionRunHostBridgeOptions['materializeReviewHostAction'];
   private readonly reviewComments: ReviewRunCommentService | undefined;
   private readonly checkConnectedServicesGenerationCurrent: ExecutionRunHostBridgeOptions['checkConnectedServicesGenerationCurrent'];
   private readonly machineId: string | null;
@@ -1380,7 +1371,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.sessionInteractionHost = opts.sessionInteractionHost ?? null;
     this.readMachineMetadataSnapshot = opts.readMachineMetadataSnapshot;
     this.prepareRunTeamCredentialProviderBinding = opts.prepareRunTeamCredentialProviderBinding ?? null;
-    this.materializeReviewHostAction = opts.materializeReviewHostAction;
     this.reviewComments = opts.reviewComments;
     this.checkConnectedServicesGenerationCurrent = opts.checkConnectedServicesGenerationCurrent;
     this.machineId = typeof opts.machineId === 'string' && opts.machineId.trim().length > 0
@@ -4575,7 +4565,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(opts?.effectiveCallerPermissionMode
           ? { effectiveCallerPermissionMode: opts.effectiveCallerPermissionMode }
           : {}),
-        ...(this.materializeReviewHostAction ? { materializeReviewHostAction: this.materializeReviewHostAction } : {}),
         ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
         ...(opts?.reviewRoundCapture ? { reviewRoundCapture: opts.reviewRoundCapture } : {}),
         promoteRun: this.promoteRun.bind(this),

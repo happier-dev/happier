@@ -6030,7 +6030,6 @@ const detailPageTranslations = { fr: {
                 workflowRun: 'Demandé par une exécution de workflow',
                 system: 'Demandé par Happier',
             },
-            proposalsDescription: 'Publiés dans la revue si tu approuves.',
             requester: {
                 title: 'Qui confirme',
                 descriptionYou: 'Tu l’as demandé, c’est donc toi qui confirmes.',

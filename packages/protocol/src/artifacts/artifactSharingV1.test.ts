@@ -333,7 +333,7 @@ describe('Document sharing kind owner', () => {
     expect(artifactKindRequiresTextBodyV1('usage_notice.v1')).toBe(true);
     expect(target('account_notice.v1')).toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: false });
     expect(artifactKindRequiresTextBodyV1('account_notice.v1')).toBe(true);
-    for (const kind of ['approval_request.v1', 'target_action_approval.v1', 'execution_run_host_action_approval.v1']) {
+    for (const kind of ['approval_request.v1', 'target_action_approval.v1']) {
       expect(target(kind)).toMatchObject({ kind: 'approval', browserListed: false, publicLinkAllowed: false, canShare: false });
     }
     for (const kind of [undefined, 'text', 'published.v1']) {
@@ -342,7 +342,7 @@ describe('Document sharing kind owner', () => {
   });
   it('keeps replay custody out of approval header excerpts on create, update and restore', () => {
     const body = JSON.stringify({ executionOriginV1: { externalActionExecutionAuthorization: { v: 1 } } });
-    for (const kind of ['approval_request.v1', 'target_action_approval.v1', 'execution_run_host_action_approval.v1']) {
+    for (const kind of ['approval_request.v1', 'target_action_approval.v1']) {
       const header = { kind, title: 'Review request', excerpt: body };
       const projected = withArtifactExcerptV1(header, body);
       expect(projected).toEqual({ kind, title: 'Review request' });
@@ -464,7 +464,6 @@ describe('Document sharing kind owner', () => {
     expect(getArtifactUseTargetV1({ artifactId: 'bundle', header: { kind: 'prompt_bundle.v2' } }).kind).toBe('prompt_bundle');
     expect(artifactKindRequiresTextBodyV1('approval_request.v1')).toBe(true);
     expect(artifactKindRequiresTextBodyV1('target_action_approval.v1')).toBe(true);
-    expect(artifactKindRequiresTextBodyV1('execution_run_host_action_approval.v1')).toBe(true);
     expect(artifactKindRequiresTextBodyV1('published.v1')).toBe(false);
   });
   it('filters only supplied grant-reachable opened headers by their validated kind', () => {

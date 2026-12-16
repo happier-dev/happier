@@ -27,6 +27,5 @@ export function getExecutionRunAvailableActionIds(
     structuredMeta: run.structuredMeta ?? null,
     controllerKind: controller?.kind ?? null,
   });
-  return [...actionIds.filter((actionId) => actionId !== 'reviews.comments.create'
-    || (run.status === 'succeeded' && run.sessionId !== null)), 'approval_profile.set'];
+  return [...actionIds, 'approval_profile.set'];
 }

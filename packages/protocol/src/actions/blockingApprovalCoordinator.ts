@@ -2,8 +2,6 @@ import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomat
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { ApprovalRequestConflict, decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
-import type { ExecutionRunHostActionApprovalRequestV1 } from '../approvals/executionRunHostActionApprovalRequestV1.js';
-import { executionRunHostActionApprovalSubjectsEqual } from '../approvals/executionRunHostActionApprovalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import { targetActionApprovalSubjectsEqual } from '../approvals/targetActionApprovalRequestTransition.js';
 import type { ActionRequiredAuthority } from './metadata.js';
@@ -22,8 +20,7 @@ export type BlockingApprovalTokenExecution = Readonly<{
 
 export type BlockingApprovalRequest =
   | ApprovalRequest
-  | TargetActionApprovalRequestV1
-  | ExecutionRunHostActionApprovalRequestV1;
+  | TargetActionApprovalRequestV1;
 
 export type BlockingApprovalWaitDecision =
   | Readonly<{ decision: 'approve'; request: BlockingApprovalRequest; decisionAuthority?: ActionRequiredAuthority;
@@ -103,10 +100,6 @@ function isTargetApproval(request: BlockingApprovalRequest): request is TargetAc
 function isTargetApproval(request: BlockingApprovalRequest | ApprovalRequestPublicRead): request is TargetApprovalRead;
 function isTargetApproval(request: BlockingApprovalRequest | ApprovalRequestPublicRead): request is TargetApprovalRead {
   return 'kind' in request && request.kind === 'plugin_target_action';
-}
-
-function isHostApproval(request: BlockingApprovalRequest): request is ExecutionRunHostActionApprovalRequestV1 {
-  return 'kind' in request && request.kind === 'execution_run_host_action';
 }
 
 function readDecision(request: BlockingApprovalRequest): BlockingApprovalWaitDecision | null {
@@ -326,10 +319,6 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
       for (const waiter of waiters) {
         if (isTargetApproval(waiter.request)) {
           if (!isTargetApproval(request) || !targetActionApprovalSubjectsEqual(waiter.request, request)) throw new ApprovalRequestConflict();
-          continue;
-        }
-        if (isHostApproval(waiter.request)) {
-          if (!isHostApproval(request) || !executionRunHostActionApprovalSubjectsEqual(waiter.request, request)) throw new ApprovalRequestConflict();
           continue;
         }
         if (resolveApprovalExecutor(waiter.request).kind !== 'live_invocation') continue;

@@ -15,7 +15,6 @@ export type DetailPageTranslations = Readonly<{
         requesterGuard: string;
         requesterGuardDescription: string;
         origin: Readonly<Record<'voice' | 'agent' | 'mcp' | 'cli' | 'ui' | 'api' | 'plugin' | 'workflowRun' | 'system', string>>;
-        proposalsDescription: string;
         requester: Readonly<{
             title: string;
             descriptionYou: string;
@@ -105,7 +104,6 @@ export const detailPageTranslationsEnglish = { en: {
                 workflowRun: 'Asked by a Workflow Run',
                 system: 'Asked by Happier',
             },
-            proposalsDescription: 'Posted to the review if you approve.',
             requester: {
                 title: 'Who confirms',
                 descriptionYou: 'You asked for this, so you confirm it.',

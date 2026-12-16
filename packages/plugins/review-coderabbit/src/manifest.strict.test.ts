@@ -21,7 +21,6 @@ describe('CodeRabbit strict plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.executionRunProfiles[0]).toMatchObject({
       id: 'review', intent: 'review', promptAsset: 'review-prompt',
       defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
-      actions: [{ kind: 'hostAction', actionId: 'reviews.comments.create' }],
     });
     expect(PLUGIN_MANIFEST.contributes.actions ?? []).toEqual([]);
     expect(PLUGIN_MANIFEST.hostAccess.required).toContainEqual(expect.objectContaining({

@@ -3,7 +3,6 @@ import type { CliActionDepsParams } from '../cliActionDeps/types';
 import type { logger } from '@/ui/logger';
 import { ManagedDeleteInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { createExecutionRunHostActionApprovalDecision } from '@happier-dev/protocol/actions/executionRunHostActionApprovalDecision';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readAdmittedRequesterAccessClassV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectRequesterSessionCredentialDisclosure } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -14,7 +13,7 @@ import type { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import type { createMarketplaceIndexService } from '@/plugins/store/marketplace/service';
 import { pluginInstallUsesAccountRegistry, type CliPluginAdministrationActionDeps } from '../cliActionDeps/pluginAdministration';
 
-export type CliApprovalActionDeps = Pick<ActionExecutorDeps, 'buildApprovalPreview' | 'recordApprovalRetirementWarning' | 'executionRunHostActionApprovalReplay'> & Readonly<{
+export type CliApprovalActionDeps = Pick<ActionExecutorDeps, 'buildApprovalPreview' | 'recordApprovalRetirementWarning'> & Readonly<{
   artifactApprovalStore: ReturnType<typeof createCliApprovalsArtifactStore> | null;
 }>;
 export function createCliApprovalActionDeps(
@@ -33,10 +32,6 @@ export function createCliApprovalActionDeps(
 ): CliApprovalActionDeps {
   const artifactApprovalStore = approvalsStore;
   return { artifactApprovalStore,
-    ...(approvalsStore ? { executionRunHostActionApprovalReplay: createExecutionRunHostActionApprovalDecision({
-      read: artifactId => approvalsStore.executionRunHostActionApprovalsGet({ artifactId }),
-      update: args => approvalsStore.executionRunHostActionApprovalsUpdate(args),
-    }) } : {}),
     ...(artifactApprovalStore ? { recordApprovalRetirementWarning: (warning: Readonly<{ artifactId?: string; code: string }>) => {
       void import('@/ui/logger').then(({ logger }) => {
         logger.warnLocalFile('[Approval retirement]', { ...(warning.artifactId ? { artifactId: warning.artifactId } : {}), code: warning.code });

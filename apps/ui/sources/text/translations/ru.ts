@@ -2914,7 +2914,6 @@ export const ru: TranslationStructure = {
     confirmApproveBody: "Это выполнит запрошенное действие.",
     confirmRejectTitle: "Отклонить запрос?",
     confirmRejectBody: "Это отклонит запрос.",
-    proposedComments: ({ count }: { count: number }) => `${count} ${count === 1 ? "предложенный комментарий" : "предложенных комментариев"}`,
     generation: ({ generation }: { generation: string }) => `Поколение: ${generation}`,
     status: {
       open: "Ожидает",

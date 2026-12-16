@@ -469,11 +469,9 @@ describe('listOpenApprovalArtifactsForSession', () => {
             actionId: 'machines.managed.delete', serverIdentityId: 'home-a',
         });
         const target = artifact('target-action', { kind: 'target_action_approval.v1', title: 'Target action', approvalStatus: 'open' });
-        const host = artifact('host-action', { kind: 'execution_run_host_action_approval.v1', title: 'Host action', approvalStatus: 'open' });
-        expect(listOpenApprovalInboxArtifactHydrationRequests([open, duplicate, settled, target, host], 'home-a')).toEqual([
+        expect(listOpenApprovalInboxArtifactHydrationRequests([open, duplicate, settled, target], 'home-a')).toEqual([
             { artifactId: 'managed-delete', serverId: 'home-a' },
             { artifactId: 'target-action', serverId: 'home-a' },
-            { artifactId: 'host-action', serverId: 'home-a' },
         ]);
     });
 

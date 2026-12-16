@@ -9,7 +9,6 @@ import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
 import { isActionOutcomeUnknownErrorCodeV1, readActionFailureCauseV1, readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalRequest} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1} from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import type { ExecutionRunHostActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1';
 import { ApprovalExecutionV1Schema, isApprovalRequestV2TerminalStatus, LIVE_CLI_APPROVAL_DECIDE_METHOD, resolveApprovalExecutor, type ApprovalExecutionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
@@ -202,7 +201,7 @@ export function assertApprovalExecutionSucceeded(execution: ApprovalExecutionV1)
 }
 
 type ApprovalDecisionArtifact = Pick<DecryptedArtifact, 'id' | 'header'>;
-type ApprovalHomeRequest = ApprovalRequest | TargetActionApprovalRequestV1 | ExecutionRunHostActionApprovalRequestV1;
+type ApprovalHomeRequest = ApprovalRequest | TargetActionApprovalRequestV1;
 
 function isTargetActionApproval(approval: ApprovalHomeRequest): approval is TargetActionApprovalRequestV1 {
     return 'kind' in approval && approval.kind === 'plugin_target_action';

@@ -2916,7 +2916,6 @@ export const ca: TranslationStructure = {
         confirmApproveBody: 'Això executarà l\'acció sol·licitada.',
         confirmRejectTitle: 'Rebutjar la sol·licitud?',
         confirmRejectBody: 'Això rebutjarà la sol·licitud.',
-        proposedComments: ({ count }: { count: number }) => `${count} ${count === 1 ? 'comentari proposat' : 'comentaris proposats'}`,
         generation: ({ generation }: { generation: string }) => `Generació: ${generation}`,
         status: {
             open: 'Pendent',

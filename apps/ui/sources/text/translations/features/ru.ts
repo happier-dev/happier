@@ -6026,7 +6026,6 @@ const detailPageTranslations = { ru: {
                 workflowRun: 'Запрошено запуском рабочего процесса',
                 system: 'Запрошено Happier',
             },
-            proposalsDescription: 'Будут опубликованы в ревью, если вы одобрите.',
             requester: {
                 title: 'Кто подтверждает',
                 descriptionYou: 'Вы попросили об этом, поэтому подтверждаете вы.',

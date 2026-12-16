@@ -3062,7 +3062,6 @@ export const ja: TranslationStructure = {
     confirmApproveBody: "要求されたアクションを実行します。",
     confirmRejectTitle: "拒否しますか？",
     confirmRejectBody: "要求を拒否します。",
-    proposedComments: ({ count }: { count: number }) => `提案されたコメント ${count} 件`,
     generation: ({ generation }: { generation: string }) => `世代: ${generation}`,
     status: {
       open: "保留中",

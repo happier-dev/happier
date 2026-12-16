@@ -2913,7 +2913,6 @@ export const pl: TranslationStructure = {
     confirmApproveBody: "Spowoduje to wykonanie żądanej akcji.",
     confirmRejectTitle: "Odrzucić prośbę?",
     confirmRejectBody: "Spowoduje to odrzucenie prośby.",
-    proposedComments: ({ count }: { count: number }) => `${count} ${count === 1 ? "proponowany komentarz" : "proponowanych komentarzy"}`,
     generation: ({ generation }: { generation: string }) => `Generacja: ${generation}`,
     status: {
       open: "Oczekuje",

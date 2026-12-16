@@ -13,9 +13,6 @@ import { SessionAgentStartAllowListsV1StrictSchema } from '@happier-dev/protocol
 import { RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS, RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS } from './executionRunSnapshotProtocol';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
-import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { ManagedExecutableRefSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
@@ -235,8 +232,6 @@ const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('native_realtime.input.admit'), admission: NativeRealtimeInputAdmissionV1Schema }),
   z.strictObject({ kind: z.literal('native_realtime.input.retire'), admission: NativeRealtimeInputAdmissionV1Schema }),
   z.strictObject({ kind: z.literal('agent_start.policy.read') }),
-  z.strictObject({ kind: z.literal('execution_run.review_plugin_authority.resolve_v1'),
-    pluginId: asHostProtocolZod(PluginIdSchema) }),
 ] as const;
 
 const ActionExecuteOperationSchema = z.strictObject({
@@ -490,12 +485,6 @@ export type AgentRuntimeDaemonServiceSessionIdentityResultSchemas = readonly [
   SessionIdentityResultSchema<'native_realtime.input.admission', { admission: typeof NativeRealtimeInputAdmissionV1Schema }>,
   SessionIdentityResultSchema<'native_realtime.input.retired'>,
   SessionIdentityResultSchema<'agent_start.policy', { policy: typeof AgentStartPolicyV1Schema }>,
-  SessionIdentityResultSchema<'execution_run.review_plugin_authority', {
-    authority: z.ZodMiniNullable<z.ZodMiniObject<{
-      sourceCustody: z.ZodMiniType<z.infer<typeof PluginSourceCustodyV1Schema>>;
-      caller: z.ZodMiniNullable<z.ZodMiniType<z.infer<typeof PluginMachineMaterializationRefV1Schema>>>;
-    }, z.core.$strict>>;
-  }>,
   ...typeof RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS,
   typeof McpRequestAuthResultV1Schema,
   typeof McpRequestAuthClosedV1Schema,
@@ -511,9 +500,6 @@ function createSessionIdentityResultSchemas(): AgentRuntimeDaemonServiceSessionI
     z.strictObject({ kind: z.literal('native_realtime.input.admission'), admission: NativeRealtimeInputAdmissionV1Schema }),
     z.strictObject({ kind: z.literal('native_realtime.input.retired') }),
     z.strictObject({ kind: z.literal('agent_start.policy'), policy: AgentStartPolicyV1Schema }),
-    z.strictObject({ kind: z.literal('execution_run.review_plugin_authority'),
-      authority: z.nullable(z.strictObject({ sourceCustody: asHostProtocolZod(PluginSourceCustodyV1Schema),
-        caller: z.nullable(asHostProtocolZod(PluginMachineMaterializationRefV1Schema)) })) }),
     ...RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS,
     McpRequestAuthResultV1Schema,
     McpRequestAuthClosedV1Schema,

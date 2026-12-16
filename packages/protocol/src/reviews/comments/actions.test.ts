@@ -318,23 +318,14 @@ Reviewed with Happier`);
   it('binds exact execution-run current intent into the machine-signed principal', () => {
     const currentIntent = {
       v: 1 as const,
-      kind: 'execution_run_host_action' as const,
+      kind: 'review_findings_materialization' as const,
       actionId: 'reviews.comments.create' as const,
-      subjectFingerprint: 'a'.repeat(64),
       effectBodySha256Base64Url: 'b'.repeat(43),
       sessionId: 'session-1',
       runId: 'run-1',
       callId: 'call-1',
-      profileId: 'acme.review/review',
-      pluginId: 'acme.review',
       agentId: 'claude',
       projectId: 'project-1',
-      workspaceId: 'workspace-1',
-      sourceCustody: {
-        kind: 'managed' as const,
-        immutableGenerationId: 'generation-1',
-        installSource: 'npm' as const,
-      },
     };
     const parsed = ReviewCommentPrincipalHeaderV1Schema.parse({
       actor: { kind: 'agent', agentId: 'claude', sessionId: 'session-1' },

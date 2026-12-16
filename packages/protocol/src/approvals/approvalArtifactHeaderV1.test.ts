@@ -7,13 +7,11 @@ import {
   approvalArtifactBodyMatchesHeaderV1,
   readApprovalArtifactAdmissionV1,
   buildApprovalRequestArtifactHeaderV1,
-  buildExecutionRunHostActionApprovalArtifactHeaderV1,
   buildTargetActionApprovalArtifactHeaderV1,
   deriveManagedDeleteApprovalSubjectKeyV1,
   listApprovalArtifactsV1,
   managedDeleteApprovalIndexedKindV1,
 } from './approvalArtifactHeaderV1.js';
-import { ExecutionRunHostActionApprovalRequestV1Schema } from './executionRunHostActionApprovalRequestV1.js';
 import { TargetActionApprovalRequestV1Schema } from './targetActionApprovalRequestV1.js';
 import { listArtifactHeadersV1 } from '../artifacts/artifactListSelectionV1.js';
 import { deriveArtifactStoredKindV1 } from '../artifacts/artifactKindV1.js';
@@ -524,34 +522,6 @@ describe('approval Artifact header correspondence', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  const host = ExecutionRunHostActionApprovalRequestV1Schema.parse({
-    v: 1,
-    kind: 'execution_run_host_action',
-    status: 'open',
-    createdAtMs: 1,
-    updatedAtMs: 1,
-    createdBy: { surface: 'agent', sessionId: 'session-1' },
-    requestedSurface: 'agent',
-    actionId: 'reviews.comments.create',
-    sessionId: 'session-1',
-    runId: 'run-1',
-    callId: 'call-1',
-    profileId: 'profile-1',
-    pluginId: 'plugin-1',
-    agentId: 'agent-1',
-    projectId: 'project-1',
-    workspaceId: 'workspace-1',
-    serverId: 'server-1',
-    proposalCount: 1,
-    proposalPreview: [{
-      pathLabel: 'src/a.ts',
-      pathSha256: 'c'.repeat(64),
-      bodySha256: 'd'.repeat(64),
-      bodyPreview: 'Change',
-    }],
-    subjectFingerprint: 'e'.repeat(64),
-    summary: 'Create review comment',
-  });
 
   it.each([
     ['built-in kind', 'built_in', builtIn, buildApprovalRequestArtifactHeaderV1(builtIn), 'kind'],
@@ -566,9 +536,6 @@ describe('approval Artifact header correspondence', () => {
     ['target subject', 'target_action', target, buildTargetActionApprovalArtifactHeaderV1(target), 'subjectFingerprint'],
     ['target machine', 'target_action', target, buildTargetActionApprovalArtifactHeaderV1(target), 'machineId'],
     ['target target kind', 'target_action', target, buildTargetActionApprovalArtifactHeaderV1(target), 'approvalTargetKind'],
-    ['host profile', 'execution_run_host_action', host, buildExecutionRunHostActionApprovalArtifactHeaderV1(host), 'profileId'],
-    ['host server', 'execution_run_host_action', host, buildExecutionRunHostActionApprovalArtifactHeaderV1(host), 'serverId'],
-    ['host run', 'execution_run_host_action', host, buildExecutionRunHostActionApprovalArtifactHeaderV1(host), 'runId'],
   ] as const)('fails closed for a contradictory %s header', (_label, family, request, header, field) => {
     const body = JSON.stringify(request);
     expect(approvalArtifactBodyMatchesHeaderV1(header, body)).toEqual({ family, request });
@@ -631,7 +598,6 @@ describe('approval Artifact header correspondence', () => {
   it.each([
     ['built_in', builtIn, buildApprovalRequestArtifactHeaderV1(builtIn), ApprovalRequestV2Schema],
     ['target_action', target, buildTargetActionApprovalArtifactHeaderV1(target), TargetActionApprovalRequestV1Schema],
-    ['execution_run_host_action', host, buildExecutionRunHostActionApprovalArtifactHeaderV1(host), ExecutionRunHostActionApprovalRequestV1Schema],
   ] as const)('reads known stored %s fields while strict admission rejects unknown fields', (family, request, header, schema) => {
     const stored = { ...request, future: true, createdBy: { ...request.createdBy, future: true } };
     expect(schema.safeParse(stored).success).toBe(false);

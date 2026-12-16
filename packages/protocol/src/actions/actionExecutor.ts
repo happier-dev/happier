@@ -8816,7 +8816,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         let requesterPreviewRead: unknown = consentGuardRead;
         let requesterPreviewWasRead = consentGuardRead !== undefined;
         if (!ctx.requesterApprovalDecision && resolveHostStampedAuthority(ctx) === 'present_user'
-          && (deps.approvalRequestApprovedReplay || deps.executionRunHostActionApprovalReplay) && deps.approvalsGet) {
+          && deps.approvalRequestApprovedReplay && deps.approvalsGet) {
           try {
             requesterPreviewRead = requesterPreviewWasRead ? requesterPreviewRead : await deps.approvalsGet({ artifactId, serverId: null });
             requesterPreviewWasRead = true;
@@ -8855,13 +8855,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         }
 
-        if (!delegatedHostDecision && data.narrowedInput === undefined && deps.executionRunHostActionApprovalReplay) {
-          const decisionResult = await deps.executionRunHostActionApprovalReplay({ artifactId, decision, context: ctx,
-            ...(requesterPreviewWasRead ? { initialRead: { request: requesterPreviewRead } } : {}),
-            ...(ctx.externalActionCredential?.grant ? { callerGrant: ctx.externalActionCredential.grant } : {}),
-            ...(ctx.signal ? { signal: ctx.signal } : {}) });
-          if (decisionResult !== null) return decisionResult;
-        }
         if (!delegatedHostDecision && data.narrowedInput === undefined && deps.targetActionApprovalReplay) {
           const replay = await deps.targetActionApprovalReplay({
             artifactId,

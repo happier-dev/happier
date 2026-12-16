@@ -2909,7 +2909,6 @@ export const fr: TranslationStructure = {
     confirmApproveBody: "Cela exécutera l’action demandée.",
     confirmRejectTitle: "Refuser la demande ?",
     confirmRejectBody: "Cela refusera la demande.",
-    proposedComments: ({ count }: { count: number }) => `${count} a proposé ${count === 1 ? "commentaire" : "commentaires"}`,
     generation: ({ generation }: { generation: string }) => `Génération : ${generation}`,
     status: {
       open: "En attente",

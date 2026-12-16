@@ -549,31 +549,6 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing).toHaveLength(1);
     });
 
-    it('uses admitted execution-run authority and refuses automation authority', async () => {
-        const { createExecutionRunHostApprovalReplay } = await import('./executionRunHostApproval');
-        const { ExecutionRunHostActionApprovalRequestV1Schema } = await import('@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1');
-        const request = ExecutionRunHostActionApprovalRequestV1Schema.parse({
-            v: 1, kind: 'execution_run_host_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
-            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
-            actionId: 'reviews.comments.create', sessionId: 'session-1', runId: 'run-1', callId: 'call-1',
-            profileId: 'review', pluginId: 'review', agentId: 'codex', projectId: 'project-1',
-            workspaceId: 'workspace-1', serverId: homeId, proposalCount: 1, proposalPreview: [],
-            subjectFingerprint: 'a'.repeat(64), summary: 'Create a review comment',
-        });
-        let effects = 0;
-        const replay = createExecutionRunHostApprovalReplay({
-            read: async () => null,
-            // The remote Session host's decision RPC is the system boundary.
-            decide: async () => { effects++; return { ok: true, status: 'approved' }; },
-        });
-        const input = { artifactId: 'run-approval', decision: 'approve' as const, initialRead: { request },
-            context: { ...context(), surface: 'voice' as const, authority: 'present_user' as const } };
-        await expect(replay(input)).resolves.toMatchObject({ ok: true, result: { status: 'approved' } });
-        await expect(replay({ ...input, context: { ...input.context, authority: 'account_automation' } }))
-            .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
-        expect(effects).toBe(1);
-    });
-
     it.each(['before_dispatch', 'after_reply'] as const)('admits live CLI consent once and preserves an applied receipt (%s)', async phase => {
         const { replayLiveCliApproval } = await import('./liveCliApprovalReplay');
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');

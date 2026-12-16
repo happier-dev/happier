@@ -5,7 +5,6 @@ import { admitApprovalRequesterDecisionV1, ApprovalRequestV2Schema, type Approva
 
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
-import { ExecutionRunHostActionApprovalRequestV1Schema } from '../approvals/executionRunHostActionApprovalRequestV1.js';
 import { buildApprovalRequesterConfirmationV1 } from '../approvals/approvalRequestV1.js';
 import { buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
@@ -51,19 +50,13 @@ function approvalRequest(overrides: Partial<ApprovalRequestV2> = {}): ApprovalRe
 
 describe('createBlockingApprovalCoordinator', () => {
   afterEach(() => vi.useRealTimers());
-  it.each(['target', 'execution-run-host'] as const)('requires authenticated live consent for %s despite approved durable reads and notifications', async family => {
+  it('requires authenticated target-action consent despite approved durable reads and notifications', async () => {
     const coordinator = createBlockingApprovalCoordinator();
-    const request = family === 'target' ? TargetActionApprovalRequestV1Schema.parse({
+    const request = TargetActionApprovalRequestV1Schema.parse({
       v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'cli' }, requestedSurface: 'cli', qualifiedActionId: 'acme.alpha/actions/run',
       input: {}, sourceCustody: { kind: 'development', registeredRootId: 'root' },
       approvalInputCustody: 'live_only', policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'a'.repeat(64), summary: 'Run',
-    }) : ExecutionRunHostActionApprovalRequestV1Schema.parse({
-      v: 1, kind: 'execution_run_host_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
-      createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent', actionId: 'reviews.comments.create',
-      sessionId: 'session', runId: 'run', callId: 'call', profileId: 'acme.review/review', pluginId: 'acme.review',
-      agentId: 'claude', projectId: 'project', workspaceId: 'workspace', serverId: 'home', proposalCount: 1,
-      proposalPreview: [], subjectFingerprint: 'a'.repeat(64), summary: 'Create review comment',
     });
     const approved = { ...request, status: 'approved' as const, updatedAtMs: 2,
       decision: { kind: 'approve' as const, decidedAtMs: 2, authority: 'present_user' as const } };

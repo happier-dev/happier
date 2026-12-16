@@ -3,7 +3,6 @@ export function createRoborevReviewExecutionProfile() {
     id: 'review', intent: 'review' as const, title: 'roborev',
     description: 'Run a single reviewer or a repository-configured native panel.',
     promptAsset: 'review-prompt', compatibleAgents: ['roborev'],
-    actions: [{ kind: 'hostAction' as const, actionId: 'reviews.comments.create' as const }],
     defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
     optionsSchema: {
       type: 'object' as const, additionalProperties: false as const,

@@ -6,7 +6,6 @@ import { ApprovalRequestV2StatusSchema } from './approvalRequestStatus.js';
 export const APPROVAL_ARTIFACT_KINDS_V1 = Object.freeze({
   builtIn: 'approval_request.v1',
   targetAction: 'target_action_approval.v1',
-  executionRunHostAction: 'execution_run_host_action_approval.v1',
 } as const);
 
 const approvalArtifactSubjectKindPrefixV1 = `${APPROVAL_ARTIFACT_KINDS_V1.builtIn}#`;

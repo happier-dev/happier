@@ -2257,7 +2257,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       inputsRememberUnknown: "已執行，但無法確認是否已儲存。再次儲存前請檢查已儲存的密鑰。",
     },
     decisionAuthorityError: '此登入方式無法核准請求。請使用帳戶復原金鑰登入此 Home，或在已登入帳戶的另一台裝置上核准。',
-    proposedComments: ({ count }: { count: number }) => `${count} 則建議的留言`,
     generation: ({ generation }: { generation: string }) => `世代：${generation}`,
     stopWaiting: '停止等待',
     waitingForYou: '等待你的核准',

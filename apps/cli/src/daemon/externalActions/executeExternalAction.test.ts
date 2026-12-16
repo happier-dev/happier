@@ -2865,7 +2865,7 @@ describe('executeExternalAction', () => {
       approvalsGet: async ({ artifactId }) => {
         const stored = await read(artifactId);
         const parsed = stored && approvalArtifactBodyMatchesHeaderV1(stored.header, stored.body);
-        return parsed && parsed.family !== 'execution_run_host_action' ? parsed.request : null;
+        return parsed?.request ?? null;
       },
     });
     const invoke = (actionId: 'approval.request.list' | 'approval.request.get', input: unknown, unrestricted = false) => executeExternalAction({

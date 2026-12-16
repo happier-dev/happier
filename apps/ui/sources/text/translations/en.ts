@@ -1900,8 +1900,6 @@ const enApprovals = {
   confirmApproveBody: 'This will run the requested action.',
   confirmRejectTitle: 'Deny request?',
   confirmRejectBody: 'This will deny the request.',
-  proposedComments: ({ count }: { count: number }) =>
-    `${count} proposed ${count === 1 ? 'comment' : 'comments'}`,
   generation: ({ generation }: { generation: string }) =>
     `Generation: ${generation}`,
   status: {

@@ -7,7 +7,6 @@ import type {
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import { ReviewCommentProposalsV1Schema } from '@happier-dev/protocol/reviews/comments/proposals';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { readReviewEngineOptionsV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -188,9 +187,6 @@ function withDescriptorBehavior(
 ): ExecutionRunIntentProfile {
   const descriptor = ownedDescriptor.definition;
   const actionIds = (descriptor.actions ?? []).flatMap((reference) => {
-    if (reference.kind === 'hostAction') {
-      return baseProfile.intent === 'review' ? [reference.actionId] : [];
-    }
     return typeof reference.action === 'string'
       ? [ownedDescriptor.pluginId
         ? buildQualifiedPluginContributionKey(createPluginContributionIdentity({
@@ -284,28 +280,9 @@ function withDescriptorBehavior(
       });
     },
     listAvailableActionIds: (params) => {
-      const proposalPayload = params.structuredMeta?.kind === 'review_findings.v2'
-        && params.structuredMeta.payload
-        && typeof params.structuredMeta.payload === 'object'
-        && !Array.isArray(params.structuredMeta.payload)
-        ? (params.structuredMeta.payload as { proposedComments?: unknown }).proposedComments
-        : undefined;
-      const proposals = ReviewCommentProposalsV1Schema.safeParse(proposalPayload);
-      const payloadRecord = params.structuredMeta?.payload && typeof params.structuredMeta.payload === 'object'
-        ? params.structuredMeta.payload as { runRef?: { runId?: unknown; callId?: unknown } }
-        : null;
-      const matchingRun = Boolean(
-        payloadRecord?.runRef
-        && payloadRecord.runRef.runId === params.start.runId
-        && payloadRecord.runRef.callId === params.start.callId,
-      );
-      const exposeReviewComments = proposals.success && proposals.data.length > 0 && matchingRun;
-      const exposedDescriptorActions = actionIds.filter(
-        (actionId) => actionId !== 'reviews.comments.create' || exposeReviewComments,
-      );
       return Object.freeze(Array.from(new Set([
         ...(baseProfile.listAvailableActionIds?.(params) ?? []),
-        ...exposedDescriptorActions,
+        ...actionIds,
       ])));
     },
   });

@@ -111,7 +111,7 @@ export function readDiscussionRequesterApprovalFact(artifact: DecryptedArtifact)
     (DiscussionRequesterApproval & Readonly<{ discussion: ApprovalDiscussionAddress }>) | null {
     if (artifact.draft === true || typeof artifact.body !== 'string') return null;
     const parsed = readAdmittedApprovalArtifactBody(artifact)?.parsed;
-    if (!parsed || parsed.family === 'execution_run_host_action') return null;
+    if (!parsed) return null;
     const request = parsed.family === 'target_action' ? parsed.request : parsed.request.v === 2 ? parsed.request : null;
     if (!request) return null;
     const subject = request.requesterConfirmation;

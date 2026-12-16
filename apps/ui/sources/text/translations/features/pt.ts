@@ -5987,7 +5987,6 @@ const detailPageTranslations = { pt: {
                 workflowRun: 'Pedido por uma execução de fluxo de trabalho',
                 system: 'Pedido pelo Happier',
             },
-            proposalsDescription: 'Publicados na revisão se aprovar.',
             requester: {
                 title: 'Quem confirma',
                 descriptionYou: 'Foi você que pediu, então você confirma.',

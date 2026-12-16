@@ -21,7 +21,6 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
-import { createRunnerReviewHostPluginAuthorityReader } from '@/agent/executionRuns/profiles/review/pluginAuthority';
 import { createAgentRuntimeDaemonServiceAuthorityFixture } from './agentRuntimeDaemonServiceAuthority.testkit';
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
   publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -46,7 +45,7 @@ import { admitNativeRealtimeInput } from '../realtime/admitNativeRealtimeInput';
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 afterAll(() => rm(home, { recursive: true, force: true }));
 
-it.each(['start-policy', 'review-authority', 'registered-agent-tool', 'mcp-http', 'native-realtime'] as const)(
+it.each(['start-policy', 'registered-agent-tool', 'mcp-http', 'native-realtime'] as const)(
   'uses each added Session authority for %s on one shared host', async operation => {
     const command = `${process.execPath} /fixture/.runner-snapshots/runner-a/index.mjs daemon start-sync`;
     const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
@@ -56,10 +55,6 @@ it.each(['start-policy', 'review-authority', 'registered-agent-tool', 'mcp-http'
       ...await createAgentRuntimeDaemonServiceAuthorityFixture({ happyHomeDir: configuration.happyHomeDir, runner }), sessionId,
     })));
     const policies = [3, 7].map(workDepthLimit => projectRequesterAgentStartPolicyV1(AccountSettingsSchema.parse({ workDepthLimit })));
-    const reviewAuthorities = authorities.map((authority, index) => ({
-      sourceCustody: { ...authority.retainedAgent.sourceCustody, immutableGenerationId: `sha256:${String(index + 1).repeat(64)}` },
-      caller: null,
-    }));
     // The daemon HTTP endpoint is the external boundary; the real client transport,
     // file publication, parsing, admission and host Session binding remain real.
     const policyRequests: string[] = [];
@@ -87,9 +82,7 @@ it.each(['start-policy', 'review-authority', 'registered-agent-tool', 'mcp-http'
         ? { kind: 'native_realtime.input.admission', admission: request.operation.admission }
         : request.operation.kind === 'native_realtime.input.retire'
         ? { kind: 'native_realtime.input.retired' }
-        : request.operation.kind === 'agent_start.policy.read'
-        ? { kind: 'agent_start.policy', policy: policies[index] }
-        : { kind: 'execution_run.review_plugin_authority', authority: reviewAuthorities[index] };
+        : { kind: 'agent_start.policy', policy: policies[index] };
       outgoing.setHeader('content-type', 'application/json');
       outgoing.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result })));
     });
@@ -161,8 +154,7 @@ it.each(['start-policy', 'review-authority', 'registered-agent-tool', 'mcp-http'
               results.set(sessionId, 'admitted');
               await admitted.dispose();
             } finally { lifetime.abort(); await native.resetOrDisposeRuntime(); }
-          } else results.set(sessionId, operation === 'start-policy' ? await readCurrentRunnerAgentStartPolicyV1(sessionId)
-            : await createRunnerReviewHostPluginAuthorityReader(sessionId)('acme.plugin'));
+          } else results.set(sessionId, await readCurrentRunnerAgentStartPolicyV1(sessionId));
         } catch (error) { errors.push(error); throw error; }
       },
     });
@@ -195,7 +187,7 @@ it.each(['start-policy', 'review-authority', 'registered-agent-tool', 'mcp-http'
       expect(await addedSessions).toEqual([{ exitCode: 0 }, { exitCode: 0 }]);
       expect(errors).toEqual([]);
       if (!delayedCallback) expect([...results.entries()].sort()).toEqual(authorities.map((authority, index) => [authority.sessionId,
-        operation === 'native-realtime' ? 'admitted' : operation === 'start-policy' ? policies[index] : reviewAuthorities[index]]));
+        operation === 'native-realtime' ? 'admitted' : policies[index]]));
     } finally {
       callbacksFinished.resolve();
       await Promise.all(mcpClients.map(client => client.close()));

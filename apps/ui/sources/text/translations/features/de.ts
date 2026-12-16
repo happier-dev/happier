@@ -6006,7 +6006,6 @@ const detailPageTranslations = { de: {
                 workflowRun: 'Von einer Workflow-Ausführung angefragt',
                 system: 'Von Happier angefragt',
             },
-            proposalsDescription: 'Werden im Review veröffentlicht, wenn du zustimmst.',
             requester: {
                 title: 'Wer bestätigt',
                 descriptionYou: 'Du hast darum gebeten, also bestätigst du.',

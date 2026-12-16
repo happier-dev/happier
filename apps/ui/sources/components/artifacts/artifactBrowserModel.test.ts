@@ -83,7 +83,7 @@ describe('artifactBrowserModel', () => {
             .toEqual(['unknown', 'future-opaque', 'future-readable', 'untyped']);
         expect(countArtifactBrowserKinds(rows).get('document')).toBe(4);
     });
-    it.each(['approval_request.v1', 'target_action_approval.v1', 'execution_run_host_action_approval.v1'])(
+    it.each(['approval_request.v1', 'target_action_approval.v1'])(
         'opens %s in the existing Home-qualified Inbox presenter and never previews replay custody', kind => {
         const header = { kind, title: 'Review request', serverId: 'local-profile', serverIdentityId: 'home:identity',
             excerpt: 'retained request envelope' };

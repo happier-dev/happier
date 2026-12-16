@@ -2292,11 +2292,9 @@ function readFixtureApprovalFact(artifact: Readonly<Record<string, unknown>>) {
     if (!parsed) return { family: 'unmatched' };
     const subject = parsed.family === 'built_in'
       ? parsed.request.actionId === 'machines.reachability.configure' ? 'reachability_configure' : 'other_builtin'
-      : parsed.family === 'target_action'
-        ? parsed.request.qualifiedActionId.endsWith('/actions/join') ? 'selected_provider_join'
-          : parsed.request.qualifiedActionId.endsWith('/actions/inspect') ? 'selected_provider_inspect'
-          : parsed.request.qualifiedActionId.endsWith('/actions/leave') ? 'selected_provider_leave' : 'other_target'
-        : 'execution_run_host_action';
+      : parsed.request.qualifiedActionId.endsWith('/actions/join') ? 'selected_provider_join'
+        : parsed.request.qualifiedActionId.endsWith('/actions/inspect') ? 'selected_provider_inspect'
+        : parsed.request.qualifiedActionId.endsWith('/actions/leave') ? 'selected_provider_leave' : 'other_target';
     return { family: parsed.family, status: parsed.request.status, subject };
   } catch { return { family: 'unreadable' }; }
 }

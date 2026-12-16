@@ -48,14 +48,6 @@ import type {
   GrantAttachedRunTeamVisibility,
 } from './dispatchExecutionRunRpcAction';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import {
-  createReviewCommentHostActionMaterializer,
-} from '@/agent/executionRuns/profiles/review/hostActionMaterializer';
-import { readCurrentReviewHostPluginAuthority } from '@/agent/executionRuns/profiles/review/pluginAuthority';
-import { resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
-import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
-import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { admitDaemonExecutionRunStart, checkExecutionRunConnectedServicesGenerationCurrent } from '@/daemon/controlClient';
 import type { NativeAgentSessionInteractionHostBinding, ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { RpcActionExecutorContext } from '../_actionDispatchAdapter';
@@ -230,47 +222,6 @@ export function registerExecutionRunRpcHandlers(
         })) }),
       })
     : undefined;
-  const requestCurrentIntent = ctx.actionApprovalDeps?.executionRunHostActionCurrentIntent;
-  const materializeReviewHostAction = requestCurrentIntent
-    ? async (readCurrentCandidate: Parameters<typeof createReviewCommentHostActionMaterializer>[0]['readCurrentCandidate'], isRunActive: () => boolean) => {
-      if (!reviewCommentAction?.createBatch) {
-        return { ok: false as const, errorCode: 'execution_run_host_action_unavailable', error: 'Review comment batch executor is unavailable' };
-      }
-      const materialize = createReviewCommentHostActionMaterializer({
-        cwd: ctx.cwd,
-        readCurrentCandidate,
-        isRunActive,
-        readCurrentPluginAuthority: async pluginId => {
-          const current = await (ctx.actionApprovalDeps?.resolveReviewHostPluginAuthority ?? readCurrentReviewHostPluginAuthority)(pluginId);
-          return current ? { sourceCustody: current.sourceCustody } : null;
-        },
-        resolveWorkspace: async () => {
-          const machineId = typeof ctx.machineId === 'string' ? ctx.machineId.trim() : '';
-          const serverId = ctx.serverId?.trim();
-          const serverUrl = ctx.serverUrl?.trim();
-          if (!serverId || !serverUrl || !machineId || !ctx.readPromptCredentials) return null;
-          const credentials = await ctx.readPromptCredentials();
-          if (!credentials) return null;
-          const homeServerId = await resolveServerProfileHomeIdentityId(serverId) ?? serverId;
-          const rows = await runWithServerHttpBaseUrl(serverUrl, () => readProjectAccountRows({
-            credentials, serverId, selection: { kinds: ['workspace-ref'], serverId: homeServerId },
-          }));
-          const workspace = resolveWorkspaceRefForMachineRoot(rows.workspaceRefs, {
-            serverId: homeServerId,
-            machineId,
-            rootPath: ctx.cwd,
-          });
-          return workspace
-            ? { projectId: workspace.id, workspaceId: workspace.id, serverId: workspace.serverId }
-            : null;
-        },
-        requestCurrentIntent,
-        createBatch: items => reviewCommentAction.createBatch!(items, { ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }),
-      });
-      return await materialize();
-    }
-    : undefined;
-
   const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
   const host = new ExecutionRunHostBridge({
     resolveVoicePromptPreparation: async ({ sessionId, signal, workingDirectory }) => {
@@ -317,7 +268,6 @@ export function registerExecutionRunRpcHandlers(
         ...(serverSnapshot ? { serverSnapshot } : {}),
       }).state === 'enabled';
     },
-    ...(materializeReviewHostAction ? { materializeReviewHostAction } : {}),
     ...(reviewComments ? { reviewComments } : {}),
     checkConnectedServicesGenerationCurrent: async ({ runId, registration, signal }) => {
       const result = await checkExecutionRunConnectedServicesGenerationCurrent({

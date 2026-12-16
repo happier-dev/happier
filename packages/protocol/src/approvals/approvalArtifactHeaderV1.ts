@@ -18,16 +18,12 @@ import type { InboxArtifactAdmissionDispositionV1 } from '../artifacts/artifactK
 import { readApprovalDeploymentEnvironmentIdV1 } from './approvalReceiptFactsV1.js';
 export { APPROVAL_ARTIFACT_KINDS_V1 } from './approvalArtifactKindV1.js';
 import {
-  StoredExecutionRunHostActionApprovalRequestV1Schema,
-  type ExecutionRunHostActionApprovalRequestV1,
-} from './executionRunHostActionApprovalRequestV1.js';
-import {
   StoredTargetActionApprovalRequestV1Schema,
   type TargetActionApprovalRequestV1,
 } from './targetActionApprovalRequestV1.js';
 
 /**
- * What the three builders below actually produce: an Artifact index header that
+ * What the builders below actually produce: an Artifact index header that
  * always carries the human title, plus the family-specific binding fields the
  * matchers re-check. Artifact stores require the title, so it is declared rather
  * than left to the passthrough index signature.
@@ -42,8 +38,7 @@ export type ApprovalArtifactHeaderCandidateV1 = Readonly<Record<string, unknown>
 
 export type ParsedApprovalArtifactBodyV1 =
   | Readonly<{ family: 'built_in'; request: ApprovalRequest }>
-  | Readonly<{ family: 'target_action'; request: TargetActionApprovalRequestV1 }>
-  | Readonly<{ family: 'execution_run_host_action'; request: ExecutionRunHostActionApprovalRequestV1 }>;
+  | Readonly<{ family: 'target_action'; request: TargetActionApprovalRequestV1 }>;
 
 export type ApprovalArtifactAdmissionV1 =
   | Readonly<{ disposition: Extract<InboxArtifactAdmissionDispositionV1, 'presented'>; parsed: ParsedApprovalArtifactBodyV1 }>
@@ -335,7 +330,7 @@ export function readApprovalArtifactSessionIdV1(
   return parsed ? readApprovalArtifactObservationSubjectV1(parsed).sessionId : null;
 }
 
-type ApprovalObservationRequestV1 = Exclude<ParsedApprovalArtifactBodyV1, { family: 'execution_run_host_action' }>;
+type ApprovalObservationRequestV1 = ParsedApprovalArtifactBodyV1;
 
 /** Exact reads admit their stored family once; list reads already carry this discriminator. */
 export function readApprovalArtifactObservationRequestV1(
@@ -424,40 +419,6 @@ export function targetActionApprovalArtifactHeaderMatches(
     && sessionBindingMatches(header, sessionId);
 }
 
-export function buildExecutionRunHostActionApprovalArtifactHeaderV1(
-  request: ExecutionRunHostActionApprovalRequestV1,
-): ApprovalArtifactHeaderV1 {
-  return {
-    v: 1,
-    kind: APPROVAL_ARTIFACT_KINDS_V1.executionRunHostAction,
-    title: request.summary,
-    approvalStatus: request.status,
-    actionId: request.actionId,
-    sessionId: request.sessionId,
-    sessions: [request.sessionId],
-    runId: request.runId,
-    profileId: request.profileId,
-    subjectFingerprint: request.subjectFingerprint,
-    serverId: request.serverId,
-  };
-}
-
-export function executionRunHostActionApprovalArtifactHeaderMatches(
-  header: ApprovalArtifactHeaderCandidateV1,
-  request: ExecutionRunHostActionApprovalRequestV1,
-): boolean {
-  return header.v === 1
-    && header.kind === APPROVAL_ARTIFACT_KINDS_V1.executionRunHostAction
-    && header.title === request.summary
-    && header.approvalStatus === request.status
-    && header.actionId === request.actionId
-    && header.runId === request.runId
-    && header.profileId === request.profileId
-    && header.subjectFingerprint === request.subjectFingerprint
-    && optionalExactStringMatches(header.serverId, request.serverId)
-    && sessionBindingMatches(header, request.sessionId);
-}
-
 /**
  * Canonical body-authoritative approval Artifact reader. The header is only an
  * index: callers must hydrate the body and accept the Artifact only when the
@@ -485,12 +446,6 @@ export function approvalArtifactBodyMatchesHeaderV1(
     const parsed = StoredTargetActionApprovalRequestV1Schema.safeParse(value);
     return parsed.success && targetActionApprovalArtifactHeaderMatches(header, parsed.data)
       ? { family: 'target_action', request: parsed.data }
-      : null;
-  }
-  if (header.kind === APPROVAL_ARTIFACT_KINDS_V1.executionRunHostAction) {
-    const parsed = StoredExecutionRunHostActionApprovalRequestV1Schema.safeParse(value);
-    return parsed.success && executionRunHostActionApprovalArtifactHeaderMatches(header, parsed.data)
-      ? { family: 'execution_run_host_action', request: parsed.data }
       : null;
   }
   return null;
@@ -529,13 +484,6 @@ export function readApprovalArtifactAdmissionV1(
     return targetActionApprovalArtifactHeaderMatches(header, parsed.data)
       ? { disposition: 'presented', parsed: candidate } : { disposition: 'unreadable' };
   }
-  if (header.kind === APPROVAL_ARTIFACT_KINDS_V1.executionRunHostAction) {
-    const parsed = StoredExecutionRunHostActionApprovalRequestV1Schema.safeParse(value);
-    if (!parsed.success) return { disposition: 'unreadable' };
-    const candidate = { family: 'execution_run_host_action' as const, request: parsed.data };
-    return executionRunHostActionApprovalArtifactHeaderMatches(header, parsed.data)
-      ? { disposition: 'presented', parsed: candidate } : { disposition: 'unreadable' };
-  }
   return { disposition: 'unreadable' };
 }
 
@@ -556,8 +504,7 @@ export function readWorkflowPublicationApprovalHeaderRunIdV1(header: ApprovalArt
 function readWorkflowPublicationApprovalTargetV1(
   parsed: ParsedApprovalArtifactBodyV1 | null,
 ): Readonly<{ serverId: string; runId: string }> | null {
-  if (!parsed || parsed.family === 'execution_run_host_action'
-    || parsed.family === 'built_in' && parsed.request.v !== 2) return null;
+  if (!parsed || parsed.family === 'built_in' && parsed.request.v !== 2) return null;
   const origin = parsed.family === 'target_action' ? parsed.request.executionOriginV1
     : parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined;
   if (!origin) return null;
@@ -660,7 +607,7 @@ export async function listApprovalArtifactsV1(params: Readonly<{
       const hydrated = typeof artifact.body === 'string' ? artifact : await params.read(artifact.artifactId);
       if (typeof hydrated?.body !== 'string') continue;
       const parsed = approvalArtifactBodyMatchesHeaderV1(hydrated.header, hydrated.body);
-      if (!parsed || parsed.family === 'execution_run_host_action') continue;
+      if (!parsed) continue;
       const request = parsed.request;
       if (status && request.status !== status) continue;
       if (workflowRunId) {

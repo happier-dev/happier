@@ -2538,8 +2538,6 @@ export type ActionExecutorDeps = Readonly<{
     context?: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<ActionExecuteResult | null>;
-  /** Authenticated current-intent decision at the original Execution Run host. */
-  executionRunHostActionApprovalReplay?: ActionExecutorDeps['targetActionApprovalReplay'];
   // Local inventory + discovery (voice)
   pathsListRecent?: (args: Readonly<{ machineId?: string; limit?: number }>) => Promise<unknown>;
   projectSourcesList?: (input: ProjectSourcesListInputV1, context: ActionExecutorContext) => Promise<ProjectSourcesListOutputV1 | ActionExecuteFailure>;

@@ -2895,7 +2895,6 @@ export const it: TranslationStructure = {
     confirmApproveBody: "Questo eseguirà l'azione richiesta.",
     confirmRejectTitle: "Rifiutare la richiesta?",
     confirmRejectBody: "Questo rifiuterà la richiesta.",
-    proposedComments: ({ count }: { count: number }) => `${count} ${count === 1 ? "commento proposto" : "commenti proposti"}`,
     generation: ({ generation }: { generation: string }) => `Generazione: ${generation}`,
     status: {
       open: "In attesa",

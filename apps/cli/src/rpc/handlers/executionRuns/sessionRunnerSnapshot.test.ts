@@ -42,7 +42,6 @@ import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResp
 import { startDaemonSessionControlRuntime } from '@/daemon/startup/startDaemonSessionControlRuntime';
 import { buildDaemonControlHttpHeaders } from '@/daemon/controlHttp';
 import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
-import { createRunnerReviewHostPluginAuthorityReader } from '@/agent/executionRuns/profiles/review/pluginAuthority';
 import type { RunnerExecutionRunSnapshotV1 } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import type { TrackedSession } from '@/daemon/types';
 import { readStoredCredentialsForServerId, writeDaemonState, writeStoredCredentialsForServerId } from '@/persistence';
@@ -62,11 +61,8 @@ import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ExecutionRunHostActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/executionRunHostActionApprovalRequestV1';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { assertExecutionRunStructuredOutputModelAllowed } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
@@ -270,10 +266,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     homeHttpFailures.push('GET ' + path);
     throw new Error('Unexpected Home HTTP read: ' + path);
   });
-  const reviewApprovalRequests: ReturnType<typeof ExecutionRunHostActionApprovalRequestV1Schema.parse>[] = [];
   const commentApprovalRequests: ReturnType<typeof ApprovalRequestV2Schema.parse>[] = [];
-  const workspaceRow = createPlainProjectAccountRefRow({ id: 'snapshot-review-workspace',
-    serverId: configuration.activeServerId, machineId: 'snapshot-machine', rootPath: home, createdAtMs: 1 });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => id === unreadableRole.id ? unreadableRole : null);
@@ -294,9 +287,6 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       sessions: [createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
         metadata: JSON.stringify({ path: home, machineId: 'snapshot-machine' }) })],
     } };
-    if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
-      return projectAccountRowsReadHttpResponse([workspaceRow], String(url), body);
-    }
     if (path === '/v1/artifacts') {
       if (!body || typeof body !== 'object' || typeof Reflect.get(body, 'body') !== 'string') {
         throw new Error('Review approval Artifact body is unavailable');
@@ -306,9 +296,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
         throw new Error('Review approval Artifact content is unavailable');
       }
       const request: unknown = JSON.parse(Reflect.get(content, 'body'));
-      const commentApproval = ApprovalRequestV2Schema.safeParse(request);
-      if (commentApproval.success) commentApprovalRequests.push(commentApproval.data);
-      else reviewApprovalRequests.push(ExecutionRunHostActionApprovalRequestV1Schema.parse(request));
+      commentApprovalRequests.push(ApprovalRequestV2Schema.parse(request));
       // Refuse the external persistence boundary: this discriminator needs no
       // approved intent, grant or outward Review-comment effect.
       return { status: 503, data: { error: 'review_approval_fixture_unavailable' } };
@@ -353,16 +341,6 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   writeDaemonState({ pid: process.pid, httpPort: daemon.controlPort, controlToken: daemon.controlToken,
     startedAt: Date.now(), startedWithCliVersion: '0.0.0' });
   const authorityFile = JSON.parse(await readFile(authorityPath, 'utf8')) as { capability: string };
-  const reviewAuthorityReply = await (transport.app as ReturnType<typeof import('@/daemon/controlServer').createDaemonControlApp>).inject({
-    method: 'POST', url: '/agent-runtime/session/services/v1',
-    headers: buildDaemonControlHttpHeaders(authorityFile.capability),
-    payload: { v: 1, context: { token: authorityFile.capability, sessionId },
-      operation: { kind: 'execution_run.review_plugin_authority.resolve_v1', pluginId: 'acme.snapshot' } },
-  });
-  expect(reviewAuthorityReply.statusCode).toBe(200);
-  expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(reviewAuthorityReply.json())).toMatchObject({ ok: true, result: {
-    kind: 'execution_run.review_plugin_authority', authority: { sourceCustody: parentBinding.sourceCustody },
-  } });
   expect(pluginReloadController.getState().activeRegistry).toBeNull();
   const daemonRequests: ReturnType<typeof AgentRuntimeDaemonServiceRequestV1Schema.parse>[] = [];
   const snapshots: RunnerExecutionRunSnapshotV1[] = [];
@@ -398,9 +376,6 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     }
     return new Response(reply.body, { status: reply.statusCode, headers: { 'content-type': 'application/json' } });
   });
-  const readReviewAuthority = createRunnerReviewHostPluginAuthorityReader(sessionId);
-  expect(await readReviewAuthority('acme.snapshot')).toMatchObject({ sourceCustody: parentBinding.sourceCustody });
-  expect(await createRunnerReviewHostPluginAuthorityReader('foreign-session')('acme.snapshot')).toBeNull();
   const metadata = createTestMetadata({ runtimeDescriptorV1: { v: 1, agentId: backendTarget.agentId, agent: {} },
     path: home, machineId: 'snapshot-machine',
     ...(reviewsPermission ? { approvalReviewerEnabled: retirement !== 'reviewer_off' } : {}) });
@@ -1009,24 +984,6 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       setActiveAccountSettingsSnapshot({ scopeKey: accountScopeKey, source: 'network',
         settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: fixture.providerCatalog } });
-      const reviewStarted = await rpc.handleRequest({
-        method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_START, callerAuthority: 'present_user',
-        params: ExecutionRunStartRequestSchema.parse({ intent: 'review', backendTarget,
-          profileId: 'acme.snapshot/captured-review', profileSourceCustody: parentBinding.sourceCustody,
-          instructions: 'review-host-action-fixture', modelId: 'snapshot-native-review', permissionMode: 'read_only',
-          retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }),
-      });
-      expect(reviewStarted, JSON.stringify(reviewStarted)).toMatchObject({ runId: expect.any(String) });
-      const reviewRunId = ExecutionRunStartResponseSchema.parse(reviewStarted).runId;
-      await composition.manager?.waitForTerminal(reviewRunId);
-      expect(composition.manager?.getPublic(reviewRunId)).toMatchObject({ status: 'succeeded' });
-      const reviewAction = await rpc.handleRequest({
-        method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, callerAuthority: 'present_user',
-        params: { runId: reviewRunId, actionId: 'reviews.comments.create' },
-      });
-      expect(reviewAction).toMatchObject({ ok: false, errorCode: 'execution_run_host_action_current_intent_unavailable' });
-      expect(reviewApprovalRequests).toEqual([expect.objectContaining({ actionId: 'reviews.comments.create',
-        sessionId, runId: reviewRunId, pluginId: 'acme.snapshot', profileId: 'acme.snapshot/captured-review', proposalCount: 1 })]);
       const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-snapshot-review-' });
       roots.push(repository.rootPath);
       const comparison = await captureScmComparison({ cwd: repository.rootPath, sessionId, source: { kind: 'workingTree' },
@@ -1035,7 +992,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
         method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_START, callerAuthority: 'present_user',
         params: ExecutionRunStartRequestSchema.parse({ intent: 'review', backendTarget,
           profileId: 'acme.snapshot/captured-retained-review', profileSourceCustody: parentBinding.sourceCustody,
-          cwd: repository.rootPath, modelId: 'snapshot-native-review', instructions: 'review-host-action-fixture',
+          cwd: repository.rootPath, modelId: 'snapshot-native-review', instructions: 'retained-review-fixture',
           intentInput: { comparisonId: comparison.comparison.id }, localInputId: 'snapshot-review-initial', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' }),
       });
@@ -1217,7 +1174,6 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       changedPluginIds: ['acme.snapshot'], runningSessionDisposition: 'retainRunningSessions' });
     expect(disposed).not.toHaveBeenCalled();
     // Executable custody survives reload, but cannot authorize a present write.
-    expect(await readReviewAuthority('acme.snapshot')).toBeNull();
     // Control of the incumbent Run must use its admitted profile, not attempt
     // a new executable acquisition from the replacement's empty catalog.
     const incumbentAction = await composition.manager?.applyAction(
@@ -1256,7 +1212,6 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     await expect(resolver()).rejects.toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable' });
     await daemon.onChildExited(launcherPid, { reason: 'process-exited', code: 0, signal: null });
     expect(trackedSessions.has(legacyPidSessionTrackingKey(launcherPid))).toBe(false);
-    expect(await readReviewAuthority('acme.snapshot')).toBeNull();
     await vi.waitFor(() => expect(replacementDisposed).toHaveBeenCalledTimes(1));
     await expect(resolver()).rejects.toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable' });
   } finally {

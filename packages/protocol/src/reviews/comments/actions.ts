@@ -28,7 +28,6 @@ import {
   reviewCommentStateTransitionRequiresEvidenceV1,
 } from './v1.js';
 import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContentEnvelope.js';
-import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { WorkflowSessionScopeV1Schema, type WorkflowSessionScopeV1 } from '../../workflows/workflowSessionScopeV1.js';
@@ -54,22 +53,6 @@ export type ReviewCommentPrincipalProofV1 = z.infer<typeof ReviewCommentPrincipa
 
 const ReviewCommentCurrentIntentIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(512)));
 
-const ReviewCommentPluginCurrentIntentV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  kind: z.literal('execution_run_host_action'),
-  actionId: z.literal('reviews.comments.create'),
-  subjectFingerprint: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
-  effectBodySha256Base64Url: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
-  sessionId: ReviewCommentCurrentIntentIdV1Schema,
-  runId: ReviewCommentCurrentIntentIdV1Schema,
-  callId: ReviewCommentCurrentIntentIdV1Schema,
-  profileId: ReviewCommentCurrentIntentIdV1Schema,
-  pluginId: ReviewCommentCurrentIntentIdV1Schema,
-  agentId: ReviewCommentCurrentIntentIdV1Schema,
-  projectId: ReviewCommentCurrentIntentIdV1Schema,
-  workspaceId: ReviewCommentCurrentIntentIdV1Schema,
-  sourceCustody: PluginSourceCustodyV1Schema,
-}));
 const ReviewCommentMaterializationIntentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   kind: z.literal('review_findings_materialization'),
@@ -82,10 +65,7 @@ const ReviewCommentMaterializationIntentV1Schema = lazyZodSchema(() => z.strictO
   agentId: ReviewCommentCurrentIntentIdV1Schema,
   ...ReviewCommentScopeV1Schema.shape,
 }).check(z.superRefine(validateReviewCommentScopeV1)));
-export const ReviewCommentCurrentIntentV1Schema = lazyZodSchema(() => z.union([
-  ReviewCommentPluginCurrentIntentV1Schema,
-  ReviewCommentMaterializationIntentV1Schema,
-]));
+export const ReviewCommentCurrentIntentV1Schema = ReviewCommentMaterializationIntentV1Schema;
 export type ReviewCommentCurrentIntentV1 = z.infer<typeof ReviewCommentCurrentIntentV1Schema>;
 
 export const ReviewCommentPrincipalHeaderV1Schema = lazyZodSchema(() => z.strictObject({

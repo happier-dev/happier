@@ -7,19 +7,16 @@ import {
 } from './executionRunProfiles.js';
 
 describe('PluginExecutionRunProfileActionReferenceV2Schema', () => {
-  it('accepts contribution and canonical host action references', () => {
+  it('accepts contribution Action references', () => {
     expect(PluginExecutionRunProfileActionReferenceV2Schema.parse({
       kind: 'contributionAction', action: 'publish',
     })).toEqual({ kind: 'contributionAction', action: 'publish' });
-    expect(PluginExecutionRunProfileActionReferenceV2Schema.parse({
-      kind: 'hostAction', actionId: 'reviews.comments.create',
-    })).toEqual({ kind: 'hostAction', actionId: 'reviews.comments.create' });
   });
 
   it('rejects bare and undeclared host action references', () => {
     expect(PluginExecutionRunProfileActionReferenceV2Schema.safeParse('publish').success).toBe(false);
     expect(PluginExecutionRunProfileActionReferenceV2Schema.safeParse({
-      kind: 'hostAction', actionId: 'reviews.comments.delete',
+      kind: 'hostAction', actionId: 'reviews.comments.create',
     }).success).toBe(false);
   });
 });

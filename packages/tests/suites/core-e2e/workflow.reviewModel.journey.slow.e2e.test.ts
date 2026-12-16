@@ -13,8 +13,10 @@ import { reportP03HomeJourney, p03WorkflowStoragePath } from '../../src/testkit/
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { ensureManagedJavaScriptRuntimeCommand, managedJavaScriptRuntimeBinPath, resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents';
 import { connectUiSignedInActionClient, continueUiRequesterMachineFirstFullUse } from '@happier-tests/ui-action-client';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_LIST_ACTION_ID_V1, REVIEW_COMMENT_CREATE_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { ApprovalQueueListResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { reviewReviewerIdForSelectionV1, type ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -37,7 +39,6 @@ import { normalizeExecutableParticipantSelectionV1 } from '@happier-dev/protocol
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
-import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
@@ -868,6 +869,17 @@ else {
     expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId: failedReviewId })).review)
       .toMatchObject({ reviewId: failedReviewId, sourceKind: 'direct', state: 'failed', currentRoundOrdinal: 1,
         finishedAt: expect.any(Number), counts: { total: 0, needsDecision: 0 } });
+    const openApprovals = ApprovalQueueListResultV1Schema.parse(await act(APPROVAL_REQUEST_LIST_ACTION_ID_V1, {
+      status: 'open', actionId: REVIEW_COMMENT_CREATE_ACTION_ID_V1,
+    }));
+    expect(openApprovals.items).toEqual([]);
+    const credentials = decodeStoredCredentials(owner.uiCredentials);
+    if (!credentials) throw new Error('The fixture Account has no owner credentials');
+    const artifacts = createCredentialedAccountArtifactStore(credentials);
+    const persisted = await runWithServerHttpBaseUrl(fixture!.server.baseUrl, () => artifacts.list());
+    expect(persisted.coverage).toBe('complete');
+    expect(persisted.items.map(item => item.header.kind)).not.toContain('execution_run_host_action_approval.v1');
+
     const commands = (await readFile(codeRabbitAuditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as unknown);
     expect(commands).toHaveLength(4);
     expect(commands).toEqual(expect.arrayContaining([expect.objectContaining({ cwd: machine.workspaceDir,

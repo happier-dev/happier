@@ -223,10 +223,8 @@ async function signedReviewCommentPrincipalHeader(params: Readonly<{
     principal: ReviewCommentPrincipalHeaderV1;
     request: ReviewCommentHttpRequest;
     resolvePrincipalSigningContext?: () => Promise<ReviewCommentPrincipalSigningContext>;
-    assertPrincipalCurrent?: (principal: ReviewCommentPrincipalHeaderV1) => void | Promise<void>;
 }>): Promise<ReviewCommentPrincipalHeaderV1> {
     const signingContext = await (params.resolvePrincipalSigningContext ?? resolveCliReviewCommentPrincipalSigningContext)();
-    await params.assertPrincipalCurrent?.(params.principal);
     const proof = {
         v: 1 as const,
         alg: 'ed25519-machine-installation-v1' as const,
@@ -263,7 +261,6 @@ async function encodeReviewCommentPrincipalHeader(params: Readonly<{
     principal: ReviewCommentPrincipalHeaderV1;
     request: ReviewCommentHttpRequest;
     resolvePrincipalSigningContext?: () => Promise<ReviewCommentPrincipalSigningContext>;
-    assertPrincipalCurrent?: (principal: ReviewCommentPrincipalHeaderV1) => void | Promise<void>;
 }>): Promise<string> {
     return Buffer
         .from(JSON.stringify(ReviewCommentPrincipalHeaderV1Schema.parse(await signedReviewCommentPrincipalHeader(params))), 'utf8')
@@ -329,7 +326,6 @@ export function createCliReviewCommentActionExecutorFromCredentials(
     params: Readonly<{
         credentials: StoredCredentials;
         resolvePrincipalSigningContext?: () => Promise<ReviewCommentPrincipalSigningContext>;
-        assertPrincipalCurrent?: (principal: ReviewCommentPrincipalHeaderV1) => void | Promise<void>;
         resolveAccountId?: (token: string) => string;
         resolveAccountStorage?: (options: Readonly<{ usage: 'identity' | 'fresh-authority'; signal?: AbortSignal }>) => Promise<ReviewCommentAccountStorage>;
         randomBytes?: (length: number) => Uint8Array;
@@ -415,7 +411,6 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 const principalHeader = principal ? await encodeReviewCommentPrincipalHeader({
                     principal, request,
                     ...(params.resolvePrincipalSigningContext ? { resolvePrincipalSigningContext: params.resolvePrincipalSigningContext } : {}),
-                    assertPrincipalCurrent: async () => { if (originalPrincipal) await params.assertPrincipalCurrent?.(originalPrincipal); },
                 }) : undefined;
                 if (writeContext) await assertWriteStorage(writeContext, options?.signal);
                 return executeReviewCommentHttpRequest({ credentials: params.credentials, request,
@@ -486,9 +481,6 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 ...(params.resolvePrincipalSigningContext
                     ? { resolvePrincipalSigningContext: params.resolvePrincipalSigningContext }
                     : {}),
-                ...(params.assertPrincipalCurrent
-                    ? { assertPrincipalCurrent: params.assertPrincipalCurrent }
-                    : {}),
             })
             : undefined;
         if (publicationContext || isReviewCommentMutationAction(parsedActionId)) {
@@ -546,24 +538,6 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         const batchResults = await executeReviewCommentCreateBatchTransportV1({ items: resolved,
             randomBytes: params.randomBytes ?? (length => nodeRandomBytes(length)),
             request: async batch => {
-                const currentness = new Map<string, Promise<void>>();
-                const assertPrincipalCurrent = async (principal: ReviewCommentPrincipalHeaderV1) => {
-                    const intent = principal.currentIntent;
-                    if (!intent) {
-                        await params.assertPrincipalCurrent?.(principal);
-                        return;
-                    }
-                    const { effectBodySha256Base64Url: _effect, ...admittedIntent } = intent;
-                    const key = stringifyReviewCommentPrincipalCanonicalJsonV1(intent.kind === 'execution_run_host_action'
-                        ? [intent.kind, intent.pluginId, intent.sourceCustody]
-                        : [principal.actor, principal.workflowScope, admittedIntent]);
-                    let pending = currentness.get(key);
-                    if (!pending) {
-                        pending = Promise.resolve().then(() => params.assertPrincipalCurrent?.(principal));
-                        currentness.set(key, pending);
-                    }
-                    await pending;
-                };
                 const signed = await Promise.all(batch.items.map(async request => {
                     try {
                         const principal = items[resolved[request.itemIndex]!.index]!.principal;
@@ -571,7 +545,6 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                             ? { ...principal, currentIntent: { ...principal.currentIntent, effectBodySha256Base64Url: request.contentCommitment } } : principal;
                         const principalHeader = rebound ? await encodeReviewCommentPrincipalHeader({ principal: rebound, request,
                             resolvePrincipalSigningContext,
-                            assertPrincipalCurrent: async () => { if (principal) await assertPrincipalCurrent(principal); },
                         }) : undefined;
                         return { ok: true as const, value: { input: request.body, ...(principalHeader ? { principalHeader } : {}) } };
                     } catch (error) {
@@ -607,7 +580,6 @@ export function createCliReviewCommentRpcActionExecutorFromCredentials(
     params: Readonly<{
         credentials: StoredCredentials;
         resolvePrincipalSigningContext?: () => Promise<ReviewCommentPrincipalSigningContext>;
-        assertPrincipalCurrent?: (principal: ReviewCommentPrincipalHeaderV1) => void | Promise<void>;
     }>,
 ): RpcActionExecutor {
     const executeReviewCommentAction = createCliReviewCommentActionExecutorFromCredentials(params);

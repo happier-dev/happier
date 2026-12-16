@@ -5993,7 +5993,6 @@ const detailPageTranslations = { ca: {
                 workflowRun: 'Demanat per una execució de flux de treball',
                 system: 'Demanat per Happier',
             },
-            proposalsDescription: 'Es publiquen a la revisió si ho aproves.',
             requester: {
                 title: 'Qui confirma',
                 descriptionYou: 'Ho has demanat tu, així que confirmes tu.',

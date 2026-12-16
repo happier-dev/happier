@@ -5891,7 +5891,6 @@ const detailPageTranslations = { 'zh-Hans': {
                 workflowRun: '由工作流运行请求',
                 system: '由 Happier 请求',
             },
-            proposalsDescription: '批准后将发布到评审中。',
             requester: {
                 title: '由谁确认',
                 descriptionYou: '这是你请求的，所以由你确认。',

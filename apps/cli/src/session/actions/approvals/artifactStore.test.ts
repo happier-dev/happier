@@ -12,7 +12,6 @@ import {
   API_TOKEN_FULL_GRANT_V1,
   ApprovalRequestV1Schema,
   ApprovalRequestV2Schema,
-  ExecutionRunHostActionApprovalRequestV1Schema,
   TargetActionApprovalRequestV1Schema,
   encodePlainArtifactStoredContent,
   decodePlainArtifactStoredContent,
@@ -1056,117 +1055,6 @@ describe('createCliApprovalsArtifactStore', () => {
       kind: 'target_action_approval.v1', qualifiedActionId: request.qualifiedActionId,
       subjectFingerprint: request.subjectFingerprint,
     });
-  });
-
-  it('durably creates, reads, and updates an execution-run host-action approval artifact', async () => {
-    const credentials = createCredentials();
-    const store = createStore(credentials);
-    const request = ExecutionRunHostActionApprovalRequestV1Schema.parse({
-      v: 1, kind: 'execution_run_host_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
-      createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
-      actionId: 'reviews.comments.create', sessionId: 'session-1', runId: 'run-1', callId: 'call-1',
-      profileId: 'acme.review/review', pluginId: 'acme.review', agentId: 'claude', projectId: 'project-1',
-      workspaceId: 'workspace-1', serverId: 'server-1',
-      proposalCount: 1,
-      proposalPreview: [{
-        pathLabel: 'src/a.ts', pathSha256: 'b'.repeat(64), startLine: 3, endLine: 3,
-        bodySha256: 'c'.repeat(64), bodyPreview: 'Fix this.',
-      }],
-      subjectFingerprint: 'a'.repeat(64), summary: 'Create 1 proposed review comment',
-    });
-    let openPayload: EncryptedArtifactPayload | null = null;
-    let approvedPayload: EncryptedArtifactPayload | null = null;
-    mockPost.mockImplementationOnce(async (_url: string, body: unknown) => {
-      const payload = body as EncryptedArtifactPayload;
-      openPayload = payload;
-      return { status: 200, data: { id: payload.id, headerVersion: 1, bodyVersion: 1 } };
-    });
-    const created = await store.executionRunHostActionApprovalsCreate({ request });
-    const fullRecord = (payload: EncryptedArtifactPayload, version: number) => ({ status: 200, data: {
-      id: created.artifactId, header: payload.header, headerVersion: version,
-      ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'e2ee',
-      body: payload.body, bodyVersion: version, dataEncryptionKey: openPayload!.dataEncryptionKey,
-      seq: version, createdAt: 1, updatedAt: version,
-    } });
-    const modeReads: string[] = [];
-    mockGet.mockImplementation(async (url: string) => {
-      const path = new URL(url).pathname;
-      if (path === '/v1/account/encryption/currentness') {
-        modeReads.push(path);
-        return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: 'signing',
-          contentKeyFingerprint: 'content', recipientEnvelopeReadiness: { status: 'available' } } };
-      }
-      if (path === '/v1/account/encryption') {
-        modeReads.push(path);
-        return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-      }
-      return fullRecord(openPayload!, 1);
-    });
-    const readStore = createCliApprovalsArtifactStore({ credentials });
-    await expect(readStore.executionRunHostActionApprovalsGet({ artifactId: created.artifactId }))
-      .resolves.toEqual(request);
-    expect(modeReads).toEqual(['/v1/account/encryption/currentness']);
-    mockGet.mockReset();
-
-    // The executor's initial family read must classify this same stored body;
-    // host-family routing must not need another independent Artifact read.
-    mockGet.mockImplementationOnce(async () => fullRecord(openPayload!, 1));
-    await expect(store.approvalsGet({ artifactId: created.artifactId }))
-      .resolves.toEqual(request);
-
-    const approved = ExecutionRunHostActionApprovalRequestV1Schema.parse({
-      ...request, status: 'approved', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 },
-    });
-    mockGet.mockImplementationOnce(async () => fullRecord(openPayload!, 1));
-    mockPost.mockImplementationOnce(async (_url: string, body: unknown) => {
-      approvedPayload = body as EncryptedArtifactPayload;
-      return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
-    });
-    await expect(store.executionRunHostActionApprovalsUpdate({ artifactId: created.artifactId, request: approved }))
-      .resolves.toEqual({ ok: true });
-
-    mockGet.mockImplementationOnce(async () => fullRecord(approvedPayload!, 2));
-    await expect(store.executionRunHostActionApprovalsGet({ artifactId: created.artifactId }))
-      .resolves.toEqual(approved);
-    const key = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(openPayload!.dataEncryptionKey),
-      recipientSecretKeyOrSeed: credentials.encryption.machineKey,
-    });
-    expect(decryptWithDataKey(decodeBase64(openPayload!.header), key!)).toMatchObject({
-      kind: 'execution_run_host_action_approval.v1', actionId: 'reviews.comments.create',
-      sessionId: 'session-1', runId: 'run-1', subjectFingerprint: request.subjectFingerprint,
-    });
-  });
-
-  it('keeps execution-run host-action artifacts out of the built-in approval request queue', async () => {
-    const credentials = createCredentials();
-    const store = createStore(credentials);
-    const request = ExecutionRunHostActionApprovalRequestV1Schema.parse({
-      v: 1, kind: 'execution_run_host_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
-      createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
-      actionId: 'reviews.comments.create', sessionId: 'session-1', runId: 'run-1', callId: 'call-1',
-      profileId: 'acme.review/review', pluginId: 'acme.review', agentId: 'claude', projectId: 'project-1',
-      workspaceId: 'workspace-1', serverId: 'server-1', proposalCount: 1,
-      proposalPreview: [{
-        pathLabel: 'a.ts', pathSha256: 'a'.repeat(64), bodySha256: 'b'.repeat(64), bodyPreview: 'Fix this.',
-      }],
-      subjectFingerprint: 'c'.repeat(64), summary: 'Create 1 proposed review comment',
-    });
-    let payload: Readonly<{ id: string; header: string; dataEncryptionKey: string }> | null = null;
-    mockPost.mockImplementationOnce(async (_url: string, body: unknown) => {
-      const record = body as Readonly<{ id: string; header: string; dataEncryptionKey: string }>;
-      payload = record;
-      return { status: 200, data: { id: record.id, headerVersion: 1, bodyVersion: 1 } };
-    });
-    await store.executionRunHostActionApprovalsCreate({ request });
-    mockGet.mockResolvedValueOnce({ status: 200, data: [{
-      id: payload!.id, header: payload!.header, headerVersion: 1,
-      ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'e2ee',
-      dataEncryptionKey: payload!.dataEncryptionKey, seq: 1, createdAt: 1, updatedAt: 1,
-    }] });
-
-    await expect(store.approvalsList({ status: 'open', limit: 10, serverId: 'server-1' }))
-      .resolves.toMatchObject({ items: [] });
   });
 
   it('rejects a target-action decision update that mutates the approved subject', async () => {

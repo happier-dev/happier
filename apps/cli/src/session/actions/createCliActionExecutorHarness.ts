@@ -586,7 +586,7 @@ export function createCliActionExecutorHarness(
       }) : null;
       const getApproval = authorizedStore?.approvalsGet ?? deps.approvalsGet;
       if (!getApproval) return failure('approval_context_unavailable');
-      type DeferredApprovalRequest = Exclude<Awaited<ReturnType<typeof getApproval>>, { kind: 'execution_run_host_action' } | null>;
+      type DeferredApprovalRequest = NonNullable<Awaited<ReturnType<typeof getApproval>>>;
       const observed: { request: DeferredApprovalRequest | null } = { request: null };
       const matchesExpectedOrigin = (request: DeferredApprovalRequest) => {
         const origin = 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
@@ -647,8 +647,7 @@ export function createCliActionExecutorHarness(
             // Cancellation before the first read still withdraws this exact child.
             const request = localResult ?? await readApproval();
             if (!request) return failure(args.signal.aborted ? 'cancelled' : 'approval_not_found');
-            if ((request.v === 1 && !('actionArgs' in request) && request.kind === 'execution_run_host_action')
-              || !matchesExpectedOrigin(request)) {
+            if (!matchesExpectedOrigin(request)) {
               return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
             }
             observed.request = request;

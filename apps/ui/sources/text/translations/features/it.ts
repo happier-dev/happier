@@ -6000,7 +6000,6 @@ const detailPageTranslations = { it: {
                 workflowRun: 'Richiesto da un’esecuzione di workflow',
                 system: 'Richiesto da Happier',
             },
-            proposalsDescription: 'Pubblicati nella revisione se approvi.',
             requester: {
                 title: 'Chi conferma',
                 descriptionYou: 'L’hai chiesto tu, quindi confermi tu.',

@@ -80,11 +80,6 @@ import { createRequesterSettingsUnavailableError } from '@/settings/secrets/save
 import type { RpcActionExecutor, RpcActionExecutorContext } from '../_actionDispatchAdapter';
 import type { ExecutionRunRpcHandlerContext } from './registerExecutionRunRpcHandlers';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
-import type {
-  ExecutionRunHostActionCurrentIntentResult,
-  ExecutionRunHostActionCurrentIntentSubject,
-} from '@/session/actions/approvals/executionRunHostActionCurrentIntent';
-import type { ReviewHostPluginAuthorityReader } from '@/agent/executionRuns/profiles/review/pluginAuthority';
 
 export type ExecutionRunRpcApprovalDeps = Pick<
   ActionExecutorDeps,
@@ -97,13 +92,7 @@ export type ExecutionRunRpcApprovalDeps = Pick<
   | 'isApprovalExecutionOriginCurrent'
   | 'reviewCommentAction'
   | 'reviewRecords'
-  | 'executionRunHostActionApprovalReplay'
-> & Readonly<{
-  resolveReviewHostPluginAuthority?: ReviewHostPluginAuthorityReader;
-  executionRunHostActionCurrentIntent?: (
-    subject: ExecutionRunHostActionCurrentIntentSubject,
-  ) => Promise<ExecutionRunHostActionCurrentIntentResult>;
-}>;
+>;
 
 type ExecutionRunRpcFailure = Readonly<{
   ok: false;

@@ -3432,7 +3432,6 @@
     "sources/sync/ops/actions/browserApprovalClaim.ts",
     "sources/sync/ops/actions/desktopDisplayActions.ts",
     "sources/sync/ops/actions/executeMachineActionAtDaemon.ts",
-    "sources/sync/ops/actions/executionRunHostApproval.ts",
     "sources/sync/ops/actions/homeRuntimeTaskActions.ts",
     "sources/sync/ops/actions/managedAcquisitionFailureCopy.ts",
     "sources/sync/ops/actions/mcpServerToolAgentFacts.ts",

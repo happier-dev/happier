@@ -2893,7 +2893,6 @@ export const zhHans: TranslationStructure = {
     confirmApproveBody: "这将执行所请求的动作。",
     confirmRejectTitle: "拒绝请求？",
     confirmRejectBody: "这将拒绝该请求。",
-    proposedComments: ({ count }: { count: number }) => `${count} 条建议的评论`,
     generation: ({ generation }: { generation: string }) => `世代：${generation}`,
     status: {
       open: "待处理",

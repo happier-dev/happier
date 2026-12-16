@@ -1,5 +1,5 @@
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1,
     AccountNoticeArtifactHeaderV1Schema, UsageNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -309,7 +309,7 @@ function isInboxArtifactAdmissionComplete(artifact: DecryptedArtifact, accountId
         if (!artifact.isDecrypted || !artifact.header || artifact.header.kind !== kind) return false;
         if (approvalKinds.includes(kind)) {
             const status = kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction ? TargetActionApprovalRequestV1Schema.shape.status
-                : kind === APPROVAL_ARTIFACT_KINDS_V1.executionRunHostAction ? ApprovalRequestStatusSchema : ApprovalRequestV2StatusSchema;
+                : ApprovalRequestV2StatusSchema;
             if (!status.safeParse(artifact.header.approvalStatus).success
                 || (artifact.header.approvalStatus === 'open' && readOpenApprovalInboxAdmission(artifact).disposition === 'unreadable')) return false;
         } else {

@@ -7743,9 +7743,7 @@ export {
   approvalRequestArtifactHeaderMatches,
   approvalArtifactBodyMatchesHeaderV1,
   buildApprovalRequestArtifactHeaderV1,
-  buildExecutionRunHostActionApprovalArtifactHeaderV1,
   buildTargetActionApprovalArtifactHeaderV1,
-  executionRunHostActionApprovalArtifactHeaderMatches,
   targetActionApprovalArtifactHeaderMatches,
   type ApprovalArtifactHeaderV1,
   type ParsedApprovalArtifactBodyV1,
@@ -7756,12 +7754,6 @@ export {
   type TargetActionApprovalReplayPlacementV1,
   type TargetActionApprovalRequestV1,
 } from './approvals/targetActionApprovalRequestV1.js';
-export {
-  EXECUTION_RUN_HOST_ACTION_APPROVAL_LIMITS_V1,
-  ExecutionRunHostActionApprovalRequestV1Schema,
-  type ExecutionRunHostActionApprovalRequestV1,
-} from './approvals/executionRunHostActionApprovalRequestV1.js';
-
 // Prompt library (prompt docs + bundles)
 export {
   PromptFolderEntryV1Schema,

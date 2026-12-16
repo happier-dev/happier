@@ -88,7 +88,6 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
     /** Exact daemon replay for API target-action approvals. */
     targetActionApprovalReplay?: ActionExecutorDeps['targetActionApprovalReplay'];
-    executionRunHostActionApprovalReplay?: ActionExecutorDeps['executionRunHostActionApprovalReplay'];
     approvalRequestOutcomePublication?: ActionExecutorDeps['approvalRequestOutcomePublication'];
     approvalRequestApprovedReplay?: ActionExecutorDeps['approvalRequestApprovedReplay'];
     admitOpenApprovalDecision?: ActionExecutorDeps['admitOpenApprovalDecision'];
@@ -389,9 +388,6 @@ export function createCliActionHost(params: CliActionExecutorParams):
         : {}),
       ...(params.targetActionApprovalReplay
         ? { targetActionApprovalReplay: params.targetActionApprovalReplay }
-        : {}),
-      ...(params.executionRunHostActionApprovalReplay
-        ? { executionRunHostActionApprovalReplay: params.executionRunHostActionApprovalReplay }
         : {}),
       ...(params.approvalRequestOutcomePublication
         ? { approvalRequestOutcomePublication: params.approvalRequestOutcomePublication }

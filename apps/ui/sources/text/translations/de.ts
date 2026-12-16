@@ -2690,7 +2690,6 @@ export const de: TranslationStructure = {
         confirmApproveBody: 'Damit wird die angeforderte Aktion ausgeführt.',
         confirmRejectTitle: 'Anfrage ablehnen?',
         confirmRejectBody: 'Damit wird die Anfrage abgelehnt.',
-        proposedComments: ({ count }: { count: number }) => `${count} vorgeschlagen: ${count === 1 ? 'Kommentar' : 'Kommentare'}`,
         generation: ({ generation }: { generation: string }) => `Generation: ${generation}`,
         status: {
             open: 'Offen',

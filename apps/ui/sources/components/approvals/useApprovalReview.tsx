@@ -179,7 +179,6 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null, [artifact]);
   const parsed = React.useMemo(() => {
     const matched = matchedBody;
-    if (matched?.family === 'execution_run_host_action') return { kind: 'host_action' as const, request: matched.request };
     if (matched?.family === 'target_action') return { kind: 'target' as const, request: matched.request };
     if (matched?.family === 'built_in') return { kind: 'built_in' as const, request: matched.request };
     return null;
@@ -259,9 +258,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         ?? parsed.request.replayPlacement?.defaultSessionId
         ?? parsed.request.createdBy.sessionId
         ?? ''
-      : parsed?.kind === 'host_action'
-        ? parsed.request.sessionId
-        : '';
+      : '';
   const { replayRoute } = useApprovalHome(
     { id: artifact?.id ?? props.artifactId, header: artifact?.header ?? null },
     parsed?.kind === 'built_in' || parsed?.kind === 'target' ? parsed.request : null,
@@ -278,7 +275,6 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     if (parsed.kind === 'target') {
       return replayRoute?.serverId ?? artifactServerId;
     }
-    if (parsed.kind === 'host_action') return artifactServerId;
     const requestServerId = parsed.kind === 'built_in'
       ? typeof (parsed.request as { serverId?: unknown }).serverId === 'string'
           ? String((parsed.request as { serverId?: string }).serverId).trim()
@@ -488,9 +484,6 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           // "Next time in this Session" is saved only once this approval ran; a refused run saves nothing.
           const consentSave = decision === 'approve' ? sessionConsentChoice.saveAfterApproved() : null;
           if (consentSave) await consentSave;
-        } else if (parsed.kind === 'host_action') {
-          if (!await decideActionApproval(decision)) throw new Error('approval_decision_failed');
-          setRecordedDecision(decision);
         } else {
           // An agent's window choice is approved with the exact window the person picked.
           if (decision === 'approve' && bindingChoice.needsChoiceBeforeApprove) {
@@ -639,9 +632,6 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   // Only human-facing facts belong in page chrome. Target requests retain their
   // Action name in summary; qualified ids and source custody are routing evidence.
   const headerFacts: PageHeaderMetaFact[] = [];
-  if (parsed.kind === 'host_action') {
-    headerFacts.push({ key: 'proposals', text: t('approvals.proposedComments', { count: parsed.request.proposalCount }) });
-  }
   // The one title rule shared with the Inbox row: no raw ids, a disclosure after the first line.
   const actionValue = requestTitle.actionTitle ?? requestTitle.title;
   const previewSummary = parsed.kind === 'built_in' ? readApprovalPreviewSummary(parsed.request.preview, parsed.request) : null;
@@ -854,25 +844,6 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         /> : shownActionFields && !confidentialAction ? <ActionApprovalFieldsCard presentation={shownActionFields} anatomy="page"
           serverId={approvalServerId} homeIdentity={approvalHomeKnown ? undefined : approvalOriginHomeId || undefined}
           failureTechnicalDetails={failureCodeInDetails ? failureTechnicalDetails : undefined} /> : null}
-
-        {parsed.kind === 'host_action' && parsed.request.proposalPreview.length > 0 ? (
-          <ItemGroup
-            title={t('approvals.proposedComments', { count: parsed.request.proposalCount })}
-            description={t('detailPages.approval.proposalsDescription')}
-          >
-            {parsed.request.proposalPreview.map((proposal, index) => (
-              <Item
-                key={`${proposal.pathSha256}:${proposal.bodySha256}:${index}`}
-                title={`${proposal.pathLabel}${proposal.startLine ? `:${proposal.startLine}` : ''}`}
-                subtitle={proposal.bodyPreview}
-                subtitleLines={0}
-                detail={proposal.severity ?? undefined}
-                mode="info"
-                showChevron={false}
-              />
-            ))}
-          </ItemGroup>
-        ) : null}
 
     </>
   );

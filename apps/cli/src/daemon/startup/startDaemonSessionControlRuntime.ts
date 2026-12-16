@@ -349,7 +349,6 @@ import {
 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { AgentRuntimeDaemonServiceResponseV1Schema, EXECUTION_RUN_REQUESTER_REFUSED_CODE, REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createRunnerExecutionRunSnapshots } from '../agentRuntime/runnerExecutionRunSnapshots';
-import { readCurrentReviewHostPluginAuthority } from '@/agent/executionRuns/profiles/review/pluginAuthority';
 import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import {
   RUNNER_MANAGED_SERVICES_CUSTODY_RPC_METHOD,
@@ -13946,18 +13945,6 @@ export async function startDaemonSessionControlRuntime(
               });
               return { ok: true as const, result: { kind: 'connected_account.identity.observed' as const } };
             }), trackedSession.requesterWorkAttributionV1 ?? trackedSession.spawnOptions?.requesterWorkAttributionV1, context.signal);
-          }
-          if (request.operation.kind === 'execution_run.review_plugin_authority.resolve_v1') {
-            if (!trackedSession || context.signal?.aborted || !await context.isCurrent()) return {
-              ok: false as const, error: { code: 'execution_run_host_action_context_unavailable',
-                message: 'Review host-action context is unavailable' },
-            };
-            const authority = await readCurrentReviewHostPluginAuthority(request.operation.pluginId, pluginRuntimeController);
-            if (context.signal?.aborted || !await context.isCurrent()) return {
-              ok: false as const, error: { code: 'execution_run_host_action_context_unavailable',
-                message: 'Review host-action context is unavailable' },
-            };
-            return { ok: true as const, result: { kind: 'execution_run.review_plugin_authority' as const, authority } };
           }
           if (request.operation.kind === 'execution_run.snapshot.acquire_v1'
             || request.operation.kind === 'execution_run.snapshot.release_v1'

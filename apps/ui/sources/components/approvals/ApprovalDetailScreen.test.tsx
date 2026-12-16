@@ -658,56 +658,6 @@ async function createApiTargetActionApprovalArtifact() {
   return { id: 'target-api-artifact-1', header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) };
 }
 
-function createExecutionRunHostActionApprovalArtifact() {
-  return {
-    id: 'host-action-artifact-1',
-    header: {
-      v: 1,
-      kind: 'execution_run_host_action_approval.v1',
-      title: 'Create 1 proposed review comment',
-      approvalStatus: 'open',
-      actionId: 'reviews.comments.create',
-      sessionId: 'session-1',
-      sessions: ['session-1'],
-      runId: 'run-1',
-      profileId: 'acme.review/review',
-      subjectFingerprint: 'c'.repeat(64),
-      serverId: 'server-1',
-    },
-    body: JSON.stringify({
-      v: 1,
-      kind: 'execution_run_host_action',
-      status: 'open',
-      createdAtMs: 1,
-      updatedAtMs: 1,
-      createdBy: { surface: 'agent', sessionId: 'session-1' },
-      requestedSurface: 'agent',
-      actionId: 'reviews.comments.create',
-      sessionId: 'session-1',
-      runId: 'run-1',
-      callId: 'call-1',
-      profileId: 'acme.review/review',
-      pluginId: 'acme.review',
-      agentId: 'claude',
-      projectId: 'project-1',
-      workspaceId: 'workspace-1',
-      serverId: 'server-1',
-      proposalCount: 1,
-      proposalPreview: [
-        {
-          pathLabel: 'src/a.ts',
-          pathSha256: 'a'.repeat(64),
-          startLine: 7,
-          endLine: 7,
-          bodySha256: 'b'.repeat(64),
-          bodyPreview: 'Use the canonical owner.',
-        },
-      ],
-      subjectFingerprint: 'c'.repeat(64),
-      summary: 'Create 1 proposed review comment',
-    }),
-  };
-}
 
 function createSessionTitleApprovalArtifact(serverId?: string) {
   return {
@@ -3331,38 +3281,6 @@ describe('ApprovalDetailScreen', () => {
     expect(request.decision).toBeUndefined();
     expect(request.execution).toBeUndefined();
     expect(rpcRequests).toEqual([]);
-  });
-
-  it.each([false, true])('renders the host-action approval and delegates consent without a generic Artifact write (explicit Home: %s)', async explicitHome => {
-    currentArtifact = createExecutionRunHostActionApprovalArtifact();
-    daemonReply = { ok: true, status: 'approved' };
-    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
-    const screen = await renderScreen(
-      <ApprovalDetailScreen artifactId="host-action-artifact-1" {...(explicitHome ? { serverId: 'ui-A' } : {})} />,
-    );
-
-    const text = readRenderedText(screen);
-    expect(text).toContain('Create 1 proposed review comment');
-    expect(text).not.toContain('acme.review');
-    expect(text).not.toContain('reviews.comments.create');
-    expect(text).toContain('approvals.proposedComments');
-    expect(text).toContain('Use the canonical owner.');
-    expect(text).not.toContain('project-1');
-    expect(text).not.toContain('c'.repeat(64));
-
-    await screen.pressByTestIdAsync('approvals.approve');
-    expect(clientExecutionEffects()).toHaveLength(0);
-    expect(artifactWrites()).toHaveLength(0);
-    const { Modal } = await import('@/modal');
-    expect(vi.mocked(Modal.alert).mock.calls.map(call => call.slice(0, 2))).toEqual([]);
-    expect(daemonDecisions()).toHaveLength(1);
-    expect(daemonDecisions()[0]).toMatchObject({ method: `session-1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`,
-      params: { artifactId: 'host-action-artifact-1', decision: 'approve' } });
-    expect(rpcDestinations.find(request => request.method === `session-1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`))
-      .toMatchObject({ serverUrl: 'https://provider-settings-account.test' });
-    expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody('host-action-artifact-1')!))
-      .toMatchObject({ serverId: 'server-1', status: 'open' });
-    expect(screen.findByTestId('approvals.actions')).toBeNull();
   });
 
   it('shows the authoritative execution failure reason for a terminal target action approval', async () => {
