@@ -44,6 +44,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { replaceCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { ReorderSessionOrganizationRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/control/contract';
+import type { SessionCurrentProjectionRecordV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
@@ -836,7 +837,7 @@ describe('Bots roster', () => {
     }, {
       ...legacyBase, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0, dataEncryptionKey,
       metadata: await encryption.getSessionEncryption(legacyId)!.encryptRaw({ path: '/repo', host: 'dev', name: 'Legacy Bot', bot: { kind: 'bot' } }),
-    }];
+    }] satisfies readonly SessionCurrentProjectionRecordV1[];
     const queryRows = records.map(record => createCompactSessionListRowFixture({
       ...record, viewer: createSessionOwnerViewerFixture(createSessionFixture({
         id: record.id, seq: record.seq, encryptionMode: record.encryptionMode,
