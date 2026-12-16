@@ -2430,6 +2430,13 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
   const refSuffix = lane === 'replay' && publicationScope ? `replay-${publicationScope}` : lane || publicationScope;
   const ref = refSuffix ? `rolling-${refSuffix}` : 'rolling';
   const git = gitAt(repo);
+  const hasLocalCommitTree = rev => {
+    // A cached tip outlives the caller's temporary object stores.
+    const env = gitEnv();
+    delete env.GIT_OBJECT_DIRECTORY;
+    delete env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+    return spawnSync('git', ['cat-file', '-e', '--', `${rev}^{commit}^{tree}`], { cwd: repo, env }).status === 0;
+  };
   return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request, projects }) => {
     const exactTests = lane === EXACT_TESTS_LANE;
     if (!transport) workerSsh ??= await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
@@ -2501,12 +2508,15 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         const tipPath = join(state, `worker-${worker}-${ref}.tip`);
         let parent = '';
         try { parent = readFileSync(tipPath, 'utf8').trim(); } catch {}
-        const known = rev => spawnSync('git', ['cat-file', '-e', `${rev}^{commit}`], { cwd: repo, env: gitEnv() }).status === 0;
-        if (parent && !known(parent)) parent = '';
+        if (parent && !hasLocalCommitTree(parent)) {
+          log(`[rolling-head-typecheck] worker ${worker}: cached tip for ${ref} has no local commit tree`);
+          parent = '';
+        }
         if (!parent) {
-          // No recorded tip (a new state or lane): any commit the worker's refs already name and this repository holds.
+          // The worker may advertise a tip whose tree the local repository does not hold.
           const refs = [`refs/heads/${ref}`, exactTests ? 'refs/heads/rolling*' : 'refs/heads/rolling'];
-          parent = (await io.listRefs(ssh, refs, signal)).split('\n').map(line => line.split('\t')[0]).find(rev => rev && known(rev)) ?? '';
+          parent = (await io.listRefs(ssh, refs, signal)).split('\n')
+            .map(line => line.split('\t')[0]).find(rev => rev && hasLocalCommitTree(rev)) ?? '';
         }
         // The trees chain in request order, so one push of the last carries them all.
         let commit = parent;
@@ -2555,8 +2565,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         }
         if (exactTests) log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s`);
         if (!isolated) {
-          writeFileSync(`${tipPath}.${process.pid}`, commit);
-          renameSync(`${tipPath}.${process.pid}`, tipPath);
+          if (hasLocalCommitTree(commit)) {
+            writeFileSync(`${tipPath}.${process.pid}`, commit);
+            renameSync(`${tipPath}.${process.pid}`, tipPath);
+          } else {
+            log(`[rolling-head-typecheck] worker ${worker}: skipped caching ${ref} without a local commit tree`);
+          }
         }
         const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
           ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,

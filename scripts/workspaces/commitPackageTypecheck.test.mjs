@@ -2160,6 +2160,83 @@ test('rolling transport failures try the next executor-ranked worker', async t =
   assert.deepEqual(rejected.rows.get(scope), []);
 });
 
+test('a manual replay skips rolling worker commits whose trees are missing locally', async t => {
+  const { repo, commit } = await workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const fallback = git('rev-parse', 'HEAD');
+  await commit('apps/ui/src/index.ts', 'export const value = 2;\n');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const missingTree = execFileSync('git', ['hash-object', '-t', 'tree', '--stdin'], {
+    cwd: repo, encoding: 'utf8', input: Buffer.concat([
+      Buffer.from('100644 unavailable\0'), Buffer.from(tree, 'hex'),
+    ]),
+  }).trim();
+  const broken = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+    cwd: repo, encoding: 'utf8',
+    input: `tree ${missingTree}\nauthor Test <test@example.invalid> 1 +0000\ncommitter Test <test@example.invalid> 1 +0000\n\nrolling hint\n`,
+  }).trim();
+  assert.equal(git('cat-file', '-t', broken), 'commit');
+  assert.notEqual(spawnSync('git', ['cat-file', '-e', `${broken}^{tree}`], { cwd: repo }).status, 0);
+
+  const state = join(repo, 'state');
+  await mkdir(state);
+  await writeFile(join(state, 'worker-nl1-rolling-replay-ui.tip'), broken);
+  const scope = 'apps/ui';
+  const pushed = [];
+  const transport = {
+    ssh: alias => ({ alias, config: '/dev/null' }),
+    listRefs: () => `${broken}\trefs/heads/rolling-replay-ui\n${fallback}\trefs/heads/rolling\n`,
+    push: (_ssh, revision) => {
+      pushed.push(git('rev-parse', `${revision}^`));
+      return { status: 0 };
+    },
+    dispatch: () => ({ status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [scope]: [] } })}\n` }),
+  };
+  const replay = workerTreeRows({ repo, state, scope, lane: 'replay', workers: ['nl1'], env: {}, transport, log: () => {} });
+  const rows = await replay(tree, [scope], 'replay');
+  assert.deepEqual(pushed, [fallback]);
+  assert.deepEqual(rows.get(scope), []);
+});
+
+test('a manual replay does not record a rolling tip for a tree available only through a temporary object store', async t => {
+  const { repo } = await workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const objects = join(repo, 'temporary-objects');
+  await mkdir(objects);
+  const blob = git('rev-parse', 'HEAD:pnpm-workspace.yaml');
+  const tree = execFileSync('git', ['hash-object', '-t', 'tree', '-w', '--stdin'], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_OBJECT_DIRECTORY: objects },
+    input: Buffer.concat([Buffer.from('100644 pnpm-workspace.yaml\0'), Buffer.from(blob, 'hex')]),
+  }).trim();
+  assert.notEqual(spawnSync('git', ['cat-file', '-e', tree], { cwd: repo }).status, 0);
+
+  const state = join(repo, 'state');
+  await mkdir(state);
+  const scope = 'apps/ui';
+  const pushed = [];
+  const transport = {
+    ssh: alias => ({ alias, config: '/dev/null' }),
+    listRefs: () => '',
+    push: (_ssh, revision) => {
+      pushed.push(git('rev-parse', `${revision}^{tree}`));
+      return { status: 0 };
+    },
+    dispatch: () => ({ status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [scope]: [] } })}\n` }),
+  };
+  const replay = workerTreeRows({ repo, state, scope, lane: 'replay', workers: ['nl1'], env: {}, transport, log: () => {} });
+  const previousAlternates = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  try {
+    process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
+    const rows = await replay(tree, [scope], 'replay');
+    assert.deepEqual(rows.get(scope), []);
+  } finally {
+    if (previousAlternates === undefined) delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+    else process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = previousAlternates;
+  }
+  assert.deepEqual(pushed, [tree]);
+  assert.equal(existsSync(join(state, 'worker-nl1-rolling-replay-ui.tip')), false);
+});
+
 test('a manual replay changes workers only for a refused connection before compiler dispatch', async t => {
   const { repo } = await workspace(t);
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
