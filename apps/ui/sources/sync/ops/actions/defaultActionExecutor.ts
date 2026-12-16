@@ -5585,7 +5585,7 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionExport: async ({ input, context }) => {
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
       const { exportAccountTranscripts, exportSessionTranscript } = await import('@/sync/api/session/exportAccountTranscripts');
-      const { saveFileBytes, saveFileStream } = await import('@/sync/runtime/files/saveFileBytes');
+      const { saveFileStream } = await import('@/sync/runtime/files/saveFileBytes');
       const { signal } = context;
       const { format, sessionId, seqs, retrySessionIds } = input;
       const opts = { scope: accountContext.accountLifetime.scope, format, signal, includeSubagents: input.includeSubagents !== false };
@@ -5620,14 +5620,9 @@ function deferActionPort<T>(create: () => T): () => T {
       report('reading');
       const text = await exportSessionTranscript({ ...opts, sessionId, seqs });
       if (text === null) return { saved: false, skippedExternalCount: 1 };
-      const json = format === 'json';
-      const fileName = `happier-${sessionId.replace(/[^a-zA-Z0-9_-]/g, '_')}${seqs ? '-selection' : ''}.${json ? 'json' : 'md'}`;
-      const bytes = new TextEncoder().encode(text);
       report('saving');
-      const status = await saveFileBytes({
-        bytes, fileName, mimeType: json ? 'application/json' : 'text/markdown', action: 'save', isCurrent,
-      });
-      return status === 'saved' ? { saved: true, fileName, byteCount: bytes.byteLength } : { saved: false };
+      const { saveSessionTranscriptFile } = await import('@/sync/api/session/saveSessionTranscriptFile');
+      return await saveSessionTranscriptFile({ sessionId, selection: seqs !== undefined, format, text, isCurrent });
     },
     sessionTranscriptGet: async (input) => {
       // Natural Voice references acquire their exact Home at the target resolver,

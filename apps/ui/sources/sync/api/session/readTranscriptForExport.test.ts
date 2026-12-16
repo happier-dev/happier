@@ -76,4 +76,25 @@ describe('readTranscriptForExport', () => {
         expect(cursors).toEqual([null, '2']);
         expect(JSON.parse(json)).toMatchObject([{ seq: 1, text: 'earlier' }, { seq: 3, text: 'subagent' }]);
     });
+
+    it('stops reading older pages once every selected message is read', async () => {
+        // A long transcript and a few recent messages selected: only the pages that hold them are read (OF-PR-RETENTION R2).
+        const cursors: Array<string | null> = [];
+        const json = await readTranscriptForExport({
+            sessionId: 'session',
+            seqs: [5, 6],
+            format: 'json',
+            encryptionMode: 'plain',
+            getSessionEncryption: () => null,
+            request: async (path) => {
+                const cursor = new URL(path, 'https://home.example').searchParams.get('beforeSeq');
+                cursors.push(cursor);
+                if (cursor === null) return Response.json({ messages: [row(6, 'newest'), row(5, 'selected')], nextBeforeSeq: 5, hasMore: true });
+                if (cursor === '5') return Response.json({ messages: [row(4, 'older'), row(3, 'older')], nextBeforeSeq: 3, hasMore: true });
+                return Response.json({ messages: [row(2, 'oldest'), row(1, 'oldest')], nextBeforeSeq: null, hasMore: false });
+            },
+        });
+        expect(cursors).toEqual([null]);
+        expect(JSON.parse(json)).toMatchObject([{ seq: 5, text: 'selected' }, { seq: 6, text: 'newest' }]);
+    });
 });

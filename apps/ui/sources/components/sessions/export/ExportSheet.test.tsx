@@ -87,51 +87,16 @@ describe('ExportSheet', () => {
   });
   afterEach(() => standardCleanup());
 
-  it('exports the selected messages through the session.export Action and names the saved file', async () => {
-    const accountId = 'export-owner';
-    const serverId = await homes.addHome({
+  it('writes the selected messages as they are loaded, an External Session’s too, with no transcript read', async () => {
+    // The selection is already on screen: an External Session has no Cloud transcript to read, and a hosted one needs none.
+    await homes.addHome({
       name: 'Exports',
       serverUrl: 'https://export.test',
-      accountId,
+      accountId: 'export-owner',
       currentAccount: true,
       accountEncryptionMode: 'plain',
     });
-    const sessionId = 'export-session';
-    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, {
-      body: createPlainSessionByIdResponseFixture(
-        createSessionFixture({
-          id: sessionId,
-          encryptionMode: 'plain',
-          currentStorageState: 'hosted',
-        }),
-      ),
-    });
-    const message = (seq: number, text: string) => ({
-      id: `message-${seq}`,
-      seq,
-      localId: null,
-      sidechainId: null,
-      createdAt: seq,
-      updatedAt: seq,
-      content: {
-        t: 'plain',
-        v: { role: 'user', content: { type: 'text', text } },
-      },
-    });
-    homes.answer(
-      serverId,
-      `GET ${buildSessionMessagesPath({ sessionId, scope: 'all' })}`,
-      {
-        body: {
-          messages: [
-            message(2, 'Keep this message'),
-            message(1, 'Leave this out'),
-          ],
-          nextBeforeSeq: null,
-          hasMore: false,
-        },
-      },
-    );
+    const requestsBefore = homes.requests.length;
     let release!: () => void;
     const handedOff = new Promise<void>((resolve) => {
       release = resolve;
@@ -150,8 +115,12 @@ describe('ExportSheet', () => {
       <ExportSheet
         onClose={() => {}}
         initialScope="selection"
-        sessionId={sessionId}
-        selectedSeqs={[2]}
+        sessionId="export-session"
+        selectedMessages={[
+          { id: 'external-2', kind: 'user-text', localId: null, createdAt: 2, seq: 2, text: 'Keep this message' },
+          // A machine-only message carries no Cloud seq; it is exported all the same.
+          { id: 'external-local', kind: 'user-text', localId: null, createdAt: 3, text: 'And this one' },
+        ]}
       />,
     );
     const start = screen.root.find(
@@ -167,10 +136,11 @@ describe('ExportSheet', () => {
         expect(screen.getTextContent().match(/The export stopped[^|]*/)?.[0] ?? null).toBeNull();
         expect(savedText).not.toBe('');
     });
-    // The transcript is read; the file is with the platform's save sheet.
+    // Nothing was read; the file is with the platform's save sheet.
+    expect(homes.requests.slice(requestsBefore).map((request) => request.path)).toEqual([]);
     expect(stepStates(screen)).toEqual({ read: 'done', save: 'current' });
-    expect(savedText).toContain('Keep this message');
-    expect(savedText).not.toContain('Leave this out');
+    expect(savedText.indexOf('Keep this message')).toBeGreaterThanOrEqual(0);
+    expect(savedText.indexOf('And this one')).toBeGreaterThan(savedText.indexOf('Keep this message'));
 
     await act(async () => {
       release();
@@ -189,7 +159,8 @@ describe('ExportSheet', () => {
     // Owned audit 13 Dec: with no ink of its own the label fell back to black on the dark sheet (about 1.57:1).
     const { ExportSheet } = await import('./ExportSheet');
     const screen = await renderScreen(
-      <ExportSheet onClose={() => {}} initialScope="selection" sessionId="ink-session" selectedSeqs={[1]} />,
+      <ExportSheet onClose={() => {}} initialScope="selection" sessionId="ink-session"
+        selectedMessages={[{ id: 'ink-1', kind: 'user-text', localId: null, createdAt: 1, text: 'Ink' }]} />,
     );
     const row = screen.root.find((node) => node.props.testID === 'export-subagents');
     type StyledText = { props: { style?: unknown; children?: unknown } };

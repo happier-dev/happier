@@ -15,20 +15,21 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import type { TranscriptExportFormat } from '@/sync/api/session/serializeTranscript';
+import { serializeTranscript, type TranscriptExportFormat } from '@/sync/api/session/serializeTranscript';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
+import type { Message } from '@happier-dev/session-core/messages';
 
 type ScopeKind = 'selection' | 'session' | 'sessions' | 'everything';
 
 export type ExportSheetProps = CustomModalInjectedProps &
   Readonly<{
-    /** Offers "This session" (and, with `selectedSeqs`, the selection). */
+    /** Offers "This session" (and, with `selectedMessages`, the selection). */
     sessionId?: string | null;
     serverId?: string | null;
-    /** The transcript messages picked in the session, by seq; offers "Selected". */
-    selectedSeqs?: readonly number[] | null;
+    /** The transcript messages picked in the session, as loaded on screen; offers "Selected". */
+    selectedMessages?: readonly Message[] | null;
     /** A batch the opener names (the sessions leaving Happier Cloud); the sheet exports exactly these. */
     sessionIds?: readonly string[] | null;
     initialScope: ScopeKind;
@@ -127,17 +128,17 @@ function exportSteps(
  */
 export function ExportSheet(props: ExportSheetProps) {
   const { theme } = useUnistyles();
-  const selectedSeqs = props.selectedSeqs ?? null;
+  const selectedMessages = props.selectedMessages ?? null;
   const sessionIds = props.sessionIds ?? null;
   const scopes = React.useMemo(() => {
     if (sessionIds) return ['sessions'] as const;
     const available: ScopeKind[] = [];
-    if (props.sessionId && selectedSeqs && selectedSeqs.length > 0)
+    if (props.sessionId && selectedMessages && selectedMessages.length > 0)
       available.push('selection');
     if (props.sessionId) available.push('session');
     available.push('everything');
     return available;
-  }, [props.sessionId, selectedSeqs, sessionIds]);
+  }, [props.sessionId, selectedMessages, sessionIds]);
   const [scope, setScope] = React.useState<ScopeKind>(
     scopes.includes(props.initialScope) ? props.initialScope : scopes[0]!,
   );
@@ -170,15 +171,19 @@ export function ExportSheet(props: ExportSheetProps) {
               includeSubagents,
               ...(only ? { retrySessionIds: [...only] } : {}),
             }
-          : {
-              sessionId: props.sessionId!,
-              format,
-              includeSubagents,
-              ...(scope === 'selection' && selectedSeqs
-                ? { seqs: [...selectedSeqs] }
-                : {}),
-            };
-      createDefaultActionExecutor()
+          : { sessionId: props.sessionId!, format, includeSubagents };
+      // The selection is already on screen, External messages included: it is written as loaded, with no transcript read.
+      const exportSelection = async (messages: readonly Message[]): Promise<ExportResult> => {
+        const text = serializeTranscript(messages, format, { includeSubagents });
+        if (!controller.signal.aborted) setPhase({ kind: 'running', phase: 'saving', done, total });
+        const { saveSessionTranscriptFile } = await import('@/sync/api/session/saveSessionTranscriptFile');
+        return await saveSessionTranscriptFile({
+          sessionId: props.sessionId!, selection: true, format, text, isCurrent: () => !controller.signal.aborted,
+        });
+      };
+      const run: Promise<ExportResult> = scope === 'selection' && selectedMessages
+        ? exportSelection(selectedMessages)
+        : createDefaultActionExecutor()
         .execute('session.export', input, {
           surface: 'ui',
             serverId: props.serverId ?? getActiveServerSnapshot().serverId,
@@ -196,17 +201,13 @@ export function ExportSheet(props: ExportSheetProps) {
             },
           },
         })
-        .then(
-          (outcome) => {
+        .then((outcome) => {
+          if (!outcome.ok) throw new Error(outcome.error || t('errors.unknownError'));
+          return outcome.result as ExportResult;
+        });
+      run.then(
+          (result) => {
             if (controller.signal.aborted) return;
-            if (!outcome.ok) {
-              setPhase({
-                kind: 'error',
-                message: outcome.error || t('errors.unknownError'),
-              });
-              return;
-            }
-            const result = outcome.result as ExportResult;
             // The person closed the save dialog: nothing was written, so they are back where they started.
             if (!result.saved && !result.fileName) {
               setPhase(CHOOSE);
@@ -237,7 +238,7 @@ export function ExportSheet(props: ExportSheetProps) {
       props.serverId,
       props.totalSessions,
       scope,
-      selectedSeqs,
+      selectedMessages,
       sessionIds,
     ],
   );
@@ -354,7 +355,7 @@ export function ExportSheet(props: ExportSheetProps) {
               label:
                 kind === 'selection'
                   ? t('transcriptExport.scopeSelection', {
-                      count: selectedSeqs?.length ?? 0,
+                      count: selectedMessages?.length ?? 0,
                     })
                   : kind === 'session'
                     ? t('transcriptExport.scopeSession')

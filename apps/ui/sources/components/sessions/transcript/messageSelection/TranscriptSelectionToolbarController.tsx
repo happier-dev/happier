@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { showExportSheet } from '@/components/sessions/export/ExportSheet';
 
 import { useSetting } from '@/sync/domains/state/storage';
 
@@ -50,6 +51,8 @@ function TranscriptSelectionToolbarSourceContent(props: TranscriptSelectionToolb
                 roleLabels={props.roleLabels}
                 sendToSessionEnabled={props.sendToSessionEnabled}
                 maxWidth={props.maxWidth}
+                onExportSelection={source.kind === 'app' ? selectedIds => showExportSheet({ sessionId: source.sessionId, serverId: source.serverId,
+                    selectedMessages: [...selectedIds].flatMap(id => byId[id] ? [byId[id]] : []), initialScope: 'selection' }) : undefined}
                 onSendToSession={props.onSendToSession}
             />
         </TranscriptSelectionToolbarSeat>

@@ -33,6 +33,9 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
     const pages: NormalizedMessage[][] = [];
     const sessionReceivedMessages = new Map<string, Map<string, number>>();
     let beforeSeq: number | undefined;
+    // A selection needs only the pages down to its oldest message: later pages hold seqs below the cursor.
+    const oldestSelected = params.seqs && params.seqs.length > 0 ? Math.min(...params.seqs) : undefined;
+    let historyStartRead = false;
     for (;;) {
         if (params.shouldContinue?.() === false) throw new Error('Transcript export canceled');
         const pagePath = { sessionId: params.sessionId, scope: 'all' as const, beforeSeq };
@@ -55,15 +58,19 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
             log,
         });
         if (result.skippedSuperseded || result.skippedMissingSession) throw new Error('Transcript export canceled');
-        if (!result.page.hasMore) break;
+        if (!result.page.hasMore) {
+            historyStartRead = true;
+            break;
+        }
         const next = result.page.nextBeforeSeq;
         if (typeof next !== 'number' || (beforeSeq !== undefined && next >= beforeSeq)) {
             throw new Error('Transcript paging did not advance');
         }
+        if (oldestSelected !== undefined && oldestSelected >= next) break;
         beforeSeq = next;
     }
     const state = createReducer();
-    const messages = reducer(state, pages.reverse().flat(), null, [], { mainHistoryStartLoaded: true }).messages;
+    const messages = reducer(state, pages.reverse().flat(), null, [], { mainHistoryStartLoaded: historyStartRead }).messages;
     const includeSubagents = params.includeSubagents !== false;
     // A side question's marker is the transcript projection of its promotion.
     const promotedSidechains = new Set<string>();

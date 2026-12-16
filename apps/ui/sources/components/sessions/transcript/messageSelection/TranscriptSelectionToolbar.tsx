@@ -43,6 +43,7 @@ export function TranscriptSelectionToolbar(props: Readonly<{
      * so the bar keeps one primary. Without a primary every action stays inline, as on a Session.
      */
     additionalActions?: ReadonlyArray<TranscriptSelectionToolbarAction>;
+    onExportSelection?: (selectedIds: ReadonlySet<string>) => void;
     onSendToSession?: (messages: ReadonlyArray<TranscriptSelectionToolbarMessage>) => void | Promise<void>;
 }>): React.ReactElement | null {
     const state = useTranscriptSelectionState();
@@ -150,6 +151,12 @@ export function TranscriptSelectionToolbar(props: Readonly<{
             renderIcon: (color, size) => <Icon name="copy" size={size} color={color} />,
             onPress: handleCopy,
         },
+        ...(props.onExportSelection ? [{
+            id: 'export', testID: 'transcript-selection-export', label: t('transcriptExport.selection'),
+            disabled: outwardDisabled,
+            renderIcon: (color: string, size: number) => <Icon name="download" size={size} color={color} />,
+            onPress: () => props.onExportSelection?.(new Set(selectedMessages.map(message => message.id))),
+        }] : []),
         ...(props.sendToSessionEnabled && props.onSendToSession ? [{
             id: 'send',
             testID: 'transcript-selection-send',

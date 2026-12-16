@@ -9,6 +9,11 @@ import { TranscriptSelectionToolbar } from './TranscriptSelectionToolbar';
 import { TranscriptSelectionToolbarController } from './TranscriptSelectionToolbarController';
 import { createReadOnlySessionTranscriptSource } from '../source/readOnlySessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '../source/SessionTranscriptSourceContext';
+import { AppSessionTranscriptSourceProvider } from '../source/appSessionTranscriptSource';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storageStore';
+import { ExportSheet } from '@/components/sessions/export/ExportSheet';
+import { Modal } from '@/modal';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 const keyboardShortcutHandlersMock = vi.hoisted(() => vi.fn());
@@ -29,12 +34,13 @@ vi.mock('expo-clipboard', () => ({
 }));
 
 vi.mock('@/modal', () => ({
-    Modal: { alert: vi.fn() },
+    Modal: { alert: vi.fn(), show: vi.fn() },
 }));
 
 function ToolbarHarness(props: {
     sendEnabled?: boolean;
     onSend?: () => void;
+    onExport?: (ids: ReadonlySet<string>) => void;
     maxWidth?: number;
     formatSelection?: (messages: ReadonlyArray<{ id: string }>) => string | null;
     selectionUnavailableText?: string;
@@ -54,6 +60,7 @@ function ToolbarHarness(props: {
                 roleLabels={{ user: 'You', assistant: 'Assistant' }}
                 sendToSessionEnabled={props.sendEnabled === true}
                 onSendToSession={props.onSend}
+                onExportSelection={props.onExport}
                 formatSelection={props.formatSelection}
                 selectionUnavailableText={props.selectionUnavailableText}
                 additionalActions={props.additionalActions}
@@ -99,6 +106,46 @@ async function renderToolbar(props: React.ComponentProps<typeof ToolbarHarness> 
 }
 
 describe('TranscriptSelectionToolbar', () => {
+    it('opens the canonical export sheet with the selected messages as loaded and the transcript Home', async () => {
+        const session = createSessionFixture({ id: 'selection-export-source', serverId: 'source-home' });
+        storage.getState().applySessions([session]);
+        // applySessions publishes for the active Home; model this retained source on its own Home.
+        storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: { ...state.sessions[session.id]!, serverId: 'source-home' } } }));
+        storage.getState().applyMessages(session.id, [
+            { id: 'export-a', seq: 17, localId: null, createdAt: 1, role: 'user', isSidechain: false, content: { type: 'text', text: 'Selected' } },
+            { id: 'export-b', seq: 18, localId: null, createdAt: 2, role: 'user', isSidechain: false, content: { type: 'text', text: 'Not selected' } },
+        ]);
+        const transcript = storage.getState().sessionMessages[session.id]!;
+        const selected = Object.values(transcript.messagesById).find(message => message.seq === 17)!;
+        expect(selected).toBeDefined();
+        function Selection() {
+            const actions = useTranscriptSelectionActions();
+            return <>
+                <ProbeButton testID="enter-export" onPress={() => actions.enter(selected.id)} />
+                <TranscriptSelectionToolbarController bulkCopyFormat="markdown_labeled" roleLabels={{ user: 'You', assistant: 'Assistant' }} sendToSessionEnabled={false} />
+            </>;
+        }
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId={session.id} serverId="source-home">
+            <TranscriptMessageSelectionProvider sessionId={session.id} eligibleMessageIdsInOrder={transcript.messageIdsOldestFirst}>
+                <Selection />
+            </TranscriptMessageSelectionProvider>
+        </AppSessionTranscriptSourceProvider>);
+        await pressByTestId(screen, 'enter-export');
+        await pressByTestId(screen, 'transcript-selection-export');
+        expect(Modal.show).toHaveBeenLastCalledWith({ component: ExportSheet, props: {
+            sessionId: session.id, serverId: 'source-home', selectedMessages: [selected], initialScope: 'selection',
+        } });
+        await screen.unmount();
+    });
+    it('exports exactly the selected messages through the export opener', async () => {
+        const onExport = vi.fn();
+        const screen = await renderToolbar({ onExport });
+        await pressByTestId(screen, 'enter-a');
+        await pressByTestId(screen, 'transcript-selection-export');
+        expect(onExport).toHaveBeenCalledWith(new Set(['a']));
+        await screen.unmount();
+    });
+
     it('copies the presentation source dataset when no app-store transcript exists for its Session id', async () => {
         setClipboardStringSafeMock.mockClear();
         const source = createReadOnlySessionTranscriptSource({
@@ -118,6 +165,7 @@ describe('TranscriptSelectionToolbar', () => {
             </TranscriptMessageSelectionProvider>
         </SessionTranscriptSourceProvider>);
         await pressByTestId(screen, 'enter-source');
+        expect(findAllPressablesByTestId(screen, 'transcript-selection-export')).toHaveLength(0);
         await pressByTestId(screen, 'transcript-selection-copy');
         expect(setClipboardStringSafeMock).toHaveBeenCalledWith(expect.stringContaining('Source transcript text'));
         await screen.unmount();
