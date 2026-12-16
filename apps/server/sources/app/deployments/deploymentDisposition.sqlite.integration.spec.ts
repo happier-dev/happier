@@ -1090,7 +1090,7 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
             if (options?.attachExistingProject) existingProjectId = preExisting.source.id;
         }
         const envContent = await content('deployment-environment.v1');
-        const createInput = {
+        const createInput: Parameters<typeof createDeploymentEnvironmentInTx>[2] = {
             serverId,
             requestKey: crypto.randomUUID(),
             ...(existingProjectId ? { projectSourceId: existingProjectId } : { newProject }),
