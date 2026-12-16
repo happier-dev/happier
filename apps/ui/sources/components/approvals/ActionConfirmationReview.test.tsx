@@ -446,6 +446,38 @@ describe('native confirmation of a carried executor review', () => {
     expect(screen.findByTestId('review.reboot.services-unavailable')).not.toBeNull();
     await screen.unmount();
   });
+  it('asks a draft delete with nothing to review: no Technical details of bare identifiers', async () => {
+    const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+    const draftId = 'f3a1c9e2-6b7d-4e0a-9c55-2d81e4b07a19';
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="session.draft.delete" actionArgs={{ draftId }}
+      preview={null} serverId={null} testID="review" />);
+    try {
+      expect(screen.findAllByTestId('approvals.technical-details')).toHaveLength(0);
+      expect(screen.getTextContent()).not.toContain(draftId);
+    } finally {
+      await screen.unmount();
+    }
+  });
+  it('keeps a refusal cause one press away while the request identifiers stay out', async () => {
+    const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+    const { expandDisclosureAsync } = await import('@/dev/testkit/render/renderScreen');
+    const actionArgs = getActionSpec('machines.reboot').inputSchema.parse({ serverId: 'home', machineId: 'devbox',
+      expectedInstallationId: 'installation' });
+    const preview = { machineRebootReview: { kind: 'machineReboot', deploymentReferences: { homeId: 'home', coverage: 'partial',
+      references: [], machineId: 'devbox', nextCursor: null, failureCause: { phase: 'project.requester_admission', errorClass: 'Error',
+        errorCode: 'project_requester_authority_unavailable', httpStatus: null, nativeErrorReason: 'signed_root_projection' } } } };
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="machines.reboot" actionArgs={actionArgs}
+      preview={preview} serverId={null} testID="review" />);
+    try {
+      expect(screen.getTextContent()).not.toContain('signed_root_projection');
+      await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+      expect(screen.getTextContent()).toContain('signed_root_projection');
+      // The exact Machine id behind the unnamed Machine is an identifier: it stays out of the confirmation.
+      expect(screen.getTextContent()).not.toContain('devbox');
+    } finally {
+      await screen.unmount();
+    }
+  });
   it('shows the receiving target replacement consequences without exposing its private receipt', async () => {
     const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
     const { HandoffTargetReplacementApprovalV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1');

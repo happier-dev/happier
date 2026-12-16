@@ -24,6 +24,7 @@ const MOODS: readonly BotFaceMood[] = ['quiet', 'working', 'needsYou', 'done', '
 
 const petFacts = (petId: string, seed = `specimen-${petId}`): SessionBotFaceFacts => ({ seed, face: { seed, pet: { kind: 'builtIn', petId } } });
 const OWN_FACE: SessionBotFaceFacts = { seed: 'issue-triager', face: { seed: 'issue-triager', style: 'dither' } };
+const noop = () => {};
 const DELETED_PET: SessionBotFaceFacts = { seed: 'issue-triager', face: { seed: 'issue-triager', style: 'dither', pet: { kind: 'accountPet', accountPetId: 'deleted-pet' } } };
 
 export function PetFaceSpecimen(props: Readonly<{ only: string | null }>) {
@@ -63,10 +64,10 @@ export function PetFaceSpecimen(props: Readonly<{ only: string | null }>) {
         </Section>
       ) : null}
       {show('picker') ? (
-        <Section title="Chooser" note="A pet chosen, then the phone sheet.">
+        <Section title="Chooser" note="The New bot draft's panel (no empty Custom tile: no Bot to ask), then an existing Bot's phone sheet (Custom asks the Bot).">
           <View style={styles.pickers}>
-            <PickerSpecimen width={560} layout="panel" initial={petFacts('milo').face} />
-            <PickerSpecimen width={358} layout="sheet" initial={petFacts('titi').face} />
+            <PickerSpecimen width={560} layout="panel" initial={OWN_FACE.face} askable />
+            <PickerSpecimen width={358} layout="sheet" initial={OWN_FACE.face} askable />
           </View>
         </Section>
       ) : null}
@@ -91,11 +92,11 @@ function PetFace(props: Readonly<{ petId: string; size: number; mood: BotFaceMoo
   );
 }
 
-function PickerSpecimen(props: Readonly<{ width: number; layout: 'panel' | 'sheet'; initial: SessionBotFaceV1 | null }>) {
+function PickerSpecimen(props: Readonly<{ width: number; layout: 'panel' | 'sheet'; initial: SessionBotFaceV1 | null; askable?: boolean }>) {
   const [face, setFace] = React.useState(props.initial);
   return (
     <View style={[styles.picker, { width: props.width }]}>
-      <BotFacePickerPanel seed={face?.seed ?? 'specimen'} face={face} onChange={setFace} layout={props.layout} />
+      <BotFacePickerPanel seed={face?.seed ?? 'specimen'} face={face} onChange={setFace} layout={props.layout} onAskForShape={props.askable ? noop : undefined} />
     </View>
   );
 }

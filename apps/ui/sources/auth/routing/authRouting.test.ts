@@ -133,6 +133,7 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'scripts', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'soft-surfaces'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'action-confirmations'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars', 'nested'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces', 'other'])).toBe(false);
@@ -146,6 +147,8 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'model-picker-states'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'account-devices'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'account-devices', 'other'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'pet-faces'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'pet-faces', 'other'])).toBe(false);
                 // Only the exact fixture specimens: other dev screens read the signed-in account.
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'logs'])).toBe(false);
             });
@@ -168,7 +171,9 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'team-shared'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'model-picker-states'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'terminal-qa'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'action-confirmations'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['dev', 'account-devices'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'pet-faces'])).toBe(false);
             });
         });
 

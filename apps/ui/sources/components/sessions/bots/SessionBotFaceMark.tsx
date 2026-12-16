@@ -11,6 +11,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 import { applyBotFacePickerGesture, BotFacePicker, type BotFacePickerStatus } from './BotFacePicker';
@@ -71,6 +72,16 @@ export function useSessionBotFaceEditor(
   return { shown, status, change };
 }
 
+/**
+ * "Make yourself a " into the Bot's own composer, through the Session draft owner the `session.draft.append` Action
+ * uses, so the person finishes the sentence. Only an applied append closes the chooser.
+ */
+async function putShapeRequestInComposer(sessionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<boolean> {
+  const { appendToActiveSessionDraft } = await import('@/sync/ops/actions/appShellAction');
+  const result = await appendToActiveSessionDraft({ sessionId, text: t('bots.face.customPrompt') }, accountLifetime, Date.now());
+  return result.status === 'appended';
+}
+
 function BotFaceMenu(props: Readonly<{
   anchorRef: React.RefObject<View | null>;
   accountLifetime: ServerAccountScopeLifetime;
@@ -127,6 +138,15 @@ export const SessionBotFaceMark = React.memo(function SessionBotFaceMark(
   // A pet handed over by "Use as a Bot's face…" (R12 §10): the chooser opens wearing it, and that is the one change.
   const shown = React.useRef(editor.shown);
   shown.current = editor.shown;
+  // An empty Custom tile asks this Bot for a shape in its composer; without an Account to write the draft for, there is
+  // nothing to ask and the tile is not offered.
+  const askForShape = React.useMemo(
+    () => accountLifetime ? () => fireAndForget(
+      putShapeRequestInComposer(sessionId, accountLifetime).then((appended) => { if (appended) setOpen(false); }),
+      { tag: 'SessionBotFaceMark.askForShape' },
+    ) : undefined,
+    [accountLifetime, sessionId],
+  );
   useBotFaceWearRequest(props.sessionId, (pet) => {
     editor.change(applyBotFacePickerGesture(shown.current.face, shown.current.seed, { kind: 'pet', pet }));
     setOpen(true);
@@ -170,6 +190,7 @@ export const SessionBotFaceMark = React.memo(function SessionBotFaceMark(
         face={editor.shown.face}
         onChange={editor.change}
         status={editor.status}
+        onAskForShape={askForShape}
       />
     </View>
   );

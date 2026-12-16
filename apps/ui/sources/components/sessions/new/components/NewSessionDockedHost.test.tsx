@@ -342,15 +342,18 @@ describe('web shell Docked composer', () => {
     await act(async () => screen.unmount());
   });
 
-  it('seats those actions in a header row that names the draft, like a Session composer names its state', async () => {
+  // Owner 2026-12-15: the status row says real state only; a draft's kind is never a status label.
+  it('keeps a plain draft\'s actions on its status row without naming the draft there', async () => {
     const { screen } = await openDockedDraft('Refactor the billing retry loop');
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(iconButton(screen, 'new-session-composer-close')).toHaveLength(1);
     });
-    const lead = screen.tree.root.findAll((node) => node.props.testID === 'agent-input-connection-status-text' && typeof node.type === 'string');
     const { t } = await import('@/text');
-    expect(lead.map((node) => node.props.children).flat()).toContain(t('sessionDrafts.new.action'));
+    // A real status (Machine, launch) may still show; the draft's kind never does.
+    const statusText = screen.findAllHostsByTestId('agent-input-connection-status-text').flatMap((node) => node.findAll((child) => typeof child.props.children === 'string').map((child) => child.props.children as string)).join(' ');
+    expect(statusText).not.toContain(t('sessionDrafts.new.action'));
+    expect(screen.getTextContent()).not.toContain(t('sessionDrafts.new.action'));
     await act(async () => screen.unmount());
   });
 
@@ -803,7 +806,7 @@ describe('web shell Docked composer', () => {
     await act(async () => screen.unmount());
   });
 
-  it('names the attached PR and the first prompt line in the draft delete confirmation', async () => {
+  it('asks the draft delete question and names the draft by its own name, never an attached item\'s label', async () => {
     const { screen, state } = await openDockedDraft('Review the branch\nCheck the tests.');
     const { presentActionApproval } = await import('@/components/approvals/actionApprovalPresentation');
     const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -821,15 +824,15 @@ describe('web shell Docked composer', () => {
       } });
     });
     const confirmation = presentActionApproval({ actionId: 'session.draft.delete', actionArgs: { draftId }, kind: 'confirmation' });
-    expect(confirmation.title).toBe('Delete draft');
-    expect(confirmation.summary).toContain('happier-dev/triage-qa-sandbox#4');
-    expect(confirmation.summary).toContain('Review the branch');
-    expect(confirmation.summary).not.toContain('Check the tests.');
+    expect(confirmation.title).toBe('Delete this draft?');
+    // The same name as its row in the list; the attached item is not the draft.
+    expect(confirmation.summary).toBe('Saved review');
+    expect(JSON.stringify(confirmation)).not.toContain('happier-dev/triage-qa-sandbox#4');
     expect(JSON.stringify(confirmation)).not.toContain(draftId);
     await screen.unmount();
   });
 
-  it('names a Bot draft in both the open instrument strip and its folded dock', async () => {
+  it('carries a Bot draft\'s actions on its name line and names it as a Bot in its folded dock', async () => {
     const { screen, state } = await openDockedDraft('Make a helpful Bot');
     const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -838,16 +841,26 @@ describe('web shell Docked composer', () => {
     const scope = getActiveServerAccountScope();
     if (!scope) throw new Error('Expected the restored Account scope');
     await act(async () => { writeNewSessionDraft({ scope, draftId: state().draftId, materializationIntent: 'seeded', patch: { authoring: NEW_BOT_SEED } }); });
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('bots.new')));
+    await vi.waitFor(() => expect(screen.findAllHostsByTestId('new-bot-draft-header').length).toBeGreaterThan(0));
+    // Owner 2026-12-15: Start another, Delete draft, fold and close end the name line; no status row names the kind.
+    const header = screen.findAllHostsByTestId('new-bot-draft-header')[0]!;
+    for (const testID of ['new-session-draft-start-another', 'new-session-draft-delete', 'new-session-docked-collapse', 'new-session-composer-close']) {
+      expect(header.findAll((node) => node.props.testID === testID && typeof node.props.onPress === 'function').length, testID).toBeGreaterThan(0);
+    }
+    const statusText = screen.findAllHostsByTestId('agent-input-connection-status-text').flatMap((node) => node.findAll((child) => typeof child.props.children === 'string').map((child) => child.props.children as string)).join(' ');
+    expect(statusText).not.toContain(t('bots.new'));
     expect(screen.getTextContent()).not.toContain(t('sessionDrafts.new.action'));
     await act(async () => iconButton(screen, 'new-session-docked-collapse')[0]!.props.onPress());
     await vi.waitFor(() => expect(screen.findAllHostsByTestId('new-session-docked-pill')).toHaveLength(1));
     expect(screen.findAllHostsByTestId('new-session-docked-pill')[0]!.props.accessibilityLabel).toBe(t('bots.new'));
     expect(screen.getTextContent()).toContain(t('bots.new'));
-    // QA-RERUN-1113 F5: deleting it names a bot draft, through the same draft identity.
+    // QA-RERUN-1113 F5: a request to delete it names a bot draft, through the same draft identity; the person's own
+    // Delete asks the plain question (owner 2026-12-15).
     const { presentActionApproval } = await import('@/components/approvals/actionApprovalPresentation');
+    expect(presentActionApproval({ actionId: 'session.draft.delete', actionArgs: { draftId: state().draftId } }).title)
+      .toContain(t('sessionDrafts.botActionTitles.delete'));
     const confirm = presentActionApproval({ actionId: 'session.draft.delete', actionArgs: { draftId: state().draftId }, kind: 'confirmation' });
-    expect(confirm.title).toContain(t('sessionDrafts.botActionTitles.delete'));
+    expect(confirm.title).toBe(t('sessionDrafts.delete.confirmTitle'));
     // F6 (UI refinements ruling): a named draft folds to its name; "New bot" shows only until it has one.
     await act(async () => { writeNewSessionDraft({ scope, draftId: state().draftId, materializationIntent: 'seeded', patch: { authoring: { sessionName: 'Nightly build watcher' } } }); });
     await vi.waitFor(() => expect(screen.findAllHostsByTestId('new-session-docked-pill')[0]!.props.accessibilityLabel).toBe('Nightly build watcher'));

@@ -5,9 +5,8 @@ import { getSessionDraftSnapshot, subscribeSessionDraft, type SessionDraftSnapsh
 import { selectSessionDraftSyncBadgeStatus, type SessionDraftSyncBadgeStatus } from '@/components/sessions/drafts/sessionDraftStatusPresentation';
 import { getSessionDraftDocumentFieldValue } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import {
-    buildNewSessionDraftTitle,
-    readNewSessionDraftFirstPromptLine,
     readNewSessionDraftIdentity,
+    readNewSessionDraftTitle,
     type NewSessionDraftIdentity,
 } from '@/components/sessions/drafts/newSessionDraftPresentation';
 
@@ -75,9 +74,8 @@ export function getNewSessionDraftActionIdentity(
     if (!useRowTitle || !snapshot) return { ...identity, subject: identity.name };
     const value = getSessionDraftDocumentFieldValue(snapshot.document, { kind: 'composer', field: 'text' });
     const prompt = typeof value === 'string' ? value : '';
-    const entry = readSubjectLabel(snapshot);
-    const preview = (entry ? readNewSessionDraftFirstPromptLine(prompt) : null) ?? buildNewSessionDraftTitle(snapshot, prompt);
-    return { ...identity, subject: entry && !preview.includes(entry) ? `${entry} · ${preview}` : preview };
+    // The row's own name, never an attached item's label (a page, a PR); an unnamed draft has no subject.
+    return { ...identity, subject: readNewSessionDraftTitle(snapshot, prompt) };
 }
 
 /** The folded composer's identity and text marker, without subscribing it to every draft edit. */

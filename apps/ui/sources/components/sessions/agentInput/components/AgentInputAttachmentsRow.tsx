@@ -35,6 +35,7 @@ import type {
     AgentInputAttachmentUploadProgress,
 } from '../agentInputContracts';
 import { readAgentInputImageNumbers } from '../agentInputContracts';
+import { AGENT_INPUT_CARD_CONTENT_LEADING_INSET } from './agentInputChromeStyles';
 import { ImageNumberBadge } from '@/components/ui/referenceChip/ImageNumberBadge';
 import { HappierUiThemeProvider, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
@@ -239,7 +240,8 @@ const ATTACHMENT_IMAGE_PREVIEW_SIZE = 52;
 
 const stylesheet = StyleSheet.create((theme) => ({
     attachmentsRow: {
-        paddingHorizontal: theme.space.s12,
+        // The chips start on the typed line's own edge (the field's leading inset), never a step inside it.
+        paddingHorizontal: AGENT_INPUT_CARD_CONTENT_LEADING_INSET,
         paddingTop: theme.space.s8,
         paddingBottom: theme.space.s4,
     },

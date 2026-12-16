@@ -148,12 +148,20 @@ function resolveStatus(
     return null;
 }
 
+/** What names a draft, in order: its name, its prompt's first line, its automation, its folder. None leaves it unnamed. */
+export function readNewSessionDraftTitle(
+    draft: Pick<NewSessionDraftProjection, 'document'>,
+    prompt: string,
+): string | null {
+    return readNewSessionDraftIdentity(draft.document).name ?? readNewSessionDraftFirstPromptLine(prompt) ?? readAutomationName(draft)
+        ?? safeFinalPathSegment(readAuthoringValue(draft, 'directory'));
+}
+
 export function buildNewSessionDraftTitle(
     draft: Pick<NewSessionDraftProjection, 'document'>,
     prompt: string,
 ): string {
-    return readNewSessionDraftIdentity(draft.document).name ?? readNewSessionDraftFirstPromptLine(prompt) ?? readAutomationName(draft)
-        ?? safeFinalPathSegment(readAuthoringValue(draft, 'directory')) ?? t('sessionDrafts.untitled');
+    return readNewSessionDraftTitle(draft, prompt) ?? t('sessionDrafts.untitled');
 }
 
 export function buildNewSessionDraftRowPresentation(

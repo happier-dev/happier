@@ -660,6 +660,11 @@ interface AgentInputProps {
     statusRegions?: React.ComponentProps<typeof SessionInstrumentStrip>['statusRegions'];
     statusTrailingActions?: React.ReactNode;
     /**
+     * The host draws the composer's header above the card itself (a Bot draft's name line, carrying its actions):
+     * an empty status row reserves no line between that header and the card.
+     */
+    collapseEmptyStatusRow?: boolean;
+    /**
      * A card the host stands in the composer's status region (a one-off machine this draft is creating): under the
      * status line's reserved row, so the composer keeps its top inset, and the standard gap above the input.
      */
@@ -4575,7 +4580,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             onActiveStatusBadgeKeyChange={props.onActiveStatusBadgeKeyChange}
             onGitPress={props.onFileViewerPress}
             // A compact composer has no Session to report on: an empty strip reserves no row above it.
-            collapseWhenEmpty={documentPanel || compactControls}
+            collapseWhenEmpty={documentPanel || compactControls || props.collapseEmptyStatusRow === true}
             contentInsetX={resolveComposerCardContentInsetX(theme, screenWidth)}
         />
     );

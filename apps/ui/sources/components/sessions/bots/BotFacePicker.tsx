@@ -50,15 +50,16 @@ const SWATCH_PX = 20;
 /** A plain style: the third-party gradient does not receive Unistyles styles on web, so it sizes from this object. */
 const SWATCH_STYLE = { width: SWATCH_PX, height: SWATCH_PX, borderRadius: SWATCH_PX / 2 } as const;
 /**
- * Body and colour cells (lab R6): compact, the face or swatch centred. The floating panel has the lab's width, so its
- * cells are a little wider than tall; a phone sheet is narrower, so bodies take fewer, square cells that still hold
- * the whole 32 px face.
+ * Body and colour cells (lab R6): compact and square, the face or swatch centred, so style, body and colour read as one
+ * grid family. The roster and its two shape tiles fill exactly four rows of ten on the floating panel, which keeps it
+ * inside `PICKER_MAX_HEIGHT_PX`; a phone sheet is narrower, so bodies take five cells across, each wide enough to name
+ * Custom under its glyph and still holding the whole 32 px face.
  */
 const BODY_CELLS = {
-  panel: { columns: 8, aspectRatio: 1.4 },
-  sheet: { columns: 6, aspectRatio: 1 },
+  panel: { columns: 10, aspectRatio: 1 },
+  sheet: { columns: 5, aspectRatio: 1 },
 } as const;
-const SWATCH_CELL_ASPECT_RATIO = { panel: 1.4, sheet: 1 } as const;
+const SWATCH_CELL_ASPECT_RATIO = 1;
 /** Style and pet cells carry names (lab R11 `r11-picker-P`, `Pp`): up to eight across the panel, four on a phone. */
 const PET_COLUMNS = { panel: 8, sheet: 4 } as const;
 const PICKER_WIDTH_PX = 560;
@@ -128,7 +129,7 @@ type BodyTileId = BotFaceBodyId | 'surprise' | 'custom';
 
 /**
  * A Bot's face chooser (lab R6 `r6-shell-N`, R8 `r8-shapes-U`): style, body and colour as tiles drawing the real
- * face, the body row ending in Surprise me and Custom, then Use my default and Surprise me. Every option comes from the protocol catalogs the face renders. Each tap is one gesture:
+ * face, the body row ending in Surprise me and Custom, then Use my default. Every option comes from the protocol catalogs the face renders. Each tap is one gesture:
  * the parent previews it at once and commits it once (a draft keeps it locally; a Bot saves it with its Action).
  */
 export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
@@ -142,13 +143,18 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
     layout?: 'panel' | 'sheet';
     /** Add a pet leaves for Settings › Pets; the chooser closes behind it. */
     onRequestClose?: () => void;
+    /**
+     * Asks this Bot to draw a shape (pressing an empty Custom tile). Only a Bot that exists can be asked: without it
+     * (the New bot draft) an empty Custom tile is not offered, and a shape the Bot already drew still shows.
+     */
+    onAskForShape?: () => void;
   }>,
 ) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const layout = props.layout ?? 'panel';
   const defaultStyle = useSetting('botFaceStyle');
-  const { face, seed, onChange, onRequestClose } = props;
+  const { face, seed, onChange, onRequestClose, onAskForShape } = props;
   const pets = usePetChoices();
   const wornLookup = usePetReferencePackage(pets.enabled ? face?.pet : null);
   // A pet the face can't show (deleted, unreadable) is not worn: the chooser shows the face the Bot actually shows.
@@ -159,11 +165,8 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
     [seed, face?.body, face?.palette, face?.shape],
   );
   const style = face?.style ?? defaultStyle;
-  // Pressing an empty Custom tile only explains how to get one; it saves nothing.
-  const [customHint, setCustomHint] = React.useState(false);
   const apply = React.useCallback(
     (gesture: BotFacePickerGesture) => {
-      setCustomHint(false);
       onChange(applyBotFacePickerGesture(face, seed, gesture));
     },
     [face, onChange, seed],
@@ -265,21 +268,22 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
           </ShapeTile>
         ),
       },
-      {
+      // A Bot that does not exist yet has no one to ask: Custom shows only a shape the Bot already drew.
+      ...(customShape || onAskForShape ? [{
         id: 'custom' as const,
         title: t('bots.face.custom'),
         preview: (
-          // Named under its glyph everywhere (lab r8-shapes-U): a bare "+" says nothing. A phone sheet's smaller
-          // square takes the word at the micro step, so it fits the cell with the glyph above it.
-          <ShapeTile label={t('bots.face.custom')} labelVariant={layout === 'panel' ? 'meta' : 'micro'} colour={colors.text.secondary}>
+          // A phone sheet's cell is wide enough to name Custom under its glyph (lab r8-shapes-U); the panel's ten-across
+          // cells are not, so there the empty slot is its "+" and the tile's name stays its accessible label.
+          <ShapeTile label={layout === 'sheet' ? t('bots.face.custom') : undefined} labelVariant="micro" colour={colors.text.secondary}>
             {customShape ? (
               <BotFace identity={{ ...identity, shape: customShape }} style={style} size={BODY_TILE_FACE_PX * 0.75} mood="quiet" />
             ) : null}
           </ShapeTile>
         ),
-      },
+      }] : []),
     ],
-    [identity, style, surpriseShape, customShape, colors.text.secondary, layout],
+    [identity, style, surpriseShape, customShape, onAskForShape, colors.text.secondary],
   );
   const dark = theme.dark;
   const colourOptions = React.useMemo(
@@ -355,7 +359,7 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
             value={bodyValue}
             onChange={(next) => {
               if (next === 'surprise') surprise();
-              else if (next === 'custom') setCustomHint(!customShape);
+              else if (next === 'custom') { if (!customShape) onAskForShape?.(); }
               else if (next && next !== bodyValue) apply({ kind: 'body', body: next });
             }}
             options={bodyOptions}
@@ -370,7 +374,7 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
           variant="visual"
           tileSizing="fill"
           labels="hidden"
-          previewAspectRatio={SWATCH_CELL_ASPECT_RATIO[layout]}
+          previewAspectRatio={SWATCH_CELL_ASPECT_RATIO}
           accessibilityLabel={t('bots.face.colour')}
           testIdPrefix="bot-face-colour"
           value={identity.colour}
@@ -398,13 +402,11 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
                   ? t('petShare.chooserRegistryNote', { name: wornChoice.name })
                   : t('bots.face.petAccountNote', { name: wornChoice?.name ?? '' })
                 : pets.accountCount === 0 ? t('bots.face.petEmptyNote') : ''
-            : customHint
-              ? t('bots.face.customEmptyNote')
-              : shapeOrigin === 'custom'
-                ? t('bots.face.customNote')
-                : shapeOrigin === 'surprise'
-                  ? t('bots.face.surpriseNote')
-                  : t('bots.face.note')}
+            : shapeOrigin === 'custom'
+              ? t('bots.face.customNote')
+              : shapeOrigin === 'surprise'
+                ? t('bots.face.surpriseNote')
+                : t('bots.face.note')}
         </Text>
         <TextLinkButton
           testID="bot-face-use-default"
@@ -413,15 +415,6 @@ export const BotFacePickerPanel = React.memo(function BotFacePickerPanel(
           disabled={face === null}
           onPress={() => apply({ kind: 'default' })}
         />
-        {/* Surprise me draws a new body, which a pet would hide: it steps aside while a pet is worn. */}
-        {worn ? null : (
-          <TextLinkButton
-            testID="bot-face-surprise"
-            label={t('bots.face.surprise')}
-            size="meta"
-            onPress={surprise}
-          />
-        )}
       </View>
     </View>
   );
@@ -534,6 +527,8 @@ export function BotFacePicker(
     face: SessionBotFaceV1 | null;
     onChange: (next: SessionBotFaceV1 | null) => void;
     status?: BotFacePickerStatus;
+    /** See `BotFacePickerPanel`: present only for a Bot that exists. */
+    onAskForShape?: () => void;
   }>,
 ) {
   if (!props.open) return null;
@@ -545,6 +540,7 @@ export function BotFacePicker(
       status={props.status}
       layout={layout}
       onRequestClose={props.onRequestClose}
+      onAskForShape={props.onAskForShape}
     />
   );
   return (

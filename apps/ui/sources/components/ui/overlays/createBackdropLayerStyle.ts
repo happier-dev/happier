@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react';
 import type { NewSessionBackdropStrengthV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { GlassSurfaceGroup } from '@/components/ui/glass/glassMaterial';
 
-import { SCRIM_RAMP_UNDERLAP, scrimBandRamp, scrimBlurLayers, scrimHeldRamp, scrimRamp, type ScrimRamp } from './progressiveScrimFalloff';
+import { scrimBandRamp, scrimBlurLayers, scrimRamp, type ScrimRamp } from './progressiveScrimFalloff';
 
 export function createBackdropWebStyle(params: Readonly<{
     backgroundColor: string;
@@ -95,33 +95,11 @@ export function createModalScrimWebStyle(params: Readonly<{
     });
 }
 
-/**
- * `top`: the band clears upward, across the window (a phone). `centre`: upward and to both sides, so it pools
- * under a surface centred on the page.
- */
-export type ScrimBandAxes = 'top' | 'centre';
-
-/** One axis of a band's mask: clear at the far edge, at full strength `rampPx` in. */
-function scrimBandMaskAxis(direction: string, rampPx: number, ramp: ScrimRamp): string {
+/** A band's mask: clear at its top edge, at full strength `rampPx` down, across its whole width. */
+function scrimBandMask(rampPx: number, ramp: ScrimRamp): CSSProperties {
     const stops = ramp.locations.map((location, index) => `rgba(0,0,0,${ramp.alphas[index]!.toFixed(3)}) ${((1 - location) * rampPx).toFixed(1)}px`);
-    return `linear-gradient(${direction}, ${stops.reverse().join(', ')})`;
-}
-
-/** Both side edges of a band clear, mirrored: the leading ramp of `scrimBandMaskAxis` and its reflection. */
-function scrimBandMaskSides(rampPx: number, ramp: ScrimRamp): string {
-    const stop = (index: number, offset: string) => `rgba(0,0,0,${ramp.alphas[index]!.toFixed(3)}) ${offset}`;
-    const leading = ramp.locations.map((location, index) => stop(index, `${((1 - location) * rampPx).toFixed(1)}px`)).reverse();
-    const trailing = ramp.locations.map((location, index) => stop(index, `calc(100% - ${((1 - location) * rampPx).toFixed(1)}px)`));
-    return `linear-gradient(to right, ${[...leading, ...trailing].join(', ')})`;
-}
-
-function scrimBandMask(rampPx: number, axes: ScrimBandAxes, ramp: ScrimRamp, sidePx: number = rampPx): CSSProperties {
-    const vertical = scrimBandMaskAxis('to bottom', rampPx, ramp);
-    if (axes === 'top') return { WebkitMaskImage: vertical, maskImage: vertical };
-    // Sideways the band only dissolves, across the room beside the surface: it is whole at the surface's edges,
-    // where the rows it holds behind end.
-    const both = `${vertical}, ${scrimBandMaskSides(sidePx, scrimRamp())}`;
-    return { WebkitMaskImage: both, maskImage: both, WebkitMaskComposite: 'source-in', maskComposite: 'intersect' };
+    const vertical = `linear-gradient(to bottom, ${stops.reverse().join(', ')})`;
+    return { WebkitMaskImage: vertical, maskImage: vertical };
 }
 
 /**
@@ -137,29 +115,23 @@ export function createScrimBandWebLayers(params: Readonly<{
     enableBlur: boolean;
     strength: FloatingBackdropStrength;
     rampPx: number;
-    axes: ScrimBandAxes;
-    /** A `centre` band's room beside the surface, which its sideways dissolve spans. Default `rampPx`. */
-    sidePx?: number;
 }>): Readonly<{ blur: readonly CSSProperties[]; veil: CSSProperties; picture: CSSProperties }> {
     const { blurPx } = FLOATING_BACKDROP_STRENGTHS[params.strength];
     const fill: CSSProperties = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 };
-    const sidePx = params.sidePx ?? params.rampPx;
-    const falloff = scrimBandMask(params.rampPx, params.axes, scrimRamp(), sidePx);
+    const falloff = scrimBandMask(params.rampPx, scrimRamp());
     return {
         blur: params.enableBlur ? scrimBlurLayers().map(({ scale, band }) => ({
             ...fill,
             ...createBackdropWebStyle({ backgroundColor: 'transparent', blurPx: blurPx * scale }),
-            ...scrimBandMask(params.rampPx, params.axes, band, sidePx),
+            ...scrimBandMask(params.rampPx, band),
         })) : [],
-        // One band recipe on every width and tier (OverlayScrim's): the page colour, then dissolving, with the
-        // frost and picture showing in the dissolve. A phone band is seated on the card and eases out from its
-        // edge (0.2's recipe); a centred desktop band seats its header inside the surface, so it holds exactly
-        // from the surface's top edge down (the ramp's underlap) and dissolves over the rest above it, and sideways.
+        // One band recipe on every width and tier (OverlayScrim's): the page colour, seated on the card and easing
+        // out upward from its edge (0.2's recipe), with the frost and picture showing in the dissolve. It dissolves
+        // only upward, across its whole width: a sideways dissolve split page rows into sharp and blurred halves
+        // (orchestrator 2026-12-15).
         veil: {
             ...fill,
-            ...scrimBandMask(params.rampPx, params.axes, params.axes === 'centre'
-                ? scrimHeldRamp(SCRIM_RAMP_UNDERLAP / params.rampPx)
-                : scrimBandRamp(), sidePx),
+            ...scrimBandMask(params.rampPx, scrimBandRamp()),
             backgroundColor: params.ground,
         },
         picture: { ...fill, ...falloff, overflow: 'hidden' },

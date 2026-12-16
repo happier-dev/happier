@@ -3275,6 +3275,7 @@ const enCommon = {
   urlPlaceholder: 'https://example.com',
   home: 'Home',
   homeProductName: 'Home',
+  currentPage: 'Current page',
   message: 'Message',
   send: 'Send',
   attach: 'Attach',
@@ -27201,7 +27202,7 @@ export const en: TranslationStructure = {
         startBlank: "Start a blank bot", menuSubtitle: "Set up Happier and find what it can do",
     },
     name: { placeholder: "New bot", label: "Bot name", hint: "Leave the name empty to let it name itself." },
-    face: { ...botFaceNameTranslations.en, title: "Choose a face", change: "Change face", style: "Style", body: "Body", colour: "Colour", styles: { dither: "Dither", pixel: "Pixel", solid: "Solid", dots: "Dots", planet: "Planet" }, note: "Seeded from this Bot; only its face changes.", useDefault: "Use my default", surprise: "Surprise me", shuffle: "Shuffle picture", custom: "Custom", surpriseNote: "A new shape each time. Seeded from this Bot; only its face changes.", customNote: "Your Bot drew this shape. Ask it for another, or pick one here.", pet: "Pet", findPet: "Find a pet", createPet: "Create…", petAccountNote: ({ name }: { name: string }) => `Only you see ${name}. People you share this Bot with see its own face.`, wearTitle: ({ name }: { name: string }) => `Use ${name} as a face for…`, wearBody: "The Bot keeps its own face underneath. People you share it with see that one.", wearNewBot: ({ name }: { name: string }) => `${name} will be its face`, petEmptyNote: "Pets you add in Settings › Pets appear here.", customEmptyNote: "Custom: ask this Bot for a shape, like “make yourself a cat”.", failed: "Couldn't save this face. Try again." },
+    face: { ...botFaceNameTranslations.en, title: "Choose a face", change: "Change face", style: "Style", body: "Body", colour: "Colour", styles: { dither: "Dither", pixel: "Pixel", solid: "Solid", dots: "Dots", planet: "Planet" }, note: "Seeded from this Bot; only its face changes.", useDefault: "Use my default", surprise: "Surprise me", custom: "Custom", surpriseNote: "A new shape each time. Seeded from this Bot; only its face changes.", customNote: "Your Bot drew this shape. Ask it for another, or pick one here.", pet: "Pet", findPet: "Find a pet", createPet: "Create…", petAccountNote: ({ name }: { name: string }) => `Only you see ${name}. People you share this Bot with see its own face.`, wearTitle: ({ name }: { name: string }) => `Use ${name} as a face for…`, wearBody: "The Bot keeps its own face underneath. People you share it with see that one.", wearNewBot: ({ name }: { name: string }) => `${name} will be its face`, petEmptyNote: "Pets you add in Settings › Pets appear here.", customPrompt: "Make yourself a ", failed: "Couldn't save this face. Try again." },
     create: {
         description: "Tell it what to look after. You can change its name and instructions any time.",
         placeholder: "What should this bot look after?",
@@ -27513,8 +27514,8 @@ type EnglishNamespaces0 = {
     readonly face: {
         readonly title: string; readonly change: string; readonly style: string; readonly body: string; readonly colour: string;
         readonly styles: { readonly dither: string; readonly pixel: string; readonly solid: string; readonly dots: string; readonly planet: string };
-        readonly note: string; readonly useDefault: string; readonly surprise: string; readonly shuffle: string; readonly custom: string;
-        readonly surpriseNote: string; readonly customNote: string; readonly customEmptyNote: string;
+        readonly note: string; readonly useDefault: string; readonly surprise: string; readonly custom: string;
+        readonly surpriseNote: string; readonly customNote: string; readonly customPrompt: string;
         readonly pet: string; readonly findPet: string; readonly createPet: string; readonly petAccountNote: (params: { name: string }) => string; readonly petEmptyNote: string;
         readonly wearTitle: (params: { name: string }) => string; readonly wearBody: string; readonly wearNewBot: (params: { name: string }) => string; readonly failed: string;
     } & BotFaceNames;

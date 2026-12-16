@@ -36,6 +36,7 @@ import { useMachine, useSessionDisplayNameSource, useSetting } from '@/sync/stor
 import { projectParameterFreeRoute } from '@/track/parameterFreeRouteProjection';
 import { readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { useIsTablet } from '@/utils/platform/responsive';
 import {
     CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1,
 } from '@happier-dev/protocol/plugins/ui';
@@ -433,6 +434,8 @@ function CurrentUiContextNavigationObserver(
     // One pane fact: a side tab or a resize in any scope is not a change of the current UI context.
     const focusedDetailsWorkspace = useAppPaneContext(selectFocusedDetailsWorkspace);
     const { activeTab } = useMainAppTabState();
+    // The tab bar is the phone's; a tablet or desktop window opens Home at the root, whatever tab was last stored.
+    const phoneTab = useIsTablet() ? null : activeTab;
     const focusedSessionAddress = useFocusedSessionAddress();
     const focusedSessionId = getFocusedSessionId();
     const isSessionRoute = route.segments[0] === 'session' && route.segments[1] === ':id';
@@ -505,9 +508,9 @@ function CurrentUiContextNavigationObserver(
         machineActive,
         machine,
         privacy: voicePrivacy,
-        mobileTab: activeTab,
+        mobileTab: phoneTab,
     }).navigation, [
-        activeTab,
+        phoneTab,
         focusedDetailsWorkspace,
         machineActive,
         machine,

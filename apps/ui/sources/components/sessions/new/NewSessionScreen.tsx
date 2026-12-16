@@ -177,7 +177,8 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
 
 /**
  * A Bot draft (lab `b-new`) is the ordinary composer under its own identity: the name-as-title header
- * above the card and a placeholder that asks what it should look after. Everything else is unchanged.
+ * above the card, carrying the draft's actions on its name line, and a placeholder that asks what it should
+ * look after. Everything else is unchanged.
  */
 function withBotDraftPresentation(
     panelProps: React.ComponentProps<typeof NewSessionSimplePanel>,
@@ -187,12 +188,7 @@ function withBotDraftPresentation(
     return {
         ...panelProps,
         inputPlaceholder: t('bots.create.placeholder'),
-        composerTopContent: (
-            <>
-                <NewBotDraftHeader botCreation={botCreation} />
-                {panelProps.composerTopContent}
-            </>
-        ),
+        renderComposerHeader: (actions) => <NewBotDraftHeader botCreation={botCreation} actions={actions} />,
     };
 }
 

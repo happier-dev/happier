@@ -5,6 +5,9 @@ import {
     CurrentUiContextSnapshotV1Schema,
 } from '@happier-dev/protocol/plugins/ui';
 import { projectParameterFreeRoute } from '@/track/parameterFreeRouteProjection';
+import { TAB_TYPES } from '@/components/ui/navigation/tabTypes';
+import { resolveMainAppTabFacts } from '@/components/navigation/mobile/chrome/bars/useMainAppTabDefinitions';
+import { t } from '@/text';
 
 import {
     composeCurrentUiContextSnapshot,
@@ -474,7 +477,7 @@ describe('composeCurrentUiContextSnapshot', () => {
         expect(pathAuthorizedSession.navigation.title).toBe('SECRET_SESSION_WORKSPACE');
     });
 
-    it('uses a mobile tab only when no more-specific route fact is present', () => {
+    it('uses a mobile tab only when no more-specific route fact is present, and names it as the tab bar does', () => {
         expect(composeCurrentUiContextSnapshot({
             route: route(),
             mobileTab: 'projects',
@@ -483,6 +486,7 @@ describe('composeCurrentUiContextSnapshot', () => {
                 area: 'app',
                 screen: 'tab.projects',
                 presentation: 'screen',
+                title: resolveMainAppTabFacts('projects').label,
             },
             commands: [],
         });
@@ -497,6 +501,21 @@ describe('composeCurrentUiContextSnapshot', () => {
                 presentation: 'screen',
             },
             commands: [],
+        });
+    });
+
+    it.each(TAB_TYPES)('gives the %s tab the name its tab bar shows, never the raw tab id', (tab) => {
+        const { navigation } = composeCurrentUiContextSnapshot({ route: route(), mobileTab: tab });
+        expect(navigation.title).toBe(resolveMainAppTabFacts(tab).label);
+        expect(navigation.title).not.toBe(navigation.screen);
+    });
+
+    it('names the root page Home where no phone tab is in play (desktop and tablet)', () => {
+        expect(composeCurrentUiContextSnapshot({ route: route(), mobileTab: null }).navigation).toEqual({
+            area: 'app',
+            screen: 'home',
+            presentation: 'screen',
+            title: t('common.home'),
         });
     });
 

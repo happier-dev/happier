@@ -283,6 +283,7 @@ export const ProjectCommandApprovalFacts = React.memo(
       presentation: ProjectCommandApprovalPresentation;
       testID: string;
       anatomy?: React.ComponentProps<typeof ActionApprovalFieldsCard>['anatomy'];
+      technical?: React.ComponentProps<typeof ActionApprovalFieldsCard>['technical'];
     }>,
   ) {
     const { theme } = useUnistyles();
@@ -377,7 +378,7 @@ export const ProjectCommandApprovalFacts = React.memo(
         <ActionApprovalFieldsCard presentation={{ rows, unrepresentable: null }} anatomy={props.anatomy}
           // On a page the policy that allows the command is the section's sentence above its rows, not a footer.
           {...(presentation.kind === 'exec' && props.anatomy === 'page' ? { description: t('projects.scripts.adhocAllowedBy') } : {})}
-          serverId={presentation.serverId} testID={props.testID} />
+          serverId={presentation.serverId} technical={props.technical} testID={props.testID} />
         {presentation.kind === 'exec' && props.anatomy !== 'page' ? (
           <View
             style={[

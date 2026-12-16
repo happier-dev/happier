@@ -123,6 +123,17 @@ export const FieldCardRowsContext = React.createContext(false);
  */
 export const PageDirectoryRowsContext = React.createContext(false);
 
+/**
+ * How far a page section stands below what precedes it: `page` (a page's section gap) or `column` (the one heading
+ * rhythm of a column that stacks headed groups). A dialog body is a column under its card head (owner 2026-12-15).
+ */
+export type PageSectionRhythm = 'page' | 'column';
+const PageSectionRhythmContext = React.createContext<PageSectionRhythm>('page');
+
+export function usePageSectionRhythm(): PageSectionRhythm {
+    return React.useContext(PageSectionRhythmContext);
+}
+
 /** Only repeated states explained by the current page notice defer to this fact. */
 export function usePageNoticeActive(): boolean {
     return React.useContext(PageNoticeActiveContext);
@@ -141,9 +152,12 @@ export function ListPresentationProvider(props: Readonly<{
     pageNoticeActive?: boolean;
     /** The scope is a floating surface's (`FloatingOverlay`); a nested scope starts outside it again. */
     floating?: boolean;
+    /** Section spacing for this scope; a nested scope keeps its enclosing scope's unless it names its own. */
+    sectionRhythm?: PageSectionRhythm;
     children: React.ReactNode;
 }>) {
     const bodyEdge = React.useContext(HappierBodyEdgeContext);
+    const enclosingRhythm = React.useContext(PageSectionRhythmContext);
     return (
         <HappierPageSectionContext.Provider value={null}>
           <SectionRowBleedContext.Provider value={0}>
@@ -153,11 +167,13 @@ export function ListPresentationProvider(props: Readonly<{
                         {/* A floating surface opened from a widget body is off that body's edge: its rows keep their own inset.
                             One tree either way, so a scope that turns floating (a popover becoming a sheet) keeps its rows. */}
                         <HappierBodyEdgeContext.Provider value={props.floating === true ? false : bodyEdge}>
-                            <ListPresentationContext.Provider value={props.value}>
-                                {props.value === 'grouped'
-                                    ? <PageColumnContext.Provider value={null}>{props.children}</PageColumnContext.Provider>
-                                    : props.children}
-                            </ListPresentationContext.Provider>
+                            <PageSectionRhythmContext.Provider value={props.sectionRhythm ?? enclosingRhythm}>
+                                <ListPresentationContext.Provider value={props.value}>
+                                    {props.value === 'grouped'
+                                        ? <PageColumnContext.Provider value={null}>{props.children}</PageColumnContext.Provider>
+                                        : props.children}
+                                </ListPresentationContext.Provider>
+                            </PageSectionRhythmContext.Provider>
                         </HappierBodyEdgeContext.Provider>
                     </FloatingListSurfaceContext.Provider>
                 </PageNoticeActiveContext.Provider>

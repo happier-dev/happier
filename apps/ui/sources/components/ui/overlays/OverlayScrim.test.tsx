@@ -64,7 +64,7 @@ describe('native floating composer band', () => {
             const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
             act(() => storage.setState({ settings: { ...previousState.settings, glassBlurEnabled: tier !== 'ios-blur-off',
                 glassSurfaceMaterials: glassPresetMaterials('everywhere') } }));
-            const screen = await renderScreen(<ScrimBand shown progress={makeMutable(1)} rampHeight={128} axes="top" strength="soft"
+            const screen = await renderScreen(<ScrimBand shown progress={makeMutable(1)} rampHeight={128} strength="soft"
                 reach={{ right: 0, bottom: 48 }} picture={null} />);
             // Frost dissolves the band's top on iOS; it never replaces the ground under the seated rows.
             expect(screen.findAllByType('BlurView')).toHaveLength(tier === 'ios-blur' ? 3 : 0);
@@ -104,7 +104,7 @@ describe('native floating composer band', () => {
                 glassSurfaceMaterials: glassPresetMaterials('everywhere') } }));
             const uri = 'file:///cached-atmosphere.jpg';
             const screen = await renderScreen(<GlassRuntimeEnvironmentProvider value={{ reduceTransparency: true }}>
-                <ScrimBand shown progress={makeMutable(1)} rampHeight={128} axes="top" strength="rich"
+                <ScrimBand shown progress={makeMutable(1)} rampHeight={128} strength="rich"
                     reach={{ right: 0, bottom: 48 }} picture={{ kind: 'picture', uri }} />
             </GlassRuntimeEnvironmentProvider>);
             expect(screen.findAll(node => typeof node.type === 'string' && node.props.source?.uri === uri)).toHaveLength(0);
@@ -126,7 +126,7 @@ describe('native floating composer band', () => {
             act(() => storage.setState({ settings: { ...previousState.settings, glassBlurEnabled: true,
                 glassSurfaceMaterials: glassPresetMaterials('everywhere') } }));
             const picture = { kind: 'picture' as const, uri: 'file:///cached-atmosphere.jpg' };
-            const props = { shown: true, progress: makeMutable(1), rampHeight: 128, axes: 'top' as const,
+            const props = { shown: true, progress: makeMutable(1), rampHeight: 128,
                 reach: { right: 0, bottom: 48 }, picture };
             const screen = await renderScreen(<ScrimBand {...props} strength="subtle" />);
             const image = () => screen.findAll(node => typeof node.type === 'string' && node.props.source?.uri === picture.uri);

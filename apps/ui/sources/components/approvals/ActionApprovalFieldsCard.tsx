@@ -19,6 +19,7 @@ import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/Disclosure
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
@@ -202,6 +203,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     title?: string;
     /** Page only: the sentence above the rows when the title alone does not say what they mean. */
     description?: string;
+    /**
+     * `diagnostics`: the person's own confirmation keeps Technical details only for what they can act on (a refusal's
+     * cause, a failure, an output), as the quiet inline toggle under the facts. The identifiers behind names and the
+     * request's declared technical operands stay out. `all` (default): a retained approval keeps every exact value.
+     */
+    technical?: 'all' | 'diagnostics';
     testID?: string;
 }>) {
     const [detailsOpen, setDetailsOpen] = React.useState(props.collapsed !== true);
@@ -303,16 +310,17 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const threads = postThreads?.length ? <ApprovalPostThreads threads={postThreads} /> : null;
     // People read names, choices and values; opaque ids stay present, one disclosure away.
     const rows = React.useMemo(() => allRows.filter((row) => !(row.kind === 'value' && row.technical)), [allRows]);
+    const diagnosticsOnly = props.technical === 'diagnostics';
     const technical = React.useMemo(
-        () => [...collectApprovalTechnicalLines(allRows),
+        () => [...(diagnosticsOnly ? [] : collectApprovalTechnicalLines(allRows)),
             ...readMachineReferenceTechnicalLines(props.request),
             ...(props.failureTechnicalDetails ?? [
                 ...(props.failureMessage ? [{ key: 'failure-message', label: t('detailPages.approval.failureTitle'), value: props.failureMessage }] : []),
                 ...(props.failureCode ? [{ key: 'failure-code', label: t('common.error'), value: props.failureCode }] : []),
             ]),
             ...(props.outputText ? [{ key: 'tool-output', label: t('toolView.output'), value: props.outputText }] : []),
-            ...(props.homeIdentity ? [{ key: 'home-identity', label: t('common.home'), value: props.homeIdentity }] : [])],
-        [allRows, props.failureCode, props.failureTechnicalDetails, props.failureMessage, props.homeIdentity, props.outputText, props.request],
+            ...(props.homeIdentity && !diagnosticsOnly ? [{ key: 'home-identity', label: t('common.home'), value: props.homeIdentity }] : [])],
+        [allRows, diagnosticsOnly, props.failureCode, props.failureTechnicalDetails, props.failureMessage, props.homeIdentity, props.outputText, props.request],
     );
     const serverId = props.serverId ?? null;
     const exactRead = props.exactSessionReads === true;
@@ -331,11 +339,15 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => !isNamedBySummary(summary, row, rows[index]!,
         subject && subjectReading.named && !subjectReading.resolving ? { reference: subject, name: subjectReading.text } : null)) : cardRows,
     [cardRows, rows, subject, subjectReading.named, subjectReading.resolving, subjectReading.text, summary]);
-    if (allRows.length === 0 && technical.length === 0 && !threads) return null;
+    if (rows.length === 0 && technical.length === 0 && !threads) return null;
     const technicalDetails = technical.length > 0 ? <ApprovalTechnicalDetails lines={technical} /> : null;
 
     if (props.anatomy === 'page') {
-        return (
+        // A confirmation (`diagnostics`) keeps its one quiet toggle under the facts, never a full-width row among them;
+        // with no readable facts it draws no section at all.
+        const quietTechnicalDetails = diagnosticsOnly && technicalDetails
+            ? <ItemGroupRowPositionBoundary>{technicalDetails}</ItemGroupRowPositionBoundary> : null;
+        const section = fieldRows.length > 0 || threads || (!diagnosticsOnly && technicalDetails) ? (
             // With no readable facts, the Technical details disclosure stands alone: no "Details" heading over nothing.
             <ItemGroup title={fieldRows.length > 0 ? props.title ?? t('approvals.details') : undefined}
                 description={fieldRows.length > 0 ? props.description : undefined} testID={props.testID}>
@@ -363,9 +375,10 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
                         <HappierApprovalFields {...look} anatomy="stack" rows={[row]} />
                     </SectionContentRow>
                 ))}
-                {technicalDetails}
+                {diagnosticsOnly ? null : technicalDetails}
             </ItemGroup>
-        );
+        ) : null;
+        return quietTechnicalDetails ? <>{section}{quietTechnicalDetails}</> : section;
     }
 
     if (props.collapsed) {

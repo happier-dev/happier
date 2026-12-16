@@ -1,5 +1,7 @@
 import type { ModalType } from '@/modal';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
+import { resolveMainAppTabFacts } from '@/components/navigation/mobile/chrome/bars/useMainAppTabDefinitions';
+import { t } from '@/text';
 import type { ResolvedSettingsPageNode, SettingsPageId } from '@/components/settings/catalog/types';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
@@ -160,6 +162,7 @@ export type CurrentUiContextCompositionInput = Readonly<{
     machine?: CurrentUiContextMachineLabelSource | null;
     /** Provider-bound Voice disclosure facts; malformed/missing values arrive fail-closed. */
     privacy?: CurrentUiContextFrameworkPrivacy;
+    /** The phone tab bar's current tab; absent where the bar is not shown (desktop and tablet open Home at the root). */
     mobileTab?: TabType | null;
     /**
      * The one exact mounted controller may contribute a descriptor-only
@@ -385,7 +388,14 @@ export function composeCurrentUiContextSnapshot(
             area: 'app',
             screen: `tab.${input.mobileTab}`,
             presentation: 'screen',
+            // The name the tab bar shows for it; every consumer (the composer chip, Voice, the agent) reads a name.
+            title: resolveMainAppTabFacts(input.mobileTab).label,
         }, input.mountEnrichment);
+    }
+
+    // The root page without a phone tab is Home (`SESSIONS_DESTINATION_ID`, routePath '/').
+    if (input.route.segments.length === 0) {
+        return composeCurrentUiContextSnapshotFromNavigation({ ...baseline.navigation, title: t('common.home') }, input.mountEnrichment);
     }
 
     return composeCurrentUiContextSnapshotFromNavigation(baseline.navigation, input.mountEnrichment);

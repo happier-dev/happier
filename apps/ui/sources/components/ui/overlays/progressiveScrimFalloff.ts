@@ -77,21 +77,6 @@ export function scrimRamp(stopCount: number = DEFAULT_STOP_COUNT): ScrimRamp {
 }
 
 /**
- * A ramp held at full strength over its first `hold`, then the same falloff over the rest: a centred
- * desktop band holds from its surface's top edge down and dissolves only above it.
- */
-export function scrimHeldRamp(hold: number, stopCount: number = DEFAULT_STOP_COUNT): ScrimRamp {
-    const held = Math.min(1, Math.max(0, hold));
-    const dissolve = scrimRamp(stopCount);
-    const locations = [0, ...dissolve.locations.map((t) => held + t * (1 - held))];
-    const alphas = [1, ...dissolve.alphas];
-    return {
-        locations: locations as unknown as ScrimRamp['locations'],
-        alphas: alphas as unknown as ScrimRamp['alphas'],
-    };
-}
-
-/**
  * The mask for one layer of a stacked progressive blur.
  *
  * Each layer holds a constant blur radius and is revealed only over the band where that radius is

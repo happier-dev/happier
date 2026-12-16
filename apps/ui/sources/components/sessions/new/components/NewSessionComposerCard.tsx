@@ -59,7 +59,14 @@ export function NewSessionComposerCard(input: Readonly<{
     /** The screen host seats a selected workflow in its working surface. */
     onWorkflowSelectionChange?: (selected: boolean) => void;
 }>): React.ReactElement {
-    const props = input.panelProps;
+    // A draft with its own header (a Bot draft's name line) carries the card's trailing actions on that title line,
+    // so the status row above the card keeps only real status (owner 2026-12-15). Decided here, once, for the
+    // composer, a selected workflow's composer and every host's actions alike.
+    const renderComposerHeader = input.panelProps.renderComposerHeader;
+    const composerHeader = renderComposerHeader?.(input.panelProps.statusTrailingActions) ?? null;
+    const props = React.useMemo(() => renderComposerHeader
+        ? { ...input.panelProps, statusTrailingActions: undefined }
+        : input.panelProps, [input.panelProps, renderComposerHeader]);
     const embedded = input.layout === 'embedded';
     const atmosphereBoundary = useAtmosphereBandBoundary();
     useAtmosphereSendSignal(!embedded && props.isCreating);
@@ -214,8 +221,9 @@ export function NewSessionComposerCard(input: Readonly<{
                         onReviewCredentialVisibility={props.onReviewCredentialVisibility} />
                     <PluginContextualResourceStoreProvider>
                         {props.composerDocument?.beforeComposer}
-                        {props.composerTopContent || props.automationStatus ? (
-                            <View ref={embeddedHost?.composerTopContentRef} collapsable={false}>
+                        {composerHeader || props.composerTopContent || props.automationStatus ? (
+                            <View>
+                                {composerHeader}
                                 {props.composerTopContent}
                                 {props.automationStatus ? <NewSessionAutomationStatusLine
                                     {...props.automationStatus}
@@ -232,8 +240,8 @@ export function NewSessionComposerCard(input: Readonly<{
                             showChevron={false}
                         /> : null}
                         {sideChat ? isolationOutcome : null}
-                        {/* The atmosphere's band and hero follow the composer itself. A docked host seats its own
-                            band on what is stacked above it too (`composerTopContentRef`). */}
+                        {/* The atmosphere's band and hero follow the composer itself; a docked host seats its own
+                            band on the card too (`composerPanelRef`). */}
                         <View testID="new-session-composer-band" ref={atmosphereBoundary?.ref} onLayout={atmosphereBoundary?.onLayout}>
                         {workflowStart.composer ?? <AgentInput
                         statusRegions={props.composerDocument?.statusRegions}
@@ -319,6 +327,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         connectionStatus={sessionConnectionStatus}
                         statusBadges={props.statusBadges}
                         statusTrailingActions={props.statusTrailingActions}
+                        collapseEmptyStatusRow={composerHeader !== null}
                         statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} /> : undefined}
                         showStatusPermissionMode={false}
                         machineName={props.machineName}

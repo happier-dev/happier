@@ -110,6 +110,8 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   summaryPlacement?: 'body' | 'host';
   /** Retained visual surfaces keep the Artifact identity their existing presenter uses. */
   artifactId?: string;
+  /** The person's own confirmation (`diagnostics`) keeps Technical details only for what they can act on. */
+  technical?: React.ComponentProps<typeof ActionApprovalFieldsCard>['technical'];
 }>) {
   const { actionId, actionArgs, preview, serverId, testID } = props;
   const botRelease = React.useMemo(() => {
@@ -163,9 +165,10 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const generic = !deployment && !environmentUpdate && !previewCreate && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport;
   const fields = React.useMemo(() => generic && props.fields === undefined ? describeApprovalRequestFields(request) : null, [generic, props.fields, request]);
   // A teardown or an Environment update reads by its facts; the request's own ids stay one press away under Technical details.
-  const removalTechnicalRows = React.useMemo(() => isDeploymentRemovalReview(deployment) || environmentUpdate || previewCreate
+  const removalTechnicalRows = React.useMemo(() => props.technical !== 'diagnostics'
+    && (isDeploymentRemovalReview(deployment) || environmentUpdate || previewCreate)
     ? describeApprovalRequestFields(request).rows.flatMap(row => row.kind === 'value' ? [{ ...row, technical: true as const }] : [])
-    : undefined, [deployment, environmentUpdate, previewCreate, request]);
+    : undefined, [deployment, environmentUpdate, previewCreate, props.technical, request]);
   const reboot = readRecord(readRecord(preview).machineRebootReview);
   const accountErasure = React.useMemo(() => (actionId === ACCOUNT_DELETE_ACTION_ID_V1
     ? AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure) : null), [actionId, preview]);
@@ -237,11 +240,12 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {props.resourceProposal ? props.resourceProposal : resource ? <ItemGroup title={readResourceProposalTitle(resource)} clipContent>
       <ResourceProposalOperandFacts model={resource} testID={`${testID}.resource-proposal`} />
     </ItemGroup> : command ?
-      <ProjectCommandApprovalFacts presentation={command} anatomy="page" testID={`${testID}.project-command`} />
+      <ProjectCommandApprovalFacts presentation={command} anatomy="page" technical={props.technical} testID={`${testID}.project-command`} />
     : edit ? <ItemGroup title={t('approvals.details')}><SectionContentRow>
       <ArtifactEditProposalReview proposal={edit} testID={`${testID}.doc-edit-proposal`} />
     </SectionContentRow></ItemGroup> : generic ? props.fields === undefined && fields
-      ? <ActionApprovalFieldsCard presentation={fields} request={request} anatomy="page" serverId={serverId} presetSubject={props.presetSubject} />
+      ? <ActionApprovalFieldsCard presentation={fields} request={request} anatomy="page" serverId={serverId} presetSubject={props.presetSubject}
+        technical={props.technical} />
       : props.fields ? <ActionApprovalFieldsCard {...props.fields} /> : null : null}
     {reboot.kind === 'machineReboot' ? <PreparedMachineRebootFacts review={reboot} serverId={serverId} testID={`${testID}.reboot`} /> : null}
     {/* A previews switch's own facts say what it does; its webhook and trigger steps are mechanism, one press away. */}

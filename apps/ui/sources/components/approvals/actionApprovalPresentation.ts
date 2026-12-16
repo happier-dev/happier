@@ -320,6 +320,12 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     // name (QA-RERUN-1113 F5; COPY-NOUN-HUNT-1113 open, folder and model).
     const draft = readNewSessionDraftActionIdentity(spec.id, input.actionArgs);
     const draftSubject = draft?.subject;
+    // Deleting a draft is a plain question; the draft's own name (its row's) is the one line under it, or nothing.
+    // Its id and the items attached to it never stand in for that name.
+    if (input.kind === 'confirmation' && spec.id === 'session.draft.delete') {
+        return { title: t('sessionDrafts.delete.confirmTitle'), summary: input.subject?.trim() || draftSubject || null,
+            confirmLabel, destructive: true };
+    }
     const botDraftTitle = draft?.isBot ? resolveBotDraftActionTitle(spec.id) : null;
     const titleSource = botDraftTitle ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
@@ -387,8 +393,6 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         // A Create whose review records the sign-in says it beside what it creates (BL63); older previews omit it.
         : spec.id === MANAGED_ACQUIRE_ACTION_ID_V1 && readRecord(input.preview).accountSignIn === 'requester_confirms'
             ? t('machineSignIn.consequence') : null;
-    const confirmationDraftSubject = input.kind === 'confirmation' && spec.id === 'session.draft.delete'
-        ? draftSubject : null;
     const subjectInReview = input.kind === 'confirmation' && input.preview !== undefined
         && readActionApprovalSubject(input) !== undefined;
     const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;
@@ -396,11 +400,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ? t('settingsAccount.logoutHome', { home: resolveHomeSentenceLabel(getServerProfileById(logoutHomeId), logoutHomeId) })
         : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? titleSource,
             subject: subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
-                : subject ?? (confirmationDraftSubject ? null : draftSubject ?? null) });
+                : subject ?? draftSubject ?? null });
     return {
         confirmLabel,
         title,
-        summary: [confirmationDraftSubject, governanceSummary ?? acquireLine ?? visibleSummary, disclosure,
+        summary: [governanceSummary ?? acquireLine ?? visibleSummary, disclosure,
             readRecord(input.preview).accountEncryptionNotice === ROTATED_E2EE_REENABLE_UNAVAILABLE
                 ? t('settingsAccount.rotatedE2eeReenableUnavailable') : null, storeBilling, ...shareLoss].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),

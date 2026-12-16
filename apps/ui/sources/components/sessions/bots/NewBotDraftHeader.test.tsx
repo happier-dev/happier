@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -75,18 +76,17 @@ describe('NewBotDraftHeader (b-new, D30)', () => {
     expect(layout.getCurrent().bottomInset.value).toBe(0);
   });
 
-  // Owner 2026-11-11 (New bot 02): "Surprise me" read as unclear; the face itself carries a quiet shuffle glyph.
-  it('shuffles the face from a labelled glyph on the face, with no Surprise me button', async () => {
+  // Owner 2026-12-15: the face alone changes the face (its picker has Surprise me); the composer's actions end the name line.
+  it('ends its name line with the composer actions and offers the face picker from the face alone', async () => {
     const nameStore = createComposerTextStore('');
     const onFaceChange = vi.fn();
     const screen = await renderScreen(
-      <NewBotDraftHeader botCreation={{ nameStore, onSessionNameChange: nameStore.setPrompt, face: { seed: 'draft-1' }, onFaceChange }} />,
+      <NewBotDraftHeader botCreation={{ nameStore, onSessionNameChange: nameStore.setPrompt, face: { seed: 'draft-1' }, onFaceChange }}
+        actions={<View testID="composer-actions" />} />,
     );
-    expect(texts(screen.root)).not.toContain(t('bots.face.surprise'));
-    const shuffle = screen.root.find(node => node.props.accessibilityLabel === t('bots.face.shuffle') && typeof node.props.onPress === 'function');
-    await act(async () => { shuffle.props.onPress(); });
-    expect(onFaceChange).toHaveBeenCalledTimes(1);
-    expect(onFaceChange.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ seed: 'draft-1' }));
+    expect(screen.findAllHostsByTestId('composer-actions')).toHaveLength(1);
+    expect(screen.root.findAll(node => node.props.testID === 'new-bot-shuffle-face')).toHaveLength(0);
+    expect(screen.root.findAll(node => node.props.testID === 'new-bot-draft-face-button' && typeof node.props.onPress === 'function').length).toBeGreaterThan(0);
   });
 
   it('keeps an empty name empty, shows the naming hint while naming, and writes typed names through the draft owner', async () => {

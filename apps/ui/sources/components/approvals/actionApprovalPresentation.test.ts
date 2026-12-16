@@ -570,6 +570,18 @@ describe('the shared Action approval presentation owner', () => {
         }
     });
 
+    it.each(['en', 'fr'] as const)('asks whether to delete a draft as a question, naming it only by a real name, in %s', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const actionArgs = { draftId: 'f3a1c9e2-6b7d-4e0a-9c55-2d81e4b07a19' };
+        const unnamed = presentActionApproval({ actionId: 'session.draft.delete', kind: 'confirmation', actionArgs });
+        expect(unnamed).toEqual({ title: t('sessionDrafts.delete.confirmTitle'), summary: null,
+            confirmLabel: t('common.delete'), destructive: true });
+        const named = presentActionApproval({ actionId: 'session.draft.delete', kind: 'confirmation', actionArgs, subject: 'Fix the login loop' });
+        expect(named.title).toBe(t('sessionDrafts.delete.confirmTitle'));
+        expect(named.summary).toBe('Fix the login loop');
+    });
+
     it('explains the ownership-transfer consequence without exposing transport identities', () => {
         const spec = getActionSpec('discussion.owner.transfer');
         const target = { discussionId: 'opaque-discussion-id', accountId: 'opaque-successor-id' };

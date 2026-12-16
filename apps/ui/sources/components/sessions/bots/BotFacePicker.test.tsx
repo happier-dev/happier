@@ -106,7 +106,7 @@ const noteText = (root: ReactTestInstance) =>
   root.find((n) => n.props.testID === 'bot-face-picker-note' && typeof n.props.children === 'string').props.children;
 
 /** A Bot Session's face editing, wired the way the Session header wires it. */
-function SessionHarness(props: Readonly<{ face: SessionBotFaceV1 | null }>) {
+function SessionHarness(props: Readonly<{ face: SessionBotFaceV1 | null; onAskForShape?: () => void }>) {
   const facts = React.useMemo(
     () => ({ seed: props.face?.seed ?? 'session-1', face: props.face }),
     [props.face],
@@ -122,6 +122,7 @@ function SessionHarness(props: Readonly<{ face: SessionBotFaceV1 | null }>) {
       face={editor.shown.face}
       onChange={editor.change}
       status={editor.status}
+      onAskForShape={props.onAskForShape}
     />
   );
 }
@@ -137,7 +138,7 @@ describe('BotFacePicker', () => {
     const shapes: (SessionBotFaceV1 | null)[] = [];
     const drawings: Set<unknown>[] = [];
     for (let step = 0; step < 8; step++) {
-      await press(picker.root, 'bot-face-surprise');
+      await press(picker.root, 'bot-face-body:surprise');
       await picker.update(panel());
       shapes.push(face);
       drawings.push(new Set(picker.findAllByType(BotFaceRasterView).map(node => node.props.image)));
@@ -155,7 +156,7 @@ describe('BotFacePicker', () => {
 
   it('offers Account default beside the protocol styles, bodies and colours', async () => {
     const screen = await renderScreen(
-      <BotFacePickerPanel seed="bot-a" face={null} onChange={() => {}} />,
+      <BotFacePickerPanel seed="bot-a" face={null} onChange={() => {}} onAskForShape={() => {}} />,
     );
     expect(tileIds(screen.root, 'bot-face-style')).toEqual(
       ['account-default', ...BotFaceStyleSchema.options, 'pet'],
@@ -170,6 +171,12 @@ describe('BotFacePicker', () => {
     expect(tileIds(screen.root, 'bot-face-colour')).toEqual(
       BotFacePaletteSchema.options,
     );
+  });
+
+  it('offers no empty Custom tile on a Bot that does not exist yet: there is no one to ask', async () => {
+    const screen = await renderScreen(<BotFacePickerPanel seed="bot-a" face={null} onChange={() => {}} />);
+    expect(tileIds(screen.root, 'bot-face-body').slice(-2)).toEqual([BotFaceBodySchema.options.at(-1), 'surprise']);
+    expect(tileIds(screen.root, 'bot-face-body')).not.toContain('custom');
   });
 
   it('hides the body choice for Planet, the moon itself', async () => {
@@ -195,7 +202,7 @@ describe('BotFacePicker', () => {
     const screen = await renderScreen(
       <SessionHarness face={{ style: 'solid', palette: 'sand' }} />,
     );
-    await press(screen.root, 'bot-face-surprise');
+    await press(screen.root, 'bot-face-body:surprise');
     expect(execute).toHaveBeenCalledTimes(1);
     const [actionId, input, context] = execute.mock.calls[0];
     expect(actionId).toBe('session.bot.face.set');
@@ -212,15 +219,16 @@ describe('BotFacePicker', () => {
     expect(previewShapes(screen.root)).toEqual([face.shape]);
   });
 
-  it('draws a new shape on every Surprise press, from the tile or the footer: one dice', async () => {
+  it('draws a new shape on every Surprise press from the one Surprise tile, with no second Surprise me beside Use my default', async () => {
     execute.mockReset();
     execute.mockResolvedValue({ ok: true, result: {} });
     const screen = await renderScreen(<SessionHarness face={null} />);
     await press(screen.root, 'bot-face-body:surprise');
-    await press(screen.root, 'bot-face-surprise');
+    await press(screen.root, 'bot-face-body:surprise');
     const shapes = execute.mock.calls.map((call) => (call[1] as { face: SessionBotFaceV1 }).face.shape);
     expect(shapes).toHaveLength(2);
     expect(shapes[0]).not.toEqual(shapes[1]);
+    expect(screen.root.findAll((n) => n.props.testID === 'bot-face-surprise')).toEqual([]);
     expect(screen.root.findAll((n) => n.props.testID === 'bot-face-another')).toEqual([]);
   });
 
@@ -236,12 +244,26 @@ describe('BotFacePicker', () => {
     expect(execute.mock.calls.map((call) => call[1])).toEqual([{ sessionId: 'session-1', face: { seed: 's', body: 'crab' } }]);
   });
 
-  it('explains how to get a Custom shape when the Bot has none, without saving anything', async () => {
+  it('asks the Bot for a shape when an empty Custom tile is pressed, without saving anything', async () => {
     execute.mockReset();
-    const screen = await renderScreen(<SessionHarness face={{ seed: 's' }} />);
+    const ask = vi.fn();
+    const screen = await renderScreen(<SessionHarness face={{ seed: 's' }} onAskForShape={ask} />);
     await press(screen.root, 'bot-face-body:custom');
+    expect(ask).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
-    expect(noteText(screen.root)).toBe('bots.face.customEmptyNote');
+    expect(noteText(screen.root)).toBe('bots.face.note');
+  });
+
+  it('keeps a Custom shape the Bot drew on a Bot that cannot be asked, and pressing it asks for nothing', async () => {
+    execute.mockReset();
+    const custom = { v: 1 as const, fill: ['M20 0 L100 0 L100 80 L20 80 Z'], mouth: [60, 46, 0.8] as [number, number, number], origin: 'custom' as const };
+    const ask = vi.fn();
+    const screen = await renderScreen(<BotFacePickerPanel seed="s" face={{ seed: 's', shape: custom }} onChange={() => {}} onAskForShape={ask} />);
+    expect(tileIds(screen.root, 'bot-face-body')).toContain('custom');
+    await press(screen.root, 'bot-face-body:custom');
+    expect(ask).not.toHaveBeenCalled();
+    const draft = await renderScreen(<BotFacePickerPanel seed="s" face={{ seed: 's', shape: custom }} onChange={() => {}} />);
+    expect(tileIds(draft.root, 'bot-face-body')).toContain('custom');
   });
 
   it('sends null for Use my default, and one commit with the shown seed per body tap', async () => {
@@ -277,7 +299,7 @@ describe('BotFacePicker', () => {
     const screen = await renderScreen(
       <SessionHarness face={{ seed: 'saved' }} />,
     );
-    await press(screen.root, 'bot-face-surprise');
+    await press(screen.root, 'bot-face-body:surprise');
     expect(previewSeeds(screen.root)).toEqual([botFaceSeedNumber('saved')]);
     expect(previewShapes(screen.root)).toEqual([undefined]);
     const note = screen.root.find(

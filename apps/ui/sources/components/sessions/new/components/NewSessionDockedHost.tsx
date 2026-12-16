@@ -15,7 +15,7 @@ import { NewSessionScreenEntry } from '../NewSessionScreenEntry';
 import { NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '../navigation/newSessionHost';
 import { useNewSessionShellHost } from '../navigation/newSessionEntry';
 import { resolveNewSessionDockPaneElement } from './newSessionDockPane';
-import { resolveDockedBandGeometry } from './dockedBandGeometry';
+import { DOCKED_BAND_RAMP_HEIGHT } from './dockedBandGeometry';
 import { useFloatingComposerEntrance } from './useFloatingComposerEntrance';
 import { requestRegisteredComposerBlur } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
@@ -134,11 +134,9 @@ function useDockSeat(presented = true) {
     // Session page it never covers the composer; where the band is narrower it rests on the column's bottom edge.
     const bandBelowComposer = sessionComposerGap + SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX;
     const pillBottom = height - pane.bottom + Math.max(0, (bandBelowComposer - OVERLAY_CAPSULE_BUTTON_SIZE) / 2);
-    // What stands above the dock (a Session composer) ends this far above it: its own gap and bottom padding.
-    const clearanceAbove = sessionComposerGap + SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX;
     // Where the resting dock's bottom edge stands above its pane's bottom (the bar under a phone dock included).
     const seatAbovePane = Math.max(0, reach.bottom - (height - pane.bottom));
-    return { phone, pane, observer, reach, pillBottom, clearedChrome, clearanceAbove, composerWidth, columnWidth, seatAbovePane };
+    return { phone, pane, observer, reach, pillBottom, clearedChrome, composerWidth, columnWidth, seatAbovePane };
 }
 
 /** The folded dock: a capsule in the card's seat that names it and marks a draft with text. Pressing it is New again. */
@@ -161,20 +159,47 @@ function DockedPill() {
 }
 
 /**
- * The frost around the dock, carrying the picture of whatever the page shows. On a phone it is seated on the
- * card itself, not on the status row above it (`cardTop`, the card's offset in the dock), so it eases out from
- * the card's edge as 0.2's did; seated on the header it started a header-plus-gap too high. A desktop band
- * seats the whole dock: its header stands inside the band's held tier.
+ * The frost around the dock, carrying the picture of whatever the page shows. On every width it is seated on the
+ * card itself (`cardTop`, the card's offset in the dock), never on what the draft stacks above it: a Bot's header
+ * and the draft's actions stand in its long dissolve (owner 2026-12-15, reversing 2026-11-11 New bot 02, where the
+ * header sat in a held tier that read as an opaque slab with a hard top edge).
  */
-function DockedBackdrop(props: Readonly<{ shown: boolean; progress: SharedValue<number>; phone: boolean; cardTop: number; clearanceAbove: number; reach: Readonly<{ left?: number; right: number; bottom: number }> }>) {
+export function DockedBackdrop(props: Readonly<{ shown: boolean; progress: SharedValue<number>; cardTop: number; reach: Readonly<{ right: number; bottom: number }> }>) {
     const stage = useAtmosphereStageSnapshot().stage;
     const picture = useFloatingBackdropPicture(stage?.backdrop ?? null);
     const strength = useSetting('newSessionBackdropStrengthV1');
-    // One seat rule for every width: the band holds the docked stack's measured content and dissolves upward
-    // from its top over the same short ramp (owner 2026-11-11, item 20).
-    const geometry = resolveDockedBandGeometry({ phone: props.phone, cardTop: props.cardTop, clearanceAbove: props.clearanceAbove });
     return <ScrimBand testID="new-session-docked-band" shown={props.shown} progress={props.progress} picture={picture} strength={strength} reach={props.reach}
-        seatTop={geometry.seatTop} axes={geometry.axes} rampHeight={geometry.rampHeight} />;
+        seatTop={props.cardTop} rampHeight={DOCKED_BAND_RAMP_HEIGHT} />;
+}
+
+/**
+ * The card's offset in the dock, where its band is seated on every width. Any change above the card (a Bot header,
+ * the status line appearing or wrapping) also resizes the dock, so the dock's layout is when to re-read it.
+ */
+export function useDockedCardTop() {
+    const dockRef = React.useRef<View | null>(null);
+    const panelRef = React.useRef<View | null>(null);
+    const [cardTop, setCardTop] = React.useState(0);
+    const measureCardTop = React.useCallback(() => {
+        const dockNode = dockRef.current;
+        const seat = panelRef.current;
+        if (!seat || !dockNode) return;
+        seat.measureLayout(dockNode, (_x, y) => setCardTop((previous) => Math.abs(previous - y) < 0.5 ? previous : y), () => {});
+    }, []);
+    return { dockRef, panelRef, cardTop, measureCardTop };
+}
+
+/**
+ * The dock's own way out, after the draft's actions: fold (not on a phone, where portrait Docked is never collapsed)
+ * and close, as quiet icons. Unwrapped, so each icon is its row's own item and takes the row's one gap.
+ */
+export function DockedHostActions(props: Readonly<{ phone: boolean; onFold: () => void; onClose: () => void }>) {
+    return <>
+        {props.phone ? null : <IconButton testID="new-session-docked-collapse" variant="plain" iconName="caret-down" tooltipPlacement="top"
+            size={AGENT_INPUT_QUIET_ICON_SIZE_PX}
+            accessibilityLabel={t('common.collapse')} tooltip={t('common.collapse')} onPress={props.onFold} />}
+        <NewSessionComposerCloseButton onPress={props.onClose} />
+    </>;
 }
 
 /** The root keeps the card above the navigator and leaves the uncovered page interactive. */
@@ -258,8 +283,7 @@ const DockedFocusReturnObserver = React.memo(function DockedFocusReturnObserver(
 const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
     const shell = useNewSessionShellHost()!;
     const router = useRouter();
-    const { phone, pane, observer, reach, clearedChrome, clearanceAbove, composerWidth, columnWidth, seatAbovePane } = useDockSeat(shown);
-    const composerRef = React.useRef<View | null>(null);
+    const { phone, pane, observer, reach, clearedChrome, composerWidth, columnWidth, seatAbovePane } = useDockSeat(shown);
     // Native Back belongs to the expanded card while its input has focus.
     const [nativeFocused, setNativeFocused] = React.useState(false);
     const bandBoundary = React.useMemo(() => ({ ref: undefined, onLayout: () => {},
@@ -267,13 +291,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     }), []);
     const active = shell.interactive;
     const entrance = useFloatingComposerEntrance(true);
-    // The card's offset under the dock's status row, where a phone band is seated. Any change above the card
-    // (the status line appearing or wrapping) also resizes the dock, so its layout is when to re-read it.
-    const panelRef = React.useRef<View | null>(null);
-    // What the draft stacks above its card (a New bot's name and purpose) is part of the docked composer: the band
-    // rises from there, so page rows never show through that text (owner 2026-11-11, New bot 02).
-    const topContentRef = React.useRef<View | null>(null);
-    const [cardTop, setCardTop] = React.useState(0);
+    const { dockRef, panelRef, cardTop, measureCardTop } = useDockedCardTop();
     // The page under the open dock keeps room after its last row up to the dock's top, so nothing stays hidden
     // under the card (Home's last row, a Settings page's end); a Session's transcript keeps its place.
     const [dockHeight, setDockHeight] = React.useState(0);
@@ -284,11 +302,8 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     const onDockLayout = React.useCallback((event: LayoutChangeEvent) => {
         const measured = event.nativeEvent.layout.height;
         setDockHeight((previous) => Math.abs(previous - measured) < 0.5 ? previous : measured);
-        const dockNode = composerRef.current;
-        const seat = topContentRef.current ?? panelRef.current;
-        if (!phone || !seat || !dockNode) return;
-        seat.measureLayout(dockNode, (_x, y) => setCardTop((previous) => Math.abs(previous - y) < 0.5 ? previous : y), () => {});
-    }, [phone]);
+        measureCardTop();
+    }, [measureCardTop]);
     const { beginLeaving, close, collapse } = shell;
     const dismiss = React.useCallback(() => {
         beginLeaving();
@@ -309,17 +324,9 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
         documentActive: shell.retained,
         onOpenStartedSession: openCreated,
         composerPanelRef: panelRef,
-        composerTopContentRef: topContentRef,
-        // The status row is the card's header, seated on the dock's frost: quiet icons, as on every width.
-        // A phone keeps its labelled draft actions and has no fold (portrait Docked is never collapsed).
-        // Unwrapped, so each icon is the row's own item and takes the row's one gap, like the draft actions.
-        statusTrailingActions: <>
-            {phone ? null : <IconButton testID="new-session-docked-collapse" variant="plain" iconName="caret-down" tooltipPlacement="top"
-                size={AGENT_INPUT_QUIET_ICON_SIZE_PX}
-                accessibilityLabel={t('common.collapse')} tooltip={t('common.collapse')} onPress={fold} />}
-            <NewSessionComposerCloseButton onPress={dismiss} />
-        </>,
-    }), [dismiss, fold, openCreated, phone, shell.host, shell.retained]);
+        // After the draft's own actions, on its title line (a Bot's name) or else its status row.
+        statusTrailingActions: <DockedHostActions phone={phone} onFold={fold} onClose={dismiss} />,
+    }), [dismiss, fold, openCreated, panelRef, phone, shell.host, shell.retained]);
     const draftId = typeof shell.host.params.draftId === 'string' ? shell.host.params.draftId : null;
     const activeBefore = React.useRef(active);
     React.useLayoutEffect(() => {
@@ -372,14 +379,14 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
         </AtmosphereBandBoundary.Provider>, [bandBoundary, draftId, host]);
     const card = <Animated.View onLayout={entrance.onComposerLayout} style={entrance.style}>{cardContent}</Animated.View>;
     const dock = <View
-        ref={composerRef}
+        ref={dockRef}
         testID="new-session-docked-host"
         onLayout={onDockLayout}
         style={phone ? [styles.phone, { marginBottom: reach.bottom }] : resizable ? null : { width: dockWidth }}
     >
         {/* The card clears the bar; its paint reaches only through the gap above that bar. */}
-        {shown ? <DockedBackdrop shown={active} progress={entrance.enterProgress} phone={phone} cardTop={cardTop} clearanceAbove={clearanceAbove}
-            reach={phone ? { right: reach.right, bottom: reach.bottom - clearedChrome } : { left: sideRoom, right: sideRoom, bottom: reach.bottom }} /> : null}
+        {shown ? <DockedBackdrop shown={active} progress={entrance.enterProgress} cardTop={cardTop}
+            reach={phone ? { right: reach.right, bottom: reach.bottom - clearedChrome } : { right: sideRoom, bottom: reach.bottom }} /> : null}
         {Platform.OS === 'web' ? (
             <ResizableDockedPane testID="new-session-docked-resize" resizeEdge="both"
                 widthPx={resizable ? dockWidth : columnWidth}

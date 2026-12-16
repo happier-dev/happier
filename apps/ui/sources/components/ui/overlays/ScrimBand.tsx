@@ -11,7 +11,6 @@ import {
     createScrimBandWebLayers,
     type FloatingBackdropPicture,
     type FloatingBackdropStrength,
-    type ScrimBandAxes,
 } from './createBackdropLayerStyle';
 import { OverlayScrim } from './OverlayScrim';
 import { useDerivedValue, withTiming, type SharedValue } from 'react-native-reanimated';
@@ -32,14 +31,10 @@ export const ScrimBand = React.memo(function ScrimBand(props: Readonly<{
     /** Where the seated surface starts below the rows standing on the band (`OverlayScrim`'s `seatTop`). */
     seatTop?: number;
     progress: SharedValue<number>;
-    axes: ScrimBandAxes;
     strength: FloatingBackdropStrength;
     picture: FloatingBackdropPicture | null;
-    /**
-     * How far the surface sits from the window's right and bottom edges. A `centre` band reads `left` and
-     * `right` as the room beside the surface in its column: it clears sideways within that room, never past it.
-     */
-    reach: Readonly<{ left?: number; right: number; bottom: number }>;
+    /** How far the band reaches past the surface: to each side (`right`) and below it (`bottom`). */
+    reach: Readonly<{ right: number; bottom: number }>;
     testID?: string;
 }>): React.ReactElement {
     return Platform.OS === 'web' ? <WebScrimBand {...props} /> : <NativeScrimBand {...props} />;
@@ -65,16 +60,12 @@ function WebScrimBand(props: React.ComponentProps<typeof ScrimBand>) {
         return () => cancelAnimationFrame(frame);
     }, []);
     const rise = -(props.rampHeight - SCRIM_RAMP_UNDERLAP);
-    // A centred band reaches sideways only as far as its column allows, and dissolves across exactly that.
-    const sidePx = props.axes === 'centre' ? Math.min(-rise, props.reach.left ?? 0, props.reach.right) : undefined;
     const layers = React.useMemo(() => createScrimBandWebLayers({
         ground: theme.colors.surface.base,
         enableBlur: blurEnabled,
         strength: props.strength,
         rampPx: props.rampHeight,
-        axes: props.axes,
-        ...(sidePx === undefined ? {} : { sidePx }),
-    }), [blurEnabled, props.axes, props.rampHeight, props.strength, sidePx, theme.colors.surface.base]);
+    }), [blurEnabled, props.rampHeight, props.strength, theme.colors.surface.base]);
     const fade = asViewStyle({
         opacity: reducedMotion ? (props.shown ? 1 : 0) : settled && props.shown ? 1 : 0,
         transitionProperty: 'opacity',
@@ -92,8 +83,8 @@ function WebScrimBand(props: React.ComponentProps<typeof ScrimBand>) {
             style={{
                 position: 'absolute',
                 top: (props.seatTop ?? 0) + rise,
-                left: sidePx === undefined ? -props.reach.right : -sidePx,
-                right: sidePx === undefined ? -props.reach.right : -sidePx,
+                left: -props.reach.right,
+                right: -props.reach.right,
                 bottom: -props.reach.bottom,
             }}
         >

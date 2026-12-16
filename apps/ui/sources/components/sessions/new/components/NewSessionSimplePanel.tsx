@@ -136,6 +136,11 @@ export type NewSessionSimplePanelProps = Readonly<{
     connectionStatus: React.ComponentProps<typeof AgentInput>['connectionStatus'];
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
+    /**
+     * A draft's own header above the card (a Bot draft's name line). It is handed the card's trailing actions and
+     * draws them on its title line, so the status row keeps only real status (`NewSessionComposerCard` decides).
+     */
+    renderComposerHeader?: (trailingActions: React.ReactNode) => React.ReactNode;
     composerPickerRequest?: Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>;
     /** A seeded draft's first screen (its intro), above the composer: in the composer column when centred, in the page when bottom-anchored. */
     intro?: React.ReactNode;
@@ -215,7 +220,7 @@ function NewSessionFloatingBand(props: Readonly<{ progress: SharedValue<number>;
     const strength = useSetting('newSessionBackdropStrengthV1');
     const picture = useFloatingBackdropPicture(useAtmosphereBandBoundary()?.backdrop ?? null);
     return <ScrimBand shown progress={props.progress} strength={strength} picture={picture}
-        rampHeight={DOCKED_BAND_RAMP_HEIGHT} axes="top"
+        rampHeight={DOCKED_BAND_RAMP_HEIGHT}
         reach={{ right: props.sidePadding, bottom: props.bottomReach }} testID="new-session-scrim" />;
 }
 

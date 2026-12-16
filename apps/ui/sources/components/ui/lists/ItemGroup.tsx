@@ -37,7 +37,7 @@ import {
 } from './itemGroupSpacing';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { Text } from '@/components/ui/text/Text';
-import { BareSectionRowsContext, MenuSectionRowsContext, PageFrameWidthsContext, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
+import { BareSectionRowsContext, MenuSectionRowsContext, PageFrameWidthsContext, useFloatingListSurface, useListPresentation, usePageListInsets, usePageSectionRhythm, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { MENU_ROW_METRICS } from './itemDensityMetrics';
 import { SelectionListSectionHeader } from '@/components/ui/selectionList/SelectionListSectionHeader';
 import { SelectionListOptionPresentationContext } from '@/components/ui/selectionList/SelectionListOptionPresentationContext';
@@ -740,6 +740,9 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const floatingSurface = useFloatingListSurface();
     const sidePaneTextEdge = useSidePaneTextEdge();
     const inspector = usePageRowDensityOverride() === 'inspector';
+    // An inspector pane and a dialog body are columns: their sections stand at the column heading rhythm.
+    const sectionRhythm = usePageSectionRhythm();
+    const columnRhythm = inspector || sectionRhythm === 'column';
     // An inline description is the title row's meta: only a page section with a plain title and a short phrase has one,
     // in a column with room for it beside the title. A phone's column has none: the phrase would wrap onto a line of its
     // own and read as a lower-case fragment, so there it is the section's description, a sentence under the title (R4-12).
@@ -889,12 +892,12 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                         // The heading's rule opens a run of flat rows; a section laid out as cards has none to open.
                         ruleColor={flatSheet && !sidePaneFlat && !wantsColumns ? theme.colors.border.default : undefined}
                         // App callers pass React Native layout styles; the shared header keeps its own anatomy under them.
-                        // An inspector (a side pane's sections) is a column: its headings stand close to their rows.
-                        rhythm={inspector ? 'column' : 'page'}
+                        // An inspector (a side pane's sections) or a dialog body is a column: its headings stand close to their rows.
+                        rhythm={columnRhythm ? 'column' : 'page'}
                         style={headerStyle as HappierPageSectionHeaderProps['style']}
                     />
                 ) : isPage ? (
-                    virtualizedSegment?.first !== false && !nested ? <View style={[styles.pageHeaderNoTitle, inspector ? styles.pageHeaderNoTitleInspector : null, headerStyle]} /> : null
+                    virtualizedSegment?.first !== false && !nested ? <View style={[styles.pageHeaderNoTitle, columnRhythm ? styles.pageHeaderNoTitleInspector : null, headerStyle]} /> : null
                 ) : title ? (
                     // A grouped list (a picker, a dialog's list) draws the same mark and trailing action a page section
                     // does, on the eyebrow's quieter line (lab session-orchestration N1: "✓ From Happier · 10").

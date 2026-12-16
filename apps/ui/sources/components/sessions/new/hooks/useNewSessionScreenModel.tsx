@@ -5052,16 +5052,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     );
     // One cause, one line: the machine's own state leads (it is the cause of a blocked launch), then the
     // launch's blocker or progress, on the status line above the card where a session states its status.
-    // A docked card has no page around it: with nothing to report, its status row names it (the folded pill's
-    // name), so the draft actions beside it read as the card's header row, as a Session's status row does.
-    const dockedComposer = embeddedHost?.kind === 'docked';
+    // With nothing to report the line is empty: a docked draft's kind is said by its title (a Bot's name line)
+    // or by nothing, never by a status label (owner 2026-12-15).
     const proposedIsolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot,
         isolationWorkKind, isolationOverride);
     const composerConnectionStatus = React.useMemo(() => {
-        if (!connectionStatus && !launchStatus.line && dockedComposer) {
-            return { text: isBotDraft ? t('bots.new') : t('sessionDrafts.new.action'), color: theme.colors.text.secondary,
-                dotColor: theme.colors.text.tertiary, isPulsing: false };
-        }
         if (connectionStatus || !launchStatus.line) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
@@ -5069,7 +5064,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 detail: launchStatus.line.detail, action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [connectionStatus, dockedComposer, isBotDraft, launchStatus.line, theme]);
+    }, [connectionStatus, launchStatus.line, theme]);
     const composerStatusBadges = React.useMemo(
         () => [...launchStatus.badges, ...(input?.statusBadges ?? []),
             ...(promptLinkBanner.statusBadge ? [promptLinkBanner.statusBadge] : [])],

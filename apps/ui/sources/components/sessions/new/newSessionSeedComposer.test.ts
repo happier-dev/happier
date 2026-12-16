@@ -13,6 +13,7 @@ import {
     resetSessionDraftRepositoryForTests,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
+import { t } from '@/text';
 import { readPluginNewSessionSeedV1, seedAndOpenNewSession } from './newSessionSeedComposer';
 import { clearAllNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
@@ -404,6 +405,14 @@ describe('seedAndOpenNewSession', () => {
             }],
         });
         expect(readPluginNewSessionSeedV1({ currentUiContext: { ...currentUiContext, execute: true } })).toBeNull();
+    });
+
+    it('labels the context chip with a name even when the snapshot has no title, never the raw screen id', () => {
+        const currentUiContext = { navigation: { area: 'session', screen: 'session/:id' }, commands: [] };
+        expect(harness({ seed: { currentUiContext }, pluginId: undefined }).outcome.kind).toBe('opened');
+        const label = readNewSessionDraftFromRepository({ scope, draftId })?.composerAttachmentSeeds?.[0]?.value.presentation?.label;
+        expect(label).toBe(t('common.currentPage'));
+        expect(label).not.toBe('session/:id');
     });
 
     it('keeps a long screen title admissible through the attachment boundary without truncating its snapshot', () => {

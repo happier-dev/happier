@@ -1,0 +1,302 @@
+import * as React from 'react';
+import { ScrollView, useWindowDimensions, View } from 'react-native';
+import { useSharedValue } from 'react-native-reanimated';
+import { ScopedTheme, StyleSheet } from 'react-native-unistyles';
+import type { Message } from '@happier-dev/session-core/messages';
+
+import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
+import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
+import { projectAgentInputAttachmentRowItem } from '@/components/sessions/agentInput/agentInputContracts';
+import { createComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
+import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
+import { NewSessionDraftComposerActions } from '@/components/sessions/drafts/NewSessionDraftComposerActions';
+import {
+  DockedBackdrop,
+  DockedHostActions,
+  useDockedCardTop,
+} from '@/components/sessions/new/components/NewSessionDockedHost';
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { TurnView } from '@/components/sessions/transcript/turns/TurnView';
+import { buildTranscriptTurnsCached } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
+import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useDemoMessages } from '@/hooks/session/useDemoMessages';
+import { Item } from '@/components/ui/lists/Item';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
+import { Text } from '@/components/ui/text/Text';
+import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { t } from '@/text';
+
+/**
+ * Dev-only: the docked new-session composer (a plain draft and a Bot draft) over a busy page, through its real owners:
+ * the dock's band and card seat (`DockedBackdrop`, `useDockedCardTop`), the draft and dock actions, the Bot header and
+ * `AgentInput` with an attachment chip. No Account reads or writes; every action is inert.
+ * `?kind=bot|session&page=home|transcript&theme=light|dark`.
+ */
+export function DockedComposerSpecimen(
+  props: Readonly<{
+    kind: 'bot' | 'session';
+    page: 'home' | 'transcript';
+    theme: 'light' | 'dark';
+  }>,
+) {
+  return (
+    <ScopedTheme name={props.theme}>
+      <View style={styles.stage} testID="docked-composer-specimen">
+        <ScrollView contentContainerStyle={styles.page}>
+          {props.page === 'home' ? <HomePage /> : <TranscriptPage />}
+        </ScrollView>
+        <Dock kind={props.kind} />
+      </View>
+    </ScopedTheme>
+  );
+}
+
+/** The dock's seat above the window's bottom edge; the band reaches through it to the edge. */
+const DOCK_BOTTOM_GAP = 12;
+const noop = () => {};
+const noDelete = async () => {};
+const noSuggestions = async () => [];
+const ATTACHMENTS = [
+  projectAgentInputAttachmentRowItem({
+    key: 'sessions-tab',
+    label: 'Sessions tab',
+    attachmentType: 'file',
+    onRemove: noop,
+  }),
+];
+
+function Dock(props: Readonly<{ kind: 'bot' | 'session' }>) {
+  const { width } = useWindowDimensions();
+  const phone = isMobileLayoutWidth(width);
+  const maxWidth = useLayoutMaxWidth('conversation');
+  const dockWidth = phone
+    ? width
+    : Math.min(maxWidth, width - COMPOSER_CONTENT_HORIZONTAL_INSET * 2);
+  const sideRoom = Math.max(0, (width - dockWidth) / 2);
+  const progress = useSharedValue(1);
+  const { dockRef, panelRef, cardTop, measureCardTop } = useDockedCardTop();
+  const [prompt, setPrompt] = React.useState('');
+  const nameStore = React.useMemo(
+    () => createComposerTextStore('Release captain'),
+    [],
+  );
+  const botCreation = React.useMemo(
+    () => ({
+      nameStore,
+      onSessionNameChange: nameStore.setPrompt,
+      face: { seed: 'release-captain' },
+      onFaceChange: noop,
+    }),
+    [nameStore],
+  );
+  // The composer's trailing actions as a docked draft has them: the draft's own, then the dock's way out.
+  const actions = (
+    <>
+      <NewSessionDraftComposerActions
+        deleteDisabled={false}
+        onStartAnother={noop}
+        onDelete={noDelete}
+      />
+      <DockedHostActions phone={phone} onFold={noop} onClose={noop} />
+    </>
+  );
+  const bot = props.kind === 'bot';
+  return (
+    <View pointerEvents="box-none" style={styles.seat}>
+      <View
+        ref={dockRef}
+        onLayout={measureCardTop}
+        style={[{ width: dockWidth }, phone ? styles.phoneDock : null]}
+      >
+        <DockedBackdrop
+          shown
+          progress={progress}
+          cardTop={cardTop}
+          reach={{ right: phone ? 0 : sideRoom, bottom: DOCK_BOTTOM_GAP }}
+        />
+        {bot ? (
+          <NewBotDraftHeader botCreation={botCreation} actions={actions} />
+        ) : null}
+        <AgentInput
+          value={prompt}
+          onChangeText={setPrompt}
+          onSend={noop}
+          panelHostRef={panelRef}
+          placeholder={
+            bot ? t('bots.create.placeholder') : t('session.inputPlaceholder')
+          }
+          attachmentRowItems={ATTACHMENTS}
+          statusTrailingActions={bot ? undefined : actions}
+          collapseEmptyStatusRow={bot}
+          autocompleteKinds={[]}
+          autocompleteSuggestions={noSuggestions}
+          voiceAffordance="none"
+          messageHistory="none"
+          contentPaddingHorizontal={0}
+        />
+      </View>
+    </View>
+  );
+}
+
+const WIDGET_ROWS = [
+  'Retry relay handshake',
+  'Review the settings modal',
+  'Ship the 0.3.2 notes',
+  'Fix the iOS share sheet',
+] as const;
+
+function Widget(
+  props: Readonly<{ title: string; id: string; source: string }>,
+) {
+  return (
+    <WidgetFrame
+      testID={`docked-specimen-widget-${props.id}`}
+      frameStyle="card"
+      placement="home"
+      title={props.title}
+      mark="git-pull-request"
+      source={props.source}
+      meta={<Text variant="meta">3 new</Text>}
+      body={{
+        kind: 'content',
+        children: (
+          <View>
+            {WIDGET_ROWS.map((row, index) => (
+              <Item
+                key={row}
+                title={row}
+                detail={index === 0 ? '2m' : `${index}h`}
+                showChevron={false}
+              />
+            ))}
+          </View>
+        ),
+      }}
+    />
+  );
+}
+
+function HomePage() {
+  return (
+    <ListPresentationProvider value="grouped">
+      <PageHeader
+        title="Home"
+        description="Everything running across your Machines, and what needs you."
+      />
+      <View style={styles.grid}>
+        {[
+          ['New for you', 'PRs & Issues'],
+          ['Running', 'Sessions'],
+          ['Latest runs', 'Workflows'],
+          ['Projects', 'Projects'],
+          ['Usage today', 'Usage'],
+          ['Machines', 'Fleet'],
+        ].map(([title, source]) => (
+          <View key={title} style={styles.column}>
+            <Widget title={title!} id={title!} source={source!} />
+          </View>
+        ))}
+      </View>
+    </ListPresentationProvider>
+  );
+}
+
+const MESSAGE_TEXTS = [
+  [
+    'user',
+    'Can you check why the relay handshake retries three times before it connects?',
+  ],
+  [
+    'agent',
+    'The first two attempts time out because the relay answers before its TLS session is ready. I moved the readiness check before the first attempt, so it now connects on the first try.\n\n- **relay/handshake.ts**: wait for `ready` before the first attempt\n- **relay/handshake.test.ts**: covers the slow-ready relay',
+  ],
+  ['user', 'Great. What are my sessions doing?'],
+  [
+    'agent',
+    'You have one recent session titled "Release notes", but its runtime is offline. Would you like me to start a new session or check anything else?',
+  ],
+  ['user', 'Summarize what changed since yesterday for the next release.'],
+  [
+    'agent',
+    'Two things need you before 0.3.2:\n\n- **#2490** is waiting on Ana’s review of the sync changes. The freeze starts Thursday at 18:00.\n- Last night’s iOS snapshot tests failed on the share sheet. Mac tester is on it; nothing to do yet.',
+  ],
+  ['user', 'Hi. Do you hear me?'],
+] as const;
+const MESSAGES: Message[] = MESSAGE_TEXTS.map(
+  ([kind, text], index) =>
+    ({
+      kind: kind === 'user' ? 'user-text' : 'agent-text',
+      id: `m${index}`,
+      localId: null,
+      createdAt: Date.UTC(2026, 11, 15, 17, index),
+      text,
+    }) as Message,
+);
+const BY_ID = Object.fromEntries(
+  MESSAGES.map((message) => [message.id, message]),
+);
+const getMessageById = (id: string) => BY_ID[id] ?? null;
+const { turns: TURNS } = buildTranscriptTurnsCached({
+  cache: null,
+  messageIdsOldestFirst: MESSAGES.map((message) => message.id),
+  messagesById: BY_ID,
+  groupToolCalls: false,
+  toolCallsGroupStrategy: 'consecutive_tools',
+});
+const NO_EXPANDED = new Set<string>();
+
+function TranscriptPage() {
+  const source = useDemoMessages(MESSAGES);
+  const interaction = source.useInteraction();
+  return (
+    <SessionTranscriptSourceProvider source={source}>
+      <View style={styles.transcript}>
+        {TURNS.map((turn) => (
+          <TurnView
+            key={turn.id}
+            turn={turn}
+            sessionId={source.sessionId}
+            metadata={null}
+            activeThinkingMessageId={null}
+            getMessageById={getMessageById}
+            interaction={interaction}
+            expandedToolCallsAnchorMessageIds={NO_EXPANDED}
+            setToolCallsGroupExpanded={noop}
+          />
+        ))}
+      </View>
+    </SessionTranscriptSourceProvider>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  stage: { flex: 1, backgroundColor: theme.colors.surface.base },
+  page: {
+    gap: theme.space.s16,
+    padding: theme.space.s20,
+    paddingBottom: 120,
+    maxWidth: 1100,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
+  column: { flexGrow: 1, flexBasis: 320, minWidth: 0 },
+  transcript: {
+    gap: theme.space.s8,
+    maxWidth: 820,
+    width: '100%',
+    alignSelf: 'center',
+    paddingTop: 220,
+  },
+  seat: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: DOCK_BOTTOM_GAP,
+    alignItems: 'center',
+  },
+  phoneDock: { paddingHorizontal: COMPOSER_CONTENT_HORIZONTAL_INSET },
+}));

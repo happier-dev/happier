@@ -40,7 +40,12 @@ it.each([
             expect(screen.getTextContent()).toContain(readable ? credentialName : '—');
             expect(screen.getTextContent()).not.toContain(resourceId);
         });
-        await screen.pressByTestIdAsync('approvals.technical-details.header');
-        expect(screen.getTextContent()).toContain(resourceId);
+        if (confirmation) {
+            // The person's own confirmation keeps only what they can act on: the exact id is an identifier.
+            expect(screen.findAllByTestId('approvals.technical-details')).toHaveLength(0);
+        } else {
+            await screen.pressByTestIdAsync('approvals.technical-details.header');
+            expect(screen.getTextContent()).toContain(resourceId);
+        }
     } finally { await screen.unmount(); }
 });

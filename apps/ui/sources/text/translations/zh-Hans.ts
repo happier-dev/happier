@@ -3650,6 +3650,7 @@ export const zhHans: TranslationStructure = {
     urlPlaceholder: "https://example.com",
     home: "主页",
     homeProductName: "Home",
+    currentPage: "当前页面",
     message: "消息",
     send: "发送",
     attach: "附加",
@@ -23060,7 +23061,7 @@ settingsSession: {
             startBlank: "开始一个空白机器人", menuSubtitle: "设置 Happier 并了解它能做什么",
         },
         name: { placeholder: "新机器人", label: "机器人名称", hint: "名称留空，它会自己命名。" },
-        face: { ...botFaceNameTranslations['zh-Hans'], title: "选择面孔", change: "更改面孔", style: "风格", body: "身体", colour: "颜色", styles: { dither: "抖动", pixel: "像素", solid: "纯色", dots: "圆点", planet: "星球" }, note: "由此机器人生成；只改变它的面孔。", useDefault: "使用我的默认设置", surprise: "给我惊喜", shuffle: "随机换图", custom: "自定义", surpriseNote: "每次都是新形状。由此机器人生成；只改变它的面孔。", customNote: "这个形状是你的机器人画的。可以让它再画一个，或在这里选择。", pet: "宠物", findPet: "查找宠物", createPet: "创建…", petAccountNote: ({ name }: { name: string }) => `只有你能看到 ${name}。与你共享此 Bot 的人看到的是它自己的面孔。`, wearTitle: ({ name }: { name: string }) => `将 ${name} 用作以下 Bot 的面孔…`, wearBody: "Bot 会保留自己原本的面孔。与你共享它的人看到的是原本的面孔。", wearNewBot: ({ name }: { name: string }) => `${name} 将成为它的面孔`, petEmptyNote: "你在 设置 › 宠物 中添加的宠物会显示在这里。", customEmptyNote: "自定义：让这个机器人画一个形状，比如“把自己变成一只猫”。", failed: "无法保存此面孔，请重试。" },
+        face: { ...botFaceNameTranslations['zh-Hans'], title: "选择面孔", change: "更改面孔", style: "风格", body: "身体", colour: "颜色", styles: { dither: "抖动", pixel: "像素", solid: "纯色", dots: "圆点", planet: "星球" }, note: "由此机器人生成；只改变它的面孔。", useDefault: "使用我的默认设置", surprise: "给我惊喜", custom: "自定义", surpriseNote: "每次都是新形状。由此机器人生成；只改变它的面孔。", customNote: "这个形状是你的机器人画的。可以让它再画一个，或在这里选择。", pet: "宠物", findPet: "查找宠物", createPet: "创建…", petAccountNote: ({ name }: { name: string }) => `只有你能看到 ${name}。与你共享此 Bot 的人看到的是它自己的面孔。`, wearTitle: ({ name }: { name: string }) => `将 ${name} 用作以下 Bot 的面孔…`, wearBody: "Bot 会保留自己原本的面孔。与你共享它的人看到的是原本的面孔。", wearNewBot: ({ name }: { name: string }) => `${name} 将成为它的面孔`, petEmptyNote: "你在 设置 › 宠物 中添加的宠物会显示在这里。", customPrompt: "把自己变成一只", failed: "无法保存此面孔，请重试。" },
         create: {
             description: "告诉它要负责什么。你可以随时更改它的名称和指令。",
             placeholder: "这个机器人要负责什么？",

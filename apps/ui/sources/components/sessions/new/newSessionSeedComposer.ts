@@ -10,6 +10,7 @@ import { buildSessionInputForgeEvidenceAttachmentValueV1, SESSION_INPUT_FORGE_EV
     from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 
 import { randomUUID } from '@/platform/randomUUID';
+import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { seedNewSessionDraftV1, type NewSessionTeamModelSeed } from './newSessionDraftSeed';
@@ -175,7 +176,7 @@ export function seedAndOpenNewSession(params: Readonly<{
                 key: CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.localId,
                 value: seed.currentUiContext,
                 // Only the badge label is bounded; the typed snapshot keeps the complete title.
-                presentation: { label: Array.from(seed.currentUiContext.navigation.title ?? seed.currentUiContext.navigation.screen)
+                presentation: { label: Array.from(seed.currentUiContext.navigation.title ?? t('common.currentPage'))
                     .slice(0, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1).join('').trimEnd() },
             },
         }] : []),

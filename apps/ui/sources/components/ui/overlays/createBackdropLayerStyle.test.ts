@@ -86,40 +86,20 @@ describe('createBackdropWebStyle', () => {
     });
 });
 
-describe('band behind a seated header (phone and centred desktop)', () => {
+describe('band behind a seated card (every width)', () => {
     /** The veil's mask strength at `px` from the band's top edge, read from its vertical CSS gradient. */
     function maskAlphaAt(mask: string, px: number): number {
-        const vertical = mask.split(', linear-gradient(to right')[0]!;
-        const stops = [...vertical.matchAll(/rgba\(0,0,0,([\d.]+)\) ([\d.]+)px/g)].map(match => ({ alpha: Number(match[1]), at: Number(match[2]) }));
+        const stops = [...mask.matchAll(/rgba\(0,0,0,([\d.]+)\) ([\d.]+)px/g)].map(match => ({ alpha: Number(match[1]), at: Number(match[2]) }));
         const after = stops.findIndex(stop => stop.at >= px);
         if (after <= 0) return after === 0 ? stops[0]!.alpha : stops.at(-1)!.alpha;
         const [a, b] = [stops[after - 1]!, stops[after]!];
         return a.alpha + (b.alpha - a.alpha) * ((px - a.at) / (b.at - a.at));
     }
 
-    it.each([true, false])('holds a centred desktop band solid from the surface down and dissolves only above it (blur %s)', (enableBlur) => {
-        const rampPx = 200;
-        const layers = createScrimBandWebLayers({
-            ground: 'rgb(24, 20, 20)', enableBlur, strength: 'soft', rampPx, axes: 'centre', sidePx: 100,
-        });
-        expect(layers.veil.backgroundColor).toBe('rgb(24, 20, 20)');
-        const mask = String(layers.veil.maskImage);
-        // The surface's top edge sits the ramp's underlap above the band's bottom of the ramp: solid from there down,
-        // where the header row is seated.
-        for (const belowSurfaceTop of [0, 14, 28]) expect(maskAlphaAt(mask, rampPx - 28 + belowSurfaceTop)).toBe(1);
-        // Above it the band only dissolves, so the frost and picture show there.
-        expect(maskAlphaAt(mask, (rampPx - 28) / 2)).toBeLessThan(0.5);
-        expect(maskAlphaAt(mask, 0)).toBe(0);
-        // Sideways it is whole at the surface's edges, the room beside it in.
-        const sideways = mask.split(', linear-gradient(to right')[1]!;
-        expect(sideways).toContain('rgba(0,0,0,1.000) 100.0px');
-        expect(sideways).toContain('rgba(0,0,0,1.000) calc(100% - 100.0px)');
-    });
-
-    it.each([true, false])('seats a phone band on the card and eases it out above, with no held slab (blur %s)', (enableBlur) => {
+    it.each([true, false])('seats the band on the card and eases it out above, with no held slab and no sideways dissolve (blur %s)', (enableBlur) => {
         const rampPx = 128;
         const layers = createScrimBandWebLayers({
-            ground: 'rgb(24, 20, 20)', enableBlur, strength: 'soft', rampPx, axes: 'top',
+            ground: 'rgb(24, 20, 20)', enableBlur, strength: 'soft', rampPx,
         });
         expect(layers.veil.backgroundColor).toBe('rgb(24, 20, 20)');
         const mask = String(layers.veil.maskImage);
@@ -130,5 +110,7 @@ describe('band behind a seated header (phone and centred desktop)', () => {
         expect(aboveCard[1]!).toBeLessThan(aboveCard[0]!);
         expect(aboveCard[2]!).toBeLessThan(0.15);
         expect(maskAlphaAt(mask, 0)).toBe(0);
+        // Upward only: a sideways dissolve split page rows into sharp and blurred halves.
+        expect(mask).not.toContain('to right');
     });
 });

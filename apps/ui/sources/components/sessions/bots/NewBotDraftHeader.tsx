@@ -16,11 +16,10 @@ import { motionTokens } from '@/components/ui/motion';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { PAGE_HEADER_MARK_SLOT_SIZE_PX } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { HAPPIER_PAGE_TEXT, HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { t } from '@/text';
 
-import { BotFacePicker, surpriseBotFaceShape, applyBotFacePickerGesture } from './BotFacePicker';
+import { BotFacePicker } from './BotFacePicker';
 import { BOTS_GLYPH } from './botsGlyph';
 import { SessionBotFace } from './face/SessionBotFace';
 
@@ -36,10 +35,15 @@ const BOT_DRAFT_GLYPH_SIZE_PX = HAPPIER_PAGE_TEXT.pageTitle.lineHeight;
  * the "New bot" placeholder and means the bot names itself; a typed name stays with the draft. While
  * the name is being edited the purpose line becomes the naming hint. It subscribes to the name store
  * itself, so typing re-renders this header and nothing above it.
+ *
+ * The composer's own actions (Start another, Delete draft, fold, close) end the name line, right-aligned, so
+ * the name, purpose and card stack with no status row between them (owner 2026-12-15).
  */
 export const NewBotDraftHeader = React.memo(function NewBotDraftHeader(
   props: Readonly<{
     botCreation: NewSessionBotCreationModel;
+    /** The composer's trailing actions, drawn at the end of the name line. */
+    actions?: React.ReactNode;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -79,6 +83,9 @@ export const NewBotDraftHeader = React.memo(function NewBotDraftHeader(
         title={name.trim() || t('bots.name.placeholder')}
         alwaysShowTitle
         titleEditor={titleEditor}
+        // The composer's actions stay on its name line on every width, never in a phone's navigation bar.
+        actions={props.actions ?? undefined}
+        actionsPlacement="page"
         // The purpose line and the naming hint crossfade (lab `b-new` Motion, `durationMs.base`): the
         // leaving line fades where it stood while the new one arrives. The first render and reduced
         // motion place the sentence at once.
@@ -106,21 +113,12 @@ export const NewBotDraftHeader = React.memo(function NewBotDraftHeader(
         titleLeading={
           <View testID="new-bot-draft-mark" style={stylesheet.mark}>
             {props.botCreation.face?.seed ? (
-              <>
-                <NewBotDraftFace
-                  face={props.botCreation.face}
-                  seed={props.botCreation.face.seed}
-                  onFaceChange={props.botCreation.onFaceChange}
-                  sizePx={BOT_DRAFT_GLYPH_SIZE_PX}
-                />
-                {props.botCreation.onFaceChange ? (
-                  <ShuffleFaceGlyph
-                    face={props.botCreation.face}
-                    seed={props.botCreation.face.seed}
-                    onFaceChange={props.botCreation.onFaceChange}
-                  />
-                ) : null}
-              </>
+              <NewBotDraftFace
+                face={props.botCreation.face}
+                seed={props.botCreation.face.seed}
+                onFaceChange={props.botCreation.onFaceChange}
+                sizePx={BOT_DRAFT_GLYPH_SIZE_PX}
+              />
             ) : (
               <Icon
                 name={BOTS_GLYPH}
@@ -180,38 +178,9 @@ export function NewBotDraftFace(props: DraftFaceProps) {
   );
 }
 
-/**
- * A new generated shape, one tap from the face (owner 2026-11-11, New bot 02, replacing "Surprise me"): a quiet
- * glyph on the face's top-right corner, no chrome, the picker's own dice.
- */
-function ShuffleFaceGlyph(props: Readonly<{ face: SessionBotFaceV1; seed: string; onFaceChange: (face: SessionBotFaceV1 | null) => void }>) {
-  return (
-    <View style={stylesheet.shuffle} pointerEvents="box-none">
-      <IconButton
-        testID="new-bot-shuffle-face"
-        variant="plain"
-        iconName="shuffle"
-        size={SHUFFLE_GLYPH_SQUARE_PX}
-        accessibilityLabel={t('bots.face.shuffle')}
-        tooltip={t('bots.face.shuffle')}
-        tooltipPlacement="top"
-        onPress={() => props.onFaceChange(applyBotFacePickerGesture(props.face, props.seed, { kind: 'surprise', shape: surpriseBotFaceShape() }))}
-      />
-    </View>
-  );
-}
-
-/** The glyph's square: small enough to sit on the face's corner without covering it. */
-const SHUFFLE_GLYPH_SQUARE_PX = 18;
-
 const stylesheet = StyleSheet.create((theme) => ({
   mark: {
     position: 'relative',
-  },
-  shuffle: {
-    position: 'absolute',
-    top: -SHUFFLE_GLYPH_SQUARE_PX / 2,
-    right: -SHUFFLE_GLYPH_SQUARE_PX / 2,
   },
   root: {
     // The card follows the purpose line closely: it is the same composer, not the next page section.

@@ -33,7 +33,10 @@ type ReviewRetryResult = Readonly<{ ok: true; preview: unknown; summary: string 
   | Readonly<{ ok: false; notice: ReviewNotice }>;
 type ReviewRecovery = Readonly<{ notice: ReviewNotice; retry: () => Promise<ReviewRetryResult> }>;
 
-/** The same family facts as a retained approval, without requiring an Artifact. */
+/**
+ * The same family facts as a retained approval, without requiring an Artifact. The person confirming their own press
+ * reads facts and diagnostics; the identifiers behind them stay out (owner ruling 2026-12-15).
+ */
 export const ActionConfirmationReviewFacts = React.memo(function ActionConfirmationReviewFacts(
   props: ActionConfirmationReviewInput & Readonly<{ serverId: string | null; testID: string; summaryPlacement?: 'body' | 'host' }>,
 ) {
@@ -42,7 +45,7 @@ export const ActionConfirmationReviewFacts = React.memo(function ActionConfirmat
     [props.principalNames, props.serverId],
   );
   return <SharePrincipalNamesContext.Provider value={principalNamesContext}>
-    <ApprovalReviewFacts {...props} />
+    <ApprovalReviewFacts {...props} technical="diagnostics" />
   </SharePrincipalNamesContext.Provider>;
 });
 
@@ -118,20 +121,22 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
     });
   }, [answer, confirmLabel, destructive, environmentDecision, irreversible, notice, retryResult, retryReview, retrying, setChrome]);
   return (
-    <ListPresentationProvider value="page" pageInsets="contained">
+    // A dialog body is a column under its card head: its sections stand at the column heading rhythm, and a review with
+    // nothing to show draws nothing, so the footer follows the head (owner 2026-12-15).
+    <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
       <View testID="actions.confirmation-review" style={styles.body}>
         {/* A typed challenge answers the card's lead, so it sits right under it; the request's facts and their Technical
             details close the card rather than standing between the question and its answer (R19-D6). */}
         {typedConfirmation && !notice ? <View style={styles.challenge}>
-          {typedConfirmation.instruction ? <Text variant="body">{typedConfirmation.instruction}</Text> : null}
+          {typedConfirmation.instruction ? <Text variant="body" style={styles.ink}>{typedConfirmation.instruction}</Text> : null}
           <FieldTextInput testID="actions.confirmation-review.typed-confirmation"
             accessibilityLabel={typedConfirmation.text} value={typedValue} onChangeText={setTypedValue}
             placeholder={typedConfirmation.placeholder ?? typedConfirmation.text} autoCapitalize="none"
             onSubmitEditing={() => answer(true)} returnKeyType="done" />
         </View> : null}
         {notice ? <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.challenge}>
-          <Text variant="body" emphasis="semiBold">{notice.title}</Text>
-          <Text variant="body">{notice.body}</Text>
+          <Text variant="body" emphasis="semiBold" style={styles.ink}>{notice.title}</Text>
+          <Text variant="body" style={styles.secondaryInk}>{notice.body}</Text>
         </View> : <ActionConfirmationReviewFacts
           actionId={props.actionId}
           actionArgs={props.actionArgs}
@@ -229,7 +234,10 @@ export function confirmActionReview(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // Card chrome pads only its header and footer; the body aligns with the title's edge.
-  body: { gap: theme.space.s16, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16 },
+  // Card chrome pads only its header and footer; the body aligns with the title's edge, and each section carries
+  // its own lead, so the body adds no gap or trailing room of its own.
+  body: { paddingHorizontal: theme.space.s16 },
   challenge: { gap: theme.space.s8 },
+  ink: { color: theme.colors.text.primary },
+  secondaryInk: { color: theme.colors.text.secondary },
 }));
