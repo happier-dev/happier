@@ -13160,6 +13160,7 @@ const machineDetailPageTranslations = { ja: translated({
             offlineSince: ({ name, time }: { name: string; time: string }) => `${name} は ${time} からオフライン`,
             offlineCount: ({ count }: { count: number }) => `オフライン ${count}`,
             notChecked: "まだ確認されていません",
+            notCheckedHint: "マシンを開くと更新を確認します",
             waiting: "アップデートあり",
             upToDate: "最新",
             emptyTitle: "この Home にマシンはありません",

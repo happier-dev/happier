@@ -13120,6 +13120,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             offlineSince: ({ name, time }: { name: string; time: string }) => `${name} 自 ${time} 起離線`,
             offlineCount: ({ count }: { count: number }) => `離線 ${count}`,
             notChecked: "尚未檢查",
+            notCheckedHint: "開啟一台機器以檢查其更新",
             waiting: "有待安裝的更新",
             upToDate: "已是最新",
             emptyTitle: "此 Home 中沒有機器",

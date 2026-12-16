@@ -1382,4 +1382,28 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             expect(screen.findByTestId('machine-share-grant-account:bob')).toBeNull();
         } finally { await home.dispose(); }
     });
+    it('keeps the Machine page roster as its content: Browse waits until someone starts adding (lab m-share A)', async () => {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-page.test', accountId: 'alice' }],
+            route: (request) => {
+                if (request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) })], nextCursor: null });
+                if (request.path === '/v1/teams/groups/list') return Response.json({ items: [], nextCursor: null });
+                return request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined;
+            } });
+        const { MachineSharingSection } = await import('./MachineSharingSection');
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            screen = await renderScreen(<MachineSharingSection machineId="machine" machineName="Devbox" scope={scope} shared={false} />);
+            await vi.waitFor(() => expect(screen!.findByTestId('machine-share-grant-account:bob')).not.toBeNull());
+            await vi.waitFor(() => expect(home.requests.some(request => request.path === '/v1/teams/list')).toBe(true));
+            await act(async () => {});
+            const browse = () => screen!.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('machine-share-browse:'));
+            // At rest the page reads as who has access, not a directory: no Browse rows trail the roster.
+            expect(browse()).toHaveLength(0);
+            // Adding starts at the search field; the directory's Browse entries come with it.
+            screen.changeTextByTestId('machine-share-search', 'Sa');
+            await vi.waitFor(() => expect(browse().length).toBeGreaterThan(0));
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
 });

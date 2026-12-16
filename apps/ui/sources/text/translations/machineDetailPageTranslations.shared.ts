@@ -2619,6 +2619,8 @@ export const english = {
         offlineSince: ({ name, time }: { name: string; time: string }) => `${name} offline since ${time}`,
         offlineCount: ({ count }: { count: number }) => `${count} offline`,
         notChecked: "Not checked yet",
+        // Machines check only when asked; opening one (its Security tab) runs the check.
+        notCheckedHint: "open a machine to check its updates",
         waiting: "Updates waiting",
         upToDate: "Up to date",
         emptyTitle: "No machines on this Home",

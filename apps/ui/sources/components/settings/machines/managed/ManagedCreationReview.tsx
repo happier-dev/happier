@@ -75,11 +75,13 @@ function ManagedCreationReview(props: ManagedCreationReviewProps & CustomModalIn
     const commandLines = machineSetupScriptCommandLines(props.setup.scripts);
     const recipesOf = (kind: 'setupRecipe' | 'softwareRecipe') => recipes.filter(item => item.kind === kind).length;
     // The headline counts read as quiet facts above the sections (lab `q/review` Summary), not as a row of their own.
+    // Each count names what it counts ("Setup · 2 items"), never a bare number (F11).
     const summary: FactStripFact[] = ([
         ['machinePresets.setup.tab.recipesSetup', recipesOf('setupRecipe') + setupFacts.length + (commandLines.length ? 1 : 0)],
         ['machinePresets.setup.tab.recipesSoftware', recipesOf('softwareRecipe')],
         ['machinePresets.setup.tab.recipesApps', apps.length],
-    ] as const).flatMap(([label, count]) => count > 0 ? [{ key: label, label: t(label), value: String(count) }] : []);
+    ] as const).flatMap(([label, count]) => count > 0
+        ? [{ key: label, label: t(label), value: t('machinePresets.setup.itemCount', { count }) }] : []);
     return (
         <ItemList presentation="page" keyboardShouldPersistTaps="handled" testID="managed-config.review">
             {summary.length ? <ItemGroup title={t('managedMachines.creationReview.summary')} surface="none">

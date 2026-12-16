@@ -32,7 +32,7 @@ function ScopedMachineShareSheet(props: MachineShareSheetProps) {
     const nativeWord = currentScope ? describeMachinePresenceSummary(presence).nativeWord : null;
     const controller = useMachineShareController({ ...props, online });
     const adapter = createMachineShareAdapter({ machineName: props.machineName, online, nativeWord,
-        nativeAsleep: presence.nativeState === 'asleep', controller, shared: props.shared,
+        nativeAsleep: presence.nativeState === 'asleep', controller, shared: props.shared, rosterIsContent: props.presentation === 'inline',
         openApproval: artifactId => router.push(`/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(props.scope.serverId)}`),
     });
     return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}

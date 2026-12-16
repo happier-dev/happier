@@ -23,6 +23,7 @@ const { ModalProvider } = await import('@/modal');
 const { prepareMachineSetupPresetApplyInput } = await import('./machineSetupApply');
 const { reviewMachineSetupRecipeInputs } = await import('./MachineSetupRecipeInputs');
 const { showManagedCreationReview } = await import('./ManagedCreationReview');
+const { t } = await import('@/text');
 const ref = { pluginId: 'example.host', recipeId: 'journal', revision: '1' };
 const recipe = { id: 'example.host/journal', pluginId: ref.pluginId, pluginVersion: '1', definition: MachineRecipeV1Schema.parse({
     id: ref.recipeId, revision: ref.revision, title: 'Journal',
@@ -114,6 +115,19 @@ it('keeps managed creation incomplete until the saved preset inputs are edited',
     await screen.pressByTestIdAsync('managed-config.review.edit-inputs');
     expect(onEditSetup).toHaveBeenCalledOnce();
     expect(onConfirm).not.toHaveBeenCalled();
+    await screen.unmount();
+});
+
+it('names what each creation review summary count counts, never a bare number (F11)', async () => {
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    await act(async () => { showManagedCreationReview({ name: 'Host', server: { title: 'Host', spec: 'Server', mark: null },
+        preset: { name: 'Security', revision: 1 }, scope: null, confirmLabel: 'Create', onConfirm: vi.fn(), onEditSetup: vi.fn(),
+        projection: { ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: { [recipe.id]: recipe } },
+        setup: { items: [{ kind: 'setupRecipe', selection: { ref, inputs: {} } }] },
+    }); });
+    const summaryText = screen.getTextContent();
+    expect(summaryText).toContain(t('machinePresets.setup.tab.recipesSetup'));
+    expect(summaryText).toContain(t('machinePresets.setup.itemCount', { count: 1 }));
     await screen.unmount();
 });
 

@@ -277,3 +277,27 @@ it('keeps the rollout reach bounded at fleet scale: names up to two machines, th
   expect(textOf(screen.findByTestId('machines.updates.header:count')))
     .toContain(t('machineFleetUpdates.offlineCount', { count: 500 }));
 });
+
+it('says how to get a check when no Machine has checked its updates yet, and only while one can answer', async () => {
+  const serverId = getActiveServerSnapshot().serverId;
+  // Published update facts without counts: the Machine has not checked yet (it checks only when asked).
+  const unchecked = { status: 'drifted', backend: 'apt' };
+  storage.getState().applyMachines(
+    [machine('hetzner', true, unchecked), machine('build', false, unchecked)],
+    true,
+    { sourceServerId: serverId },
+  );
+  const screen = await renderScreen(<MachineFleetUpdatesView />);
+  const countLine = () => textOf(screen.findByTestId('machines.updates.header:count'));
+  expect(countLine()).toContain(t('machineFleetUpdates.notChecked'));
+  // "Not checked yet" never stands alone with nothing to press: it names the way to a check (R6 Updates).
+  expect(countLine()).toContain(t('machineFleetUpdates.notCheckedHint'));
+  await screen.unmount();
+
+  // Every Machine offline: opening one cannot check it, so the line offers no such way.
+  storage.getState().applyMachines([machine('build', false, unchecked)], true, { sourceServerId: serverId });
+  const offline = await renderScreen(<MachineFleetUpdatesView />);
+  expect(textOf(offline.findByTestId('machines.updates.header:count'))).toContain(t('machineFleetUpdates.notChecked'));
+  expect(textOf(offline.findByTestId('machines.updates.header:count'))).not.toContain(t('machineFleetUpdates.notCheckedHint'));
+  await offline.unmount();
+});

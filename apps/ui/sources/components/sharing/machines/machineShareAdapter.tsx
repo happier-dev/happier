@@ -30,6 +30,11 @@ export function createMachineShareAdapter(input: Readonly<{
     openApproval?: (artifactId: string) => void;
     /** The machine is shared with the viewer: says so before, or without, a readable access census. */
     shared?: boolean;
+    /**
+     * The page's Sharing section, where who has access is the content (lab m-share A): its search field is the way to
+     * add, so the directory's Browse entries wait until someone starts adding rather than trailing the roster.
+     */
+    rosterIsContent?: boolean;
 }>): ShareSheetAdapter<MachineShareGrantRow> {
     const { machineName: machine, controller } = input;
     // The trust fact is said to whoever reads it: the owner learns what sharing exposes of their
@@ -41,6 +46,7 @@ export function createMachineShareAdapter(input: Readonly<{
     const adapter: ShareSheetAdapter<MachineShareGrantRow> = {
         namespace: 'machine-share', title: t('machines.sharing.title'),
         showLeadingOnDirectorySteps: true,
+        ...(input.rosterIsContent ? { browseOnlyWhileAdding: true } : {}),
         // The sheet leads with the trust fact in one line; Details explains it once: what Manage adds (only to
         // someone who can give it; Can use is the section's own description), why to trust, a plain machine's readability.
         levels: {

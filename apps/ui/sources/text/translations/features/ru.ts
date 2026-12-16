@@ -13249,6 +13249,7 @@ const machineDetailPageTranslations = { ru: translated({
             offlineSince: ({ name, time }: { name: string; time: string }) => `${name} не в сети с ${time}`,
             offlineCount: ({ count }: { count: number }) => `не в сети: ${count}`,
             notChecked: "Ещё не проверена",
+            notCheckedHint: "откройте машину, чтобы проверить её обновления",
             waiting: "Есть обновления",
             upToDate: "Актуальна",
             emptyTitle: "В этом Home нет машин",

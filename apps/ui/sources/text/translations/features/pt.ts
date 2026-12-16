@@ -13200,6 +13200,7 @@ const machineDetailPageTranslations = { pt: translated({
             offlineSince: ({ name, time }: { name: string; time: string }) => `${name} offline desde ${time}`,
             offlineCount: ({ count }: { count: number }) => `${count} offline`,
             notChecked: "Ainda não verificada",
+            notCheckedHint: "abra uma máquina para verificar as atualizações dela",
             waiting: "Atualizações pendentes",
             upToDate: "Atualizada",
             emptyTitle: "Nenhuma máquina neste Home",

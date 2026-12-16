@@ -134,6 +134,11 @@ export function MachineFleetUpdatesView() {
             : summary.checked < summary.machines
               ? t(`${s}.statusPartial`, { count: summary.withUpdates, checked: summary.checked, total: summary.machines })
               : t(`${s}.statusWith`, { count: summary.withUpdates, total: summary.machines }),
+          // A Machine checks only when asked: nothing checked yet says the one way to get a check (its row opens the
+          // Machine's Security, which checks on open), while one of them is online to answer.
+          summary.checked === 0 && rows.some((row) => row.online === true)
+            ? t(`${s}.notCheckedHint`)
+            : null,
           summary.security > 0
             ? t(`${s}.security`, { count: summary.security })
             : null,

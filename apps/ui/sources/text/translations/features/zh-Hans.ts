@@ -13100,6 +13100,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             offlineSince: ({ name, time }: { name: string; time: string }) => `${name} 自 ${time} 起离线`,
             offlineCount: ({ count }: { count: number }) => `离线 ${count}`,
             notChecked: "尚未检查",
+            notCheckedHint: "打开一台机器以检查其更新",
             waiting: "有待安装的更新",
             upToDate: "已是最新",
             emptyTitle: "此 Home 中没有机器",

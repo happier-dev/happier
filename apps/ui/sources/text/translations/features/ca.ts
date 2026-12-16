@@ -13206,6 +13206,7 @@ const machineDetailPageTranslations = { ca: translated({
             offlineSince: ({ name, time }: { name: string; time: string }) => `${name} fora de línia des de ${time}`,
             offlineCount: ({ count }: { count: number }) => `${count} fora de línia`,
             notChecked: "Encara no comprovada",
+            notCheckedHint: "obre una màquina per comprovar-ne les actualitzacions",
             waiting: "Actualitzacions pendents",
             upToDate: "Al dia",
             emptyTitle: "No hi ha màquines en aquest Home",
