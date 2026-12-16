@@ -3,6 +3,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '../actions/actionSp
 import { describe, expect, it } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { normalizeActionExecutorThrownError } from '../actions/executor/resultProjection.js';
+import { parseActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { approvalReadFailure } from '../actions/executor/approvalRead.js';
 import { projectApprovalRequestForPublicRead } from '../actions/actionApprovalPresentation.js';
 import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from './approvalExecutionFailure.js';
@@ -277,8 +278,10 @@ describe('approval Artifact request identity', () => {
   it('binds live-only input and propagates its typed conflict without another write', async () => {
     const home = persistence();
     await home.create(proposal());
-    const failure = await home.create(proposal('changed-private-value')).catch(normalizeActionExecutorThrownError);
-    expect(failure).toEqual({ errorCode: 'approval_request_conflict', error: 'approval_request_conflict',
+    const thrown = await home.create(proposal('changed-private-value')).catch(normalizeActionExecutorThrownError);
+    // The public envelope drops the in-process diagnostic that the normalized error also carries.
+    const failure = parseActionExecuteFailure({ ok: false, ...thrown });
+    expect(failure).toEqual({ ok: false, errorCode: 'approval_request_conflict', error: 'approval_request_conflict',
       details: { mismatches: ['requestInputDigest'] },
       failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'approval_request_conflict', httpStatus: null } });
     expect(home.counts().writes).toBe(1);

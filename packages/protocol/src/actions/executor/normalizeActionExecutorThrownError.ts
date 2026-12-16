@@ -81,7 +81,7 @@ function classifyActionExecutorThrownError(
   };
   if (error instanceof ActionCatalogUnavailableError) return { errorCode: error.code, error: error.code };
   if (error instanceof ApprovalRequestInvalid || error instanceof ApprovalRequestConflict)
-    return { errorCode: error.code, error: error.code, ...(error.details ? { details: error.details } : {}) };
+    return withClassifiedCause({ errorCode: error.code, error: error.code, ...(error.details ? { details: error.details } : {}) });
   const registrySourceUrlErrorCode = readRegistrySourceUrlErrorCodeV1(error);
   if (registrySourceUrlErrorCode) return { errorCode: registrySourceUrlErrorCode, error: registrySourceUrlErrorCode };
   if (error instanceof RegistryFetchErrorV1) {
