@@ -35,7 +35,7 @@ import { useDestinationPaneScopeId } from '@/components/appShell/workspace/Desti
 import { PROJECT_ROUTE_ROOT_SENTINEL, type ProjectPageV1, type ProjectMobileSurface, type ProjectAttachedDashboardSelection } from './detail/projectRouteState';
 import { ProjectCockpitShell } from '@/components/workspaceCockpit/project/ProjectCockpitShell';
 import { WorkspaceDetailsPanel } from '@/components/projects/panes/WorkspaceDetailsPanel';
-import { useWorkspaceRefById } from './detail/useWorkspaceRefById';
+import { useAddressedWorkspaceRefResolutionById, type WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
 import { ProjectRightPanel, ProjectRightSidebarProvider, ProjectRightSidebarRail } from './detail/ProjectRightPanel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { ProjectOpenResolutionPage } from './ProjectOpenResolution';
@@ -51,7 +51,6 @@ import { RIGHT_SIDEBAR_BUILTIN_TABS } from '@/components/appShell/rightSidebar/r
 import { ProjectTerminalSurface } from './detail/surfaces/ProjectTerminalSurface';
 import { resolveProjectCheckoutWorkspaceRef } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import type { WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
 import { ProjectAtmosphereFrame } from '@/components/atmosphere/ProjectAtmosphereFrame';
 import { useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { resolveWorkspaceRefDisplayName } from './resolveWorkspaceRefDisplayName';
@@ -71,13 +70,11 @@ const PROJECT_DETAIL_PLUGIN_PANE_PROJECTION_SECTIONS = Object.freeze([
     'resourcesById',
 ] as const);
 
-export const ProjectDetailScreen = React.memo((props: Readonly<{
+type ProjectDetailProps = Readonly<{
     workspaceRefId: string;
     paneScopeId?: string;
     selectedPaneTabKey?: string;
     serverId?: string | null;
-    /** Qualified candidate/recovery state from the route owner; U2 owns its presentation. */
-    workspaceResolution?: WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed;
     layoutId?: string;
     attachedDashboard?: ProjectAttachedDashboardSelection;
     recoveryToastKey?: string | null;
@@ -92,11 +89,26 @@ export const ProjectDetailScreen = React.memo((props: Readonly<{
     onSelectRootPath?: (path: string) => void | boolean | Promise<boolean>;
     onSetShowWorktrees?: (nextValue: boolean) => void;
     onPluginSurfaceOpenChange?: (handler: PluginSurfaceOpenHandler | undefined) => void;
-}>) => {
+}>;
+
+type ProjectDetailResolution = WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed;
+
+function AddressedProjectDetailScreen(props: ProjectDetailProps) {
+    const workspaceResolution = useAddressedWorkspaceRefResolutionById(props.workspaceRefId, props.serverId);
+    return <ResolvedProjectDetailScreen {...props} workspaceResolution={workspaceResolution} />;
+}
+
+export const ProjectDetailScreen = React.memo((props: ProjectDetailProps & Readonly<{
+    workspaceResolution?: ProjectDetailResolution;
+}>) => props.workspaceResolution === undefined
+    ? <AddressedProjectDetailScreen {...props} />
+    : <ResolvedProjectDetailScreen {...props} workspaceResolution={props.workspaceResolution} />);
+
+function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ workspaceResolution: ProjectDetailResolution }>) {
     const { theme } = useUnistyles();
     const deviceType = useDeviceType();
     const enclosingStateSize = useSurfaceStateCardSize();
-    const workspaceRef = useWorkspaceRefById(props.workspaceRefId, props.serverId);
+    const workspaceRef = props.workspaceResolution.kind === 'resolved' ? props.workspaceResolution.ref : null;
     const destinationScopeId = useDestinationPaneScopeId(buildProjectPaneScopeId(props.workspaceRefId, workspaceRef?.serverId ?? props.serverId));
     const scopeId = props.paneScopeId ?? destinationScopeId;
     const pane = useAppPaneScope(scopeId, scope => ({
@@ -462,7 +474,7 @@ export const ProjectDetailScreen = React.memo((props: Readonly<{
         </ProjectAtmosphereFrame>
         </ProjectPageCatalogProvider>
     );
-});
+}
 
 /**
  * A phone Project page's name (owner P1 11-15): the bar above holds Back, the Machine chip and ⋯

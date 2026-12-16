@@ -6,11 +6,8 @@ import {
     useBrowserSurfaceHostProps,
 } from '@/components/browser/surfaces/useBrowserSurfaceHostProps';
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
-import { useWorkspaceRefById } from '@/components/projects/detail/useWorkspaceRefById';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { t } from '@/text';
 
 const PROJECT_BROWSER_PROJECTION_SECTIONS = Object.freeze([
     'familiesById.pluginUi',
@@ -27,17 +24,16 @@ const PROJECT_BROWSER_PROJECTION_SECTIONS = Object.freeze([
 export function ProjectRightPanelBrowserView(props: Readonly<{
     workspaceRefId: string;
     scopeId?: string;
-    /** The enclosing Project's selected Home and checkout, when mounted in its companion. */
-    workspaceScope?: WorkspaceScopeBase;
+    /** The enclosing Project's selected Home and checkout. */
+    workspaceScope: WorkspaceScopeBase;
     /** An enclosing Project panel supplies its one admitted projection. */
     pluginProjection?: PluginUiProjectionCurrentness;
 }>): React.ReactElement {
-    const workspaceRef = useWorkspaceRefById(props.workspaceRefId, props.workspaceScope?.serverId);
-    const selectedWorkspaceScope = props.workspaceScope ?? workspaceRef;
+    const selectedWorkspaceScope = props.workspaceScope;
     const scopeId = props.scopeId ?? `project:${props.workspaceRefId}:mobile-browser`;
     const scopedPluginProjection = useScopedPluginUiProjection({
-        machineId: selectedWorkspaceScope?.machineId ?? null,
-        serverId: selectedWorkspaceScope?.serverId ?? null,
+        machineId: selectedWorkspaceScope.machineId,
+        serverId: selectedWorkspaceScope.serverId,
         enabled: props.pluginProjection === undefined,
         sections: PROJECT_BROWSER_PROJECTION_SECTIONS,
     });
@@ -48,27 +44,22 @@ export function ProjectRightPanelBrowserView(props: Readonly<{
         accountLifetime: pluginProjection.accountLifetime,
         scope: 'workspaceDetails',
         workspaceRefId: props.workspaceRefId,
-        workspaceRoot: selectedWorkspaceScope?.rootPath ?? null,
-        machineId: selectedWorkspaceScope?.machineId ?? null,
-        serverId: selectedWorkspaceScope?.serverId ?? null,
+        workspaceRoot: selectedWorkspaceScope.rootPath,
+        machineId: selectedWorkspaceScope.machineId,
+        serverId: selectedWorkspaceScope.serverId,
         pluginUiProjection: pluginProjection.pluginUiProjection,
         pluginBrowserProjection: pluginProjection.pluginBrowserProjection,
     });
 
     // A project's browser belongs to its workspace, not to a session: it gets the real workspace
     // scope (it used to pose as a Session whose id was the workspace ref).
-    const workspaceScope = React.useMemo(() => (selectedWorkspaceScope
-        ? {
-            kind: 'workspace' as const,
-            workspaceRefId: props.workspaceRefId,
-            serverId: selectedWorkspaceScope.serverId,
-            machineId: selectedWorkspaceScope.machineId,
-            rootPath: selectedWorkspaceScope.rootPath,
-        }
-        : null), [props.workspaceRefId, selectedWorkspaceScope]);
-    if (!workspaceScope) {
-        return <SurfaceStateCard kind="loading" title={t('browserSurface.title')} testID="project-rightpanel-browser-loading" />;
-    }
+    const workspaceScope = React.useMemo(() => ({
+        kind: 'workspace' as const,
+        workspaceRefId: props.workspaceRefId,
+        serverId: selectedWorkspaceScope.serverId,
+        machineId: selectedWorkspaceScope.machineId,
+        rootPath: selectedWorkspaceScope.rootPath,
+    }), [props.workspaceRefId, selectedWorkspaceScope]);
 
     return (
         <BrowserScopedWorkspace

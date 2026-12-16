@@ -8,8 +8,8 @@ import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPane
 import { parseProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
 import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsPanelHost';
 import { WorkspaceDetailsPanel } from '@/components/projects/panes/WorkspaceDetailsPanel';
-import { useWorkspaceRefs } from '@/sync/domains/state/storage';
-import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/detail/useWorkspaceRefById';
+import { ProjectOpenResolutionPage } from '@/components/projects/ProjectOpenResolution';
 import type { DetailsTabState } from './details/workspace/detailsWorkspaceTypes';
 import type { AppPaneContextValue } from './AppPaneContext';
 import { closePaneWindowTab, preparePaneTabWindowTransfer, preparePaneTabWindowClose } from './paneTabWindowTransfer';
@@ -47,11 +47,10 @@ function PaneTabMountedOwner(props: React.PropsWithChildren<Props>) {
 }
 
 function ProjectPaneTab(props: Readonly<{ address: PaneTabAddress; tab: DetailsTabState; workspaceRefId: string }>) {
-    const refs = useWorkspaceRefs();
-    const resolved = resolveWorkspaceRefById(refs, props.workspaceRefId, props.address.serverId);
+    const resolved = useAddressedWorkspaceRefResolutionById(props.workspaceRefId, props.address.serverId);
     return resolved.kind === 'resolved'
         ? <WorkspaceDetailsPanel workspaceRef={resolved.ref} scopeId={props.address.scopeId} destinationTab={props.tab} />
-        : <DetailsSurfaceFallback status="missing" />;
+        : <ProjectOpenResolutionPage resolution={resolved} />;
 }
 
 function PaneTabContent(props: Readonly<{ address: PaneTabAddress; restoredTabKey?: string }>) {

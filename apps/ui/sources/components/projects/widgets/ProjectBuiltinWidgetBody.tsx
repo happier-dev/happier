@@ -14,7 +14,7 @@ import { useNavigateToProjectOpen } from '@/components/projects/activation/proje
 import { ProjectScriptsBody, resolveProjectScriptsWorkspace } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { buildProjectRouteHref, readProjectRouteStringParam } from '@/components/projects/detail/projectRouteState';
 import { resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
-import { useWorkspaceRefById } from '@/components/projects/detail/useWorkspaceRefById';
+import { useOptionalProjectPageCatalog } from '@/components/projects/navigation/useProjectPageCatalog';
 import { useOpenProject } from '@/components/projects/useOpenProject';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { WorkspaceCodeBrowserView, type WorkspaceCodeLocation } from '@/components/projects/files/code/WorkspaceCodeBrowserView';
@@ -92,17 +92,17 @@ function useProjectNavigation(workspace: WorkspaceAddressV2, checkout: Workspace
     const routeParams = useLocalSearchParams<Record<string, string | string[] | undefined>>();
     const currentRoute = resolveProjectCockpitRouteFromPathname(usePathname());
     const routeWorkspaceRefId = readProjectRouteStringParam(routeParams.workspaceRefId) ?? currentRoute?.workspaceRefId ?? '';
-    const currentCheckout = useWorkspaceRefById(routeWorkspaceRefId, readProjectRouteStringParam(routeParams.serverId));
     const routeServerId = readProjectRouteStringParam(routeParams.serverId);
+    const routeCheckout = useOptionalProjectPageCatalog()?.workspaceRef;
     const routeIsExactCheckout = routeWorkspaceRefId === checkout.id
         && routeServerId !== null
         && areServerProfileIdentifiersEquivalent(routeServerId, checkout.serverId);
-    const admittedRouteParams = routeIsExactCheckout || (currentCheckout && sameWorkspaceProject(currentCheckout, checkout))
-        ? routeParams : undefined;
-    const storedCheckout = useWorkspaceRefById(workspace.workspaceId, workspace.serverId);
+    const routeIsSameProject = routeCheckout?.id === routeWorkspaceRefId
+        && sameWorkspaceProject(routeCheckout, checkout);
+    const admittedRouteParams = routeIsExactCheckout || routeIsSameProject ? routeParams : undefined;
     const scope = useScope(checkout);
     const snapshot = useWorkspaceScmSummarySnapshot(scope);
-    const defaultRootPath = storedCheckout?.rootPath ?? workspace.rootPath;
+    const defaultRootPath = checkout.rootPath;
     const href = React.useCallback((segment: 'overview' | 'code' | 'changes' | 'scripts', filePath?: string, rootPath = workspace.rootPath, worktreeId?: string | null, details?: SessionPaneUrlDetailsTarget, codeLocation?: WorkspaceCodeLocation) => filePath !== undefined
         ? buildWorkspaceFileLink({ target: { kind: 'project', workspaceRefId: workspace.workspaceId, serverId: workspace.serverId,
             rootPath }, path: filePath }) : buildProjectRouteHref({

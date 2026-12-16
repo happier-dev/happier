@@ -59,6 +59,7 @@ export type ProjectPageCatalogModel = Readonly<{
     routePages: readonly ProjectPageDescriptor[];
     activePageId: string;
     target: Extract<PluginPageTarget, { kind: 'project' }>;
+    workspaceRef: WorkspaceRefV1;
     context: ReturnType<typeof useProjectContext>;
     projection: AppShellPluginUiDeclarationSources['projection'];
     authority: AppShellPluginUiDeclarationSources['accountLifetime'];
@@ -182,8 +183,8 @@ export function ProjectPageCatalogProvider(props: ProjectCatalogScope & Readonly
     const { readColumn } = navigation;
     const value = React.useMemo(() => ({ pages: state.pages, routePages: state.routePages, items: state.items,
         activePageId, activeSurface, terminalTabAvailable, scopeId, readColumn, target, context,
-        projection: declarations.projection, authority: declarations.accountLifetime }),
-        [state, activePageId, activeSurface, terminalTabAvailable, scopeId, readColumn, target, context, declarations.projection, declarations.accountLifetime]);
+        workspaceRef: props.workspaceRef, projection: declarations.projection, authority: declarations.accountLifetime }),
+        [state, activePageId, activeSurface, terminalTabAvailable, scopeId, readColumn, target, context, props.workspaceRef, declarations.projection, declarations.accountLifetime]);
     return <ProjectContextProvider value={context}><Context.Provider value={value}>
         <PresentedDetailNavigationBoundary>{props.children}</PresentedDetailNavigationBoundary>
     </Context.Provider></ProjectContextProvider>;

@@ -1,12 +1,16 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { renderScreen } from '@/dev/testkit';
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { projectLastActiveRootPathState, projectLastActiveWorktreeIdState } from '@/sync/domains/state/navigationUiState';
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
@@ -25,6 +29,7 @@ const daemon = vi.hoisted(() => vi.fn<(request: RpcRequest) => Promise<unknown>>
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
     (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(daemon));
 
+const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const runtime = installSessionPaneRuntimeTestHarness({ features: () => createRootLayoutFeaturesResponse({
     features: { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } },
 }) });
@@ -43,11 +48,120 @@ const { SessionCockpitChromeRegistryProvider } = await import('@/components/work
 const { MobileBottomChromeHost } = await import('@/components/navigation/mobile/chrome/MobileBottomChromeHost');
 const { ProjectCockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/ProjectCockpitTabBar');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const { ProjectShellHeaderHost } = await import('@/components/projects/shell/ProjectShellHeaderHost');
+const { ProjectOverviewWidgets } = await import('./ProjectOverviewWidgets');
+const { ProjectPagePaneScopeHost } = await import('./PluginProjectPageBody');
+const { ProjectOpenResolutionPage } = await import('@/components/projects/ProjectOpenResolution');
+const { ProjectCockpitShell } = await import('@/components/workspaceCockpit/project/ProjectCockpitShell');
+const { PaneTabDestination } = await import('@/components/appShell/panes/PaneTabDestination');
+const { selectedPaneDestinationTabKey } = await import('@/components/appShell/panes/model/selectedPaneDestination');
+const { WorkspaceDetailsPanel } = await import('@/components/projects/panes/WorkspaceDetailsPanel');
+const { DetailsSurfaceFallback } = await import('@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback');
+const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
 
 beforeEach(() => {
     daemon.mockClear();
     replacePersistentUiStateForTest(projectLastActiveRootPathState, {});
     replacePersistentUiStateForTest(projectLastActiveWorktreeIdState, {});
+});
+
+it('keeps the addressed checkout in the Project header, Overview, and both detached pane entries', async () => {
+    viewport.width = 1440;
+    const home = createHomeGovernanceHarness();
+    const host = 'other-project-home.test';
+    const removeOverlay = pushRuntimeFetchOverlay(next => (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        return url.hostname === host ? home.request(input, init) : next(input, init);
+    });
+    onTestFinished(async () => { removeOverlay(); await home.reset(); });
+    const serverId = resolveServerProfileScopeIdForIdentifier(await home.addHome({ name: 'Other Project Home',
+        serverUrl: `https://${host}`, serverIdentityId: 'srv_other_project_home', accountId: 'other-account' }));
+    const checkout = { id: 'same-checkout-id', serverId, machineId: 'other-machine', rootPath: '/other/project', createdAtMs: 1 };
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ ...checkout, serverId: runtime.serverId,
+        machineId: 'current-machine', rootPath: '/current/project' }] });
+    home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+        body: createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] }),
+    });
+
+    const wrap = (child: React.ReactNode) => <runtime.Wrapper>
+        <MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>{child}</SessionCockpitChromeRegistryProvider></MainAppTabStateProvider>
+    </runtime.Wrapper>;
+    const pathname = `/projects/${checkout.id}`;
+    const screen = await renderScreen(wrap(<DestinationInstanceHost tabId="addressed-project" ref={{ kind: 'project',
+        params: { workspaceRefId: checkout.id, serverId } }} pathname={pathname} visible focused navigation={navigation}>
+        <ProjectDestinationBody />
+    </DestinationInstanceHost>));
+    await vi.waitFor(() => expect(screen.findAllByType(ProjectShellHeaderHost).length
+        + screen.findAllByType(ProjectOpenResolutionPage).filter(page => page.props.resolution?.kind === 'resolved').length)
+        .toBeGreaterThan(0));
+    expect(screen.findAllByType(ProjectShellHeaderHost).map(header => header.props.workspaceRef)).toEqual([
+        expect.objectContaining(checkout),
+    ]);
+    expect(screen.findByType(ProjectOverviewWidgets).props.workspaceRef).toMatchObject(checkout);
+    const scopeId = screen.findByType(ProjectCockpitShell).props.scopeId;
+    const menuActions: readonly PageHeaderMenuAction[] | undefined = screen.findByType(ProjectShellHeaderHost).props.menuActions;
+    const availableOn = menuActions?.find(action => action.id === 'availableOn');
+    expect(availableOn).toBeDefined();
+    await act(async () => { availableOn?.onSelect(); });
+    const address = { kind: 'paneTab' as const, serverId, accountId: 'other-account', layoutId: 'layout', scopeId };
+    await screen.update(wrap(<PaneTabDestination address={{ ...address, tabKey: 'workspaceInfo' }} detached />));
+    await vi.waitFor(() => expect(screen.findAllByType(WorkspaceDetailsPanel).length
+        + screen.findAllByType(DetailsSurfaceFallback).length).toBeGreaterThan(0));
+    expect(screen.findAllByType(WorkspaceDetailsPanel).map(panel => panel.props.workspaceRef)).toEqual([
+        expect.objectContaining(checkout),
+    ]);
+    const selectedTabKey = selectedPaneDestinationTabKey('right');
+    await screen.update(wrap(<PaneTabDestination address={{ ...address, tabKey: selectedTabKey }} detached />));
+    await vi.waitFor(() => expect(screen.findByType(ProjectPagePaneScopeHost).props.surfaceScope).toMatchObject({
+        serverId, machineId: checkout.machineId, projectId: checkout.id,
+    }));
+    expect(storage.getState().profileScope?.serverId).toBe(runtime.serverId);
+    await screen.unmount();
+});
+
+it('preserves companion navigation from a sibling checkout widget on the addressed Home', async () => {
+    viewport.width = 1440;
+    const { ProjectPageCatalogProvider } = await import('../navigation/useProjectPageCatalog');
+    const { ProjectBuiltinWidgetBody } = await import('../widgets/ProjectBuiltinWidgetBody');
+    const { ProjectScriptsBody } = await import('../projectSetup/ProjectScriptsBody');
+    const home = createHomeGovernanceHarness();
+    onTestFinished(() => home.reset());
+    const serverId = resolveServerProfileScopeIdForIdentifier(await home.addHome({
+        name: 'Widget Home', serverUrl: 'https://widget-project-home.test', accountId: 'widget-account',
+    }));
+    const routeCheckout = { id: 'route-checkout', serverId, projectKey: 'widget-project', machineId: 'route-machine',
+        rootPath: '/project', createdAtMs: 1 };
+    const widgetCheckout = { ...routeCheckout, id: 'widget-checkout', machineId: 'widget-machine', rootPath: '/widget' };
+    const push = vi.fn();
+    const render = (checkout: typeof widgetCheckout) => <runtime.Wrapper>
+        <MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
+            <DestinationInstanceHost tabId="widget-project" ref={{ kind: 'project', params: {
+                workspaceRefId: routeCheckout.id, serverId, right: 'git',
+            } }} pathname={`/projects/${routeCheckout.id}`} visible focused navigation={{ ...navigation, push }}>
+                <ProjectPageCatalogProvider workspaceRef={routeCheckout} activeRootPath={routeCheckout.rootPath}>
+                    <ProjectBuiltinWidgetBody id="project_scripts" checkout={checkout}
+                        workspace={workspaceAddressFromRefV2(checkout)} testID="sibling-scripts" />
+                </ProjectPageCatalogProvider>
+            </DestinationInstanceHost>
+        </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider>
+    </runtime.Wrapper>;
+    const screen = await renderScreen(render(widgetCheckout));
+    await act(async () => { screen.findByType(ProjectScriptsBody).props.onOpenScripts(); });
+    expect(push).toHaveBeenCalledOnce();
+    const location = new URL(String(push.mock.calls[0]?.[0]), 'https://app.test');
+    expect(location.pathname).toBe('/projects/widget-checkout/scripts');
+    expect(location.searchParams.get('serverId')).toBe(serverId);
+    expect(location.searchParams.get('right')).toBe('git');
+
+    push.mockClear();
+    await screen.update(render({ ...widgetCheckout, serverId: runtime.serverId }));
+    await act(async () => { screen.findByType(ProjectScriptsBody).props.onOpenScripts(); });
+    expect(push).toHaveBeenCalledOnce();
+    const otherHomeLocation = new URL(String(push.mock.calls[0]?.[0]), 'https://app.test');
+    expect(otherHomeLocation.searchParams.get('serverId')).toBe(runtime.serverId);
+    expect(otherHomeLocation.searchParams.has('right')).toBe(false);
+    await screen.unmount();
 });
 
 describe('external Project page through the real destination host', () => {

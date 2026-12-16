@@ -22,9 +22,7 @@ vi.mock('@/text', async () => {
 
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
-vi.mock('@/components/projects/detail/useWorkspaceRefById', () => ({
-    useWorkspaceRefById: () => ({ machineId: 'machine_1', serverId: 'server_1', rootPath: '/home/ana/lumen' }),
-}));
+const workspaceScope = { machineId: 'machine_1', serverId: 'server_1', rootPath: '/home/ana/lumen' };
 
 const scopedProjectionSpy = vi.hoisted(() => ({ calls: [] as Array<Record<string, unknown>> }));
 
@@ -115,7 +113,7 @@ describe('ProjectRightPanelBrowserView (scoped workspace)', () => {
         const { ProjectRightPanelBrowserView } = await import('./ProjectRightPanelBrowserView');
 
         const screen = await renderScreen(
-            <ProjectRightPanelBrowserView workspaceRefId="workspace_1" scopeId="project:workspace_1:mobile-browser" />,
+            <ProjectRightPanelBrowserView workspaceScope={workspaceScope} workspaceRefId="workspace_1" scopeId="project:workspace_1:mobile-browser" />,
         );
 
         expect(screen.root.findAll(node => String(node.type) === 'BrowserSurfaceHostMock').length).toBeGreaterThan(0);
@@ -138,6 +136,7 @@ describe('ProjectRightPanelBrowserView (scoped workspace)', () => {
 
         const screen = await renderScreen(
             <ProjectRightPanelBrowserView
+                workspaceScope={workspaceScope}
                 workspaceRefId="workspace_1"
                 scopeId="project:workspace_1:mobile-browser"
                 pluginProjection={currentPluginProjection}
@@ -166,6 +165,7 @@ describe('ProjectRightPanelBrowserView (scoped workspace)', () => {
 
         const screen = await renderScreen(
             <ProjectRightPanelBrowserView
+                workspaceScope={workspaceScope}
                 workspaceRefId="workspace_1"
                 scopeId="project:workspace_1:mobile-browser"
                 pluginProjection={{ ...currentPluginProjection, phase: 'retainedOffline' }}
