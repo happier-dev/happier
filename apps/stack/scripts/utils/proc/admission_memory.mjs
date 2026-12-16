@@ -206,7 +206,7 @@ function readLinuxMemoryFullPressureAvg10() {
   }
 }
 
-export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waitingSliceResidentMemoryKiB = 0 } = {}) {
+export function readLinuxHostMemory() {
   const memory = readFileSync('/proc/meminfo', 'utf8');
   const hostTotalMemoryKiB = Number(/^MemTotal:\s+(\d+)/m.exec(memory)?.[1]);
   const hostAvailableMemoryKiB = readLinuxHostAvailableMemoryKiB(memory);
@@ -218,11 +218,16 @@ export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waiting
   // MemAvailable already charges resident Shmem and the resident swap cache.
   // Keep headroom for pages currently held only in swap to return to RAM.
   const swappedOutKiB = Math.max(0, swapUsedKiB - swapCachedKiB);
+  const memoryFullPressureAvg10 = readLinuxMemoryFullPressureAvg10();
+  return { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB,
+    ...(memoryFullPressureAvg10 === undefined ? {} : { memoryFullPressureAvg10 }) };
+}
+
+export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waitingSliceResidentMemoryKiB = 0 } = {}) {
+  const hostMemory = readLinuxHostMemory();
+  const { hostAvailableMemoryKiB, hostTotalMemoryKiB, swappedOutKiB } = hostMemory;
   const availableMemoryKiB = Math.max(0,
     Math.min(hostTotalMemoryKiB, hostAvailableMemoryKiB + waitingResidentMemoryKiB) - swappedOutKiB);
-  const memoryFullPressureAvg10 = readLinuxMemoryFullPressureAvg10();
-  const hostMemory = { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB,
-    ...(memoryFullPressureAvg10 === undefined ? {} : { memoryFullPressureAvg10 }) };
   const uid = process.getuid();
   const cgroup = `/sys/fs/cgroup${jobsSlice(uid)}`;
   const readLimit = name => {

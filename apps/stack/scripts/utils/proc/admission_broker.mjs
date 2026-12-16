@@ -14,7 +14,7 @@ import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memo
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
-import { createHostCpuObserver, createJobScopeCpuObserver, isInAdmissionJobsSlice, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { createHostCpuObserver, createJobScopeCpuObserver, isInAdmissionJobsSlice, readLinuxAdmissionMemory, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 
@@ -131,6 +131,18 @@ const identityProjects = item => isScopedCoherence(item)
 
 const retainsCompilerMemoryFloor = item =>
   isFullCoherence(item) || item.compilerMemoryMeasurement === true || Boolean(item.compilerBudget);
+
+// External processes share this physical host. Neither queued-client credits
+// nor a larger jobs slice can spend the last tenth of installed memory.
+const hostMarginKiB = memory => Math.ceil((memory.hostTotalMemoryKiB ?? 0) / 10);
+const hostRoomKiB = memory => (memory.hostAvailableMemoryKiB ?? Infinity) - hostMarginKiB(memory);
+
+// A process can own an active slot and request another. Its existing
+// pages cannot pay for the new payload before that payload starts.
+function slotResidentKiB(slot, residentByRoot) {
+  if (slot.hasPayload === false) return 0;
+  return slot.workingSetKiB ?? residentByRoot?.get(slot.pid) ?? 0;
+}
 
 function slotMemoryChargeKiB(slot) {
   return slot.workingSetKiB ?? Math.max(slot.floorKiB, slot.peakWorkingSetKiB ?? 0);
@@ -320,18 +332,19 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [],
   }
   const residentMemoryKiB = [...residentByRoot.values()].reduce((sum, value) => sum + value, 0);
   const creditedResidentMemoryKiB = slots.reduce((sum, slot) =>
-    sum + (slot.workingSetKiB ?? Math.min(slot.floorKiB, residentByRoot.get(slot.pid) ?? 0)), 0);
+    sum + (slot.workingSetKiB ?? Math.min(slot.floorKiB, slotResidentKiB(slot, residentByRoot))), 0);
   const reservedMemoryKiB = slots.reduce((sum, slot) =>
     sum + (slot.reservedMemoryKiB ?? slotMemoryChargeKiB(slot)), workingSetGrowth(slots).largest);
   const releasableResidentMemoryKiB = slots.reduce((sum, slot) =>
-    sum + (slot.workingSetKiB ?? residentByRoot.get(slot.pid) ?? 0), 0);
-  const achievableMemoryKiB = Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + releasableResidentMemoryKiB);
+    sum + slotResidentKiB(slot, residentByRoot), 0);
+  const availableKiB = Math.min(memory.availableMemoryKiB, hostRoomKiB(memory));
+  const achievableMemoryKiB = Math.max(0, Math.min(memory.totalMemoryKiB, availableKiB + releasableResidentMemoryKiB));
   const achievableHostAvailableMemoryKiB = memory.hostAvailableMemoryKiB === undefined ? undefined
     : Math.min(memory.hostTotalMemoryKiB ?? memory.totalMemoryKiB, memory.hostAvailableMemoryKiB + releasableResidentMemoryKiB);
   return { ...memory, slotRssKiB, residentByRoot, reservedMemoryKiB, residentMemoryKiB, creditedResidentMemoryKiB, waitingResidentMemoryKiB,
     unscopedCensusRoots: unscopedRoots.size,
     achievableMemoryKiB, ...(achievableHostAvailableMemoryKiB !== undefined ? { achievableHostAvailableMemoryKiB } : {}),
-    unreservedMemoryKiB: Math.max(0, memory.availableMemoryKiB + creditedResidentMemoryKiB - reservedMemoryKiB) };
+    unreservedMemoryKiB: Math.max(0, availableKiB + creditedResidentMemoryKiB - reservedMemoryKiB) };
 }
 
 /** One Linux host authority. The control connection carries the finite
@@ -376,7 +389,7 @@ function diskIdlePath(slot) {
 export function createAdmissionBroker({ root,
   oldLockPath = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_LOCK_PATH : join(root, 'old-admission.lock'),
   oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
-  readCpuPressure, readHostAvailableMemoryKiB = readLinuxHostAvailableMemoryKiB,
+  readCpuPressure, readHostMemory = readLinuxHostMemory,
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
   readSlotMemoryPeakBytes = readProcessJobScopeMemoryPeakBytes,
   admitDisk = request => request.cacheBaseDir
@@ -662,9 +675,13 @@ export function createAdmissionBroker({ root,
       ? slot.admittedAt + p99DurationMs - now : undefined;
   }
   // Full PSI counts time when every non-idle task is stalled on memory.
-  // Hold new grants when that stall consumed at least half the last 10 seconds.
-  const memoryFullPressureThreshold = 50;
-  const hostMemoryStalled = () => sample.memoryFullPressureAvg10 >= memoryFullPressureThreshold;
+  const memoryFullPressureThreshold = 10;
+  const hostMemoryStalled = (memory = sample) => memory.memoryFullPressureAvg10 > memoryFullPressureThreshold;
+  function memoryWaitReason(requiredKiB, availableKiB, memory = sample) {
+    return hostMemoryStalled(memory)
+      ? { check: 'psi', requiredKiB, thresholdPercent: memoryFullPressureThreshold, observedPercent: memory.memoryFullPressureAvg10 }
+      : { check: 'slice', requiredKiB, availableKiB };
+  }
   function slotResourceBudget(observation = cpu) {
     const { pressure, slotCharges } = observation;
     let growthKiB = workingSetGrowth(slots.values()).largest;
@@ -676,7 +693,8 @@ export function createAdmissionBroker({ root,
       growthKiB += slotGrowthKiB(slot, chargeKiB);
       reservedCpuCores += slotCharges.get(slot) ?? slot.cpuCores;
     }
-    const memoryBalanceKiB = sample.availableMemoryKiB + (sample.creditedResidentMemoryKiB ?? 0) - reservedMemoryKiB;
+    const memoryBalanceKiB = Math.min(sample.availableMemoryKiB + (sample.creditedResidentMemoryKiB ?? 0) - reservedMemoryKiB,
+      hostRoomKiB(sample) - growthKiB);
     return { growthKiB, reservedMemoryKiB, totalCpuCores, reservedCpuCores, cpuPressureCores: pressure,
       unreservedCpuCores: Math.max(0, totalCpuCores - reservedCpuCores - pressure),
       unreservedMemoryKiB: hostMemoryStalled() ? 0 : Math.max(0, memoryBalanceKiB) };
@@ -781,8 +799,10 @@ export function createAdmissionBroker({ root,
       cpuCores: pledged ? Math.min(minimumCpuCores(head), headPledge.cpuCores) : 0,
     };
   }
+  const hasSlotPayload = slot => Boolean(slot.payloadStarted || slot.recovered);
+  const residentOf = slot => hasSlotPayload(slot) ? slotResidentKiB(slot, sampledResidentByRoot) : 0;
   function slotGrowthKiB(slot, chargeKiB = slotMemoryChargeKiB(slot)) {
-    const residentKiB = slot.workingSetKiB ?? sampledResidentByRoot?.get(slot.pid) ?? 0;
+    const residentKiB = residentOf(slot);
     return Math.max(0, chargeKiB - residentKiB);
   }
   function slotHostCommitmentKiB(item, slot) {
@@ -830,7 +850,8 @@ export function createAdmissionBroker({ root,
   }
   function ordinaryCapacityWaiter(item, budget) {
     return !isCommitEntry(item) && !item.slot && canEnterServiceOrder(item) && hasMemoryForTurn(item, budget)
-      && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores;
+      && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores
+      && minimumFloor(item) <= (sample.achievableHostAvailableMemoryKiB ?? Infinity) - hostMarginKiB(sample);
   }
   // Admission can reclaim at most every admitted slot's memory. A floor above
   // that waits for memory outside admission to leave, so holding fitting work
@@ -868,7 +889,7 @@ export function createAdmissionBroker({ root,
   function memoryCapacityFits(item) {
     // The jobs slice limit is a separate constraint from physical host memory.
     const hostTotalMemoryKiB = sample.hostTotalMemoryKiB ?? Infinity;
-    return minimumFloor(item) <= sample.totalMemoryKiB
+    return minimumFloor(item) <= Math.min(sample.totalMemoryKiB, hostTotalMemoryKiB - hostMarginKiB(sample))
       && (item.autoHostMemoryFloorKiB ?? 0) <= hostTotalMemoryKiB
       && (!isTypeScriptCompilationClass(item.resourceClass ?? item.className) || item.floorKiB <= compilerHostCapacityKiB());
   }
@@ -889,7 +910,7 @@ export function createAdmissionBroker({ root,
       let clearsShortfall;
       switch (reason.check) {
         case 'host-floor':
-          clearsShortfall = (sampledResidentByRoot?.get(slot.pid) ?? 0)
+          clearsShortfall = residentOf(slot)
             + Math.min(slotHostCommitmentKiB(item, slot) + growth.freedBy(slot), Math.max(0, (sample.hostAvailableMemoryKiB ?? 0) - reason.availableKiB))
             >= reason.requiredKiB - reason.availableKiB;
           break;
@@ -1256,12 +1277,11 @@ export function createAdmissionBroker({ root,
     }
   }
   let sampledResidentByRoot;
-  async function observe() {
-    const now = Date.now();
-    const memorySlots = [...slots.values()].map(slot => {
+  function observeSlots() {
+    return [...slots.values()].map(slot => {
       // READY precedes the client's scope setup. Existing jobs adopted by
       // a successor can already be measured, including pre-signal clients.
-      const hasPayload = Boolean(slot.payloadStarted || slot.recovered);
+      const hasPayload = hasSlotPayload(slot);
       const measured = hasPayload ? readSlotWorkingSetKiB(slot.pid) : null;
       const workingSetKiB = Number.isSafeInteger(measured) && measured > 0 ? measured : undefined;
       if (workingSetKiB !== undefined) {
@@ -1271,6 +1291,9 @@ export function createAdmissionBroker({ root,
       return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
         scopeWorkingSetKiB: workingSetKiB, hasPayload, peakWorkingSetKiB: slot.peakWorkingSetKiB };
     });
+  }
+  async function observe(memorySlots = observeSlots()) {
+    const now = Date.now();
     const { slotRssKiB, residentByRoot, ...resources } = await sampleResources({
       slots: memorySlots, waiters: waiting.filter(item => !item.slot).map(({ pid }) => ({ pid })) });
     sampledResidentByRoot = residentByRoot;
@@ -1631,7 +1654,7 @@ export function createAdmissionBroker({ root,
     const running = [...activeSlots].map(slot => [
       Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slotMemoryChargeKiB(slot), capacityKiB),
       Math.min(cpu.slotCharges.get(slot) ?? slot.cpuCores ?? 0, capacityCores),
-      sampledResidentByRoot?.get(slot.pid) ?? 0, slot,
+      residentOf(slot), slot,
     ]);
     let at = 0;
     let hostAvailableKiB = sample.hostAvailableMemoryKiB ?? 0;
@@ -1681,7 +1704,7 @@ export function createAdmissionBroker({ root,
    * p99 takes the mean recorded p99; with none recorded, or no achievable
    * memory, there is no projection (null). */
   function projectedArrivalStartMs(now, arrival, budget = slotResourceBudget()) {
-    if (hostMemoryStalled()) return null;
+    if (hostMemoryStalled() || (arrival?.floorKiB ?? 1) > sample.achievableMemoryKiB) return null;
     if (arrival) orderWaiting();
     const serviceComparison = compareService(now);
     const queued = waiting.filter(item => !item.slot && canHoldHead(item, budget)
@@ -1717,7 +1740,7 @@ export function createAdmissionBroker({ root,
     let growthKiB = growth.largest;
     let heldCores = 0;
     for (const slot of slots.values()) {
-      const residentKiB = slot.workingSetKiB ?? sampledResidentByRoot?.get(slot.pid) ?? 0;
+      const residentKiB = residentOf(slot);
       const chargeKiB = slotMemoryChargeKiB(slot);
       const unusedKiB = slotGrowthKiB(slot, chargeKiB);
       growthKiB += unusedKiB;
@@ -1996,9 +2019,7 @@ export function createAdmissionBroker({ root,
         item.waitingForMemory = minimumFloorKiB > offerMemoryKiB;
         item.waitingForCpu = !item.waitingForMemory;
         item.waitReason = item.waitingForMemory
-          ? hostMemoryStalled() ? { check: 'psi', requiredKiB: minimumFloorKiB, thresholdPercent: memoryFullPressureThreshold,
-            observedPercent: sample.memoryFullPressureAvg10 }
-            : { check: 'slice', requiredKiB: minimumFloorKiB, availableKiB: offerMemoryKiB }
+          ? memoryWaitReason(minimumFloorKiB, offerMemoryKiB)
           : { check: 'cpu', requiredCores: item.floorOptions ? Math.min(...item.floorOptions
             .filter(option => option.floorKiB <= offerMemoryKiB).map(option => accountedCpuCores(item, option.workers)))
             : minimumCpuCores(item), availableCores: offerCpuCores };
@@ -2413,13 +2434,24 @@ export function createAdmissionBroker({ root,
         let hostMemoryFits = true;
         try {
           disk = await observeDiskAtOffer(item);
-          if (disk.admitted && checkHostMemoryFloor) {
-            const hostAvailableMemoryKiB = readHostAvailableMemoryKiB();
-            const availableKiB = hostMemoryFloorAvailableKiB(item, { availableKiB: hostAvailableMemoryKiB });
-            hostMemoryFits = availableKiB >= item.autoHostMemoryFloorKiB;
-            if (!hostMemoryFits) {
-              sample = { ...sample, hostAvailableMemoryKiB };
-              item.waitReason = { check: 'host-floor', requiredKiB: item.autoHostMemoryFloorKiB, availableKiB };
+          if (disk.admitted) {
+            // READY may follow a lengthy workspace acquisition. The provisional
+            // slot is already charged, so check its growth exactly once.
+            // Refresh recovered holders too. Only unscoped payloads need
+            // the process census to avoid reusing stale resident credits.
+            const memorySlots = observeSlots();
+            const unscoped = memorySlots.some(slot => slot.hasPayload && slot.scopeWorkingSetKiB === undefined);
+            if (unscoped) await observe(memorySlots);
+            const host = unscoped ? sample : readHostMemory();
+            const { growthKiB } = slotResourceBudget();
+            const roomKiB = hostRoomKiB(host);
+            if (hostMemoryStalled(host) || !(roomKiB >= growthKiB)) {
+              hostMemoryFits = false;
+              item.waitReason = memoryWaitReason(growthKiB, roomKiB, host);
+            } else if (checkHostMemoryFloor) {
+              const availableKiB = hostMemoryFloorAvailableKiB(item, { availableKiB: host.hostAvailableMemoryKiB });
+              hostMemoryFits = availableKiB >= item.autoHostMemoryFloorKiB;
+              if (!hostMemoryFits) item.waitReason = { check: 'host-floor', requiredKiB: item.autoHostMemoryFloorKiB, availableKiB };
             }
           }
         }
@@ -2440,6 +2472,7 @@ export function createAdmissionBroker({ root,
           if (item.noWait) refuse(item, 'HSTACK_MEMORY_BUSY');
           else {
             returnOffer(item);
+            item.waitingForMemory = true;
             send(socket, { kind: 'capacity-wait', releasedReservation: true });
           }
           await releaseDecision();

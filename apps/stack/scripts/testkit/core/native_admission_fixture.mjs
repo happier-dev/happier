@@ -271,7 +271,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const processes = () => snapshot ??= readProcesses();
     return readAdmissionMemorySample({ slots, waiters, readProcesses: processes, readMemory,
       readWaitingResidentKiB: pid => processes().get(pid)?.pssKiB });
-  }, readHostAvailableMemoryKiB: () => readMemory().hostAvailableMemoryKiB });
+  }, readHostMemory: readMemory });
   if (await serveAdmissionBroker(broker)) {
     // One fixture broker watches its owned root lifetime; teardown must not
     // leave a detached host behind after the temporary worker is removed.
