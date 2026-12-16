@@ -62,7 +62,8 @@ describe('ProviderIdentityItems catalog recovery', () => {
 
     async function refreshHome() {
         const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
-        await act(async () => { await setActiveServer({ serverId: homeId }); });
+        // Re-selecting the same device Home is a no-op. Tab selection publishes a fresh Home generation.
+        await act(async () => { await setActiveServer({ serverId: homeId, scope: 'tab' }); });
     }
 
     it('retains an eligible provider through a failed refresh and recovers through Retry', async () => {

@@ -4,7 +4,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 
-import { createDeferred, createRootLayoutFeaturesResponse, renderHook, renderScreen } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -142,10 +142,39 @@ it('asks as the signed Account, replacing only the reserved connection row befor
     await account.unmount();
 
     holdEntry = false;
+    const reopened = await renderAccount(credentials);
+    try {
+        expect(reopened.findByTestId(githubConnect)).not.toBeNull();
+        await flushHookEffects();
+        expect(homes.requestsFor(entryPath).map(({ token }) => token)).toEqual([null, credentials.token]);
+    } finally {
+        await reopened.unmount();
+    }
+
+    // A linked provider changes the catalog inputs even when the Account page is closed.
+    homes.answer(serverId, '/v1/account/profile', { body: AccountProfileSchema.parse({
+        id: accountId,
+        linkedProviders: [{
+            id: 'github', login: 'alice', displayName: 'Alice', avatarUrl: null,
+            profileUrl: null, showOnProfile: false,
+        }],
+    }) });
+    const { sync } = await import('@/sync/sync');
+    await act(async () => { await sync.refreshProfile(); });
+    expect(storage.getState().profile.linkedProviders?.map(provider => provider.id)).toEqual(['github']);
+    expect(homes.requestsFor(entryPath).map(({ token }) => token)).toEqual([null, credentials.token]);
+    const linked = await renderAccount(credentials);
+    try {
+        await vi.waitFor(() => expect(homes.requestsFor(entryPath).map(({ token }) => token))
+            .toEqual([null, credentials.token, credentials.token]));
+    } finally {
+        await linked.unmount();
+    }
+
     const signedOut = await renderAccount(null);
     expect(signedOut.findByTestId(githubConnect)).toBeNull();
     await vi.waitFor(() => expect(homes.requestsFor(entryPath).map(({ token }) => token))
-        .toEqual([null, credentials.token, null]));
+        .toEqual([null, credentials.token, credentials.token, null]));
     expect(signedOut.findByTestId(githubConnect)).toBeNull();
     await signedOut.unmount();
 });
