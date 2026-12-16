@@ -1143,7 +1143,7 @@ export function DesignHomePage({
             layout="line"
             title={`${emptyTitle} among those listed so far.`}
             action={
-              <Button title="Show more" variant="secondary" size="small" disabled={!showMore} onPress={showMore} />
+              <Button title="Show more" variant="secondary" size="small" disabled={!showMore} onPress={() => showMore?.()} />
             }
           />
         ) : (
