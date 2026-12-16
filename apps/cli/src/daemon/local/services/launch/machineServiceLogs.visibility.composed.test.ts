@@ -127,6 +127,16 @@ describe('workspace service log visibility', () => {
         const terminals = createTerminalPtySessionManager({ ptyProvider, env: {}, platform: 'linux',
             config: { bufferMaxBytes: 1_000_000, bufferMaxEvents: 1000, urlParseBufferLimit: 32_768,
                 maxWriteChunkBytes: 16_384, defaultCols: 80, defaultRows: 24 } });
+        const waitForTerminalOutput = async (terminalId: string, marker: string) => {
+            let sawOutput = false;
+            const stopObserving = terminals.observeOutput({ terminalId, maxLength: 4096,
+                onOutput: line => { if (line.includes(marker)) sawOutput = true; } });
+            try {
+                await vi.waitFor(() => expect(sawOutput, `Waiting for ${marker}`).toBe(true), { timeout: 10_000 });
+            } finally {
+                stopObserving();
+            }
+        };
         // Every byte a Service read discloses comes through its terminal's log port.
         const terminalLogReads: string[] = [];
         const start = async (accountId: string) => {
@@ -202,9 +212,10 @@ describe('workspace service log visibility', () => {
             const custodianService = await start('custodian');
             const bobService = await start('bob');
             const carolService = await start('carol');
-            await vi.waitFor(() => expect(terminals.read({ terminalId: custodianService.terminalView!.terminalId, cursor: 0,
-                maxBytes: 4096, maxEvents: 100 })).toMatchObject({ ok: true, events: expect.arrayContaining([
-                expect.objectContaining({ data: expect.stringContaining('custodian terminal output') })]) }), { timeout: 10_000 });
+            await Promise.all([
+                waitForTerminalOutput(custodianService.terminalView!.terminalId, 'custodian terminal output'),
+                waitForTerminalOutput(bobService.terminalView!.terminalId, 'bob terminal output'),
+            ]);
             const page = (accountId: string) => ({ ok: true, result: { kind: 'page', page: { text: expect.stringContaining(`${accountId} terminal output`) } } });
             const refused = { ok: false, errorCode: 'terminal_forbidden' };
 
