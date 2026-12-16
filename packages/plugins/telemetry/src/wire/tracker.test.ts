@@ -71,6 +71,40 @@ describe('PostgresWireTracker', () => {
         expect(observations.filter(item => item.kind === 'execution')).toHaveLength(4);
     });
 
+    it.each([
+        ['simple', 'after error'], ['extended', 'after error'],
+        ['simple', 'before error'], ['extended', 'before error'],
+    ] as const)('records a %s query sent before ReadyForQuery when Sync was sent %s', (protocol, syncOrder) => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        const parse = (name: string, sql: string) => frame('P', Buffer.concat([Buffer.from(name + '\0' + sql + '\0'), int16(0)]));
+        tracker.frontend(Buffer.concat([parse('bad', 'SELECT missing'), frame('H')]));
+        const skipped = Buffer.concat([parse('skipped', 'SELECT 2'), frame('S')]);
+        if (syncOrder === 'before error') tracker.frontend(skipped);
+        tracker.backend(frame('E', 'SERROR\0C42703\0\0'));
+        if (syncOrder === 'after error') tracker.frontend(skipped);
+        const next = protocol === 'simple' ? frame('Q', 'SELECT 3\0') : Buffer.concat([
+            parse('next', 'SELECT 3'),
+            frame('B', Buffer.concat([Buffer.from('portal\0next\0'), int16(0), int16(0), int16(0)])),
+            frame('E', Buffer.concat([Buffer.from('portal\0'), int32(0)])), frame('S'),
+        ]);
+        tracker.frontend(next);
+        tracker.backend(Buffer.concat([ready(), ...(protocol === 'extended' ? [frame('1'), frame('2')] : []),
+            frame('C', 'SELECT 1\0'), ready()]));
+        expect(observations).toMatchObject([
+            { kind: 'execution', rawSql: 'SELECT missing', outcome: 'error' },
+            { kind: 'execution', rawSql: 'SELECT 3', protocol, outcome: 'success' },
+        ]);
+    });
+
+    it('handles a failed implicit commit at Sync without discarding the next cycle', () => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        tracker.frontend(Buffer.concat([frame('S'), frame('Q', 'SELECT 3\0')]));
+        tracker.backend(Buffer.concat([frame('E', 'SERROR\0C23503\0\0'), ready(), frame('C', 'SELECT 1\0'), ready()]));
+        expect(observations).toMatchObject([{ kind: 'execution', rawSql: 'SELECT 3', outcome: 'success' }]);
+    });
+
     it('records a fatal simple-query error once when PostgreSQL closes without ReadyForQuery', () => {
         const observations: WireObservation[] = [];
         const tracker = connected(observations);

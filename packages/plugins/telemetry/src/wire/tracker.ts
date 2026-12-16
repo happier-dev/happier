@@ -41,7 +41,7 @@ export class PostgresWireTracker {
     private operations: Operation[] = [];
     private cursor = 0;
     private stopped = false;
-    private recovering = false;
+    private awaitingRecoverySync = false;
     private transaction: Transaction | undefined;
     private executionSequence = 0;
     private transactionSequence = 0;
@@ -85,7 +85,7 @@ export class PostgresWireTracker {
         this.operations.push({ ...operation, startedAt: Date.now(), monotonicStart: performance.now(), rows: 0, statementIndex: 0 });
     }
     private clientFrame(tag: string, body: Buffer): void {
-        if (this.recovering && tag !== 'S') return;
+        if (this.awaitingRecoverySync && tag !== 'S') return;
         const reader = new WireReader(body);
         switch (tag) {
             case 'Q': {
@@ -115,7 +115,9 @@ export class PostgresWireTracker {
             }
             case 'E': { const name = reader.string(); reader.int32(); reader.end(); this.enqueue({ kind: 'execute', name }); break; }
             case 'C': case 'D': { const target = reader.value(1).toString(); const name = reader.string(); reader.end(); this.enqueue({ kind: tag === 'C' ? 'close' : 'describe', name, target }); break; }
-            case 'S': this.enqueue({ kind: 'sync' }); break;
+            case 'S':
+                this.awaitingRecoverySync = false;
+                this.enqueue({ kind: 'sync' }); break;
             case 'p': case 'H': case 'X': case 'd': case 'c': case 'f': break;
             default: this.unsupported('unknown-message');
         }
@@ -148,16 +150,17 @@ export class PostgresWireTracker {
                 if (operation.kind === 'query') {
                     // Keep the batch queued for ReadyForQuery, even though ErrorResponse ends execution.
                     operation.failed = true;
-                } else {
+                } else if (operation.kind !== 'sync') {
+                    // A queued Sync ends the failed segment. An error processing Sync
+                    // itself still receives ReadyForQuery without skipping another segment.
                     this.cursor++;
                     while (this.cursor < this.operations.length && this.operations[this.cursor]?.kind !== 'sync') this.cursor++;
-                    this.recovering = true;
+                    this.awaitingRecoverySync = this.operations[this.cursor]?.kind !== 'sync';
                 }
                 break;
             }
             case 'Z':
                 if (operation?.kind === 'query' || operation?.kind === 'sync') this.cursor++;
-                this.recovering = false;
                 if (body[0] === 73) { this.finishTransaction(this.transaction?.outcome ?? 'incomplete'); this.portals.clear(); }
                 else if (body[0] === 84) {
                     if (!this.transaction) this.beginTransaction(Date.now(), performance.now());
