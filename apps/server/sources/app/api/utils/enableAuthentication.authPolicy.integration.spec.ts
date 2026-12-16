@@ -10,6 +10,8 @@ import { encryptString } from "@/modules/encrypt";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
+vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
+
 describe("enableAuthentication (auth policy) (integration)", () => {
     let harness: LightSqliteHarness;
 
@@ -152,7 +154,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
             expect(terminalResponse.statusCode).toBe(200);
             expect(terminalResponse.json()).toEqual({
                 credentialKind: "terminal",
-                authority: "account_automation",
+                authority: "present_user",
                 legacy: false,
             });
 

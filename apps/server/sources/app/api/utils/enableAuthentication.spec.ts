@@ -28,7 +28,9 @@ vi.mock("@/app/auth/auth", () => ({
     auth: { verifyToken, verifyTokenDisposition },
 }));
 
-vi.mock("@/app/auth/enforceLoginEligibility", () => ({
+// Only the asynchronous decision is controlled here; the cached fast path stays the real owner's.
+vi.mock("@/app/auth/enforceLoginEligibility", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/app/auth/enforceLoginEligibility")>(),
     enforceLoginEligibility,
 }));
 

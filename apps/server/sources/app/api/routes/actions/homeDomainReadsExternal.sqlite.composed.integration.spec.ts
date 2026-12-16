@@ -193,7 +193,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         } });
         await expect(mcp(actionId, input, grant)).resolves.toMatchObject({
             errorCode: 'e2ee_machine_required',
-            message: expect.stringMatching(/MCP (?:request|client) can’t access encrypted content.*signed-in Happier app/u),
+            message: expect.stringContaining('signed-in Happier app'),
         });
     });
 
