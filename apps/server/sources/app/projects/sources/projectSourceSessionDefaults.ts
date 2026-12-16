@@ -6,19 +6,35 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { managedPlacementAudienceInTx } from '@/app/teams/managedPlacementAudience';
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 const storedDefaults = createStoredReadSchema(ProjectSessionDefaultsV1Schema);
 type LeafRead = Readonly<{ ok: true; sessionDefaults?: ProjectSessionDefaultsLeafV1 }>
     | Readonly<{ ok: false; error: 'source_invalid' }>;
 
-/** Called only after Source admission; metadata lists never reach this leaf. */
-export async function readProjectSourceSessionDefaultsInTx(tx: Tx, sourceId: string): Promise<LeafRead> {
-    const row = await tx.projectSourceSessionDefaults.findUnique({ where: { sourceId }, select: { revision: true, defaults: true } });
-    if (!row) return { ok: true };
+const missingLeaf = { ok: true } as const;
+
+function projectDefaults(row: Readonly<{ revision: number; defaults: unknown }> | undefined | null): LeafRead {
+    if (!row) return missingLeaf;
     if (row.defaults === null) return { ok: true, sessionDefaults: { revision: row.revision, defaults: null } };
     const defaults = storedDefaults.safeParse(row.defaults);
     return defaults.success ? { ok: true, sessionDefaults: { revision: row.revision, defaults: defaults.data } }
         : { ok: false, error: 'source_invalid' };
+}
+
+/** Called only after Source admission; metadata lists never reach this leaf. */
+export async function readProjectSourceSessionDefaultsInTx(tx: Tx, sourceId: string): Promise<LeafRead> {
+    return projectDefaults(await tx.projectSourceSessionDefaults.findUnique({ where: { sourceId }, select: { revision: true, defaults: true } }));
+}
+
+export async function readProjectSourcesSessionDefaultsInTx(tx: Tx, sourceIds: readonly string[]): Promise<ReadonlyMap<string, LeafRead>> {
+    const result = new Map<string, LeafRead>();
+    for (const ids of portableQueryChunks({ values: sourceIds, bindingsPerValue: 1 })) {
+        const rows = await tx.projectSourceSessionDefaults.findMany({ where: { sourceId: { in: [...ids] } },
+            select: { sourceId: true, revision: true, defaults: true } });
+        for (const row of rows) result.set(row.sourceId, projectDefaults(row));
+    }
+    return result;
 }
 
 /** Parent Source lock owns first insertion; prepare all refusals before either record is mutated. */

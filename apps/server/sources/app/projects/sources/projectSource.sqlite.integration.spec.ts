@@ -64,6 +64,80 @@ describe('Source catalog real SQLite owner', () => {
         expect(reads).toBe(1);
     });
 
+    it('reads the exact Source batch once while preserving a private Source refusal and current names', async () => {
+        const [owner, other] = await Promise.all([account(), account()]);
+        const owned = await inTx(async tx => {
+            const sources = [];
+            for (let index = 0; index < 7; index++) {
+                sources.push(await createProjectSourceInTx(tx, owner.id, {
+                    serverId, requestKey: crypto.randomUUID(), name: `readable-${index}`,
+                }));
+            }
+            return sources;
+        });
+        const privateResult = await inTx(tx => createProjectSourceInTx(tx, other.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'other-account-private',
+        }));
+        if (!privateResult.ok || owned.some(result => !result.ok)) throw new Error('Expected admitted Source fixtures');
+        const visible = owned.flatMap(result => result.ok ? [result.source] : []);
+        const hidden = privateResult.source.id;
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            async function measure<T>(read: () => Promise<T>) {
+                let selectedReads = 0;
+                const stop = observeSqliteRequests({ before: request => {
+                    if (['ProjectSource', 'ProjectSourceSessionDefaults'].includes(request.model ?? '')
+                        && request.action.startsWith('find')) selectedReads++;
+                } });
+                try {
+                    const body = await read();
+                    return { selectedReads, body };
+                } finally { stop(); }
+            }
+            function read(actor: string, ids: string[]) {
+                return measure(async () => {
+                    const response = await app.inject({ method: 'POST', url: '/v1/projects/sources/read',
+                        headers: { 'x-test-user-id': actor }, payload: { sourceIds: ids } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                });
+            }
+            const smallIds = [hidden, visible[0]!.id];
+            const wideIds = [hidden, ...visible.map(row => row.id)];
+            async function readIndividually(ids: string[]) {
+                return measure(async () => {
+                    for (const id of ids) {
+                        const response = await app.inject({ method: 'GET', url: `/v1/projects/sources/${id}?serverId=${serverId}`,
+                            headers: { 'x-test-user-id': owner.id } });
+                        expect(response.statusCode, response.body).toBe(id === hidden ? 404 : 200);
+                    }
+                });
+            }
+            const singleSmall = await readIndividually(smallIds);
+            const singleWide = await readIndividually(wideIds);
+            console.info('Project Source individual reads', { small: singleSmall.selectedReads, wide: singleWide.selectedReads });
+            const small = await read(owner.id, smallIds);
+            const wide = await read(owner.id, wideIds);
+            expect(small.body.results).toMatchObject([
+                { sourceId: hidden, result: { ok: false, error: 'source_unavailable' } },
+                { sourceId: visible[0]!.id, result: { ok: true, source: { id: visible[0]!.id, name: 'readable-0' } } },
+            ]);
+            expect(wide.body.results).toMatchObject([
+                small.body.results[0], ...visible.map(row => ({ sourceId: row.id, result: { ok: true, source: { id: row.id, name: row.name } } })),
+            ]);
+            expect(small.selectedReads).toBeGreaterThan(0);
+            expect(wide.selectedReads).toBe(small.selectedReads);
+            console.info('Project Source batch reads', { small: small.selectedReads, wide: wide.selectedReads });
+            await db.projectSource.update({ where: { id: visible[0]!.id }, data: { name: 'renamed', revision: { increment: 1 } } });
+            expect((await read(owner.id, [visible[0]!.id])).body.results).toMatchObject([
+                { result: { ok: true, source: { name: 'renamed', revision: 2 } } },
+            ]);
+            expect((await read(other.id, [hidden, visible[0]!.id])).body.results).toMatchObject([
+                { result: { ok: true, source: { name: 'other-account-private' } } },
+                { result: { ok: false, error: 'source_unavailable' } },
+            ]);
+        });
+    });
+
     it('widens retained SQLite Sources without losing either FK child, data, indexes or integrity', async () => {
         const migrationName = '20261027122000_project_source_optional_repository';
         const tombstoneMigration = '20261103133000_project_source_tombstone';

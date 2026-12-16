@@ -149,6 +149,11 @@ const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ o
   /** A Source that carries a setup: the link this Home renders for it (null when the Home cannot render one). */
   setupLink: z.optional(z.nullable(z.string().check(z.minLength(1)))) }));
 export const ProjectSourcesReadOutputV1Schema = lazyZodSchema(() => z.union([ProjectSourcesReadSuccessV1Schema, ProjectSourcesFailureV1Schema]));
+export const PROJECT_SOURCES_READ_BATCH_PATH_V1 = '/v1/projects/sources/read';
+export const ProjectSourcesReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({ sourceIds: z.array(id).check(z.minLength(1)) }));
+export const ProjectSourcesReadBatchOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  results: z.array(z.strictObject({ sourceId: id, result: ProjectSourcesReadOutputV1Schema })),
+}));
 export const ProjectSourcesCreateOutputV1Schema: typeof ProjectSourcesReadOutputV1Schema = ProjectSourcesReadOutputV1Schema;
 /** The Action can also link the saved Source to an accepted private checkout. */
 export const ProjectSourcesCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({

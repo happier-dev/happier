@@ -41,7 +41,7 @@ import {
 } from '@/app/teams/groups/effectiveGroupMembership';
 import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, type ProjectSourceAccessCapture } from './projectSourceReadCapture';
 import { lockProjectSourceForDefaultsInTx } from './projectSourceWriteLock';
-import { readProjectSourceSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
+import { readProjectSourceSessionDefaultsInTx, readProjectSourcesSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
 import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
 import { mayPublishProjectSourceSetupArtifact } from './projectSourceContentReferences';
 
@@ -573,9 +573,27 @@ export async function readProjectSourceInTx(tx: Tx, actorAccountId: string, inpu
     if (!parsed.success) return invalid();
     const loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, parsed.data.sourceId, authentication);
     if (!loaded.ok) return loaded.failure;
-    const defaults = await readProjectSourceSessionDefaultsInTx(tx, loaded.source.id);
+    return projectSourceDetail(loaded, await readProjectSourceSessionDefaultsInTx(tx, loaded.source.id));
+}
+
+function projectSourceDetail(loaded: ProjectSourceAccess,
+    defaults: Awaited<ReturnType<typeof readProjectSourceSessionDefaultsInTx>>) {
     return defaults.ok ? { ...defaults, source: loaded.source, canManage: loaded.canManage,
         canManageOwner: loaded.canManageOwner, canManageSessionDefaults: loaded.canManageOwner } : defaults;
+}
+
+/** Exact per-id results share the same admission and detail projection as a single Source read. */
+export async function readProjectSourcesInTx(tx: Tx, actorAccountId: string, sourceIds: readonly string[], authentication: Authentication = {}):
+    Promise<ReadonlyArray<{ sourceId: string; result: ProjectSourcesReadOutputV1 }>> {
+    const ids = [...new Set(sourceIds)];
+    const loaded = await resolveProjectSourcesAccessInTx(tx, actorAccountId, ids, authentication);
+    const defaults = await readProjectSourcesSessionDefaultsInTx(tx, ids.filter(id => loaded.get(id)?.ok));
+    return ids.map(sourceId => {
+        const entry = loaded.get(sourceId);
+        const result = !entry ? unavailable() : !entry.ok ? entry.failure
+            : projectSourceDetail(entry, defaults.get(sourceId) ?? { ok: true });
+        return { sourceId, result };
+    });
 }
 
 /** Source writes and key preparation admit the same prospective audience and owner. */

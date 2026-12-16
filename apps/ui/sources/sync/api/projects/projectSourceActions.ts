@@ -1,6 +1,8 @@
 import {
     ProjectSourcesListInputV1Schema, ProjectSourcesListOutputV1Schema,
     ProjectSourcesReadInputV1Schema, ProjectSourcesReadOutputV1Schema,
+    PROJECT_SOURCES_READ_BATCH_PATH_V1, ProjectSourcesReadBatchOutputV1Schema, ProjectSourcesFailureV1Schema,
+    type ProjectSourcesReadOutputV1,
     ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateOutputV1Schema,
     ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema,
     ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
@@ -8,7 +10,7 @@ import {
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
 import type { CredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import type { ServerFetch } from '@/sync/http/client';
@@ -17,6 +19,8 @@ import { changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type Proj
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 export type ListedProjectSourceRequirements = Readonly<{
     scope: ServerAccountScope;
@@ -26,12 +30,53 @@ export type ListedProjectSourceRequirements = Readonly<{
 type SourceAccountPort = ServerAccountScope & Readonly<{
     credentialAuthorityKind: CredentialAuthorityKind;
     request: ServerFetch;
+    readTransport?: CapturedServerReadTransport;
     assertCurrent(): void;
     workflowArtifacts: Readonly<{
         read(artifactId: string, options?: ProjectSourceArtifactReadOptionsV1): ReturnType<WorkflowDefinitionArtifactOperations['read']>;
     }>;
 }>;
 type Schema<T> = Readonly<{ parse(value: unknown): T }>;
+
+type SourceReadAnswer = ProjectSourcesReadOutputV1 | ActionExecuteFailure | undefined;
+const sourceBatchReads = createScopedBatchResolutionSingleFlight<SourceReadAnswer>();
+
+async function readProjectSourceBatch(transport: CapturedServerReadTransport, sourceId: string, signal?: AbortSignal): Promise<SourceReadAnswer> {
+    const results = await sourceBatchReads.run('project-source-detail-v1', [sourceId], async (ids, sharedSignal) => {
+        if (ids.length === 1) return new Map([[ids[0]!, undefined]]);
+        return transport.read(PROJECT_SOURCES_READ_BATCH_PATH_V1, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sourceIds: ids }), signal: sharedSignal,
+        }, undefined, async response => {
+            const body: unknown = await response.json().catch(() => null);
+            const forAll = (answer: SourceReadAnswer) => new Map(ids.map(id => [id, answer]));
+            if (!response.ok) {
+                // Older Homes report an unknown route before any domain handler can run.
+                if (response.status === 404 && body && typeof body === 'object'
+                    && 'error' in body && body.error === 'Not found'
+                    && 'path' in body && body.path === PROJECT_SOURCES_READ_BATCH_PATH_V1
+                    && 'method' in body && body.method === 'POST') return forAll(undefined);
+                const failure = ProjectSourcesFailureV1Schema.safeParse(body);
+                if (failure.success) return forAll(failure.data);
+                const errorCode = response.status === 401 ? 'action_home_signed_out'
+                    : response.status === 403 ? 'action_forbidden' : 'invalid_action_output';
+                return forAll(projectConfirmedActionHttpRefusal(readActionFailureEnvelope(body)
+                    ?? { ok: false, errorCode, error: errorCode }, response.status, body));
+            }
+            const batch = ProjectSourcesReadBatchOutputV1Schema.safeParse(body);
+            const invalid = () => forAll({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
+            if (!batch.success || batch.data.results.length !== ids.length) return invalid();
+            const remaining = new Set(ids);
+            const rows = new Map<string, SourceReadAnswer>();
+            for (const { sourceId, result } of batch.data.results) {
+                if (!remaining.delete(sourceId) || (result.ok && result.source.id !== sourceId)) return invalid();
+                rows.set(sourceId, result);
+            }
+            return rows;
+        });
+    }, { scope: [transport.scope ?? transport.key, transport.key], signal });
+    return results.get(sourceId);
+}
 
 /** Transport below the Action front door, bound to its authenticated Account channel. */
 export function createProjectSourceActionDeps(account: SourceAccountPort, options: Readonly<{
@@ -86,19 +131,22 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
             }
             return projectConfirmedActionHttpRefusal(output, response.status, payload);
         } catch (error) {
-            const failure = scopeFailure(error);
-            if (failure) return failure;
-            const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
-                ? error.code.trim()
-                : null;
-            if (rawCode && rawCode !== 'ECONNREFUSED' && rawCode !== 'ECONNRESET' && rawCode !== 'ETIMEDOUT' && rawCode !== 'ENOTFOUND' && rawCode !== 'ERR_NETWORK') {
-                return { ok: false, errorCode: rawCode, error: rawCode };
-            }
-            const outcome = classifyHttpMutationRequestFailure({ error, issued, signal: context?.signal });
-            const errorCode = outcome === 'cancelled' || (method === 'GET' && context?.signal?.aborted) ? 'cancelled'
-                : method !== 'GET' && outcome === 'outcome_unknown' ? 'outcome_unknown' : 'home_unreachable';
-            return { ok: false, errorCode, error: errorCode };
+            return requestFailure(error, method, issued, context?.signal);
         }
+    }
+    function requestFailure(error: unknown, method: string, issued: boolean, signal?: AbortSignal): ActionExecuteFailure {
+        const failure = scopeFailure(error);
+        if (failure) return failure;
+        const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
+            ? error.code.trim()
+            : null;
+        if (rawCode && rawCode !== 'ECONNREFUSED' && rawCode !== 'ECONNRESET' && rawCode !== 'ETIMEDOUT' && rawCode !== 'ENOTFOUND' && rawCode !== 'ERR_NETWORK') {
+            return { ok: false, errorCode: rawCode, error: rawCode };
+        }
+        const outcome = classifyHttpMutationRequestFailure({ error, issued, signal });
+        const errorCode = outcome === 'cancelled' || (method === 'GET' && signal?.aborted) ? 'cancelled'
+            : method !== 'GET' && outcome === 'outcome_unknown' ? 'outcome_unknown' : 'home_unreachable';
+        return { ok: false, errorCode, error: errorCode };
     }
     function admitHome(serverId: string) {
         if (!areServerProfileIdentifiersEquivalent(serverId, account.serverId)) throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
@@ -123,6 +171,18 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
                     && areServerProfileIdentifiersEquivalent(listed.scope.serverId, account.serverId)
                     ? listed.rows.get(input.sourceId) : undefined;
                 if (source) return { ok: true as const, source, canManage: false };
+                if (account.readTransport && account.credentialAuthorityKind === 'account' && context?.surface === 'ui'
+                    && context.authority === 'present_user' && !context.externalActionCredential
+                    && !context.externalActionExecutionAuthorization && !context.rpcSessionAuthorization) {
+                    try {
+                        const answer = await readProjectSourceBatch(account.readTransport, input.sourceId, context.signal);
+                        context.signal?.throwIfAborted();
+                        account.assertCurrent();
+                        if (answer !== undefined) return answer;
+                    } catch (error) {
+                        return requestFailure(error, 'GET', false, context.signal);
+                    }
+                }
                 return request(`/v1/projects/sources/${encodeURIComponent(input.sourceId)}?serverId=${encodeURIComponent(input.serverId)}`,
                     'GET', undefined, ProjectSourcesReadOutputV1Schema, context);
             });

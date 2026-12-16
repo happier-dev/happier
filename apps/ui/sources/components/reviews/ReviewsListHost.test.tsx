@@ -342,7 +342,11 @@ describe('/reviews live host', () => {
             restorePopoverGlobals();
         }
     });
-    it.each([['phone', 390, false], ['collapsed desktop', 1024, false]] as const)('projects the %s collection from per-person attention and shares list, titles and search demand', async (surface, width, columnVisible) => {
+    it.each([
+        ['phone', 390, 2, false], ['phone-many-groups', 390, 8, false], ['collapsed desktop', 1024, 2, false],
+        ['phone on an older Home', 390, 2, true],
+    ] as const)('projects the %s collection from per-person attention and shares list, titles and search demand', async (surface, width, sourceCount, olderHome) => {
+        const columnVisible = false;
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
         const serverUrl = `https://review-groups-${surface.replaceAll(' ', '-')}.example`;
         const serverId = await homes.addHome({ serverUrl, name: 'Review groups', accountId: 'alice', currentAccount: true });
@@ -352,18 +356,27 @@ describe('/reviews live host', () => {
             counts: { total: 8, needsDecision: 8 }, needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you',
                 needsYou, requestedVerdict: needsYou, pendingDecisions: false, canSubmitVerdict: needsYou },
         });
+        const extraSources = Array.from({ length: sourceCount - 2 }, (_, index) => [`source-extra-${index}`, `Extra project ${index}`] as const);
+        const sourceNames = [['source-a', 'Happier'], ['source-b', 'Website'], ...extraSources] as const;
         const items = [row('needs', 'source-a', 'completed', true), row('running', 'source-b', 'running', false),
-            row('finished', 'source-a', 'completed', false), row('elsewhere', 'source-b', 'completed', false)];
+            row('finished', 'source-a', 'completed', false), row('elsewhere', 'source-b', 'completed', false),
+            ...extraSources.map(([id], index) => row(`review-extra-${index}`, id, 'completed', false))];
         for (const item of items) homes.artifacts(serverId).replaceStoredRow({ id: item.reviewId, ownerAccountId: 'alice', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
             createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: item.reviewId, title: `Exact ${item.reviewId}` }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
         homes.answer(serverId, 'POST /v1/reviews/list', { body: { items, cursor: null } });
-        for (const [id, name] of [['source-a', 'Happier'], ['source-b', 'Website']]) homes.answer(serverId, `/v1/projects/sources/${id}`, {
-            body: { ok: true, source: ProjectSourceV1Schema.parse({ id, name, revision: 1, audience: [],
-                owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }), canManage: true },
-        });
+        const sourceReads = sourceNames.map(([sourceId, name]) => ({ sourceId, result: { ok: true,
+            source: ProjectSourceV1Schema.parse({ id: sourceId, name, revision: 1, audience: [],
+                owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }), canManage: true } }));
+        for (const { sourceId, result } of sourceReads) homes.answer(serverId, `/v1/projects/sources/${sourceId}`, { body: result });
+        homes.answer(serverId, 'POST /v1/projects/sources/read', olderHome
+            ? { status: 404, body: { error: 'Not found', path: '/v1/projects/sources/read', method: 'POST' } }
+            : { select: input => {
+                const { sourceIds } = input as { sourceIds: string[] };
+                return { body: { results: sourceIds.map(sourceId => sourceReads.find(row => row.sourceId === sourceId)) } };
+            } });
         const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
         // Measure the visible collection after the ordinary bootstrap's conservative recovery wake.
         await sync.awaitBootstrapForegroundAcquisition();
@@ -387,17 +400,16 @@ describe('/reviews live host', () => {
             const prefix = 'reviews:row';
             await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:finished`)).not.toBeNull());
             expect(screen.findHostByTestId(`${prefix}:elsewhere`)).not.toBeNull();
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Website'));
-            expect(screen.getTextContent()).toContain('Happier');
-            expect(screen.findAllHostsByTestId(surface === 'phone' ? 'reviews:header' : 'reviews:scope-line')).toHaveLength(1);
+            await vi.waitFor(() => {
+                for (const [, name] of sourceNames) expect(screen.getTextContent()).toContain(name);
+            });
+            expect(screen.findAllHostsByTestId(width === 390 ? 'reviews:header' : 'reviews:scope-line')).toHaveLength(1);
             const reads = () => homes.requests.slice(before);
             expect(reads().filter(request => request.path === '/v1/reviews/list').map(request => request.input)).toEqual([
                 { limit: 50 },
             ]);
             const paths = () => reads().map(request => new URL(request.path, serverUrl).pathname);
-            expect(paths().filter(path => path.startsWith('/v1/projects/sources/')).sort()).toEqual([
-                '/v1/projects/sources/source-a', '/v1/projects/sources/source-b',
-            ]);
+            const sourceRequests = paths().filter(path => path.startsWith('/v1/projects/sources/'));
             expect(paths().filter(path => path === '/v1/projects/sources')).toEqual([]);
             expect(reads().filter(request => request.path === '/v1/artifacts/read').map(request => request.input)).toEqual([
                 { artifactIds: items.map(item => item.reviewId).sort(), projection: 'headers' },
@@ -417,6 +429,11 @@ describe('/reviews live host', () => {
                 changeKinds: ['artifact'], artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })],
             }));
             expect(reads()).toHaveLength(settledReads);
+            console.info('REVIEW_LIST_SOURCE_LABEL_COST', { sourceCount, requests: sourceRequests });
+            const expected = ['/v1/projects/sources/read', ...(olderHome ? sourceNames.map(([id]) => `/v1/projects/sources/${id}`) : [])];
+            expect([...sourceRequests].sort()).toEqual(expected.sort());
+            const input = reads().find(request => request.path === '/v1/projects/sources/read')?.input as { sourceIds?: string[] } | undefined;
+            expect(input?.sourceIds?.slice().sort()).toEqual(sourceNames.map(([id]) => id).sort());
         } finally { await screen.unmount(); await connection.dispose(); }
     });
     it.each([{ width: 390, round: 1 }, { width: 390, round: 3 }, { width: 1440, round: 3 }])(

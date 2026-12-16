@@ -6,7 +6,8 @@ import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresen
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import {
     ProjectSourcesListInputV1Schema, ProjectSourcesListOutputV1Schema,
-    ProjectSourcesReadInputV1Schema, ProjectSourcesReadOutputV1Schema,
+    ProjectSourcesReadInputV1Schema, ProjectSourcesReadOutputV1Schema, PROJECT_SOURCES_READ_BATCH_PATH_V1,
+    ProjectSourcesReadBatchInputV1Schema, ProjectSourcesReadBatchOutputV1Schema, type ProjectSourcesReadOutputV1,
     ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateOutputV1Schema,
     ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema,
     ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
@@ -15,7 +16,7 @@ import {
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { createProjectSourceInTx, readProjectSourceInTx, listProjectSourcesInTx, updateProjectSourceInTx, deleteProjectSourceInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, readProjectSourceInTx, readProjectSourcesInTx, listProjectSourcesInTx, updateProjectSourceInTx, deleteProjectSourceInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
 import type { Fastify } from '../../types';
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import {
@@ -49,9 +50,13 @@ export type ProjectSourceRouteDeps = Readonly<{
     resolveSetupLinkTarget?: () => Promise<Readonly<{ applicationOrigin: string | null; homeTarget: string | null }>>;
 }>;
 
+function sourceHasSetup(result: ProjectSourcesReadOutputV1): boolean {
+    return result.ok && Boolean(result.source.attachments?.some(attachment => attachment.purpose === 'setup'));
+}
+
 /** A Source that carries a setup gets the link this Home renders for it; null when the Home has no link target. */
-async function renderSetupLink(deps: ProjectSourceRouteDeps, sourceId: string): Promise<string | null> {
-    const target = await deps.resolveSetupLinkTarget?.();
+function renderSetupLink(target: Awaited<ReturnType<NonNullable<ProjectSourceRouteDeps['resolveSetupLinkTarget']>>> | undefined,
+    sourceId: string): string | null {
     if (!target?.applicationOrigin || !target.homeTarget?.trim()) return null;
     try {
         return buildProjectSourceSetupUrlV1({ sourceId, homeTarget: target.homeTarget, applicationOrigin: target.applicationOrigin });
@@ -109,11 +114,24 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         }
         const result = admittedSource ? { ok: true as const, ...admittedSource }
             : await inReadSnapshot(tx => readProjectSourceInTx(tx, request.userId, { serverId: request.query.serverId, sourceId: request.params.id }, readTeamOperationAuthenticationFromRequest(request)));
-        if (result.ok && result.source.attachments?.some(attachment => attachment.purpose === 'setup')) {
-            return sendJsonWithHttpEntityTag(request, reply, { ...result, setupLink: await renderSetupLink(deps, result.source.id) });
+        if (result.ok && sourceHasSetup(result)) {
+            return sendJsonWithHttpEntityTag(request, reply, { ...result,
+                setupLink: renderSetupLink(await deps.resolveSetupLinkTarget?.(), result.source.id) });
         }
         if (result.ok) return sendJsonWithHttpEntityTag(request, reply, result);
         return reply.code(resultStatus(result)).send(result);
+    });
+    app.post(PROJECT_SOURCES_READ_BATCH_PATH_V1, { preHandler: app.authenticate, attachValidation: true, schema: {
+        body: ProjectSourcesReadBatchInputV1Schema,
+        response: { 200: ProjectSourcesReadBatchOutputV1Schema, 400: ProjectSourcesFailureV1Schema },
+    } }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ ok: false, error: 'source_invalid' });
+        const results = await inReadSnapshot(tx => readProjectSourcesInTx(tx, request.userId, request.body.sourceIds,
+            readTeamOperationAuthenticationFromRequest(request)));
+        const target = results.some(({ result }) => sourceHasSetup(result)) ? await deps.resolveSetupLinkTarget?.() : undefined;
+        return reply.send({ results: results.map(({ sourceId, result }) => ({ sourceId,
+            result: result.ok && sourceHasSetup(result) ? { ...result, setupLink: renderSetupLink(target, sourceId) } : result,
+        })) });
     });
     app.post('/v1/projects/sources', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
         body: ProjectSourcesCreateInputV1Schema, response: { ...readResponse, 200: ProjectSourcesCreateOutputV1Schema, 409: ProjectSourcesCreateOutputV1Schema },
