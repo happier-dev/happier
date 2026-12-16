@@ -1103,8 +1103,10 @@ marks convey a combined identity.
 
 `PageLoadingRows` reserves four rows and an optional page-header placeholder;
 the caller still owns the load. `ModalCardFooterActions` places Cancel and its
-note before the actions. Inside the host's phone sheet, the sheet supplies
-dismissal and the footer shows only the actions.
+note before the actions. Pass a settled Action's `error` or `outcomeUnknown`
+execution as `failure` instead of `note` to show its reason and details beside
+the primary action; the footer announces it as an alert. Inside the host's phone
+sheet, the sheet supplies dismissal and the footer shows only the actions.
 
 For clipped horizontal content, `HorizontalScrollEdgeMask` takes `children`,
 the measured `width` and `ramps`. A stop is pixels from the leading edge or

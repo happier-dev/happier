@@ -161,15 +161,22 @@ it('states why Add check is disabled when a required field is missing', async ()
 
 it('explains why Environment alert defaults failed and retries without losing the check', async () => {
   const environment = { kind: 'environment', environmentId: 'production' } as const;
+  const failureCause = { phase: 'home.database.transaction', errorClass: 'HttpStatusError' as const,
+    errorCode: 'database_transaction_timeout', httpStatus: 503 };
+  const presentActionFailure = vi.fn(async () => ({ reason: 'Home rolled back the defaults request.', nextStep: null,
+    technicalDetails: [{ key: 'phase', label: 'Phase', value: failureCause.phase }] }));
   let attempt = 0;
-  const { page, settled } = await mount({ initialInput: { v: 1, subject: environment } }, {}, async () => {
-    if (++attempt === 1) throw new PluginError({ code: 'account_settings_unavailable',
-      message: 'The Account settings could not be read.' });
+  const { page, settled } = await mount({ initialInput: { v: 1, subject: environment } }, { presentActionFailure }, async () => {
+    if (++attempt === 1) throw new PluginError({ code: 'database_transaction_timeout',
+      details: { effectAttempted: false }, failureCause });
     return { mode: 'preview', destinationSelectionContext,
       sourceConfig: { v: 1, subject: environment, alerts: { channels: [], phases: ['open', 'recovered'] } } };
   });
   await type('Endpoint', 'https://app.example.test');
-  await expect(page.getByText('The Account settings could not be read.')).resolves.toBeDefined();
+  expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ failure: expect.objectContaining({
+    errorCode: 'database_transaction_timeout', failureCause, effectAttempted: false,
+  }) }));
+  await expect(page.getByText('Home rolled back the defaults request.')).resolves.toBeDefined();
   expect((await addButton(page)).state?.disabled).toBe(true);
   await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry alert defaults' })); });
   await act(async () => { await page.press(await addButton(page)); });
@@ -965,6 +972,11 @@ it('keeps the Gatus connection body behind its disclosure', async () => {
 // R17-D3: the host refuses a Save while the sheet keeps the draft; the form says the host's own reason and Save works again.
 it('keeps the entries and shows the host refusal in its own words when a Save is refused', async () => {
   const attempts: unknown[] = [];
+  const failureCause = { phase: 'deployment.health.http', errorClass: 'HttpStatusError' as const,
+    errorCode: 'credential_scope_denied', httpStatus: 403 };
+  const authoredMessage = 'The selected watcher cannot change these saved checks.';
+  const presentActionFailure = vi.fn(async () => ({ reason: authoredMessage, nextStep: null,
+    technicalDetails: [{ key: 'phase', label: 'Phase', value: failureCause.phase }] }));
   let settleWrite: () => void = () => {};
   const write = new Promise<void>(resolve => { settleWrite = resolve; });
   await act(async () => {
@@ -976,6 +988,7 @@ it('keeps the entries and shows the host refusal in its own words when a Save is
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       launchInput: { initialInput: { v: 1, subject } },
       handlers: {
+        presentActionFailure,
         executeAction: async request => {
           const { mode: _mode, ...sourceConfig } = request.input as Record<string, JsonValue>;
           return { mode: 'preview', destinationSelectionContext,
@@ -984,8 +997,8 @@ it('keeps the entries and shows the host refusal in its own words when a Save is
         settleEphemeralInput: async ({ settlement }) => {
           attempts.push(settlement);
           await write;
-          throw new PluginError({ code: 'invalid_input', retryable: false,
-            message: 'This source already has a different configuration. Edit the saved source to make this change.' });
+          throw new PluginError({ code: 'credential_scope_denied', retryable: false,
+            message: authoredMessage, details: { effectAttempted: false }, failureCause });
         },
       },
     });
@@ -998,8 +1011,10 @@ it('keeps the entries and shows the host refusal in its own words when a Save is
   // Save stays busy while the host's write runs.
   expect((await addButton(page)).state?.busy).toBe(true);
   await act(async () => { settleWrite(); });
-  await expect(page.getByText('This source already has a different configuration. Edit the saved source to make this change.'))
-    .resolves.toBeDefined();
+  expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ failure: expect.objectContaining({
+    errorCode: 'credential_scope_denied', message: authoredMessage, failureCause, effectAttempted: false,
+  }) }));
+  await expect(page.getByText(authoredMessage)).resolves.toBeDefined();
   expect(document.querySelector<HTMLInputElement>('input[aria-label="Endpoint"]')?.value).toBe('https://app.example.test/ready');
   expect((await addButton(page)).state?.disabled).not.toBe(true);
 });

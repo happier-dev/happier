@@ -10,8 +10,8 @@ import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, resolvePluginLoc
     type PluginJsonSchemaValidator } from '@happier-dev/plugin-sdk/manifest';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
-    Banner, Button, CodeBlock, Column, Columns, CountedDisclosureItem, Field, HappierChoiceField, HappierFieldRow, Icon, ModalCardFooterActions, Row, Select, Stack, Text, TextField,
-    defineUiSurface, projectPluginActionRejectionV1, usePluginHostApi, usePluginTheme, usePluginTranslation, type IconName,
+    Action, Banner, Button, CodeBlock, Column, Columns, CountedDisclosureItem, Field, HappierChoiceField, HappierFieldRow, Icon, ModalCardFooterActions, Row, Select, Stack, Text, TextField,
+    defineUiSurface, projectPluginActionRejectionV1, usePluginHostApi, usePluginTheme, usePluginTranslation, type IconName, type PluginActionExecution,
 } from '@happier-dev/plugin-ui';
 import { CapabilityEndpointAddressControls, SavedHeartbeatControls } from './HeartbeatSetupControls.js';
 import { HEALTH_KINDS_ACTION_ID } from '../healthCatalog.js';
@@ -369,10 +369,9 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         }).catch(error => { if (!retired && !props.signal.aborted) setPreviewFailure({ error }); });
         return () => { retired = true; };
     }, [host, props.signal, props.subject, props.existing, props.sourceOptions, previewAttempt, resumedPreview]);
-    const previewRefusal = previewFailure && projectPluginActionRejectionV1(previewFailure.error, t);
+    const previewRefusal = useMemo(() => previewFailure && projectPluginActionRejectionV1(previewFailure.error, t), [previewFailure, t]);
     const [saving, setSaving] = useState(false);
-    // The host's refusal of this Save, in its own words when it gave them; the entries stay for a correction.
-    const [refusedSave, setRefusedSave] = useState<string | null>(null);
+    const [refusedSave, setRefusedSave] = useState<Extract<PluginActionExecution, { status: 'error' | 'outcomeUnknown' }> | null>(null);
     const [loadingKinds, setLoadingKinds] = useState(false);
     const [gatusHowOpen, setGatusHowOpen] = useState(false);
     const [kindsUnavailable, setKindsUnavailable] = useState(false);
@@ -583,7 +582,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         } catch (error) {
             const refusal = projectPluginActionRejectionV1(error, t);
             if (refusal.status === 'error' || refusal.status === 'outcomeUnknown') {
-                setRefusedSave(refusal.authoredMessage ?? t(`${K}.saveRefused`, 'This check can’t be added right now. Your entries are kept here.'));
+                setRefusedSave(refusal);
             }
         } finally {
             setSaving(false);
@@ -650,19 +649,15 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
                 // What the address is for, in words, never the raw "Gatus: gatus" (R13-D9).
                 title: t(`${K}.monitor.addressTitle.${kind}`, `Where ${monitorDefinitions[kind].title} sends its updates`) })];
         }),
-        previewRefusal && (previewRefusal.status === 'error' || previewRefusal.status === 'outcomeUnknown')
-            ? h(Stack, {}, h(Text, { value: t(`${K}.previewUnavailable`, 'Alert defaults could not be loaded. Your entries are kept here.') }),
-                h(Text, { value: previewRefusal.message }),
-                previewRefusal.requestId ? h(Text, { value: previewRefusal.requestId }) : null,
-                h(Button, { title: t(`${K}.previewRetry`, 'Retry alert defaults'), variant: 'secondary',
-                    onPress: () => setPreviewAttempt(value => value + 1) })) : null,
+        previewRefusal ? h(Action.Failure, { execution: previewRefusal, retryLabel: t(`${K}.previewRetry`, 'Retry alert defaults'),
+            onRetry: () => setPreviewAttempt(value => value + 1) }) : null,
         h(SavedHealthAlertControls, {
             alerts,
             onChange: setAlerts, testContext: preparedSource, destinationSelectionContext,
         }),
         // Beside the primary, never below the fold: its refusal first, else what it waits on (R19-D5).
         h(ModalCardFooterActions, {
-            ...(refusedSave ? { note: refusedSave, noteTone: 'danger' as const, noteTestID: 'health-setup-save-refused' }
+            ...(refusedSave ? { failure: refusedSave, noteTestID: 'health-setup-save-refused' }
                 : primaryStatus ? { note: primaryStatus, noteTestID: 'health-setup-primary-status' } : {}),
             // Keep both incomplete edits and the already settled Environment preview with this one open form.
             captureDraft: addingNew ? () => saving ? undefined : JSON.parse(JSON.stringify({
