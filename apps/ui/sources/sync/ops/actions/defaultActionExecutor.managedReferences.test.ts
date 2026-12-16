@@ -8,9 +8,14 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDefaultActionExecutor } from './defaultActionExecutor';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -32,7 +37,17 @@ describe('managed dependency read through the originating Account', () => {
         const previews: unknown[] = [];
         const page = { homeId: 'srv_reboot_references', machineId: 'machine-a', coverage: 'complete',
             references: [{ kind: 'deployment_environment', id: 'environment-a', name: 'Production', deploymentRoles: ['edge'] }], nextCursor: null };
-        setRuntimeFetch(async (raw, init) => {
+        const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
+            machineRebootReferences: async ({ input }) => {
+                const url = new URL('/v1/deployments/machine-references', target.serverUrl);
+                url.searchParams.set('machineId', input.machineId);
+                const response = await requestHome(url, { headers: { Authorization: `Bearer ${token}` } });
+                return await response.json();
+            },
+            machineServiceAction: async () => ({ kind: 'snapshot', services: [] }),
+            machineReboot: async () => { throw new Error('reboot must not dispatch after cancellation'); },
+        }));
+        const requestHome = async (raw: string | URL | Request, init?: RequestInit): Promise<Response> => {
             const url = new URL(String(raw));
             expect(url.origin).toBe(target.serverUrl);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
@@ -40,28 +55,44 @@ describe('managed dependency read through the originating Account', () => {
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+                return createMachineReadBatchResponseFixture(init.body, machineId => {
+                    expect(machineId).toBe('machine-a');
+                    return createPlainMachineRowFixture({ id: machineId, accountId: 'requester',
+                        machine: createMachineFixture({ id: machineId, installationId: 'installation-a' }) });
+                });
+            }
             if (url.pathname === '/v1/deployments/machine-references') {
                 expect(url.searchParams.get('machineId')).toBe('machine-a');
                 return Response.json(page);
             }
+            if (url.pathname === '/v1/actions/machines.reboot' && init?.method === 'POST') {
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+                expect(envelope.target).toEqual({ kind: 'machine', machineId: 'machine-a' });
+                const execution = await daemon.execute('machines.reboot', envelope.input, {
+                    serverId: page.homeId, serverIdentityId: page.homeId, runtimeAccountId: 'requester',
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    actionRequestId: envelope.requestId, externalActionTarget: envelope.target,
+                    actionsSettings: normalizeActionsSettingsV1({ v: 1 }),
+                });
+                return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                    v: 1, actionId: 'machines.reboot', requestId: envelope.requestId, execution,
+                }));
+            }
             throw new Error(`unexpected Home request: ${url.pathname}`);
-        });
+        };
+        setRuntimeFetch(requestHome);
         const result = await createDefaultActionExecutor({
-            // Genuine Machine and person-dialog boundaries; Account capture,
-            // HTTP role reads and shared approval preparation remain real.
-            machineServiceAction: async () => ({ kind: 'snapshot', services: [] }),
-            machineReboot: async () => { throw new Error('reboot must not dispatch after cancellation'); },
             presentUserActionConfirmation: async request => { previews.push(request.preview); return false; },
         }).execute('machines.reboot', { serverId: target.id, machineId: 'machine-a', expectedInstallationId: 'installation-a' }, {
             serverId: target.id, expectedAccountId: 'requester', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         });
-        expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(result, requests.join(', ')).toMatchObject({ ok: false, errorCode: 'approval_canceled', effectAttempted: false });
         expect(previews).toEqual([expect.objectContaining({ machineRebootReview: expect.objectContaining({
             deploymentReferences: page, services: { kind: 'snapshot', services: [] },
         }) })]);
         expect(requests).toContain('/v1/deployments/machine-references');
-        expect(requests.every(path => ['/v1/account/encryption', '/v1/account/encryption/currentness',
-            '/v2/account/settings', '/v1/deployments/machine-references'].includes(path))).toBe(true);
+        expect(requests.filter(path => path === '/v1/actions/machines.reboot')).toHaveLength(1);
     });
 
     it.each(['healthy', 'unavailable'] as const)('discloses %s requester coverage in the saved Home without guest/controller dispatch', async availability => {
