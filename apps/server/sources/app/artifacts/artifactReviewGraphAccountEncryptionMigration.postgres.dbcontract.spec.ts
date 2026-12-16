@@ -5,7 +5,7 @@ import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/arti
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { AccountEncryptionMigrateArtifactsDirectiveSchema, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { db, initDbPostgres } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createReviewCommentOperations } from '@/app/reviews/comments/operations';
 import { createSqlReviewCommentStore } from '@/app/reviews/comments/store';
 import { resolveReviewAccessInTx } from '@/app/reviews/reviewAccess';
@@ -15,7 +15,10 @@ import { readArtifactAccountEncryptionMigrationRowsInTx, migrateArtifactAccountE
 import { executeReviewCommentTransportV1 } from '@happier-dev/protocol/reviews/comments/transport';
 import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerReviewCommentRoutes } from '@/app/reviews/comments/routes';
 import { updateAccountEncryptionMode } from '@/app/api/routes/account/updateAccountEncryptionMode';
@@ -171,21 +174,32 @@ it('keeps attached content out of Account conversion and commits the complete re
         events: item.events.map(event => ({ ...event, sensitiveEnvelope: { ...event.sensitiveEnvelope,
             sensitive: { t: 'encrypted' as const, c: 'opaque-resource-event' } } })) })),
         verdicts: graph.verdicts.map(item => ({ ...item, content: { t: 'encrypted' as const, c: 'opaque-resource-verdict' } })) };
-    const replacementKey = Buffer.from([3, 4, 5]);
+    await createRotatedE2eeAccount({ existingAccountId: ownerId });
+    const currentBinding = await inReadSnapshot(tx => readCurrentAccountPqBindingInTx(tx, ownerId));
+    if (!currentBinding) throw new Error('Expected the enrolled Owner Account');
+    await db.account.update({ where: { id: ownerId }, data: { encryptionMode: 'plain' } });
+    const targetBinding = await inReadSnapshot(tx => readAccountPqModeConversionBindingInTx(tx, ownerId, currentBinding.proof));
+    if (!targetBinding) throw new Error('Expected the verified Owner conversion target');
+    const targetRecipient = projectVerifiedOtherResourceRecipientV1(targetBinding.binding);
+    const { encryptedDataKey } = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: targetRecipient },
+        purpose: 'artifact', dataKey: randomBytes(32), randomBytes });
+    const replacementKey = Buffer.from(encryptedDataKey, 'base64');
     // HTTP drops absent optional members from the storage owner's native objects.
     const directive = AccountEncryptionMigrateArtifactsDirectiveSchema.parse(JSON.parse(JSON.stringify({ action: 'migrate', items: [{ artifactId: reviewId,
         expectedHeaderVersion: row.headerVersion, expectedBodyVersion: row.bodyVersion,
         expectedDataEncryptionKey: Buffer.from(row.dataEncryptionKey).toString('base64'),
         header: Buffer.from([2, 1]).toString('base64'), body: Buffer.from([2, 2]).toString('base64'),
-        dataEncryptionKey: replacementKey.toString('base64'), recipientKeyEnvelopes: [], blobs: [], revisions: [],
+        dataEncryptionKey: encryptedDataKey, recipientKeyEnvelopes: [], blobs: [], revisions: [],
         reviewGraph: { expected: graph, target } }] })));
     if (directive.action !== 'migrate') throw new Error('Expected migrate directive');
+    expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: ownerId,
+        fromMode: 'plain', toMode: 'e2ee', directive }))).toEqual({ status: 'invalid_content' });
     const stale = structuredClone(directive);
     stale.items[0]!.reviewGraph!.expected.comments[0]!.stored.structural.bodyVersion += 1;
     expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: ownerId,
-        fromMode: 'plain', toMode: 'e2ee', directive: stale }))).toEqual({ status: 'migration_incomplete' });
+        fromMode: 'plain', toMode: 'e2ee', directive: stale, targetRecipient }))).toEqual({ status: 'migration_incomplete' });
     const convert = async (tx: Parameters<typeof migrateArtifactAccountEncryptionInTx>[0]['tx']) => {
-        expect(await migrateArtifactAccountEncryptionInTx({ tx, accountId: ownerId, fromMode: 'plain', toMode: 'e2ee', directive }))
+        expect(await migrateArtifactAccountEncryptionInTx({ tx, accountId: ownerId, fromMode: 'plain', toMode: 'e2ee', directive, targetRecipient }))
             .toEqual({ status: 'applied' });
     };
     const rollback = new Error('transaction-control');
