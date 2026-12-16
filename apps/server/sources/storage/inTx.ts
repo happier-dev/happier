@@ -108,6 +108,7 @@ export type TransactionReplayReason = "session-account-audience-changed"
     | "usage-native-order-changed"
     | "public-profile-changed"
     | "plugin-intent-changed"
+    | "artifact-review-link-revision-changed"
     | "review-comment-create-identity-changed";
 
 /** Abort the current transaction when its fenced audience no longer matches its reads. */
