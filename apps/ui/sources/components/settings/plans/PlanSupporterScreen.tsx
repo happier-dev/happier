@@ -801,7 +801,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         onRingChange={setRing}
                         contributorOnly={contributorOnly}
                         credits={identity !== null}
-                        deferCreditsRead={!accountBilling}
+                        deferCreditsRead
                     />
                     {/* The code carries a Cloud Supporter pack to a self-hosted server, so it is a browser and desktop task. */}
                     {identity && accountBilling && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}

@@ -327,6 +327,71 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it('reads the Cloud Credits profile only when an existing Supporter opens the editor', async () => {
+        const accountId = 'cloud-credits-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Happier Cloud', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true, paidPlansEnabled: true,
+            credentials: { token: createServedHomeAccountToken(accountId, true) },
+        });
+        const binding = await activateStorageAccountScope({ serverId, accountId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const plan = freeOnCloud([]);
+        let planReads = 0;
+        let profileReads = 0;
+        homes.answer(serverId, '/v1/account/plan', { select: () => {
+            planReads += 1;
+            return { body: {
+                ...plan, offers: { ...plan.offers!, billingReference: 'account' },
+                supporter: { active: true, since: 1, number: 7, recurringSince: null },
+            } };
+        } });
+        homes.answer(serverId, 'GET /v1/account/supporter', { select: () => {
+            profileReads += 1;
+            return { body: { record: {
+                number: 7, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null,
+                code: 'a'.repeat(32), publicName: 'Ada Mercer',
+            } } };
+        } });
+        const writes: unknown[] = [];
+        homes.answer(serverId, 'PATCH /v1/supporter/profile', { select: input => {
+            writes.push(input);
+            return { body: { ok: true } };
+        } });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId('plan-supporter-credits')).toBeTruthy());
+                await flush();
+                expect({ planReads, profileReads }).toEqual({ planReads: 1, profileReads: 0 });
+                expect(screen.findAllByTestId('plan-supporter-credits-switch')).toHaveLength(0);
+
+                await screen.pressByTestIdAsync('plan-supporter-credits');
+                const toggle = () => screen.root.find((node) => node.props.testID === 'plan-supporter-credits-switch'
+                    && typeof node.props.onValueChange === 'function');
+                await vi.waitFor(() => expect(toggle().props.value).toBe(true));
+                const name = screen.root.find((node) => node.props.testID === 'plan-supporter-credits-name'
+                    && typeof node.props.onChangeText === 'function');
+                expect(name.props.value).toBe('Ada Mercer');
+                expect({ planReads, profileReads }).toEqual({ planReads: 1, profileReads: 1 });
+
+                await act(async () => { toggle().props.onValueChange(false); });
+                await vi.waitFor(() => expect(toggle().props.value).toBe(false));
+                expect(writes).toEqual([{ publicName: null, publicLink: null }]);
+                expect(screen.findAllByTestId('plan-supporter-credits-name')).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
     it('releases its quota demand while the mounted Plans screen is blurred', async () => {
         respond = () => Response.json(freeOnCloud([]));
         const page = (focused: boolean) => (
@@ -1265,7 +1330,7 @@ describe('PlanSupporterScreen', () => {
         expect(shown).not.toContain('Supporter No.');
         expect(screen.findAllByTestId('plan-supporter-ring').length).toBeGreaterThan(0);
         // Contributors are already credited on /contributors; the wall row is for financial backers.
-        expect(screen.findAllByTestId('plan-supporter-credits-switch')).toHaveLength(0);
+        expect(screen.findAllByTestId('plan-supporter-credits')).toHaveLength(0);
         // A contributor can still back Happier and get a Supporter number of their own.
         expect(screen.findAllByTestId('supporter-offer-block').length).toBeGreaterThan(0);
         expect(screen.findAllByTestId('plan-pass-switch:contributor')).toHaveLength(0);
@@ -1323,7 +1388,7 @@ describe('PlanSupporterScreen', () => {
         expect(screen.findAllByTestId('plan-pass-switch:contributor')).toHaveLength(0);
         expect(screen.findAllByTestId('plan-pass-export').length).toBeGreaterThanOrEqual(2);
         // Both sequences stay theirs: the financial supporter keeps the wall row.
-        expect(screen.findAllByTestId('plan-supporter-credits-switch').length).toBeGreaterThan(0);
+        expect(screen.findByTestId('plan-supporter-credits')).toBeTruthy();
         // Supporter first, Contributor right below it, settings after both, and one style picker.
         expect(blockOrder(screen)).toEqual(['plan-supporter-block', 'plan-contributor-block', 'plan-supporter-ring']);
         expect(stylePickers(screen)).toBe(1);
