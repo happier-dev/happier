@@ -18,7 +18,7 @@ export type EntityFilterFieldV1<Filter, Facts, Selection> = Readonly<{
     /** A required selection can deliberately select nothing; its matcher owns that result. */
     emptySelectionIsActive?: boolean;
     /** Known-inapplicable entity kinds miss rather than masquerading as locked facts. */
-    appliesTo?(facts: Facts): boolean;
+    appliesTo?(facts: Facts, filter: Filter): boolean;
 }>;
 
 /** Selection erasure happens only after its typed closure has captured it. */
@@ -37,7 +37,7 @@ export type CompilableEntityFilterFieldV1<Filter, Facts> = Readonly<{
         replace(filter: Filter, condition: EntityFilterConditionV1): Filter;
         remove(filter: Filter, operator: EntityFilterConditionOperatorV1): Filter;
     }>;
-    appliesTo?(facts: Facts): boolean;
+    appliesTo?(facts: Facts, filter: Filter): boolean;
     compile(filter: Filter, evaluator: EntityFilterEvaluatorV1): ((facts: Facts) => EntityFilterMatchV1) | undefined;
 }>;
 export type EntityFilterRegistryV1<Filter, Facts> = readonly CompilableEntityFilterFieldV1<Filter, Facts>[];
@@ -74,7 +74,7 @@ export function defineEntityFilterFieldV1<Filter, Facts, Selection>(
             // follow rules and space admission still fail closed on it.
             if (evaluator === 'list' && !(supported && (field.emptySelectionIsActive || namesValues(conditions, selection)))) return undefined;
             return facts => {
-                if (field.appliesTo && !field.appliesTo(facts)) return 'miss';
+                if (field.appliesTo && !field.appliesTo(facts, filter)) return 'miss';
                 return supported ? field.match(selection, facts) : 'unavailable';
             };
         },

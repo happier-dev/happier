@@ -24,6 +24,7 @@ import { readSessionListFilterAgentLabel } from './useSessionListFilterLocalOpti
 
 import {
   readSessionListFilterStatusLabel,
+  readWorkKindLabel,
   uniqueSessionListFilterProjects,
   type SessionListFilterEditorLabels,
   type SessionListFilterProjectOption,
@@ -89,6 +90,7 @@ export type SessionListConditionChoices = Readonly<{
   /** Names of the machines the filter holds, from the machine display-name owner; an unnamed one reads as its id. */
   machines?: readonly SessionListFilterMachineOption[];
   fixedShow?: SessionListViewFilters['show'][number];
+  kinds?: SessionListViewFilters['show'];
   attentionAvailable: boolean;
   inactiveVisibilityAvailable: boolean;
   sourceAvailable: boolean;
@@ -215,7 +217,8 @@ export function buildSessionListConditionBindings(
     show: {
       label: label('show'),
       icon: 'board',
-      valueOptions: SESSION_LIST_KINDS_V1.map(value => ({ value, label: labels[value] })),
+      valueOptions: (input.evaluator === 'daemonRule' ? SESSION_LIST_KINDS_V1 : input.kinds ?? SESSION_LIST_KINDS_V1)
+        .map(value => ({ value, label: readWorkKindLabel(value, labels) })),
     },
     coordinator: {
       label: label('coordinator'),

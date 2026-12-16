@@ -1,7 +1,7 @@
 import { compileCollectionConditionValueCountOptions,
     type CollectionConditionValueCountRequest, type CollectionConditionValueCounts } from '@happier-dev/plugin-ui/components';
-import { normalizeSessionListFilterV1, sessionWorkFilterFields, type SessionListFilterFactsV1,
-    type SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { SESSION_LIST_KINDS_V1, normalizeSessionListFilterV1, sessionWorkFilterFields, type SessionListFilterFactsV1,
+    type SessionListFilterMatchV1, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { buildSessionListRowFilterFacts, buildWorkflowRunFilterFacts } from './sessionListWorkFilter';
 import type { ComputeVisibleSessionListIndexParams, SessionListWorkMembershipProjection } from './computeVisibleSessionListIndex';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -37,8 +37,29 @@ const LOCAL_COUNT_FIELDS = new Set(['statuses', 'show', 'startedBy', 'source', '
 function compileOptions(request: SessionListConditionValueCountRequest): readonly (CountMatch | undefined)[] {
     const fieldId = request.fieldId;
     const field = LOCAL_COUNT_FIELDS.has(fieldId) ? sessionWorkFilterFields.find(candidate => candidate.id === fieldId) : undefined;
-    return compileCollectionConditionValueCountOptions(field ? [field] : [], normalizeSessionListFilterV1(),
-        { ...request, fieldId });
+    const matchers = compileCollectionConditionValueCountOptions(field ? [field] : [], normalizeSessionListFilterV1(), request);
+    return fieldId === 'show' ? matchers.map((match, index) =>
+        SESSION_LIST_KINDS_V1.some(kind => kind === request.options[index]?.value) ? match : undefined) : matchers;
+}
+
+/** Other loaded source owners can fill a Kinds option once they can state a complete count. */
+export function addSessionListSourceKindCounts(
+    request: SessionListConditionValueCountRequest,
+    ordinary: SessionListConditionValueCounts | undefined,
+    completeCounts: Partial<Record<SessionListKindV1, number>>,
+): SessionListConditionValueCounts | undefined {
+    if (request.fieldId !== 'show') return ordinary;
+    const result = ordinary?.fieldId === request.fieldId ? ordinary : undefined;
+    const baseOptions = result?.options ?? request.options.map(({ value }) => ({ value }));
+    let changed = false;
+    const options = baseOptions.map((option: SessionListConditionValueCounts['options'][number]) => {
+        if (typeof option.value !== 'string' || !Object.hasOwn(completeCounts, option.value)) return option;
+        const count = completeCounts[option.value as SessionListKindV1];
+        if (count === undefined || count === option.count) return option;
+        changed = true;
+        return { ...option, count };
+    });
+    return changed ? { fieldId: request.fieldId, options } : result;
 }
 
 /** Frequencies in the current held ordinary corpus, not a prospective remote query result. */

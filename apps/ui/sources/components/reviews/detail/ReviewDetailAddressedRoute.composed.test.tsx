@@ -1,0 +1,111 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import {
+    createAccountTokenForTests,
+    createHomeGovernanceHarness,
+    installHomeGovernanceBoundaries,
+    waitForHomeGovernance,
+} from '@/dev/testkit/harness/homeGovernanceHarness';
+import { normalizePlainArtifactRow } from '@/sync/domains/artifacts/normalizePlainArtifactRow';
+import { storage } from '@/sync/domains/state/storage';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+const navigator = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return { ...createExpoRouterMock().module, useLocalSearchParams: () => navigator.params };
+});
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+await import('@/sync/ops/actions/defaultActionExecutor');
+const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+
+afterEach(async () => { await homes.reset(); });
+
+const detailPath = '/v1/reviews/get';
+
+async function addReviewHome(reviewId: string, accountId: string, summary: string, active: boolean) {
+    const serverUrl = `https://${accountId}.review-detail.test`;
+    const token = createAccountTokenForTests(accountId, { currentAccount: true });
+    const serverId = await homes.addHome({ name: accountId, serverUrl, accountId, credentials: { token }, active });
+    const artifact = createPlainArtifactHttpFixture({
+        id: reviewId, title: summary, isDecrypted: true, ownerAccountId: accountId, access: 'owner', storageMode: 'plain',
+        header: { kind: 'review.v1', v: 1, reviewId, title: summary },
+        body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+            reviewerIds: [], runs: [], summary }] }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, accountId);
+    // The addressed Artifact route opens the header and body on its bound Home.
+    const contentArtifact = projectArtifactBoundaryReadRow(artifact);
+    homes.answer(serverId, `GET /v1/artifacts/${reviewId}`, { body: contentArtifact });
+    homes.answer(serverId, `POST ${detailPath}`, { body: {
+        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+            counts: { total: 0, needsDecision: 0 } },
+        human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [],
+            needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+    } });
+    homes.answer(serverId, 'POST /v1/reviews/comments', { body: { items: [], cursor: null } });
+    return { serverId, serverUrl, accountId, summary, token, artifact };
+}
+
+
+function navigateToReview(id: string, serverId?: string) {
+    const url = new URL(artifactViewRoute(id, serverId === undefined ? undefined : { serverId }), 'https://app.test');
+    navigator.params = { id: decodeURIComponent(url.pathname.split('/').at(-1)!), ...Object.fromEntries(url.searchParams) };
+}
+
+it('recovers the addressed Home from a device credential read failure and keeps the default Review on the active Home', async () => {
+    const id = 'release-review';
+    const active = await addReviewHome(id, 'alice', 'Active Home round', true);
+    const addressed = await addReviewHome(id, 'bea', 'Addressed Home round', false);
+    const previous = storage.getState();
+    storage.setState({ profileScope: { serverId: active.serverId, accountId: active.accountId } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const readCredential = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+    let unreadable = true;
+    const reader = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+        if (unreadable && url === addressed.serverUrl && options?.storageReadFailure === 'surface') throw new Error('device credential read failed');
+        return readCredential(url, options);
+    });
+    const artifactPath = `/v1/artifacts/${id}`;
+    navigateToReview(id, addressed.serverId);
+    let screen = await renderScreenWithHappierUi(<ArtifactDetailScreen />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('addressed-artifact-home-unavailable')).not.toBeNull());
+        expect(homes.requestsFor(artifactPath)).toEqual([]);
+        expect(homes.requestsFor(detailPath)).toEqual([]);
+        unreadable = false;
+        await screen.pressByTestIdAsync('addressed-artifact-home-unavailable-action');
+        await waitForHomeGovernance(() => expect(homes.requestsFor(artifactPath)[0]).toMatchObject({
+            method: 'GET', serverId: addressed.serverId, token: addressed.token,
+        }));
+        await waitForHomeGovernance(() => expect(homes.requestsFor(detailPath)[0]).toMatchObject({
+            method: 'POST', serverId: addressed.serverId, token: addressed.token, input: { reviewId: id },
+        }));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:facts')?.children).toContain(addressed.summary));
+        await screen.unmount();
+        // The default route opens a cached Artifact. Use the same plain-row opener as Artifact sync.
+        storage.getState().applyArtifacts([{ ...normalizePlainArtifactRow(active.artifact), sourceServerId: active.serverId }]);
+        navigateToReview(id);
+        screen = await renderScreenWithHappierUi(<ArtifactDetailScreen />);
+        await waitForHomeGovernance(() => expect(homes.requestsFor(detailPath).some(request =>
+            request.serverId === active.serverId && request.token === active.token)).toBe(true));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:facts')?.children).toContain(active.summary));
+    } finally {
+        reader.mockRestore();
+        await screen.unmount();
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});

@@ -6,6 +6,7 @@ import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 
 export type ReviewListSnapshot = Readonly<{
     items: ReadonlyArray<ReviewListResponseV1['items'][number]> | null;
+    openedTitles?: ReadonlyMap<string, string | null>;
     cursor: string | null;
     status: 'idle' | 'loading' | 'refreshing' | 'loading_more' | 'ready' | 'error';
     error: HomeActionFailure | null;
@@ -35,10 +36,12 @@ function write(key: string, next: ReviewListSnapshot): void {
     snapshots.set(key, retained);
     for (const listener of listeners.get(key) ?? []) listener();
 }
-export function applyReviewListPage(key: string, page: ReviewListResponseV1, append = false, current = true): void {
+export function applyReviewListPage(key: string, page: ReviewListResponseV1, append = false, current = true,
+    openedTitles?: ReviewListSnapshot['openedTitles']): void {
     const previous = getReviewListSnapshot(key);
     const incoming = append ? [...new Map([...previous.items ?? [], ...page.items].map(row => [row.reviewId, row])).values()] : page.items;
     write(key, { items: retainKeyedRows(previous.items, incoming, row => row.reviewId),
+        openedTitles: append && previous.openedTitles ? new Map([...previous.openedTitles, ...(openedTitles ?? [])]) : openedTitles,
         cursor: page.cursor, status: 'ready', error: null, stale: !current });
 }
 export function beginReviewListLoad(key: string, append = false): void {
@@ -50,7 +53,7 @@ export function beginReviewListLoad(key: string, append = false): void {
 export function applyReviewListFailure(key: string, error: HomeActionFailure): void {
     const previous = getReviewListSnapshot(key);
     const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(error.kind);
-    write(key, { ...previous, ...(withdrawn ? { items: null, cursor: null } : {}),
+    write(key, { ...previous, ...(withdrawn ? { items: null, cursor: null, openedTitles: undefined } : {}),
         status: 'error', error: retainShallow(previous.error ?? undefined, error), stale: true });
 }
 export function invalidateReviewList(key: string): void {

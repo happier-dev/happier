@@ -257,6 +257,8 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     multiSelection?: ListMultiSelectionStore;
     /** `column`: a row of the Discussions column, on the list anatomy's gutter and selected chip. */
     geometry?: 'pane' | 'column';
+    /** A mixed list distinguishes a Discussion when no other person supplies a leading mark. */
+    showKindMark?: boolean;
     /** What needs the viewer here, from the list's attention projection. */
     attentionReason: DiscussionListAttention['attentionReason'];
     attentionType: DiscussionListAttention['attentionType'];
@@ -301,7 +303,8 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     const authors = participants
         ? participants.slice(0, authorSlots).map(actor => actor.accountId)
         : discussion.recentAuthorAccountIds.slice(0, authorSlots);
-    const glyph = column ? resolveDiscussionRowGlyph(discussion, props.viewerAccountId) : null;
+    const showKindMark = props.showKindMark && authors.every(id => id === props.viewerAccountId);
+    const glyph = column ? resolveDiscussionRowGlyph(discussion, props.viewerAccountId) ?? (showKindMark ? 'chat-circle' : null) : null;
     const faceAvatar = (accountId: string) => readDiscussionRowAccountAvatar(
         participants?.find(candidate => candidate.accountId === accountId) ?? discussion.latestMessage.accountActor,
         accountId,

@@ -66,6 +66,21 @@ describe('SessionListViewEmptyState in the rail', () => {
         expect(props.onBrowseAllAccessible).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps an empty Review source scoped and only offers to clear an active filter', async () => {
+        const source = { id: 'my-work-source:reviews:home-a', label: 'Reviews' };
+        const empty = await renderScreen(<SessionListViewEmptyState {...stateProps({ source })} />);
+        expect(empty.findByTestId(source.id)).toBeTruthy();
+        expect(empty.findByTestId('session-list-query-action:browse_all_accessible')).toBeNull();
+        expect(empty.findByTestId('session-list-query-action:clear_filters')).toBeNull();
+        await empty.unmount();
+
+        const filtered = stateProps({ source, filters: { ...filters, searchQuery: 'missing review' } });
+        const screen = await renderScreen(<SessionListViewEmptyState {...filtered} />);
+        await screen.pressByTestIdAsync('session-list-query-action:clear_filters');
+        expect(filtered.onClearFilters).toHaveBeenCalledOnce();
+        expect(filtered.onBrowseAllAccessible).not.toHaveBeenCalled();
+    });
+
     it('says a failed refresh in one line with Retry', async () => {
         const props = stateProps({ presentation: { kind: 'error', retainedRows: false } });
         const screen = await renderScreen(<SessionListViewEmptyState {...props} />);

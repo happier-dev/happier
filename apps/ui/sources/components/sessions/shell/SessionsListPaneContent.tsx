@@ -52,6 +52,7 @@ import {
     useSessionListViewFilterController,
     type SessionListViewFilterController,
 } from './search/useSessionListViewFilterController';
+import { supportsMyWorkSources } from './search/sessionListViewFilters';
 
 const LazyHomeHub = retryableLazy(async () => ({
     default: (await import('@/components/hub/HomeHub')).HomeHub,
@@ -147,6 +148,7 @@ function PhoneEmptyDrafts(props: Readonly<{ dataActive: boolean }>) {
 type SessionsListPaneEmptyStateProps = Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'> & Readonly<{
     /** Drawn under the phone tab shell's line, above the guidance. */
     drafts?: React.ReactNode;
+    inList?: boolean;
 }>;
 
 function SessionsListPaneEmptyStateWithGuidance(props: SessionsListPaneEmptyStateProps) {
@@ -163,7 +165,7 @@ function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Rea
     useMarkLaunchDestinationBodyMounted(phoneTabShell && presented);
     const styles = stylesheet;
 
-    const inList = props.fallbackGuidanceVariant === 'sidebar';
+    const inList = props.inList === true;
     const emptyStateKind = resolveSessionsListEmptyStateKind(gettingStarted.kind, props.storageKind);
     const content = props.storageKind === 'persisted' && props.sessionListPaneState.hasHiddenInactiveSessions
         ? <HiddenInactiveSessionsEmptyState />
@@ -181,7 +183,7 @@ function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Rea
 
     return (
         <>
-            <PhoneTabNavRowWithoutList />
+            {inList ? null : <PhoneTabNavRowWithoutList />}
             {props.drafts}
             <View style={inList ? styles.emptyStateInList : styles.emptyStateContainer}>
                 <View style={inList ? styles.emptyStateInList : styles.emptyStateContentContainer}>
@@ -257,7 +259,10 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
         );
     }
 
-    if (props.sessionListPaneState.showEmptyState && props.fallbackGuidanceVariant === 'sidebar') {
+    const show = props.filterController.displayFilters.show;
+    const mixedSourceSelected = supportsMyWorkSources(props.filterController)
+        && (show.includes('discussions') || show.includes('reviews'));
+    if (props.sessionListPaneState.showEmptyState && (props.fallbackGuidanceVariant === 'sidebar' || mixedSourceSelected)) {
         // A desktop column keeps its title row (My work, its controls) and its own rows when it has no sessions yet:
         // the first-run state is the list's body, under them (owner 1208 #08).
         return (
@@ -270,6 +275,7 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
                 surfaceOwnership={props.surfaceOwnership}
                 leading={props.leading}
                 emptyBody={renderEmptyState({
+                    inList: true,
                     fallbackGuidanceVariant: props.fallbackGuidanceVariant,
                     sessionListPaneState: props.sessionListPaneState,
                     storageKind: props.storageKind,

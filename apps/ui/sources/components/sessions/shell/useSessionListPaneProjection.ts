@@ -1,3 +1,4 @@
+import { getMyWorkKindOptions } from './search/sessionListViewFilters';
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
 import { useVisibleSessionListPaneState, type VisibleSessionListPaneStateOptions } from '@/hooks/session/useVisibleSessionListPaneState';
 import { buildSessionListCollapseContextKey } from '@/sync/domains/session/listing/sessionListCollapseState';
@@ -17,6 +18,7 @@ export function useSessionListPaneProjection(storageKind: SessionListStorageFilt
         organizationFilterHomes: controller.homeOptions,
         emptyQuerySelectionComplete: controller.emptyQuerySelectionComplete,
         workFilter: controller.displayFilters,
+        workKindOptions: getMyWorkKindOptions(controller),
         spaceMembership: controller.spaceMembership,
         includeNeedsYouEverywhere: controller.includeNeedsYouEverywhere,
         filterControlsRequired: controller.filterControlsRequired,

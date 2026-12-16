@@ -3,13 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { ScopeActionInputSchemas } from '../../actions/scopeActionFamily.js';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '../listing/query.js';
 import { projectSessionListFilterAfterHomeQueryV1, projectSessionListFilterHomeQueriesV1 } from './sessionListFilterQueryV1.js';
-import { canSessionListFilterIncludeRunsV1, matchSessionBotFilterV1, matchSessionProjectFilterV1, matchSessionProjectScopeV1, matchSessionListFilterV1, normalizeSessionListFilterV1, readSessionListStartedByV1, resolveSessionProjectScopeV1, SessionListFilterStoredReadV1Schema, SessionListFilterV1Schema, type SessionListFilterV1 } from './sessionListFilterV1.js';
+import { MY_WORK_LIST_KINDS_V1, canSessionListFilterIncludeKindV1, canSessionListFilterIncludeRunsV1, matchSessionBotFilterV1, matchSessionProjectFilterV1, matchSessionProjectScopeV1, matchSessionListFilterV1, normalizeSessionListFilterV1, readSessionListStartedByV1, resolveSessionProjectScopeV1, SessionListFilterDaemonRuleV1Schema, SessionListFilterStoredReadV1Schema, SessionListFilterV1Schema, type SessionListFilterV1 } from './sessionListFilterV1.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { listSessionPresentationStatesForWorkStatusFilterV1 } from '../awareness/presentationV1.js';
 
 const CODEX_TARGET = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
 
 describe('SessionListFilterV1', () => {
+    it.each(['discussions', 'reviews'] as const)('rejects %s in new Session/Run rules and accepts it in lists', kind => {
+        const input = normalizeSessionListFilterV1({ show: ['sessions', kind] });
+        expect(SessionListFilterV1Schema.parse(input).show).toEqual(['sessions', kind]);
+        expect(SessionListFilterDaemonRuleV1Schema.safeParse(input).success).toBe(false);
+    });
+
     it('parses a set of kinds and matches each selected kind without an aggregate both value', () => {
         const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
         const filter = SessionListFilterV1Schema.parse({ ...base, show: ['runs', 'sessions', 'runs'] });
@@ -26,6 +32,15 @@ describe('SessionListFilterV1', () => {
     it('normalizes equivalent Kinds sets to one canonical order for draft equality', () => {
         expect(normalizeSessionListFilterV1({ show: ['runs', 'sessions', 'runs'] }).show)
             .toEqual(normalizeSessionListFilterV1({ show: ['sessions', 'runs'] }).show);
+    });
+
+    it('retains the mixed My work kinds without changing the ordinary Session and Run defaults', () => {
+        const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
+        const filter = SessionListFilterV1Schema.parse({ ...base, show: ['reviews', 'discussions', 'runs', 'reviews'] });
+        expect(base.show).toEqual(['sessions', 'runs']);
+        expect(filter.show).toEqual(['runs', 'discussions', 'reviews']);
+        expect(matchSessionListFilterV1(filter, { serverId: 'home', kind: 'session', startedBy: 'you' }, 'daemonRule')).toBe('miss');
+        expect(matchSessionListFilterV1(filter, { serverId: 'home', kind: 'run', startedBy: 'you' }, 'daemonRule')).toBe('match');
     });
 
     // UI refinements 2026-11-19 (b): in a list view a selection that describes nothing narrows nothing. An empty Home
@@ -411,5 +426,21 @@ describe('SessionListFilterV1', () => {
         expect(matchSessionListFilterV1(inPayments, run)).toBe('miss');
         // An emptied facet narrows nothing and keeps Runs in the corpus.
         expect(canSessionListFilterIncludeRunsV1({ ...filter, statuses: { include: [], exclude: [] }, projects: { include: [], exclude: [] } })).toBe(true);
+    });
+
+    it('admits mixed sources for held attention and Home facts and removes kinds that cannot match Project', () => {
+        const filter = normalizeSessionListFilterV1({ show: MY_WORK_LIST_KINDS_V1, homeServerIds: ['home'], attention: 'needs_my_attention' });
+        const discussion = { kind: 'discussion' as const, serverId: 'home', attentionRequired: true };
+        const review = { kind: 'review' as const, serverId: 'other', attentionRequired: true };
+        expect(filter.show.filter(kind => canSessionListFilterIncludeKindV1(filter, kind))).toEqual(MY_WORK_LIST_KINDS_V1);
+        expect(matchSessionListFilterV1(filter, discussion)).toBe('match');
+        expect(matchSessionListFilterV1(filter, { ...discussion, attentionRequired: false })).toBe('miss');
+        expect(matchSessionListFilterV1(filter, review)).toBe('miss');
+        expect(matchSessionListFilterV1(filter, { ...review, serverId: 'home' })).toBe('match');
+
+        const projectFilter = { ...filter, projects: { include: [{ serverId: 'home', projectKey: 'project' }], exclude: [] } };
+        expect(projectFilter.show.filter(kind => canSessionListFilterIncludeKindV1(projectFilter, kind))).toEqual(['sessions']);
+        expect(matchSessionListFilterV1(projectFilter, discussion)).toBe('miss');
+        expect(matchSessionListFilterV1(projectFilter, { ...review, serverId: 'home' })).toBe('miss');
     });
 });

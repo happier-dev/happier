@@ -17,6 +17,7 @@ import {
     sessionFolderAddressKey,
     SESSION_FOLDER_MAX_NAME_LENGTH,
 } from './index';
+import { applySessionFolderTreeToSessionListIndex, readSessionListFolderPlacement } from './sessionListFolders';
 import type {
     SessionFolderList,
     SessionFolderV1,
@@ -70,6 +71,29 @@ function folder(overrides: Partial<SessionFolderV1>): SessionFolderV1 {
 }
 
 describe('session folder domain helpers', () => {
+    it('preserves the admitted lead path when filtering only returns its independently filed report', () => {
+        const section = folder({ id: 'section', name: 'Lead section' });
+        const leadFolder = folder({ id: 'lead-folder', parentId: 'section', name: 'Leads' });
+        const reportFolder = folder({ id: 'report-folder', name: 'Reports' });
+        const serverId = 'server-a';
+        const projection = applySessionFolderTreeToSessionListIndex({
+            source: [{ type: 'session', serverId, sessionId: 'report' }],
+            folders: { v: 1, folders: [section, leadFolder, reportFolder].map(value => ({ ...value, serverId, workspace: null })) },
+            assignmentsBySessionKey: {
+                [buildSessionFolderAssignmentKey(serverId, 'lead')]: leadFolder.id,
+                [buildSessionFolderAssignmentKey(serverId, 'report')]: reportFolder.id,
+            },
+            collapsedGroupKeys: {},
+        });
+        const report = projection.items.find(item => item.type === 'session');
+        if (report?.type !== 'session') throw new Error('Expected the report in the folder projection');
+        // The signed list row supplied the manager id even though the lead did not match this page.
+        const placed = readSessionListFolderPlacement(projection, report, 'lead');
+        expect(placed.assignedFolder).toEqual({ serverId, folderId: 'report-folder' });
+        expect(placed.path.map(part => part.title)).toEqual(['Lead section', 'Leads']);
+        expect(placed.withLead).toBe(true);
+    });
+
     it('compares normalized workspace scopes and refuses invalid scopes', () => {
         expect(compareSessionFolderWorkspaceRefs({
             ...workspaceA,

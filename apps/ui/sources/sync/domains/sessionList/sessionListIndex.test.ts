@@ -11,9 +11,25 @@ import {
     buildSessionListIndexFromViewData,
     areSessionListIndexItemsEqual,
     buildSessionListIndexNodeId,
+    joinMyWorkReviewsToRuns,
     resolveSessionListItemOrganizationEligibility,
 } from './sessionListIndex';
 import type { MachineDisplayRenderable } from '../machines/machineDisplayRenderable';
+
+it('joins reviews when their qualified run arrives and leaves other Homes and review identities intact', () => {
+    const reviews = [
+        { serverId: 'home', reviewId: 'first', workflowRunId: 'run' },
+        { serverId: 'home', reviewId: 'second', workflowRunId: 'run' },
+        { serverId: 'home', reviewId: 'unlinked', workflowRunId: null },
+    ];
+    const other = { type: 'workflow_run', serverId: 'another-home', runId: 'run' } as const;
+    const matching = { type: 'workflow_run', serverId: 'home', runId: 'run' } as const;
+    expect(joinMyWorkReviewsToRuns([other], reviews)).toEqual(reviews.map(review => ({ review, run: null })));
+    expect(joinMyWorkReviewsToRuns([matching, other], [])).toEqual([]);
+    expect(joinMyWorkReviewsToRuns([matching, other], reviews)).toEqual(
+        reviews.map(review => ({ review, run: review.workflowRunId ? matching : null })),
+    );
+});
 
 function makeRenderable(id: string): SessionListRenderableSession {
     return {

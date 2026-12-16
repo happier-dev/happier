@@ -35,6 +35,16 @@ function normalizeSearchTokens(query: string): string[] {
         .filter(Boolean);
 }
 
+function matchesSearchTokens(text: string | null | undefined, tokens: readonly string[]): boolean {
+    const haystack = text?.toLocaleLowerCase();
+    return Boolean(haystack && tokens.every(token => haystack.includes(token)));
+}
+
+export function compileSessionListTitleSearch(query: string): (title: string | null | undefined) => boolean {
+    const tokens = normalizeSearchTokens(query);
+    return tokens.length === 0 ? () => true : title => matchesSearchTokens(title, tokens);
+}
+
 function buildSessionKey(item: Exclude<SessionListIndexItem, { type: 'header' }>): string | null {
     if (item.type === 'workflow_run') return buildSessionListIndexNodeId(item);
     const serverId = String(item.serverId ?? '').trim();
@@ -60,8 +70,7 @@ function resolveSessionSearchMatchClass(
         .map((value) => value.trim().toLocaleLowerCase())
         .filter(Boolean) ?? [];
     if (primaryLines.includes(normalizedQuery)) return 'exact';
-    const haystack = searchableTextBySessionKey[sessionKey]?.toLocaleLowerCase() ?? '';
-    if (haystack && searchTokens.every((token) => haystack.includes(token))) return 'metadata';
+    if (matchesSearchTokens(searchableTextBySessionKey[sessionKey], searchTokens)) return 'metadata';
     if (memoryMatchedSessionKeys?.has(sessionKey)) return 'transcript';
     return null;
 }

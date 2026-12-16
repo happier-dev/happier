@@ -124,16 +124,18 @@ type ListPage = Readonly<{
 
 // Session, Doc and item comment lists share retained pages and invalidation.
 export const ITEM_COMMENTS_DISCUSSION_LIST_SCOPE = Object.freeze({ commentsOnItems: true } as const);
+export const MY_WORK_DISCUSSION_LIST_SCOPE = Object.freeze({ scope: 'myWork' } as const);
 type DocListAnchor = Readonly<{ anchorDocArtifactId: string }>;
-export type DiscussionListScope = string | DocListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE;
+export type DiscussionListScope = string | DocListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE | typeof MY_WORK_DISCUSSION_LIST_SCOPE;
 type ListAnchor = DiscussionListScope;
 const isDocListAnchor = (anchor?: ListAnchor): anchor is DocListAnchor => typeof anchor === 'object' && 'anchorDocArtifactId' in anchor;
+const isMyWorkListScope = (anchor?: ListAnchor): anchor is typeof MY_WORK_DISCUSSION_LIST_SCOPE => typeof anchor === 'object' && 'scope' in anchor;
 const listAnchorKey = (anchor: ListAnchor) => JSON.stringify(typeof anchor === 'string' ? ['session', anchor]
-    : isDocListAnchor(anchor) ? ['doc', anchor.anchorDocArtifactId] : ['itemComments']);
-function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorSessionId' | 'anchorDocArtifactId' | 'anchorKinds'> {
+    : isDocListAnchor(anchor) ? ['doc', anchor.anchorDocArtifactId] : isMyWorkListScope(anchor) ? ['myWork'] : ['itemComments']);
+function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorSessionId' | 'anchorDocArtifactId' | 'anchorKinds' | 'scope'> {
     if (anchor === undefined) return {};
     if (typeof anchor === 'string') return { anchorSessionId: anchor };
-    if (isDocListAnchor(anchor)) return anchor;
+    if (isDocListAnchor(anchor) || isMyWorkListScope(anchor)) return anchor;
     return { anchorKinds: [...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1] };
 }
 function matchesListAnchor(row: DiscussionOpenedSummaryV1, anchor?: ListAnchor): boolean {
@@ -396,7 +398,7 @@ function recoveryForFailure(errorCode: string): DiscussionMutationRecovery {
 }
 
 function isPermanentReadStateRefusal(errorCode: string): boolean {
-    return isExplicitAccessLoss(errorCode)
+    return isDemoUnavailable(errorCode) || isExplicitAccessLoss(errorCode)
         || errorCode === DISCUSSION_NOT_TRACKED_CODE_V1
         || errorCode === 'discussion_read_cursor_invalid'
         || errorCode === 'discussions_unavailable';
@@ -689,6 +691,8 @@ export function createDiscussionRepository(options: Readonly<{
             if (previousRoot === nextRoot && JSON.stringify(previousFacts) === JSON.stringify(nextFacts)) row = current.summary;
         }
         for (const anchorSessionId of [undefined, ...retainedAnchors()]) {
+            // Exact summaries report visibility. Only a scoped page establishes My work membership.
+            if (isMyWorkListScope(anchorSessionId)) continue;
             const pages = pagesFor(anchorSessionId);
             const docScoped = isDocListAnchor(anchorSessionId);
             const existing = [...pages.active, ...pages.archived].flatMap(page => page.rows).find(item => item.id === row.id);
@@ -1546,11 +1550,26 @@ export function createDiscussionRepository(options: Readonly<{
         readStateOnlyIds?: ReadonlySet<string>;
         docArtifactIds?: ReadonlySet<string>;
         attentionAlreadyRefreshed?: boolean;
+        myWorkAlreadyRefreshed?: boolean;
         messageChanges?: ReadonlyMap<string, DiscussionMessageChanges>;
     }>): Promise<void> => {
         const { readStateOnlyIds, docArtifactIds, messageChanges } = refresh ?? {};
         const work: Promise<unknown>[] = [];
-        const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
+        const mounted = [...mountedAnchors.values()].map(entry => entry.anchor);
+        const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...mounted.filter(anchor => !isMyWorkListScope(anchor))];
+        if (!refresh?.myWorkAlreadyRefreshed && mounted.some(isMyWorkListScope) && discussionIds.length > 0) {
+            const scope = MY_WORK_DISCUSSION_LIST_SCOPE;
+            const epoch = accessLossEpoch;
+            for (const state of ['active', 'archived'] as const) {
+                if (state === 'archived' && getListSnapshot(scope).lists[state].status === 'idle') continue;
+                work.push((async () => {
+                    await listInFlight.get(listReadKey(state, scope));
+                    if (epoch === accessLossEpoch && mountedAnchors.has(listAnchorKey(scope))) {
+                        await refreshList(state, undefined, scope);
+                    }
+                })());
+            }
+        }
         // Doc discovery is qualified by its source; attention membership still
         // belongs to its own query when an Artifact changes.
         if (docArtifactIds?.size) {
@@ -1813,7 +1832,7 @@ export function createDiscussionRepository(options: Readonly<{
         ]);
         if (epoch !== accessLossEpoch) return;
         await refreshLoaded([...new Set([...mountedThreads.keys(), ...mountedSummaries.keys()])], new Map(),
-            { attentionAlreadyRefreshed: true });
+            { attentionAlreadyRefreshed: true, myWorkAlreadyRefreshed: true });
     };
 
     const repository = {
@@ -2058,10 +2077,11 @@ export function createDiscussionRepository(options: Readonly<{
                 ? { kind: 'stopped', errorCode: outcome.errorCode }
                 : { kind: 'retryable', errorCode: outcome.errorCode };
         },
-        mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; commentsOnItems?: true; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
+        mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; commentsOnItems?: true; scope?: 'myWork'; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
             mountReferences += 1;
             const anchor: ListAnchor | undefined = input?.anchorDocArtifactId !== undefined ? { anchorDocArtifactId: input.anchorDocArtifactId }
-                : input?.commentsOnItems ? ITEM_COMMENTS_DISCUSSION_LIST_SCOPE : input?.anchorSessionId;
+                : input?.commentsOnItems ? ITEM_COMMENTS_DISCUSSION_LIST_SCOPE
+                    : input?.scope === 'myWork' ? MY_WORK_DISCUSSION_LIST_SCOPE : input?.anchorSessionId;
             const threadId = input?.discussionId;
             const threadMounts = input?.projection === 'summary' ? mountedSummaries : mountedThreads;
             if (input?.attention) attentionMountReferences += 1;

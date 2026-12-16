@@ -1,4 +1,5 @@
 import { getDefaultCollectionSpaceIdV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
+import { canSessionListFilterIncludeKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import React from 'react';
 import { View, Platform, RefreshControl } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -9,6 +10,9 @@ import type { SessionListStorageFilter } from '@/sync/domains/session/sessionSto
 import { sessionListStyles } from './sessionListStyles';
 import { SessionListDropOverlay } from './drag/SessionListDropOverlay';
 import { SessionListVirtualizedContent } from './sessionListVirtualizedContent';
+import { projectMyWorkSourceRows, useMyWorkSourceProjection } from './myWorkSourceRows';
+import { useMyWorkSources } from './useMyWorkSources';
+import { joinMyWorkReviewsToRuns } from '@/sync/domains/sessionList/sessionListIndex';
 import { SessionListSearchChrome } from './search/SessionListSearchChrome';
 import { buildSessionListActiveFilterChips, isSessionListWorkFilterDefault, readSessionListWorkFilterSummary } from './search/SessionListFilterControl';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -62,7 +66,7 @@ import {
 import { SessionListRowFactsProvider } from './sessionListRowFacts';
 import { BoardsInboxBoundary } from '@/components/boards/BoardsInboxBoundary';
 import { SessionListSurfaceDataActiveProvider } from './surface/sessionListSurfaceDataActive';
-import type { SessionListViewContext } from './search/sessionListViewFilters';
+import { getMyWorkKindOptions, supportsMyWorkSources, type SessionListViewContext } from './search/sessionListViewFilters';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import {
     registerSessionListRouteRemovalRelease,
@@ -244,6 +248,7 @@ function SessionsListViewWithResolvedPaneState(props: Readonly<{
         emptyQuerySelectionComplete: props.filterController.emptyQuerySelectionComplete,
         corpusStorage: props.corpusStorage,
         workFilter: props.filterController.displayFilters,
+        workKindOptions: getMyWorkKindOptions(props.filterController),
         discoverAvailableKinds: isSessionListKindSwitchAvailable(surfaceOwnership, props.filterController.fixedShow),
         spaceMembership: props.filterController.spaceMembership,
         filterControlsRequired: props.filterController.filterControlsRequired,
@@ -365,6 +370,8 @@ function SessionsListViewContent(props: SessionsListViewContentProps) {
     );
 }
 
+const NO_MY_WORK_HOMES: readonly string[] = Object.freeze([]);
+
 function VisibleSessionsListViewContent(
     props: Omit<SessionsListViewContentProps, 'surfaceOwnership'> & Readonly<{
         surfaceOwnership: SessionListSurfaceOwnership;
@@ -372,7 +379,8 @@ function VisibleSessionsListViewContent(
 ) {
     const styles = sessionListStyles;
     const maxWidthStyle = useLayoutMaxWidthStyle();
-    const runsPresentation = !props.filterController.displayFilters.show.includes('sessions');
+    const show = props.filterController.displayFilters.show;
+    const runsPresentation = show.length === 1 && show[0] === 'runs';
     const contentContainerStyle = React.useMemo(
         () => [styles.contentContainer, runsPresentation ? null : maxWidthStyle],
         [maxWidthStyle, runsPresentation, styles.contentContainer],
@@ -382,7 +390,7 @@ function VisibleSessionsListViewContent(
     const surfaceOwnership = props.surfaceOwnership;
     // Drafts are the Account's own, so a first failed or pending launch shows here even before a first Session exists.
     const showDrafts = props.corpusStorage === 'active'
-        && !runsPresentation && !props.filterController.filterControlsRequired;
+        && show.includes('sessions') && !props.filterController.filterControlsRequired;
     useSessionDraftCollectionObservation(surfaceOwnership.dataActive && showDrafts);
     const layout = useSessionListLayoutChoice();
     const surfaceDataActiveRef = React.useRef(surfaceOwnership.dataActive);
@@ -410,11 +418,43 @@ function VisibleSessionsListViewContent(
     }, []);
     const [refreshingSessions, setRefreshingSessions] = React.useState(false);
     const refreshingSessionsRef = React.useRef(false);
-    const viewState = useSessionListViewStateFromPaneState(props.storageKind, props.paneState, props.filterController, {
+    const mixedWork = supportsMyWorkSources(props.filterController);
+    const { displayFilters, spaceMembership } = props.filterController;
+    const savedFilter = spaceMembership?.filter;
+    const discussions = mixedWork && canSessionListFilterIncludeKindV1(displayFilters, 'discussions')
+        && (!savedFilter || canSessionListFilterIncludeKindV1(savedFilter, 'discussions'));
+    const includeReviews = mixedWork && canSessionListFilterIncludeKindV1(displayFilters, 'reviews')
+        && (!savedFilter || canSessionListFilterIncludeKindV1(savedFilter, 'reviews'));
+    const mixedDemand = discussions || includeReviews;
+    const queryHomes = React.useMemo(() => mixedDemand ? props.filterController.queryHomes.map(home => home.serverId) : NO_MY_WORK_HOMES,
+        [mixedDemand, props.filterController.queryHomes]);
+    const { snapshots: sources, reviewRows, unboundHomes } = useMyWorkSources(queryHomes, {
+        active: surfaceOwnership.dataActive, discussions, reviews: includeReviews,
+    });
+    const { discussions: discussionRows, reviews, conditionValueCounts } = useMyWorkSourceProjection({
+        sources, reviews: reviewRows, unboundHomes, filters: displayFilters, savedFilter,
+        counts: props.paneState.conditionValueCounts,
+        countRequest: surfaceOwnership.dataActive ? props.paneState.conditionValueCountRequest : undefined,
+    });
+    const baseIndex = props.paneState.visibleSessionListIndex;
+    const joinedReviews = React.useMemo(() => joinMyWorkReviewsToRuns(baseIndex ?? [], reviews), [baseIndex, reviews]);
+    const renderedPaneState = React.useMemo(() =>
+        conditionValueCounts === props.paneState.conditionValueCounts
+            ? props.paneState : { ...props.paneState, conditionValueCounts },
+    [conditionValueCounts, props.paneState]);
+    const showKindMarks = displayFilters.show.length > 1;
+    const mixedRows = React.useMemo(() => projectMyWorkSourceRows({
+        sources, discussions: discussionRows, unboundHomes, reviews: joinedReviews, controller: props.filterController, active: surfaceOwnership.dataActive,
+        showEmpty: props.emptyBody == null, showKindMarks,
+    }), [sources, discussionRows, unboundHomes, joinedReviews, props.emptyBody, props.filterController, showKindMarks, surfaceOwnership.dataActive]);
+    const hasMixedRows = mixedRows.entries.length > 0 || mixedRows.statuses.length > 0;
+    const viewState = useSessionListViewStateFromPaneState(props.storageKind, renderedPaneState, props.filterController, {
         pathname: props.pathname,
         surfaceOwnership,
         projectOlderRows: props.filterController.corpusStorage === 'active',
+        mixedWork: hasMixedRows ? mixedRows : undefined,
     });
+    const nodes = viewState.nodes;
     const {
         measureNodeViewportOffset,
         nodeIds,
@@ -550,7 +590,7 @@ function VisibleSessionsListViewContent(
     );
     const queryPresentationState = React.useMemo(() => {
         const presentation = props.paneState.queryPresentation;
-        if (!presentation) return undefined;
+        if (!presentation || (!show.includes('sessions') && !show.includes('runs'))) return undefined;
         return {
             presentation,
             visibleSessionCount: queryVisibleSessionCount,
@@ -583,6 +623,7 @@ function VisibleSessionsListViewContent(
         props.paneState.query?.active,
         props.paneState.hasHiddenInactiveSessions,
         queryVisibleSessionCount,
+        show,
     ]);
     const { theme } = useUnistyles();
     const coordinatorFilterActive = props.filterController.filters.coordinator === 'coordinator';
@@ -647,14 +688,14 @@ function VisibleSessionsListViewContent(
                     <SessionListVirtualizedContent
                         listRef={viewState.virtualizedListRef}
                         leading={listLeading}
-                        emptyBody={props.emptyBody}
-                        nodes={viewState.nodes}
+                        emptyBody={hasMixedRows ? undefined : props.emptyBody}
+                        nodes={nodes}
                         rowDensity={viewState.rowDensity}
                         rowHeight={viewState.rowHeight}
                         safeAreaBottom={safeArea.bottom}
                         renderItem={viewState.renderVirtualizedItem}
                         rowExtraData={viewState.virtualizedRowExtraData}
-                        filteredNoResultsMessage={viewState.filteredNoResultsMessage}
+                        filteredNoResultsMessage={hasMixedRows ? undefined : viewState.filteredNoResultsMessage}
                         queryPresentationState={queryPresentationState}
                         viewContext={props.filterController.viewContext}
                         onScroll={handleTreeScroll}

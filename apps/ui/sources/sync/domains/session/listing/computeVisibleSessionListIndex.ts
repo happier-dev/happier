@@ -10,7 +10,7 @@ import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { withMachineContributionRegistryScopeResolver } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { buildSessionListDateGroups } from './sessionListDateGroups';
+import { buildRecentSessionListDateGroupKey, buildSessionListDateGroups } from './sessionListDateGroups';
 import { t } from '@/text';
 import { isTerminalWorkflowRunState, isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
@@ -1747,8 +1747,8 @@ function projectWorkflowRunRows(
         const work = ordinary.filter((item): item is Exclude<SessionListIndexItem, { type: 'header' }> => item.type !== 'header' && item.groupKind !== 'loading')
             .sort((a, b) => activity(b) - activity(a));
         arranged = [...placed, ...buildSessionListDateGroups({ items: work, readMeaningfulActivityAt: activity, nowMs: params.nowMs })
-            .flatMap((group): SessionListIndexItem[] => [{ type: 'header', headerKind: 'date', groupKey: `recent:day:${group.dateKey}`, title: group.title },
-                ...group.items.map((item) => ({ ...item, groupKey: `recent:day:${group.dateKey}`, groupKind: 'date' as const }))]), ...loading];
+            .flatMap((group): SessionListIndexItem[] => [{ type: 'header', headerKind: 'date', groupKey: buildRecentSessionListDateGroupKey(group.dateKey), title: group.title },
+                ...group.items.map((item) => ({ ...item, groupKey: buildRecentSessionListDateGroupKey(group.dateKey), groupKind: 'date' as const }))]), ...loading];
     }
     const nested = nestSessionListReports(arranged, params.resolveSessionRow, (serverId, runId) => {
         const key = encodeSessionPairKey(serverId, runId);

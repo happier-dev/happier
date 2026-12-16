@@ -3,7 +3,7 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import type { ServerSelectionPresentation } from '@/sync/domains/server/selection/serverSelectionTypes';
 
 import { normalizeTrimmedString } from './normalizeTrimmedString';
-import { buildSessionListDateGroups } from './sessionListDateGroups';
+import { buildRecentSessionListDateGroupKey, buildSessionListDateGroups } from './sessionListDateGroups';
 import { normalizeSessionListKeyParts } from './sessionListKeyNormalization';
 import {
     buildSessionListSessionOrderingKey,
@@ -183,7 +183,7 @@ export function projectSessionListIndexForLayout(params: Readonly<{
         readMeaningfulActivityAt: (entry) => readSessionListMeaningfulActivityAt(entry.row),
         nowMs: params.nowMs,
     })) {
-        const groupKey = `recent:day:${group.dateKey}`;
+        const groupKey = buildRecentSessionListDateGroupKey(group.dateKey);
         result.push({
             type: 'header',
             title: group.title,

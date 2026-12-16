@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateCard, type SurfaceStateAction, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
 import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
@@ -22,6 +22,8 @@ export function HomeCredentialUnreadableCard(props: Readonly<{
     testID: string;
     /** Surface-specific reassurance, e.g. that an invitation link still works. */
     reason?: string;
+    homeLabel?: string;
+    size?: SurfaceStateSize;
     secondaryAction?: SurfaceStateAction;
 }>): React.ReactElement {
     const { serverId } = props;
@@ -30,7 +32,8 @@ export function HomeCredentialUnreadableCard(props: Readonly<{
         <SurfaceStateCard
             testID={props.testID}
             kind="error"
-            title={t('homeGovernance.credentialUnreadableTitle')}
+            size={props.size}
+            title={homeScopeTitle(t('homeGovernance.credentialUnreadableTitle'), props.homeLabel)}
             reason={props.reason ?? t('homeGovernance.credentialUnreadableBody')}
             action={{ label: t('homeGovernance.retry'), onPress: retry }}
             secondaryAction={props.secondaryAction}
@@ -39,15 +42,20 @@ export function HomeCredentialUnreadableCard(props: Readonly<{
     );
 }
 
-export function UnknownHomeStateCard(props: Readonly<{ testID: string }>): React.ReactElement {
+export function UnknownHomeStateCard(props: Readonly<{ testID: string; homeLabel?: string; size?: SurfaceStateSize }>): React.ReactElement {
     const router = useRouter();
     return <SurfaceStateCard
         testID={props.testID}
         kind="unavailable"
-        title={t('teams.join.unknownHomeTitle')}
+        size={props.size}
+        title={homeScopeTitle(t('teams.join.unknownHomeTitle'), props.homeLabel)}
         action={{ label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
         accessibilitySemantics="status"
     />;
+}
+
+function homeScopeTitle(title: string, homeLabel?: string): string {
+    return homeLabel ? `${homeLabel} · ${title}` : title;
 }
 
 /**
@@ -65,6 +73,8 @@ export function UnknownHomeStateCard(props: Readonly<{ testID: string }>): React
  */
 export function UnboundSessionHomeScopeCard(props: Readonly<{
     resolution: UnboundServerCredentialAccountScopeResolution;
+    homeLabel?: string;
+    size?: SurfaceStateSize;
     serverId: string;
     /** Host-local testID prefix, e.g. `session-collaboration`. */
     testIDPrefix: string;
@@ -77,18 +87,21 @@ export function UnboundSessionHomeScopeCard(props: Readonly<{
             <SurfaceStateCard
                 testID={`${props.testIDPrefix}-home-loading`}
                 kind="loading"
-                title={t('common.loading')}
+                size={props.size}
+                title={homeScopeTitle(t('common.loading'), props.homeLabel)}
                 accessibilitySemantics="status"
             />
         );
     }
     if (props.resolution.kind === 'unknown_home') {
-        return <UnknownHomeStateCard testID={`${props.testIDPrefix}-unknown-home`} />;
+        return <UnknownHomeStateCard testID={`${props.testIDPrefix}-unknown-home`} homeLabel={props.homeLabel} size={props.size} />;
     }
     if (props.resolution.kind === 'unavailable') {
         return (
             <HomeCredentialUnreadableCard
                 serverId={props.serverId}
+                homeLabel={props.homeLabel}
+                size={props.size}
                 testID={`${props.testIDPrefix}-home-unavailable`}
             />
         );
@@ -97,7 +110,8 @@ export function UnboundSessionHomeScopeCard(props: Readonly<{
         <SurfaceStateCard
             testID={`${props.testIDPrefix}-signed-out`}
             kind="unavailable"
-            title={t('homeGovernance.signedOutTitle')}
+            size={props.size}
+            title={homeScopeTitle(t('homeGovernance.signedOutTitle'), props.homeLabel)}
             reason={t('homeGovernance.signedOutBody')}
             action={{ label: t('server.addServerTitle'), onPress: openHomes }}
             accessibilitySemantics="status"

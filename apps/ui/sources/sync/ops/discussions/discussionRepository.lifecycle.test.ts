@@ -33,6 +33,43 @@ beforeEach(async () => { await homes.reset(); });
 afterEach(async () => { standardCleanup(); clearDiscussionRepositoryRegistryForTests(); await homes.reset(); });
 
 describe('shared Discussion repository Account custody', () => {
+    it('retains the My work audience on continuation and never inserts a passive share from an exact read', async () => {
+        const serverId = await homes.addHome({ name: 'My work Discussions', serverUrl: 'https://my-work-discussions.test', accountId: 'alice', currentAccount: true });
+        const scope = { serverId, accountId: 'alice' };
+        const client = createDiscussionClient({ scope, availability: 'available' });
+        const passive = DiscussionListResponseV1Schema.parse({ discussions: [{
+            id: 'passive-share', ownerAccountId: 'bob', encryptionMode: 'plain', anchor: null, access: 'view',
+            keyReadiness: true, dataEncryptionKey: null, creationLocalId: null,
+            titleContent: { t: 'plain', v: { v: 1, title: 'Passive topic' } },
+            latestMessage: { id: 'root', localId: 'passive-root', seq: 1, authorAccountId: 'bob',
+                accountActor: { v: 1, accountId: 'bob', profile: null }, producerV1: null, createdAt: 1 },
+            messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0,
+            openCommentCount: null, recentAuthorAccountIds: ['bob'], archivedAt: null,
+            capabilities: { postMessages: false, rename: false, archive: false, restore: false,
+                askAgent: false, sendToSession: false, manageAccess: false, leave: false },
+        }], nextCursor: null }).discussions[0]!;
+        const owned = { ...passive, id: 'owned', access: 'owner' as const, ownerAccountId: 'alice' };
+        const invited = { ...passive, id: 'invited' };
+        homes.answer(serverId, 'GET /v1/discussions/passive-share', { body: { discussion: passive } });
+        homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => {
+            const query = new URL(request.url).searchParams;
+            if (query.get('scope') !== 'myWork') return { body: { discussions: [passive, invited, owned], nextCursor: null } };
+            return { body: query.get('cursor') === 'next' ? { discussions: [owned], nextCursor: null }
+                : { discussions: [invited], nextCursor: 'next' } };
+        } });
+        const repository = getDiscussionRepository({ scope, address: { serverId }, client });
+        const myWork = { scope: 'myWork' } as const;
+        await repository.refreshList('active');
+        await repository.refreshList('active', undefined, myWork);
+        const listIds = () => repository.getListSnapshot(myWork).lists.active.items.map(row => row.id);
+        expect(listIds()).toEqual(['invited']);
+        await repository.refreshSummary(passive.id);
+        expect(listIds()).toEqual(['invited']);
+        await repository.loadMoreList('active', undefined, myWork);
+        expect(listIds().sort()).toEqual(['invited', 'owned']);
+        expect(repository.getListSnapshot().lists.active.items.map(row => row.id).sort()).toEqual([passive.id, 'invited', 'owned'].sort());
+    });
+
     it('shares a cold plugin-only summary read through the default Account repository', async () => {
         const serverId = await homes.addHome({ name: 'Plugin Discussion', serverUrl: 'https://plugin-discussion.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };

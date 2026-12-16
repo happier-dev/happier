@@ -7,6 +7,10 @@ export type SessionListDateGroup<T> = Readonly<{
     items: ReadonlyArray<T>;
 }>;
 
+export function buildRecentSessionListDateGroupKey(dateKey: string): string {
+    return `recent:day:${dateKey}`;
+}
+
 function toLocalDateKey(timestamp: number): string {
     const date = new Date(timestamp);
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

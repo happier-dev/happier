@@ -25,8 +25,11 @@ const sessionListState = vi.hoisted(() => ({
 
 const filterControllerState = vi.hoisted(() => ({
     controller: {
+        corpusStorage: 'active',
+        viewContext: { kind: 'global' },
         get displayFilters() { return this.filters; },
         filters: {
+            show: ['sessions', 'runs'],
             scope: 'my_work',
             attention: 'any',
             homeServerIds: ['home-a'],
@@ -117,6 +120,7 @@ describe('SessionsListPaneContent (loading)', () => {
         sessionListState.mounts = 0;
         sessionListState.callOptions = [];
         filterControllerState.controller.filters.source = 'all';
+        filterControllerState.controller.filters.show = ['sessions', 'runs'];
         filterControllerState.controller.queryEnabled = true;
     });
 
@@ -262,5 +266,22 @@ describe('SessionsListPaneContent (loading)', () => {
         // The first-run state is the list's body, under its title and the column's rows, never a page without them.
         expect(list.findByType('SessionsListEmptyState' as any)).toBeTruthy();
         expect(screen.findAllByType('ColumnRows' as any)).toHaveLength(0);
+    });
+
+    it('can show requested Reviews on a phone before that Account has any Sessions', async () => {
+        filterControllerState.controller.filters.source = 'persisted';
+        filterControllerState.controller.filters.show = ['reviews'];
+        sessionListState.paneState = {
+            summary: { sessionsReady: true, sessionCount: 0 },
+            visibleSessionListViewData: [],
+            hasHiddenInactiveSessions: false,
+            showLoading: false,
+            showEmptyState: true,
+        };
+
+        const screen = await renderScreen(<SessionsListPaneContent fallbackGuidanceVariant="phone" />);
+
+        const list = screen.findByType('SessionsListViewWithFilterController' as any);
+        expect(list.findByType('SessionsListEmptyState' as any)).toBeTruthy();
     });
 });

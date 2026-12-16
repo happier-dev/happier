@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import type { ColumnLeadingRow } from '@/components/appShell/destinations/ColumnDestinationRows';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import { useSessionListVirtualizedProjection } from './useSessionListVirtualizedProjection';
 
@@ -25,6 +25,9 @@ describe('Session list pinned board placement', () => {
     afterEach(standardCleanup);
 
     it('places boards under the shared Pinned header and before Drafts without adding session navigation entries', async () => {
+        const anchor = { type: 'session', serverId: 'home-a', sessionId: 'ordinary' } as const;
+        const day = 'recent:day:2026-02-01';
+        const now = new Date(2026, 1, 1, 12).getTime();
         const items: readonly SessionListIndexItem[] = [
             { type: 'header', headerKind: 'attention', title: 'Needs you', groupKey: 'attention' },
             { type: 'session', sessionId: 'attention', groupKind: 'attention' },
@@ -56,5 +59,44 @@ describe('Session list pinned board placement', () => {
             'pinned', 'supporting_sections', 'sessions', 'session',
         ]);
         expect(hook.getCurrent().nodes.at(-1)).toBe(sessionNode);
+    });
+
+    it('places a Discussion in Needs you and a Review at its qualified Run occurrence', async () => {
+        const run = { type: 'workflow_run', serverId: 'home-a', runId: 'run' } as const;
+        const other = { ...run, serverId: 'home-b' };
+        const anchor = { type: 'session', serverId: 'home-a', sessionId: 'ordinary' } as const;
+        const day = 'recent:day:2026-02-01';
+        const now = new Date(2026, 1, 1, 12).getTime();
+        const items: readonly SessionListIndexItem[] = [
+            { type: 'header', headerKind: 'attention', title: 'Needs you', groupKey: 'attention' },
+            { type: 'session', sessionId: 'attention', groupKind: 'attention' },
+            pinned, sessions, run, other, anchor,
+            { type: 'header', headerKind: 'date', title: 'Recent', groupKey: day },
+            { type: 'session', sessionId: 'recent', groupKind: 'date', groupKey: day },
+        ];
+        const folded: SessionListIndexItem = { type: 'session', serverId: 'home-a', sessionId: 'folded' };
+        const scopeListItems = [...items.slice(0, -1), folded];
+        const inputs = { ...base, renderedListItems: items, scopeListItems, mixedWork: {
+            entries: [
+                { node: { id: 'discussion', kind: 'my_work_source' as const }, attention: true, updatedAt: 100 },
+                { node: { id: 'review', kind: 'my_work_source' as const }, replaces: buildSessionListIndexNodeId(run), updatedAt: 99 },
+                { node: { id: 'linked-discussion', kind: 'my_work_source' as const },
+                    after: buildSessionListIndexNodeId(anchor), updatedAt: now },
+                { node: { id: 'standalone-discussion', kind: 'my_work_source' as const }, updatedAt: now },
+            ],
+            statuses: [{ id: 'review-continuation', kind: 'my_work_source' as const }],
+        } };
+        const hook = await renderHook(() => useSessionListVirtualizedProjection(inputs));
+        const ids = hook.getCurrent().nodes.map(node => node.id);
+        expect(ids).not.toContain(buildSessionListIndexNodeId(run));
+        expect(ids.indexOf('discussion')).toBeLessThan(ids.indexOf(buildSessionListIndexNodeId(pinned)));
+        expect(ids.indexOf('discussion')).toBeGreaterThan(ids.indexOf(buildSessionListIndexNodeId(items[0]!)));
+        expect(ids.indexOf('review')).toBe(ids.indexOf(buildSessionListIndexNodeId(other)) - 1);
+        expect(ids.indexOf('linked-discussion')).toBe(ids.indexOf(buildSessionListIndexNodeId(anchor)) + 1);
+        expect(ids.indexOf('standalone-discussion')).toBe(ids.indexOf(buildSessionListIndexNodeId(items.at(-1)!)) + 1);
+        expect(hook.getCurrent().nodes.filter(node => node.headerKind === 'date')).toHaveLength(1);
+        expect(ids.at(-1)).toBe('review-continuation');
+        expect(ids).not.toContain(buildSessionListIndexNodeId(folded));
+        expect(hook.getCurrent().visibleEntityCount).toBe(9);
     });
 });

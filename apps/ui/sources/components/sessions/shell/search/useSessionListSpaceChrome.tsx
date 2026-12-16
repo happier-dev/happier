@@ -22,7 +22,8 @@ import {
   buildSessionListFilterEditorLabels,
   readSessionListScopeLabel,
 } from './SessionListFilterControl';
-import { resolveSessionListFilterScopeAvailability } from './sessionListFilterEditorModel';
+import { readWorkKindLabel, resolveSessionListFilterScopeAvailability } from './sessionListFilterEditorModel';
+import { getMyWorkKindOptions } from './sessionListViewFilters';
 import { buildSessionListFilterTagOptions } from './sessionListFilterTagOptions';
 import {
   buildSessionListConditionBindings,
@@ -84,6 +85,7 @@ export function useSessionListConditionTokens(
       audiences: buildSessionListFilterAudienceOptions(controller.homeOptions, controller.viewContext),
       machines,
       fixedShow: controller.fixedShow,
+      kinds: getMyWorkKindOptions(controller),
       attentionAvailable: controller.queryEnabled,
       inactiveVisibilityAvailable: controller.corpusStorage === 'active',
       sourceAvailable: controller.sourceAvailable,
@@ -215,6 +217,7 @@ export function useSessionListSpaceChrome(
   } : undefined, [openArchivedFromFilter]);
   const library = viewContext.kind === 'sessionsLibrary';
   const titleMode = !library && controller.fixedShow !== 'runs';
+  const selectableKinds = getMyWorkKindOptions(controller) ?? SESSION_LIST_KINDS_V1;
   const editorProps = React.useMemo((): SessionListFilterEditorProps => ({
     conditionValueCounts: input.conditionValueCounts,
     onConditionValueCountRequest: input.onConditionValueCountRequest,
@@ -234,6 +237,7 @@ export function useSessionListSpaceChrome(
     fixedHomeServerIds: controller.fixedHomeServerIds,
     fixedAudienceKeys: controller.fixedAudienceKeys,
     fixedShow: controller.fixedShow,
+    kinds: selectableKinds,
     updateFilters: controller.updateFilters,
     removeAuthoritativelyDeletedSelections: controller.removeAuthoritativelyDeletedSelections,
     setIncludeInactive: controller.setIncludeInactive,
@@ -246,7 +250,7 @@ export function useSessionListSpaceChrome(
     baseIncludeInactive: controller.contextDefaultFilters.includeInactive ?? true,
     ...(titleMode ? { onSaveAsSpace: openSaveAs } : {}),
   }), [audienceOptions, controller, homeOptions, input.conditionValueCounts, input.filterResult,
-    input.onConditionValueCountRequest, labels, library, onOpenArchived, openSaveAs, organizationProjections, tagOptions, titleMode, viewContext]);
+    input.onConditionValueCountRequest, labels, library, onOpenArchived, openSaveAs, organizationProjections, selectableKinds, tagOptions, titleMode, viewContext]);
   const filter = useSessionListFilter(editorProps, filterOpen);
 
   const shortcutLabels = useKeyboardShortcutLabels();
@@ -300,22 +304,22 @@ export function useSessionListSpaceChrome(
       open={filterOpen} onOpenChange={setFilterOpen} testID="session-list-filter-open" />
   ), [filter.activeCount, filter.build, filterOpen]);
   const availableKinds = input.availableKinds;
-  const kinds = React.useMemo(() => {
-    const kindLabels = { sessions: labels.sessions, runs: labels.runs } satisfies Record<SessionListKindV1, string>;
-    return [{ id: 'all', label: t('common.all') }, ...(availableKinds ?? []).map(kind => ({ id: kind, label: kindLabels[kind] }))];
-  }, [availableKinds, labels]);
+  const allKinds = availableKinds ?? selectableKinds;
+  const kinds = React.useMemo(() => [{ id: 'all', label: t('common.all') },
+    ...(availableKinds ?? []).map(kind => ({ id: kind, label: readWorkKindLabel(kind, labels) }))], [availableKinds, labels]);
   const selectKind = React.useCallback((kind: string) => {
     controller.updateFilters(current => ({ ...current,
-      show: kind === 'all' ? SESSION_LIST_KINDS_V1 : SESSION_LIST_KINDS_V1.filter(value => value === kind),
+      show: kind === 'all' ? allKinds : allKinds.filter(value => value === kind),
     }));
-  }, [controller.updateFilters]);
+  }, [allKinds, controller.updateFilters]);
   const showKinds = (availableKinds?.length ?? 0) > 1;
-  const selectedKind = controller.filters.show.length === SESSION_LIST_KINDS_V1.length
-    ? 'all' : controller.filters.show[0] ?? null;
-  // The words and the editor write the same in-memory draft for this space.
+  const selectedKind = allKinds.every(kind => controller.filters.show.includes(kind))
+    ? 'all' : controller.filters.show.length === 1 ? controller.filters.show[0] : null;
+  // The words and the editor write the same in-memory draft for this space. Words on the column's plane with the ink
+  // selection fill (lab A-30, BUILD-MAP row 13), each under its whole name: a band wider than the column scrolls.
   const filterTokens = React.useMemo(() => !showKinds && filter.activeCount === 0 ? null : <>
-    {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind}
-      testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} segmentSizing="content" /> : null}
+    {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind} presentation="plain"
+      overflow="scroll" testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} /> : null}
     {filter.activeCount === 0 ? null : <ScopedFilterTokens build={filter.build} testIDPrefix="session-list-filter" />}
   </>, [filter.activeCount, filter.build, kinds, selectKind, selectedKind, showKinds]);
 

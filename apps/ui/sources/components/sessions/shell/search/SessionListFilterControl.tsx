@@ -24,6 +24,7 @@ import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import type { SessionListConditionCopy } from './sessionListConditionFields';
 import { sessionListStyles } from '../sessionListStyles';
 import { buildSessionListFacets } from './sessionListFacets';
+import { readWorkKindLabel } from './sessionListFilterEditorModel';
 
 const styles = StyleSheet.create((theme) => ({
     missingHomes: {
@@ -194,8 +195,7 @@ export function readSessionListWorkFilterSummary(
     if (controller.fixedShow !== 'runs' && isSessionListWorkFilterDefault(controller)) return null;
     const labels = buildSessionListFilterEditorLabels();
     const showLabel = filters.show.length === 0 ? t('sessionsList.filtersShowNoneSummary')
-        : filters.show.length === 1 ? filters.show[0] === 'sessions' ? labels.sessions : labels.runs
-            : t('sessionsList.filtersShowBothSummary');
+        : filters.show.map(kind => readWorkKindLabel(kind, labels)).join(', ');
     if (!filters.show.includes('runs')) return showLabel;
     const starterLabels = [
         ['you', labels.startedByYou],

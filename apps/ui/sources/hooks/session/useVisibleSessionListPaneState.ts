@@ -24,6 +24,7 @@ export type VisibleSessionListPaneState = Readonly<{
     sessionTags?: VisibleSessionListViewState['sessionTags'];
     filterResult?: EntityListFilterResultV1;
     conditionValueCounts?: CollectionConditionValueCounts;
+    conditionValueCountRequest?: CollectionConditionValueCountRequest;
     availableKinds?: VisibleSessionListViewState['availableKinds'];
     onConditionValueCountRequest?: (request: CollectionConditionValueCountRequest | null) => void;
     filterMatchedEntityIds?: ReadonlySet<string>;
@@ -110,12 +111,13 @@ export function useVisibleSessionListPaneState(
     // This pane already owns the retained projection/subscription. The editor supplies
     // demand, never rows; a closed/hidden value list adds no fact work or reads.
     const [conditionValueCountRequest, setConditionValueCountRequest] = React.useState<CollectionConditionValueCountRequest | null>(null);
+    const activeCountRequest = options.sessionListSurfaceDataActive === false ? undefined : conditionValueCountRequest ?? undefined;
     const { summary: ordinarySummary } = useVisibleSessionListSummaryState(
         storageFilter, options.sessionListSurfaceDataActive !== false && !options.queryOnly,
     );
     const { visibleSessionListIndex, folderProjection, organizationListViewState, workspaceRefs, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
         layout: options.layout,
-        conditionValueCountRequest: options.sessionListSurfaceDataActive === false ? undefined : conditionValueCountRequest ?? undefined,
+        conditionValueCountRequest: activeCountRequest,
         collapseContextKey: options.collapseContextKey,
         pathname: options.pathname,
         retainedPathname: options.retainedPathname,
@@ -185,6 +187,7 @@ export function useVisibleSessionListPaneState(
         sessionTags,
         filterResult,
         conditionValueCounts,
+        conditionValueCountRequest: activeCountRequest,
         availableKinds,
         onConditionValueCountRequest: setConditionValueCountRequest,
         filterMatchedEntityIds,
@@ -205,5 +208,5 @@ export function useVisibleSessionListPaneState(
         query,
         queryPresentation,
         workflowRunWindow,
-    }), [availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, queryActive, queryPresentation, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow, workspaceRefs]);
+    }), [activeCountRequest, availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, queryActive, queryPresentation, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow, workspaceRefs]);
 }

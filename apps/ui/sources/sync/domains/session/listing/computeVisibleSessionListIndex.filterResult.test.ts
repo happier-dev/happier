@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { MY_WORK_LIST_KINDS_V1, normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { listSessionPresentationStatesForWorkStatusFilterV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -266,9 +266,11 @@ describe('visible Session membership projection', () => {
             { value: 'offline', values: [...listSessionPresentationStatesForWorkStatusFilterV1('offline')] }];
         const positive = computeVisibleSessionListProjection({ ...params, conditionValueCountRequest: { fieldId: 'statuses', options } });
         expect(positive.conditionValueCounts).toEqual({ fieldId: 'statuses', options: [{ value: 'needs_you', count: 2 }, { value: 'offline', count: 0 }] });
-        expect(computeVisibleSessionListProjection({ ...params, conditionValueCountRequest: { fieldId: 'show',
-            options: [{ value: 'sessions' }, { value: 'runs' }] } }).conditionValueCounts)
-            .toEqual({ fieldId: 'show', options: [{ value: 'sessions', count: 1 }, { value: 'runs', count: 1 }] });
+        const countKinds = { fieldId: 'show', options: MY_WORK_LIST_KINDS_V1.map(value => ({ value })) };
+        const before = computeVisibleSessionListProjection({ ...params, conditionValueCountRequest: countKinds });
+        expect(before.conditionValueCounts).toEqual({ fieldId: 'show', options: [
+            { value: 'sessions', count: 1 }, { value: 'runs', count: 1 }, { value: 'discussions' }, { value: 'reviews' },
+        ] });
         for (const fieldId of ['audiences', 'tagIds', 'underSessionId', 'futureField']) {
             expect(computeVisibleSessionListProjection({ ...params, conditionValueCountRequest: { fieldId, options: [{ value: 'unknown' }] } }).conditionValueCounts)
                 .toEqual({ fieldId, options: [{ value: 'unknown' }] });

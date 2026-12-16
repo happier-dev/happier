@@ -707,7 +707,8 @@ export function useVisibleSessionListViewState(
     const includesWorkflowRuns = canSessionListFilterIncludeRunsV1(workFilter)
         && options.spaceMembership?.membership.mode !== 'manual_only'
         && (!options.spaceMembership || canSessionListFilterIncludeRunsV1(options.spaceMembership.filter));
-    const discoversWorkflowRuns = options.discoverAvailableKinds === true
+    const discoverKindsFromRows = options.discoverAvailableKinds === true && options.workKindOptions === undefined;
+    const discoversWorkflowRuns = discoverKindsFromRows
         ? canSessionListFilterIncludeRunsV1({ ...workFilter, show: SESSION_LIST_KINDS_V1 })
             && options.spaceMembership?.membership.mode !== 'manual_only'
             && (!options.spaceMembership || canSessionListFilterIncludeRunsV1({ ...options.spaceMembership.filter, show: SESSION_LIST_KINDS_V1 }))
@@ -993,7 +994,7 @@ export function useVisibleSessionListViewState(
         supplementalNeedsYouSessionKeys: options.supplementalNeedsYouSessionKeys,
         workFilter,
         spaceMembership: options.spaceMembership,
-        discoverAvailableKinds: options.discoverAvailableKinds === true,
+        discoverAvailableKinds: discoverKindsFromRows,
         workKindOptions: options.workKindOptions,
         sessionTagIdsBySessionKey: organizationListViewState.sessionTagIdsBySessionKey,
         recordingHiddenSessionKeys,
@@ -1031,7 +1032,7 @@ export function useVisibleSessionListViewState(
         normalizedWorkspaceOrder,
         options.corpusStorage,
         options.spaceMembership,
-        options.discoverAvailableKinds,
+        discoverKindsFromRows,
         options.workKindOptions,
         organizationListViewState.sessionTagIdsBySessionKey,
         recordingHiddenSessionKeys,
@@ -1243,7 +1244,8 @@ export function useVisibleSessionListViewState(
         };
     }, [baseFolderSource, projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
         surfaceDataActive, sessionAttentionStandingPolicy, hideInactiveSessions, options.collapseContextKey]);
-    const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
+    const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, availableKinds: discoveredKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
+    const availableKinds = options.discoverAvailableKinds ? options.workKindOptions ?? discoveredKinds : undefined;
     const workflowRunUnavailableHomes = React.useMemo(() => resolveRunUnavailableHomes(runFactsUnavailable),
         [options.corpusStorage, runServerId, selection.activeServerId, selection.allowedServerIds,
             surfaceDataActive, viewerAccountIdByServerId, workFilter, workflowWindow.rows, includesWorkflowRuns,

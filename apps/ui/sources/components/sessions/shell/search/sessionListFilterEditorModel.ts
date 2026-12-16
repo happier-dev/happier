@@ -3,7 +3,8 @@ import type { SessionWorkStatusFilterV1 } from '@happier-dev/protocol/sessions/a
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectPickerOption } from '@/components/projects/useProjectPickerOptions';
 import type { QualifiedSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
-import { SESSION_LIST_KINDS_V1, SessionListKindV1Schema, sessionWorkFilterFields } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { SESSION_LIST_KINDS_V1, SessionListKindV1Schema, sessionWorkFilterFields, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { t } from '@/text';
 import type {
     SelectionListOption,
     SelectionListSelection,
@@ -62,6 +63,15 @@ export type SessionListFilterEditorLabels = Readonly<{
     projectIs: string;
     projectIsNot: string;
 }>;
+
+export function readWorkKindLabel(kind: SessionListKindV1, labels: Pick<SessionListFilterEditorLabels, 'sessions' | 'runs'>): string {
+    switch (kind) {
+        case 'sessions': return labels.sessions;
+        case 'runs': return labels.runs;
+        case 'discussions': return t('session.collaboration.discussion.title');
+        case 'reviews': return t('homeSettings.groups.reviews');
+    }
+}
 
 export type SessionListFilterProjectOption = ProjectPickerOption;
 
@@ -258,6 +268,7 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
     fixedHomeServerIds?: ReadonlySet<string>;
     fixedAudienceKeys?: ReadonlySet<string>;
     fixedShow?: SessionListViewFilters['show'][number];
+    kinds?: SessionListViewFilters['show'];
     /**
      * The Archived destination, offered after the scope choices on the active corpus only. It opens
      * the archived list; it is never a facet and never part of the selection.
@@ -350,7 +361,7 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
                     kind: 'static' as const,
                     id: 'work-kind',
                     title: input.labels.show,
-                    options: SESSION_LIST_KINDS_V1.map(kind => ({ id: `show:${kind}`, label: input.labels[kind] })),
+                    options: (input.kinds ?? SESSION_LIST_KINDS_V1).map(kind => ({ id: `show:${kind}`, label: readWorkKindLabel(kind, input.labels) })),
                 }] : []),
                 ...(input.filters.show.includes('runs') ? [{
                     kind: 'static' as const,

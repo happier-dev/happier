@@ -7,6 +7,14 @@ import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+type ArtifactTitleState = Pick<ReturnType<typeof storage.getState>, 'artifacts' | 'profileScope'>;
+
+export function readArtifactTitleProjection(state: ArtifactTitleState, scope: ServerAccountScope | null, id: string): string | null | undefined {
+    if (!areServerAccountScopesEqual(state.profileScope, scope)) return null;
+    const artifact = state.artifacts[id];
+    return !artifact ? undefined : artifact.isDecrypted ? artifact.title ?? null : null;
+}
+
 const EMPTY_ARTIFACT_TITLES: readonly (string | null | undefined)[] = Object.freeze([]);
 const EMPTY_ARTIFACT_TITLES_SCOPE = Object.freeze({ artifacts: Object.freeze([]) });
 
@@ -25,11 +33,7 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
     // or unreadable, so a list draws a pending title rather than a stand-in word (U8 R8 L3).
     const titles = useStorage(useShallow(state => {
         if (artifactIds.length === 0) return EMPTY_ARTIFACT_TITLES;
-        return artifactIds.map(id => {
-            if (!areServerAccountScopesEqual(state.profileScope, scope)) return null;
-            const artifact = state.artifacts[id];
-            return !artifact ? undefined : artifact.isDecrypted ? artifact.title ?? null : null;
-        });
+        return artifactIds.map(id => readArtifactTitleProjection(state, scope, id));
     }), titleStorageScope);
     React.useEffect(() => {
         // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.

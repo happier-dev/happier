@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -22,5 +23,8 @@ export function AddressedArtifactRoute(props: Readonly<{
         </ServerCredentialAccountScopeBindingProvider>;
     }
     if (state.resolution.kind === 'resolving') return <SurfaceStateCard kind="loading" title={t('common.loading')} />;
+    if (state.resolution.kind === 'unavailable') {
+        return <HomeCredentialUnreadableCard serverId={props.serverId} testID="addressed-artifact-home-unavailable" />;
+    }
     return <SurfaceStateCard kind="empty" title={t('artifacts.notFound')} />;
 }

@@ -240,6 +240,7 @@ import {
     SESSION_LIST_FILTERED_NO_RESULTS_MESSAGE_KEY,
     type SessionListVirtualizedNode,
 } from './sessionListVirtualizedContent';
+import type { MixedWorkVirtualizedRows } from './sessionListVirtualizedNodes';
 import {
     buildSessionListRowStorePriorityKeys,
     resolveSessionListRowStoreScopeKey,
@@ -266,7 +267,7 @@ import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetr
 import { transcriptSearchUnavailableHint } from '@/components/appShell/search/transcriptSearchUnavailableHint';
 import { SessionListFilterControl, SessionListMissingHomesNotice } from './search/SessionListFilterControl';
 import { useSessionListSpaceChrome } from './search/useSessionListSpaceChrome';
-import { supportsMyWorkSources } from './search/sessionListViewFilters';
+import { getMyWorkKindOptions } from './search/sessionListViewFilters';
 import { retainPresentedSessionHomeObservations } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type {
     SessionListViewContext,
@@ -525,6 +526,7 @@ export type SessionListViewStateOptions = Readonly<{
     viewContext?: SessionListViewContext;
     attentionInteraction?: SessionListAttentionInteraction;
     projectOlderRows?: boolean;
+    mixedWork?: MixedWorkVirtualizedRows;
 }>;
 
 const EMPTY_ORGANIZATION_PROJECTIONS = Object.freeze({});
@@ -553,7 +555,7 @@ export function useSessionListViewState(
         emptyQuerySelectionComplete: filterController.emptyQuerySelectionComplete,
         corpusStorage: options.corpusStorage ?? 'active',
         workFilter: filterController.displayFilters,
-        workKindOptions: supportsMyWorkSources(filterController) ? filterController.contextDefaultFilters.show : undefined,
+        workKindOptions: getMyWorkKindOptions(filterController),
         discoverAvailableKinds: isSessionListKindSwitchAvailable(surfaceOwnership, filterController.fixedShow),
         spaceMembership: filterController.spaceMembership,
         filterControlsRequired: filterController.filterControlsRequired,
@@ -2378,6 +2380,8 @@ export function useSessionListViewStateFromPaneState(
         showSessionSections: filterController.corpusStorage === 'active' && filterController.displayFilters.show.includes('sessions'),
         pinnedBoardRows: pinnedBoards.rows,
         pinnedCollapsed: Boolean(collapsedKeys[PINNED_GROUP_KEY_V1]),
+        mixedWork: options.mixedWork,
+        collapsedGroups: collapsedKeys,
     });
     // Agents and Voice fold the groups this list draws through the same writer as the chevron (P5 U3).
     const foldHeaders = React.useMemo(() => ({
@@ -2642,6 +2646,7 @@ export function useSessionListViewStateFromPaneState(
     ]);
 
     const renderVirtualizedItem = React.useCallback((params: { item: SessionListVirtualizedNode; index: number }) => {
+        if (params.item.kind === 'my_work_source') return params.item.sourceRow ?? null;
         if (params.item.kind === 'supporting_sections') return null;
         const boardRow = params.item.pinnedBoardRow;
         if (boardRow) return <View style={sessionListStyles.groupSheetInset}><ColumnRow {...boardRow} href={boardRow.href ?? null} /></View>;

@@ -140,28 +140,17 @@ type WorkflowRunIndexItem = Extract<SessionListIndexItem, { type: 'workflow_run'
 export function joinMyWorkReviewsToRuns<Review extends Readonly<{ serverId: string; workflowRunId: string | null }>>(
     items: readonly SessionListIndexItem[],
     reviews: readonly Review[],
-): Readonly<{
-    items: readonly SessionListIndexItem[];
-    reviews: readonly Readonly<{ review: Review; run: WorkflowRunIndexItem | null }>[];
-}> {
-    if (reviews.length === 0) return { items, reviews: [] };
+): readonly Readonly<{ review: Review; run: WorkflowRunIndexItem | null }>[] {
+    if (reviews.length === 0) return [];
     const runsById = new Map<string, WorkflowRunIndexItem>();
     for (const item of items) {
         if (item.type === 'workflow_run') runsById.set(buildSessionListIndexEntityId(item), item);
     }
-    const joinedRunIds = new Set<string>();
-    const joined = reviews.map(review => {
+    return reviews.map(review => {
         if (!review.workflowRunId) return { review, run: null };
         const key = buildSessionListIndexEntityId({ type: 'workflow_run', serverId: review.serverId, runId: review.workflowRunId });
-        const run = runsById.get(key) ?? null;
-        if (run) joinedRunIds.add(key);
-        return { review, run };
+        return { review, run: runsById.get(key) ?? null };
     });
-    return {
-        items: joinedRunIds.size === 0 ? items : items.filter(item => item.type !== 'workflow_run'
-            || !joinedRunIds.has(buildSessionListIndexEntityId(item))),
-        reviews: joined,
-    };
 }
 
 export type SessionListItemOrganizationEligibilityReason =

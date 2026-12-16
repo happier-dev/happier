@@ -151,6 +151,7 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
     /** The selected non-default Space: its saved filter is the baseline, so an empty list is that Space being empty. */
     emptySpaceName?: string | null;
     libraryTab?: SessionsLibraryTab;
+    sourceScopeFixed?: boolean;
 }>): SessionListViewEmptyStateModel {
     const hasRows = input.visibleSessionCount > 0;
     const hasSearch = input.filters.searchQuery.trim().length > 0;
@@ -283,11 +284,14 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
                     ? 'sessionsList.queryInvolvingEmptyTitle' as const
                     : null;
     if (scopeTitleKey) {
+        const action = input.sourceScopeFixed
+            ? (input.filters.scope === input.defaults.scope ? null : 'clear_filters')
+            : 'browse_all_accessible';
         return {
             mode: 'empty',
             titleKey: scopeTitleKey,
             descriptionKey: 'sessionsList.queryScopeEmptyDescription',
-            action: 'browse_all_accessible',
+            action,
         };
     }
     return {

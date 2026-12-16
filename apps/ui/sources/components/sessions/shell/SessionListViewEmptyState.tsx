@@ -27,6 +27,7 @@ const stylesheet = StyleSheet.create(() => ({
 }));
 
 type SessionListViewEmptyStateProps = Readonly<{
+    source?: Readonly<{ id: string; label: string; title?: string; retryable?: boolean }>;
     rowHeight?: number;
     presentation: SessionListQueryPresentation;
     visibleSessionCount: number;
@@ -48,8 +49,9 @@ function resolveAction(
     action: SessionListViewEmptyStateAction | null,
     props: SessionListViewEmptyStateProps,
 ): Readonly<{ titleKey: TranslationKey; onPress: () => void }> | null {
-    if (action === 'retry') return { titleKey: 'common.retry', onPress: props.onRetry };
-    if (action === 'load_more') return { titleKey: sessionListSubjectCopyKey('sessionsList.querySearchOlder', props.filters.show), onPress: props.onLoadMore };
+    if (action === 'retry') return props.source?.retryable === false ? null : { titleKey: 'common.retry', onPress: props.onRetry };
+    if (action === 'load_more') return { titleKey: props.source ? 'common.loadMore'
+        : sessionListSubjectCopyKey('sessionsList.querySearchOlder', props.filters.show), onPress: props.onLoadMore };
     if (action === 'clear_filters') return { titleKey: 'sessionsList.filtersClear', onPress: props.onClearFilters };
     if (action === 'browse_all_accessible') {
         return { titleKey: sessionListSubjectCopyKey('sessionsList.queryBrowseAllAccessible', props.filters.show), onPress: props.onBrowseAllAccessible };
@@ -67,7 +69,7 @@ function resolveAction(
  */
 export const SessionListViewEmptyState = React.memo((props: SessionListViewEmptyStateProps) => {
     const styles = stylesheet;
-    const model = resolveSessionListViewEmptyState(props);
+    const model = resolveSessionListViewEmptyState({ ...props, sourceScopeFixed: props.source !== undefined });
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
     const failed = props.presentation.kind === 'partial' || props.presentation.kind === 'error';
@@ -79,7 +81,7 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
             {props.rowHeight === undefined ? <SessionListSidebarSkeletonRows /> : <SessionListSkeletonRows rowHeight={props.rowHeight} />}
         </HomeReachabilityGate>;
     }
-    if (homeUnreachable) {
+    if (homeUnreachable && !props.source) {
         // The list's only Home is the one that does not answer: say that once, by name. Kept rows already stand
         // under the list's own line.
         return props.visibleSessionCount > 0 ? null
@@ -89,6 +91,7 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
 
     const action = resolveAction(model.action, props);
     const label = action ? t(action.titleKey) : null;
+    const title = props.source?.title ?? ('titleParams' in model ? t(model.titleKey, model.titleParams) : t(model.titleKey));
     const description = model.descriptionKey ? t(model.descriptionKey) : undefined;
     const showDescription = props.presentation.kind === 'partial';
 
@@ -97,12 +100,12 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
             accessibilityLiveRegion="polite"
             accessibilityHint={showDescription ? undefined : description}
             style={styles.line}
-            testID={model.mode === 'status' ? 'session-list-query-status' : 'session-list-query-empty-state'}
+            testID={props.source?.id ?? (model.mode === 'status' ? 'session-list-query-status' : 'session-list-query-empty-state')}
         >
             <EmptyState
                 layout="line"
                 titleTestID="session-list-query-empty-title"
-                title={'titleParams' in model ? t(model.titleKey, model.titleParams) : t(model.titleKey)}
+                title={props.source ? `${props.source.label} · ${title}` : title}
                 subtitle={showDescription ? description : undefined}
                 primaryAction={action && label ? {
                     label,

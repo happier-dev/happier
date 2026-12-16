@@ -249,6 +249,30 @@ describe('Account Session Follow HTTP resource', () => {
         } finally { await app.close(); }
     });
 
+    it.each(['discussions', 'reviews'])('refuses to persist %s in Session/Run Follow rules', async kind => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const app = await buildApp(owner.id);
+        const url = '/v2/account/session-follow-rules/mixed-kind';
+        try {
+            const saved = await app.inject({ method: 'PUT', url, payload: {
+                receiver: { kind: 'account' }, expectedVersion: -1,
+                content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'important' }, filter: {
+                    show: ['sessions', kind], startedBy: ['you'], scope: 'all_accessible',
+                    attention: 'any', homeServerIds: ['home'], audiences: { include: [], exclude: [] },
+                    tagIds: { include: [], exclude: [] }, source: 'all',
+                } } },
+            } });
+            const row = await db.userKVStore.findUnique({ where: { accountId_key: {
+                accountId: owner.id, key: buildSessionFollowRulePhysicalKeyV1('mixed-kind'),
+            } } });
+            const read = await app.inject({ method: 'GET', url });
+            expect({
+                stored: row?.value ? JSON.parse(new TextDecoder().decode(row.value)) : null,
+                put: saved.statusCode, get: read.statusCode, body: read.json(),
+            }).toEqual({ stored: null, put: 400, get: 200, body: { rule: null } });
+        } finally { await app.close(); }
+    });
+
     it('authors private Follow rules for both receiver kinds with versioned own-Account reads', async () => {
         const owner = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });

@@ -1,3 +1,4 @@
+import type { SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -32,7 +33,7 @@ vi.mock('socket.io-client', async importOriginal =>
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 afterEach(() => { standardCleanup(); clearSessionListViewFilterRetentionForTests(); });
 
-function Harness({ kinds = ['sessions', 'runs'] }: { kinds?: ('sessions' | 'runs')[] | null }) {
+function Harness({ kinds = ['sessions', 'runs', 'discussions', 'reviews'] }: { kinds?: readonly SessionListKindV1[] | null }) {
         const defaults = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
         const retained = useSessionListViewFilters({ contextKey: 'kind-switch', defaults, accountScopeResolutions: new Map() });
         const controller: SessionListViewFilterController = {
@@ -57,7 +58,7 @@ describe('My work one-press kinds', () => {
         await screen.pressByTestIdAsync('session-list-kinds:runs');
         expect(screen.findByTestId('held-kinds')?.props.children).toBe('["runs"]');
         await screen.pressByTestIdAsync('session-list-kinds:all');
-        expect(screen.findByTestId('held-kinds')?.props.children).toBe('["sessions","runs"]');
+        expect(JSON.parse(screen.findByTestId('held-kinds')?.props.children)).toEqual(expect.arrayContaining(['sessions', 'runs', 'discussions', 'reviews']));
     });
     it('omits the line when only one kind has rows', async () => {
         const screen = await renderScreen(<Harness kinds={['sessions']} />);
@@ -105,7 +106,7 @@ describe('Kinds through the real space title and Filter editor', () => {
                 current = controller;
                 const drop = React.useRef(null);
                 const chrome = useSessionListSpaceChrome({ controller, organizationProjectionsByServerId: {}, spaceDropRef: drop,
-                    availableKinds: ['sessions', 'runs'] });
+                    availableKinds: ['sessions', 'runs', 'discussions', 'reviews'] });
                 return <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
                     <SessionListFilterControl controller={controller} spaceChrome={chrome} keyboardEnabled={false} />
                     {chrome.filterTokens}{chrome.filterMenu}{chrome.overlays}
@@ -124,6 +125,9 @@ describe('Kinds through the real space title and Filter editor', () => {
             };
             await screen.pressByTestIdAsync('session-list-kinds:runs');
             expect(current.filters.show).toEqual(['runs']);
+            await screen.pressByTestIdAsync('session-list-kinds:all');
+            expect(current.filters.show).toEqual(expect.arrayContaining(['sessions', 'runs', 'discussions', 'reviews']));
+            await screen.pressByTestIdAsync('session-list-kinds:runs');
             await openTitle();
             await screen.pressByTestIdAsync('session-list-space-menu-filter');
             await vi.waitFor(() => expect(row(t('sessionsList.conditionKinds'))).toBeDefined());
@@ -131,6 +135,11 @@ describe('Kinds through the real space title and Filter editor', () => {
             await vi.waitFor(() => expect(row(t('sessionsList.filtersShowSessions'))).toBeDefined());
             expect(row(t('sessionsList.filtersShowSessions'))?.props.accessibilityChecked).toBe(false);
             expect(row(t('sessionsList.filtersShowRuns'))?.props.accessibilityChecked).toBe(true);
+            const reviewLabel = t('homeSettings.groups.reviews');
+            expect(row(reviewLabel)?.props.accessibilityChecked).toBe(false);
+            await pressTestInstanceAsync(row(reviewLabel));
+            expect(current.filters.show).toEqual(['runs', 'reviews']);
+            await pressTestInstanceAsync(row(reviewLabel));
             await pressTestInstanceAsync(row(t('sessionsList.filtersShowSessions')));
             expect([...current.filters.show].sort()).toEqual(['runs', 'sessions']);
             // Space selection uses the real title menu and its existing device selection owner.

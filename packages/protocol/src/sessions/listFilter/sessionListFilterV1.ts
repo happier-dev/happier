@@ -40,8 +40,14 @@ export type QualifiedMachineV1 = Readonly<{ serverId: string; machineId: string 
 export type QualifiedAccountV1 = Readonly<{ serverId: string; accountId: string }>;
 
 export const SESSION_LIST_KINDS_V1 = Object.freeze(['sessions', 'runs'] as const);
-export const SessionListKindV1Schema = lazyZodSchema(() => z.enum(SESSION_LIST_KINDS_V1));
+export const MY_WORK_LIST_KINDS_V1 = Object.freeze([...SESSION_LIST_KINDS_V1, 'discussions', 'reviews'] as const);
+export const SessionListKindV1Schema = lazyZodSchema(() => z.enum(MY_WORK_LIST_KINDS_V1));
 export type SessionListKindV1 = z.infer<typeof SessionListKindV1Schema>;
+const SESSION_LIST_FACT_KINDS = {
+    sessions: 'session', runs: 'run', discussions: 'discussion', reviews: 'review',
+} as const satisfies Record<SessionListKindV1, string>;
+type SessionListFactKind = typeof SESSION_LIST_FACT_KINDS[SessionListKindV1];
+const DEFAULT_STARTED_BY = ['you'] as const;
 export const SessionListShowV1Schema = lazyZodSchema(() => z.array(SessionListKindV1Schema));
 export const SessionListStartedByV1Schema = lazyZodSchema(() => z.enum(['you', 'triggers', 'agents']));
 
@@ -78,19 +84,24 @@ export type SessionListFilterV1 = Readonly<{
 
 export type SessionListFilterDefaultsInputV1 = Partial<SessionListFilterV1>;
 
-/**
- * Session identity/relations and Project cannot select Runs (a Run's destination is not its owner Session's
- * Project); Status instead consumes each kind's canonical Work presentation state.
- */
+/** Source demand and row matching share the applicability of each registered field. */
+export function canSessionListFilterIncludeKindV1(filter: SessionListFilterV1, kind: SessionListKindV1): boolean {
+    const facts = { serverId: '', kind: SESSION_LIST_FACT_KINDS[kind] };
+    return filter.show.includes(kind) && !sessionWorkFilterFields.some(field => field.appliesTo
+        && !field.appliesTo(facts, filter) && field.isActive(filter));
+}
+
 export function canSessionListFilterIncludeRunsV1(
     filter: Pick<SessionListFilterV1, 'show' | 'bot' | 'coordinator' | 'projects' | 'statuses'> & Partial<SessionListFilterV1>,
 ): boolean {
-    const selection = normalizeSessionListFilterV1(filter);
-    return selection.show.includes('runs') && !sessionWorkFilterFields.some(field => field.appliesTo
-        && !field.appliesTo({ serverId: '', kind: 'run' }) && field.isActive(selection));
+    return canSessionListFilterIncludeKindV1(normalizeSessionListFilterV1(filter), 'runs');
 }
 
 export type SessionListFilterMatchV1 = 'match' | 'miss' | 'unavailable';
+function isAllStartedBy(selection: SessionListFilterV1['startedBy']): boolean {
+    return Object.values(SessionListStartedByV1Schema._zod.def.entries).every(value => selection.includes(value));
+}
+
 export type SessionListStartedByFactV1 = SessionListFilterV1['startedBy'][number] | 'other_account' | 'non_person';
 
 /** One Started-by clause for public preselection and the final tri-state predicate. */
@@ -99,7 +110,7 @@ export function matchSessionListStartedByV1(
     fact: SessionListStartedByFactV1 | undefined,
 ): SessionListFilterMatchV1 {
     if (selection.length === 0) return 'miss';
-    if (['you', 'agents', 'triggers'].every(value => selection.some(selected => selected === value))) return 'match';
+    if (isAllStartedBy(selection)) return 'match';
     if (fact === undefined) return 'unavailable';
     if (fact === 'non_person') return selection.some(value => value !== 'you') ? 'unavailable' : 'miss';
     return fact !== 'other_account' && selection.includes(fact) ? 'match' : 'miss';
@@ -119,7 +130,7 @@ export function readSessionListStartedByV1(input: Readonly<{
 /** Facts are authorized by the caller; unknown facts stay absent, never guessed from labels. */
 export type SessionListFilterFactsV1 = SessionCoordinatorFactsV1 & Readonly<{
     serverId: string;
-    kind: 'session' | 'run';
+    kind: SessionListFactKind;
     startedBy?: SessionListStartedByFactV1;
     attentionRequired?: boolean;
     scopeMatches?: Partial<Readonly<Record<SessionListScopeV1, boolean>>>;
@@ -157,7 +168,11 @@ export function sessionListFilterFieldNarrowsV1(filter: SessionListFilterV1, fie
 
 export function matchSessionListFilterV1(filter: SessionListFilterV1, facts: SessionListFilterFactsV1,
     evaluator: EntityFilterEvaluatorV1 = 'list'): SessionListFilterMatchV1 {
-    return compileEntityListFilterV1(sessionWorkFilterFields, filter, evaluator)(facts);
+    return compileSessionListFilterV1(filter, evaluator)(facts);
+}
+
+export function compileSessionListFilterV1(filter: SessionListFilterV1, evaluator: EntityFilterEvaluatorV1 = 'list') {
+    return compileEntityListFilterV1(sessionWorkFilterFields, filter, evaluator);
 }
 
 function sameHome(facts: SessionListFilterFactsV1, serverId: string): boolean {
@@ -168,7 +183,16 @@ function sameHome(facts: SessionListFilterFactsV1, serverId: string): boolean {
 function sessionField<K extends keyof SessionListFilterV1>(
     id: K, kind: 'set' | 'boolean' | 'time' | 'domain',
     match: (selection: NonNullable<SessionListFilterV1[K]>, facts: SessionListFilterFactsV1) => SessionListFilterMatchV1,
-    options: Readonly<{ listOnly?: boolean; sessionOnly?: boolean; selectionEncoding?: 'set'; emptySelectionIsActive?: boolean; active?(value: NonNullable<SessionListFilterV1[K]>): boolean }> = {},
+    options: Readonly<{
+        listOnly?: boolean;
+        sessionOnly?: boolean;
+        discussion?: boolean;
+        review?: boolean;
+        neutralForMixed?(value: SessionListFilterV1[K]): boolean;
+        selectionEncoding?: 'set';
+        emptySelectionIsActive?: boolean;
+        active?(value: NonNullable<SessionListFilterV1[K]>): boolean;
+    }> = {},
 ) {
     return defineEntityFilterFieldV1<SessionListFilterV1, SessionListFilterFactsV1, NonNullable<SessionListFilterV1[K]>>({
         id, kind, ...(options.emptySelectionIsActive ? { emptySelectionIsActive: true } : {}), evaluators: options.listOnly ? ['list'] : ['list', 'daemonRule'],
@@ -203,7 +227,20 @@ function sessionField<K extends keyof SessionListFilterV1>(
                 ? SESSION_WORK_STATUS_FILTERS_V1.map(value => ({ value,
                     values: listSessionPresentationStatesForWorkStatusFilterV1(value) })) : [],
         }),
-        match, ...(options.sessionOnly ? { appliesTo: (facts: SessionListFilterFactsV1) => facts.kind === 'session' } : {}),
+        ...(options.discussion && options.review && !options.sessionOnly ? {} : {
+            appliesTo(facts: SessionListFilterFactsV1, filter: SessionListFilterV1) {
+                switch (facts.kind) {
+                    case 'session': return true;
+                    case 'run': return !options.sessionOnly;
+                    case 'discussion': return options.discussion === true || options.neutralForMixed?.(filter[id]) === true;
+                    case 'review': return options.review === true || options.neutralForMixed?.(filter[id]) === true;
+                }
+            },
+        }),
+        match: options.neutralForMixed
+            ? (value, facts) => (facts.kind === 'discussion' || facts.kind === 'review') && options.neutralForMixed?.(value)
+                ? 'match' : match(value, facts)
+            : match,
     });
 }
 const selectedSet = <T>(selection: SetSelectionV1<T>) => selection.include.length + selection.exclude.length > 0;
@@ -227,14 +264,24 @@ function matchSessionListStatusV1(
 }
 
 /** The semantic field owner for editor availability, list membership and daemon admission. */
+const MIXED_SUMMARY_FIELD = { discussion: true, review: true } as const;
+
 const builtInSessionWorkFilterFields: EntityFilterRegistryV1<SessionListFilterV1, SessionListFilterFactsV1> = [
-    sessionField('homeServerIds', 'set', (values, facts) => known(values.some(value => sameHome(facts, value)))),
-    sessionField('show', 'set', (values, facts) => known(values.includes(facts.kind === 'run' ? 'runs' : 'sessions')), { emptySelectionIsActive: true }),
-    sessionField('startedBy', 'set', (values, facts) => matchSessionListStartedByV1(values, facts.startedBy)),
-    sessionField('scope', 'domain', (value, facts) => known(facts.scopeMatches?.[value]), { active: value => value !== 'all_accessible' }),
+    sessionField('homeServerIds', 'set', (values, facts) => known(values.some(value => sameHome(facts, value))), MIXED_SUMMARY_FIELD),
+    sessionField('show', 'set', (values, facts) => known(values.some(value => SESSION_LIST_FACT_KINDS[value] === facts.kind)),
+        { ...MIXED_SUMMARY_FIELD, emptySelectionIsActive: true }),
+    sessionField('startedBy', 'set', (values, facts) => matchSessionListStartedByV1(values, facts.startedBy), {
+        // My work's incumbent starting selection applies to Sessions and Runs. The mixed sources have their own admission.
+        neutralForMixed: values => isAllStartedBy(values)
+            || values.length === DEFAULT_STARTED_BY.length && DEFAULT_STARTED_BY.every(value => values.includes(value)),
+    }),
+    sessionField('scope', 'domain', (value, facts) => known(facts.scopeMatches?.[value]), {
+        active: value => value !== 'all_accessible',
+        neutralForMixed: value => value === 'my_work',
+    }),
     sessionField('underSessionId', 'domain', (value, facts) =>
         known(facts.underSessionMembership ? facts.underSessionMembership.get(value) : facts.underSessionMatches)),
-    sessionField('attention', 'boolean', (_value, facts) => known(facts.attentionRequired), { listOnly: true, active: value => value !== 'any' }),
+    sessionField('attention', 'boolean', (_value, facts) => known(facts.attentionRequired), { ...MIXED_SUMMARY_FIELD, listOnly: true, active: value => value !== 'any' }),
     sessionField('source', 'domain', (value, facts) => known(facts.source === undefined ? undefined : value === facts.source), { active: value => value !== 'all' }),
     sessionField('bot', 'domain', (value, facts) => matchSessionBotFilterV1(facts.metadata, value), { sessionOnly: true }),
     sessionField('coordinator', 'domain', (_value, facts) => known(deriveSessionCoordinatorV1(facts)), { sessionOnly: true }),
@@ -253,13 +300,13 @@ const builtInSessionWorkFilterFields: EntityFilterRegistryV1<SessionListFilterV1
         : facts.machine !== null && sameHome(facts, facts.machine.serverId) && machine.machineId === facts.machine.machineId)), { active: selectedSet, sessionOnly: true, selectionEncoding: 'set' }),
     sessionField('agents', 'set', (value, facts) => matchEntityFilterSetV1(value, agent => known(facts.agent === undefined ? undefined : facts.agent === agent)), { active: selectedSet, sessionOnly: true, selectionEncoding: 'set' }),
     sessionField('owners', 'set', (value, facts) => matchEntityFilterSetV1(value, owner => !sameHome(facts, owner.serverId) ? 'miss' : known(facts.owner === undefined ? undefined
-        : sameHome(facts, facts.owner.serverId) && owner.accountId === facts.owner.accountId)), { active: selectedSet, selectionEncoding: 'set' }),
+        : sameHome(facts, facts.owner.serverId) && owner.accountId === facts.owner.accountId)), { discussion: true, active: selectedSet, selectionEncoding: 'set' }),
     sessionField('sections', 'set', (value, facts) => matchEntityFilterSetV1(value, section => !sameHome(facts, section.serverId) ? 'miss' : known(facts.section === undefined ? undefined
         : facts.section !== null && sameHome(facts, facts.section.serverId) && section.sectionId === facts.section.sectionId)), { active: selectedSet, sessionOnly: true, selectionEncoding: 'set' }),
     sessionField('branches', 'set', (value, facts) => matchEntityFilterSetV1(value, branch => known(facts.branch === undefined ? undefined : facts.branch === branch)), { active: selectedSet, sessionOnly: true, listOnly: true, selectionEncoding: 'set' }),
-    sessionField('updated', 'time', (value, facts) => matchEntityFilterTimeV1(value, facts.updatedAt)),
+    sessionField('updated', 'time', (value, facts) => matchEntityFilterTimeV1(value, facts.updatedAt), MIXED_SUMMARY_FIELD),
     // Structural admission owns inactive filtering; this record only carries the explicit query override.
-    sessionField('includeInactive', 'boolean', () => 'match', { listOnly: true }),
+    sessionField('includeInactive', 'boolean', () => 'match', { ...MIXED_SUMMARY_FIELD, listOnly: true }),
 ];
 
 /** Installed declarations adapt held values only; the deferred host Resource producer adds no demand here. */
@@ -436,8 +483,8 @@ export function normalizeSessionListFilterV1(input: SessionListFilterDefaultsInp
     return {
         // Stored future narrowing survives normalization; current writes validate before reaching here.
         ...input,
-        show: SESSION_LIST_KINDS_V1.filter(kind => selectedKinds.has(kind)),
-        startedBy: [...new Set<SessionListFilterV1['startedBy'][number]>(input.startedBy ?? ['you'])],
+        show: MY_WORK_LIST_KINDS_V1.filter(kind => selectedKinds.has(kind)),
+        startedBy: [...new Set<SessionListFilterV1['startedBy'][number]>(input.startedBy ?? DEFAULT_STARTED_BY)],
         scope: input.scope ?? 'my_work',
         attention: input.attention ?? 'any',
         ...(input.bot === undefined ? {} : { bot: input.bot }),
@@ -510,7 +557,13 @@ export const SessionListFilterStoredReadV1Schema = lazyZodSchema(() => z.pipe(
 ));
 defineStoredReadProjection(SessionListFilterV1Schema, () => SessionListFilterStoredReadV1Schema);
 
-export const SessionListFilterDaemonRuleV1Schema = lazyZodSchema(() => SessionListFilterV1Schema.check(
-    z.refine(filter => getSessionListFilterUnsupportedFieldsV1(filter, 'daemonRule').length === 0),
+const SessionListDaemonRuleShowV1Schema = lazyZodSchema(() => z.array(z.enum(SESSION_LIST_KINDS_V1)));
+
+export const SessionListFilterDaemonRuleV1Schema = lazyZodSchema(() => z.pipe(
+    z.extend(SessionListFilterFieldsV1Schema, { show: SessionListDaemonRuleShowV1Schema }),
+    z.transform((value): SessionListFilterV1 => normalizeSessionListFilterV1(value)),
+).check(z.refine(filter => getSessionListFilterUnsupportedFieldsV1(filter, 'daemonRule').length === 0)));
+
+defineStoredReadProjection(SessionListFilterDaemonRuleV1Schema, () => SessionListFilterStoredReadV1Schema.check(
+    z.refine(filter => SessionListDaemonRuleShowV1Schema.safeParse(filter.show).success),
 ));
-defineStoredReadProjection(SessionListFilterDaemonRuleV1Schema, () => SessionListFilterStoredReadV1Schema);

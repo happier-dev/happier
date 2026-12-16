@@ -47,6 +47,7 @@ import { getDiscussionRepository } from '@/sync/ops/discussions/discussionReposi
 import { useDiscussionCollectionSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { useDiscussionListSearch } from '@/sync/ops/discussions/useDiscussionListSearch';
 import { t } from '@/text';
+import { readDiscussionListFailureLine as readFailureLine } from './discussionListFailureLine';
 import {
     buildDiscussionActivityItems,
     buildDiscussionColumnItems,
@@ -169,18 +170,6 @@ function recencyGroupTitle(group: DiscussionRecencyGroup): string {
  * stands beside the open Discussion (`plane`) or is the destination's first screen (`page`, a phone).
  */
 export type DiscussionsListPresentation = 'pane' | 'column';
-
-/** One sentence for a list that could not be read (the archived list and the active section's line). */
-function readFailureLine(status: DiscussionRepositoryStatus, errorCode: string | null | undefined): string {
-    switch (status) {
-        case 'offline': return t('session.collaboration.discussion.offline');
-        case 'revoked': return t('session.collaboration.pane.revokedTitle');
-        case 'locked': return errorCode === 'discussion_encryption_mode_mismatch'
-            ? t('session.collaboration.discussion.modeMismatch')
-            : t('session.collaboration.pane.lockedTitle');
-        default: return t('session.collaboration.discussion.loadError');
-    }
-}
 
 /**
  * The canonical Home list, also consumed by the Session People anchor adapter.

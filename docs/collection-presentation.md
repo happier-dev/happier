@@ -240,6 +240,19 @@ conjoined with the existing access scope. Stored filter reads upgrade former
 array selections and fold `excludedStatuses` into `statuses.exclude` at the
 Protocol filter reader; current writes accept only the shared set shape.
 
+`SessionListFilterV1.show` is a set encoded as an array. Session work lists
+accept `sessions`, `runs`, `discussions`, and `reviews`. The reader removes
+duplicates and returns the kinds in that order. An empty array selects no
+kinds. My work offers all four kinds even when a list is empty or a kind has
+yet to load. Selecting All includes the four My work kinds. Follow and
+matching-session rules can select from `sessions` and `runs`.
+
+Stored reads retain the supported compatibility conversions above and accept
+arrays containing the original Session and Run kinds. Scalar `show` values
+from intermediate 0.3 development builds, including `both`, are outside the
+read and write contract. Released 0.2 account data continues to use its
+existing readers.
+
 The editor's `CollectionConditionBindings.evaluator` defaults to `list`; stored
 Follow and matching-session routing editors bind `daemonRule`. Field support
 comes from the registry in both editor choices and write admission. Branch,
@@ -434,6 +447,13 @@ supplements and Run-step context are not extra subjects. Team/Group, tag and
 subtree choices without held evaluable facts have no count. The editor neither
 loads facts nor subscribes to rows; drawing the counts remains the presentation
 consumer's responsibility.
+
+My work also shows Kinds counts for Discussions and Reviews once all selected
+sources for that kind have a complete, ready page window. The count uses the
+same admitted summaries and opened titles as the visible mixed list. While a
+source is loading, has more pages, is locked or failed, its count is omitted.
+Conditions without a supported fact hide the kind and its continuation until
+the condition clears. Neither local narrowing nor the counts read another page.
 
 The same compiled-option owner serves Workflows, Discussions and Settings-column
 headers. `compileCollectionConditionValueCountOptions` isolates each choice

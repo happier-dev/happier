@@ -111,6 +111,7 @@ export type SessionListFilterEditorProps = Readonly<{
     fixedAudienceKeys?: ReadonlySet<string>;
     /** Fixed destination semantics, for the Workflows Runs sidebar. */
     fixedShow?: SessionListViewFilters['show'][number];
+    kinds?: SessionListViewFilters['show'];
     updateFilters(filters: SessionListViewFilters): void;
     removeAuthoritativelyDeletedSelections(deleted: SessionListFilterDeletedSelections): void;
     setIncludeInactive(includeInactive: boolean): void;
@@ -135,7 +136,7 @@ export type SessionListFilterEditorProps = Readonly<{
 
 /** Session fields whose values keep the editor model's own list (see renderValuePicker). */
 const SESSION_LIST_PICKER_SECTIONS: Readonly<Record<string, string>> = { scope: 'show', audiences: 'audiences' };
-const LIBRARY_FIELDS = new Set(['projects', 'agents', 'machines', 'startedBy', 'updated']);
+const LIBRARY_FIELDS = new Set(['projects', 'agents', 'machines', 'startedBy', 'updated', 'sections']);
 const LIBRARY_LOCKED_FIELDS: ReadonlySet<string> = new Set();
 
 /** One Sessions filter: the shared filter's source, and how many conditions it says beyond its base. */
@@ -379,6 +380,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         fixedHomeServerIds: props.fixedHomeServerIds,
         fixedAudienceKeys: props.fixedAudienceKeys,
         fixedShow: props.fixedShow,
+        kinds: props.kinds,
         archivedLabel: props.onOpenArchived ? props.labels.archived : undefined,
     }), [
         audiences,
@@ -392,6 +394,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         props.inactiveVisibilityAvailable,
         props.labels,
         props.queryEnabled,
+        props.kinds,
         props.sourceAvailable,
         props.tags,
         props.teamAudienceContext,
@@ -538,6 +541,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         audiences,
         machines,
         fixedShow: props.fixedShow,
+        kinds: props.kinds,
         attentionAvailable: props.queryEnabled,
         inactiveVisibilityAvailable: props.inactiveVisibilityAvailable !== false,
         sourceAvailable: props.sourceAvailable,

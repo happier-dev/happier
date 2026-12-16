@@ -1,0 +1,234 @@
+import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import {
+    compileSessionListFilterV1, type SessionListFilterFactsV1, type SessionListFilterV1,
+} from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
+import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { DiscussionRow } from '@/components/discussions/DiscussionRow';
+import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
+import { readDiscussionListFailureLine } from '@/components/discussions/discussionListFailureLine';
+import { reviewRowFact, ReviewRowFactText } from '@/components/reviews/list/reviewRowFact';
+import { reviewSubjectLabel } from '@/components/reviews/list/reviewSubjectLabel';
+import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { createWorkflowRunListRowRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { useWorkflowRun } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { addSessionListSourceKindCounts, type SessionListConditionValueCountRequest, type SessionListConditionValueCounts } from '@/sync/domains/session/listing/sessionListConditionValueCounts';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { compileSessionListTitleSearch } from './sessionListFilters';
+import type { SessionListViewFilters } from './search/sessionListViewFilters';
+import { SessionListViewEmptyState } from './SessionListViewEmptyState';
+import { readWorkKindLabel } from './search/sessionListFilterEditorModel';
+import type { SessionListViewFilterController } from './search/useSessionListViewFilterController';
+import type { MixedWorkVirtualizedRows, SessionListVirtualizedNode } from './sessionListVirtualizedNodes';
+import type { MyWorkSourceState, MyWorkUnboundHome, QualifiedMyWorkReview } from './useMyWorkSources';
+
+type RunRow = Extract<SessionListIndexItem, { type: 'workflow_run' }>;
+
+const DiscussionWorkRow = React.memo(function DiscussionWorkRow(props: Readonly<{
+    discussion: Extract<MyWorkSourceState, { kind: 'discussions' }>['snapshot']['items'][number];
+    scope: ServerAccountScope;
+    showKindMark: boolean;
+}>) {
+    const router = useRouter();
+    const href = buildDiscussionRouteHref({ target: { kind: 'discussion',
+        address: { serverId: props.scope.serverId }, discussionId: props.discussion.id } });
+    const open = React.useCallback(() => router.push(href as never), [href, router]);
+    return <DiscussionRow discussion={props.discussion} viewerAccountId={props.scope.accountId} serverId={props.scope.serverId}
+        geometry="column" showKindMark={props.showKindMark} attentionReason={null} attentionType={null} href={href} onOpenDiscussion={open} />;
+});
+
+const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindMark }: Readonly<{
+    review: QualifiedMyWorkReview;
+    run: RunRow | null;
+    showKindMark: boolean;
+}>) {
+    const router = useRouter();
+    const { item, scope } = review;
+    const runRow = useWorkflowRun(run?.runId ?? null, { scope, enabled: run !== null });
+    const runHref = run === null ? null : runRow
+        ? createWorkflowRunListRowRoute(runRow, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
+    const title = review.openedTitle || t('detailsSurface.review.title');
+    const href = artifactViewRoute(item.reviewId, { serverId: scope.serverId });
+    return <WorkspaceDestinationRow href={href} entityTitle={title} entityItem={{ kind: 'artifact', scope, artifactId: item.reviewId }}>
+        <Item testID={`my-work-review:${item.reviewId}`} title={title} density="compact" showDivider={false} showChevron={false}
+            icon={showKindMark ? <Icon name="check-square" size={ICON_SIZE.sm} testID={`my-work-review:${item.reviewId}:kind-mark`} /> : undefined}
+            subtitle={reviewRowFact(item) ? <ReviewRowFactText item={item} suffix={reviewSubjectLabel(item.subjectKind)} /> : reviewSubjectLabel(item.subjectKind)}
+            onPress={() => router.push(href as never)}
+            rightElementOutsidePressable
+            rightElement={runHref ? <TextLinkButton label={t('sessionsList.filtersShowRuns')}
+                onPress={() => router.push(runHref as never)} /> : undefined}
+        />
+    </WorkspaceDestinationRow>;
+});
+
+function sourcePresentation(state: MyWorkSourceState): SessionListQueryPresentation {
+    const snapshot = state.snapshot;
+    if (snapshot.status === 'idle' || snapshot.status === 'loading') {
+        return snapshot.items?.length ? { kind: 'refreshing', retainedRows: true } : { kind: 'initial_loading' };
+    }
+    if (snapshot.status === 'refreshing' || snapshot.status === 'loading_more') return { kind: 'refreshing', retainedRows: true };
+    if (snapshot.status === 'offline') return { kind: 'partial', unavailableHomes: [{ serverId: state.source.binding.serverId, reason: 'offline' }] };
+    if (snapshot.status !== 'ready') return { kind: 'error', retainedRows: Boolean(snapshot.items?.length) };
+    if (state.kind === 'discussions') {
+        if (state.snapshot.incomplete && !state.snapshot.nextCursor) return { kind: 'partial', unavailableHomes: [] };
+        return { kind: 'ready', complete: state.snapshot.nextCursor === null };
+    }
+    return { kind: 'ready', complete: state.snapshot.cursor === null };
+}
+
+const NO_REVIEW_TITLES = Object.freeze([] as const);
+
+export function useMyWorkSourceProjection(input: Readonly<{
+    sources: readonly MyWorkSourceState[];
+    reviews: readonly QualifiedMyWorkReview[];
+    unboundHomes: ReadonlyMap<string, MyWorkUnboundHome>;
+    filters: SessionListViewFilters;
+    savedFilter?: SessionListFilterV1;
+    counts?: SessionListConditionValueCounts;
+    countRequest?: SessionListConditionValueCountRequest;
+}>) {
+    const { sources, reviews, unboundHomes, filters, savedFilter, counts, countRequest } = input;
+    const titleScope = React.useMemo(() => reviews.length
+        ? { profileScope: true as const, artifacts: reviews.map(review => review.item.reviewId) }
+        : { artifacts: NO_REVIEW_TITLES }, [reviews]);
+    const titles = useStorage(useShallow(state => reviews.length ? reviews.map(review => {
+        const activeTitle = areServerAccountScopesEqual(state.profileScope, review.scope)
+            ? readArtifactTitleProjection(state, review.scope, review.item.reviewId)
+            : undefined;
+        return activeTitle === undefined ? review.openedTitle : activeTitle;
+    }) : NO_REVIEW_TITLES), titleScope);
+    const matchTitle = React.useMemo(() => compileSessionListTitleSearch(filters.searchQuery), [filters.searchQuery]);
+
+    const projection = React.useMemo(() => {
+        const { searchQuery: _searchQuery, ...selection } = filters;
+        const matchCondition = compileSessionListFilterV1(selection);
+        const matchSaved = savedFilter ? compileSessionListFilterV1(savedFilter) : undefined;
+        const matches = (facts: SessionListFilterFactsV1, title: string | null | undefined) =>
+            matchTitle(title) && matchCondition(facts) === 'match' && (!matchSaved || matchSaved(facts) === 'match');
+
+        const discussions = sources.flatMap(state => {
+            if (state.kind !== 'discussions') return [];
+            const { serverId, scope } = state.source.binding;
+            const items = state.snapshot.items.filter(item => matches({
+                kind: 'discussion', serverId, owner: { serverId, accountId: item.ownerAccountId },
+                updatedAt: item.latestMessage.createdAt, attentionRequired: item.unreadMentionCount > 0,
+            }, item.title));
+            return [{ scope, items }];
+        });
+        const visibleReviews = reviews.flatMap((review, index) => {
+            const openedTitle = titles[index];
+            return matches({
+                kind: 'review', serverId: review.serverId, updatedAt: review.item.updatedAt,
+                attentionRequired: review.item.needsYou.needsYou,
+            }, openedTitle) ? [{ ...review, openedTitle }] : [];
+        });
+        return { discussions, reviews: visibleReviews };
+    }, [filters, matchTitle, reviews, savedFilter, sources, titles]);
+
+    const conditionValueCounts = React.useMemo(() => {
+        if (countRequest?.fieldId !== 'show' || unboundHomes.size > 0) return counts;
+        const discussionSources = sources.filter(state => state.kind === 'discussions');
+        const reviewSources = sources.filter(state => state.kind === 'reviews');
+        return addSessionListSourceKindCounts(countRequest, counts, {
+            ...(discussionSources.length && discussionSources.every(({ snapshot }) =>
+                snapshot.status === 'ready' && !snapshot.incomplete && snapshot.nextCursor === null)
+                ? { discussions: projection.discussions.reduce((total, { items }) => total + items.length, 0) } : {}),
+            ...(reviewSources.length && reviewSources.every(({ snapshot }) =>
+                snapshot.status === 'ready' && !snapshot.stale && snapshot.cursor === null)
+                && (matchTitle(undefined) || titles.every(title => title != null))
+                ? { reviews: projection.reviews.length } : {}),
+        });
+    }, [countRequest, counts, matchTitle, projection, sources, titles, unboundHomes]);
+    return { ...projection, conditionValueCounts };
+}
+
+export function projectMyWorkSourceRows(input: Readonly<{
+    sources: readonly MyWorkSourceState[];
+    discussions: ReturnType<typeof useMyWorkSourceProjection>['discussions'];
+    unboundHomes: ReadonlyMap<string, MyWorkUnboundHome>;
+    reviews: readonly Readonly<{ review: QualifiedMyWorkReview; run: RunRow | null }>[];
+    controller: SessionListViewFilterController;
+    active: boolean;
+    showEmpty: boolean;
+    showKindMarks: boolean;
+}>): MixedWorkVirtualizedRows {
+    const entries: MixedWorkVirtualizedRows['entries'][number][] = [];
+    const statuses: SessionListVirtualizedNode[] = [];
+    for (const { review, run } of input.reviews) {
+        entries.push({
+            node: { kind: 'my_work_source', id: JSON.stringify(['review', review.serverId, review.item.reviewId]),
+                sourceRow: <ReviewWorkRow review={review} run={run} showKindMark={input.showKindMarks} /> },
+            updatedAt: review.item.updatedAt,
+            attention: run === null && review.item.needsYou.needsYou,
+            replaces: run ? buildSessionListIndexNodeId(run) : undefined,
+        });
+    }
+    for (const { scope, items } of input.discussions) {
+        for (const discussion of items) {
+            const anchor = discussion.anchor;
+            entries.push({
+                node: { kind: 'my_work_source', id: JSON.stringify(['discussion', scope.serverId, discussion.id]),
+                    sourceRow: <DiscussionWorkRow discussion={discussion} scope={scope} showKindMark={input.showKindMarks} /> },
+                updatedAt: discussion.latestMessage.createdAt,
+                attention: discussion.unreadMentionCount > 0,
+                after: anchor?.kind === 'session'
+                    ? buildSessionListIndexNodeId({ type: 'session', serverId: scope.serverId, sessionId: anchor.sessionId })
+                    : undefined,
+            });
+        }
+    }
+    for (const [serverId, resolution] of input.unboundHomes) {
+        const id = `my-work-source:home:${serverId}`;
+        statuses.push({
+            kind: 'my_work_source', id,
+            sourceRow: <UnboundSessionHomeScopeCard size="line" resolution={resolution} serverId={serverId} testIDPrefix={id}
+                homeLabel={resolveHomeDisplayLabel(getServerProfileById(serverId), serverId)} />,
+        });
+    }
+    for (const state of input.sources) {
+        const presentation = sourcePresentation(state);
+        const count = state.snapshot.items?.length ?? 0;
+        if (presentation.kind === 'ready' && presentation.complete && (count > 0 || !input.showEmpty)) continue;
+        const { binding, retry, loadMore } = state.source;
+        const { controller, active } = input;
+        const id = `my-work-source:${state.kind}:${binding.serverId}`;
+        const label = [readWorkKindLabel(state.kind, { sessions: '', runs: '' }),
+            resolveHomeDisplayLabel(getServerProfileById(binding.serverId), binding.serverId)].join(' · ');
+        const status = state.snapshot.status;
+        const failure = state.kind === 'reviews' ? state.snapshot.error : null;
+        const title = failure
+            ? resolveActionExecutionFailureMessage(homeDomainActionFailureFromDomainFailure('reviews.list', failure),
+                t('sessionsList.queryRefreshFailedTitle'), { safeToRetry: failure.retryable }) ?? undefined
+            : state.kind === 'discussions' && (status === 'locked' || status === 'revoked' || status === 'offline')
+                ? readDiscussionListFailureLine(status, state.snapshot.errorCode) : undefined;
+        const retryable = failure?.retryable ?? (status === 'locked' || status === 'revoked' ? false : undefined);
+        statuses.push({
+            kind: 'my_work_source', id,
+            sourceRow: <SessionListViewEmptyState source={{ id, label, title, retryable }} presentation={presentation}
+                selectedHomeServerIds={[binding.serverId]} filters={controller.filters} defaults={controller.defaultFilters}
+                viewContext={controller.viewContext} includeInactive={controller.includeInactive}
+                hasHiddenInactiveSessions={false} visibleSessionCount={count}
+                onRetry={() => { if (active && binding.isCurrent()) fireAndForget(retry(), { tag: 'myWork.retry' }); }}
+                onLoadMore={() => { if (active && binding.isCurrent()) fireAndForget(loadMore(), { tag: 'myWork.loadMore' }); }}
+                onClearFilters={controller.resetFilters} onBrowseAllAccessible={controller.resetFilters}
+                onShowInactive={() => controller.setIncludeInactive(true)} />,
+        });
+    }
+    return { entries, statuses };
+}

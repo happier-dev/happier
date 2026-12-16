@@ -2,8 +2,9 @@ import {
     buildQualifiedAudienceSelectionKey,
     buildQualifiedTagAddressKey,
     normalizeSessionListFilterV1,
-    normalizeSessionListFilterHomeIds as dedupeIds,
+    MY_WORK_LIST_KINDS_V1,
     SESSION_LIST_KINDS_V1,
+    normalizeSessionListFilterHomeIds as dedupeIds,
     SessionListStartedByV1Schema,
     type QualifiedAudienceSelection,
     type QualifiedTagAddress,
@@ -59,6 +60,11 @@ export function supportsMyWorkSources(input: Readonly<{
 }>): boolean {
     return input.viewContext.kind === 'global' && input.corpusStorage === 'active'
         && input.filters.scope === 'my_work' && input.fixedShow === undefined;
+}
+
+/** My work exposes its source kinds even when the current selection has not loaded their rows. */
+export function getMyWorkKindOptions(input: Parameters<typeof supportsMyWorkSources>[0]) {
+    return supportsMyWorkSources(input) ? MY_WORK_LIST_KINDS_V1 : undefined;
 }
 
 export type SessionListViewFilterDefaultsInput = SessionListFilterDefaultsInputV1 & Readonly<{
@@ -129,7 +135,7 @@ export function resolveSessionListViewContextDefaults(
             ...(viewContext.kind === 'sessionsLibrary' ? {
                 show: SESSION_LIST_KINDS_V1, includeInactive: true,
                 startedBy: Object.values(SessionListStartedByV1Schema._zod.def.entries),
-            } : {}),
+            } : viewContext.kind === 'global' ? { show: MY_WORK_LIST_KINDS_V1 } : {}),
         }),
     };
 }

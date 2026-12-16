@@ -68,7 +68,7 @@ export type ScopeActionInputById = {
         view?: ActionDtoShape_12dbae0d459ff920;
         storage?: 'active' | 'archived' | undefined;
         filters?: undefined | {
-            show?: ('runs' | 'sessions')[] | undefined;
+            show?: ('discussions' | 'reviews' | 'runs' | 'sessions')[] | undefined;
             startedBy?: ('agents' | 'triggers' | 'you')[] | undefined;
             scope?: 'all_accessible' | 'assigned_to_me' | 'following' | 'involving_me' | 'my_work' | undefined;
             attention?: 'any' | 'needs_my_attention' | undefined;
@@ -203,7 +203,7 @@ export type ScopeActionResultById = {
         } | ActionDtoShape_719225705d1ee36b;
         storage: 'active' | 'archived';
         filters: {
-            show: ('runs' | 'sessions')[];
+            show: ('discussions' | 'reviews' | 'runs' | 'sessions')[];
             startedBy: ('agents' | 'triggers' | 'you')[];
             scope: 'all_accessible' | 'assigned_to_me' | 'following' | 'involving_me' | 'my_work';
             attention: 'any' | 'needs_my_attention';
