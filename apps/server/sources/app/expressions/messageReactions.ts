@@ -33,16 +33,26 @@ export async function readMessageReactionsForTargetsInTx(
             orderBy: [{ targetId: 'asc' }, { actorId: 'asc' }, { equalityToken: 'asc' }],
             select: reactionFactSelect,
         });
-        for (const row of rows) {
-            const parsed = ReactionFactV1Schema.safeParse(row);
-            if (!parsed.success) {
-                if (options?.failOnMalformed) throw new Error('Stored reaction fact unavailable');
-                continue;
-            }
-            const existing = factsByTarget.get(row.targetId);
-            if (existing) existing.push(parsed.data);
-            else factsByTarget.set(row.targetId, [parsed.data]);
+        for (const [id, facts] of groupStoredMessageReactionFacts(rows, options)) {
+            factsByTarget.set(id, facts);
         }
+    }
+    return factsByTarget;
+}
+
+/** Admit stored reaction rows shared by the standalone query and transcript SQL projections. */
+export function groupStoredMessageReactionFacts(rows: readonly unknown[], options?: { failOnMalformed?: true }) {
+    const factsByTarget = new Map<string, ReactionFactV1[]>();
+    for (const row of rows) {
+        const parsed = ReactionFactV1Schema.safeParse(row);
+        if (!parsed.success) {
+            if (options?.failOnMalformed) throw new Error('Stored reaction fact unavailable');
+            continue;
+        }
+        const fact = parsed.data;
+        const existing = factsByTarget.get(fact.targetId);
+        if (existing) existing.push(fact);
+        else factsByTarget.set(fact.targetId, [fact]);
     }
     return factsByTarget;
 }

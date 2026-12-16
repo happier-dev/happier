@@ -18,9 +18,10 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
     signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
+import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE, unpackSessionOwnerMetadataBatchV1 } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
-import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionListResponseSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionListResponseSchema, V2SessionByIdResponseSchema, V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -74,24 +75,6 @@ vi.mock('../../../../../generated/sqlite-client/index.js', async importOriginal 
             this.$on('query', () => { flowSql.statements++; });
         }
     } };
-});
-
-const responseAdmissions = vi.hoisted(() => ({ detail: 0 }));
-// Counts admissions of the real response schemas; the real parses still run.
-vi.mock('./sessionRecordResponse', async importOriginal => {
-    const original = await importOriginal<typeof import('./sessionRecordResponse')>();
-    return { ...original,
-        parseProjectedSessionBatchDetail: (detail: unknown) => {
-            responseAdmissions.detail++;
-            return original.parseProjectedSessionBatchDetail(detail);
-        },
-        // A whole-response parse would count here. The record producer is the one validation
-        // point (`assembleProjectedSessionRecord`), so a current reader's body is parsed zero times.
-        parseProjectedSessionByIdResponse: (body: Parameters<typeof original.parseProjectedSessionByIdResponse>[0]) => {
-            responseAdmissions.detail++;
-            return original.parseProjectedSessionByIdResponse(body);
-        },
-    };
 });
 
 // The actual read owners are sufficient; Session deletion and mutation registrars
@@ -511,12 +494,17 @@ describe('Session id-batched reads (SQLite integration)', () => {
         await db.session.create({ data: { id, accountId: owner.id, tag: id, metadata: '{}', encryptionMode: 'plain' } });
         try {
             await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
-                responseAdmissions.detail = 0;
-                const response = await app.inject({ method: 'GET', url: `/v2/sessions/${id}`,
-                    headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders } });
+                const recordParses = vi.spyOn(V2SessionRecordSchema.shape.metadata._zod, 'run');
+                const response = await (async () => {
+                    try {
+                        const reply = await app.inject({ method: 'GET', url: `/v2/sessions/${id}`,
+                            headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders } });
+                        expect(recordParses.mock.calls).toHaveLength(0);
+                        return reply;
+                    } finally { recordParses.mockRestore(); }
+                })();
                 expect(response.statusCode, response.body).toBe(200);
                 expect(V2SessionByIdResponseSchema.parse(response.json()).session.id).toBe(id);
-                expect(responseAdmissions.detail).toBe(0);
             });
         } finally {
             await db.session.deleteMany({ where: { id } });
@@ -531,12 +519,17 @@ describe('Session id-batched reads (SQLite integration)', () => {
         await db.session.createMany({ data: ids.map(id => ({ id, accountId: owner.id, tag: id, metadata: '{}', encryptionMode: 'plain' })) });
         try {
             await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
-                responseAdmissions.detail = 0;
-                const owned = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
-                    headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
-                    payload: { sessionIds: ids, includeSnapshot: true, includeTurns: false } });
+                const recordParses = vi.spyOn(V2SessionRecordSchema.shape.metadata._zod, 'run');
+                const owned = await (async () => {
+                    try {
+                        const reply = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
+                            headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
+                            payload: { sessionIds: ids, includeSnapshot: true, includeTurns: false } });
+                        expect(recordParses.mock.calls).toHaveLength(0);
+                        return reply;
+                    } finally { recordParses.mockRestore(); }
+                })();
                 expect(owned.statusCode).toBe(200);
-                expect(responseAdmissions.detail).toBe(0);
                 expect(SessionReadBatchResponseV1Schema.parse(owned.json()).results.map(row => row.detail?.status)).toEqual([200, 200]);
 
                 const refused = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
@@ -1311,6 +1304,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `message ${index + 1}` } } },
         })) });
         const bundles = vi.spyOn(sessionAccessOwner, 'resolveSessionAccessCapabilitiesForRowsInTx');
+        const contentAdmissions = vi.spyOn(SessionStoredMessageContentSchema._zod, 'run');
         try {
             await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {
                 const url = '/v2/sessions/read-batch?initialTranscript=main';
@@ -1326,8 +1320,10 @@ describe('Session id-batched reads (SQLite integration)', () => {
                     const page = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/messages?scope=main`, headers });
                     expect(page.statusCode).toBe(200);
                     bundles.mockClear();
+                    contentAdmissions.mockClear();
                     const batch = await app.inject({ method: 'POST', url, headers, payload });
                     expect(batch.statusCode, batch.body).toBe(200);
+                    expect(contentAdmissions.mock.calls).toHaveLength(0);
                     const [result] = SessionReadBatchResponseV1Schema.parse(batch.json()).results;
                     expect(result?.detail?.status, JSON.stringify(result?.detail?.body)).toBe(200);
                     expect(result?.turns?.status).toBe(200);
@@ -1345,6 +1341,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 expect(result?.messages).toBeUndefined();
             }, { authentication: 'real' });
         } finally {
+            contentAdmissions.mockRestore();
             bundles.mockRestore();
         }
     });

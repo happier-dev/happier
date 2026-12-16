@@ -8,6 +8,10 @@ import {
     type SessionReadBatchRequestV1,
     type SessionReadBatchResponseV1,
 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { z } from 'zod/mini';
+import { SessionTurnV1Schema, SessionTurnsProjectionV1Schema, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { SessionMessageV1Schema, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionStoredMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { packSessionOwnerMetadataBatchV1, SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 
@@ -18,16 +22,36 @@ import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibilit
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
-import { readSessionDetails } from './registerSessionListingRoutes';
+import { readSessionDetails, tryReadSessionBatchPostgresSingleStatement } from './registerSessionListingRoutes';
 import { readSessionMessagePages, type SessionTranscriptAccessWitness } from './readSessionMessagePages';
 import type { readSessionTurnsBatch } from './readSessionTurns';
 import { inReadSnapshot } from '@/storage/inTx';
 import { loadSessionRuleReadBoundariesInTx, projectSessionRuleReadStates } from '@/app/session/personal/readState';
 import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
 import { parseProjectedSessionBatchDetail } from './sessionRecordResponse';
-import type { readSessionMessagePage } from './readSessionMessagePage';
 
 type SessionTurnsResult = Awaited<ReturnType<typeof readSessionTurnsBatch>> extends ReadonlyMap<string, PromiseSettledResult<infer V>> ? V : never;
+
+// The page producer already decodes and admits stored content. Keep canonical
+// admission for every other batch field, including the retained row identity.
+const admittedMessagesPageResponse = z.safeExtend(SessionMessagesPageV1Schema, {
+    messages: z.array(z.safeExtend(SessionMessageV1Schema, {
+        content: z.custom<SessionStoredMessageContent>(),
+    })),
+});
+
+// Only facts parsed by the stored-turn owner bypass their second parse. Retained
+// identities and clocks still use the wire codec's normalization and validation.
+const storedTurnCodec = SessionTurnV1Schema.def;
+const admittedTurn = z.codec(storedTurnCodec.in, z.readonly(z.safeExtend(storedTurnCodec.out.def.innerType, {
+    automationLifecycleFacts: z.optional(z.custom<NonNullable<SessionTurnV1['automationLifecycleFacts']>, unknown>()),
+    workflowInvocation: z.optional(z.custom<NonNullable<SessionTurnV1['workflowInvocation']>, unknown>()),
+    lastRuntimeIssue: z.optional(z.nullable(z.custom<NonNullable<SessionTurnV1['lastRuntimeIssue']>, unknown>())),
+    transcriptAnchors: z.optional(z.custom<NonNullable<SessionTurnV1['transcriptAnchors']>, unknown>()),
+})), { decode: storedTurnCodec.transform, encode: value => value });
+const admittedTurnsProjection = z.readonly(z.safeExtend(SessionTurnsProjectionV1Schema.def.innerType, {
+    turns: z.readonly(z.array(admittedTurn)),
+}));
 
 /** Each demanded kind reads one admitted set; projection preserves per-id outcomes. */
 export function registerSessionReadBatchRoute(app: Fastify) {
@@ -56,32 +80,45 @@ export function registerSessionReadBatchRoute(app: Fastify) {
         const sharedTurnResults = request.body.includeSnapshot && request.body.includeTurns !== false
             ? new Map<string, PromiseSettledResult<SessionTurnsResult>>() : undefined;
         // Older Homes ignore this representation preference and return the ordinary snapshot.
-        const initialTranscriptResults = sharedTurnResults && request.query.initialTranscript === 'main'
+        const includeInitialTranscript = sharedTurnResults !== undefined && request.query.initialTranscript === 'main'
             && !request.body.includeMessages && request.body.underSessionId === undefined
             && authentication.authority === 'present_user' && !authentication.contentDisclosureSessionId
-            && !request.apiTokenPrincipal && !request.externalActionExecutionAuthorized
-            ? new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof readSessionMessagePage>>>>()
-            : undefined;
-        const captured = request.body.sessionIds.length ? await readComponent(() => inReadSnapshot(async tx => {
-            const transcriptAccess = request.body.includeSnapshot && request.body.includeMessages
+            && !request.apiTokenPrincipal && !request.externalActionExecutionAuthorized;
+        const detailInput = {
+            userId: request.userId, sessionIds: request.body.sessionIds, authentication,
+            accessProjectionVersion: request.body.accessProjectionVersion, storedContentCompatibility,
+            underSessionId: request.body.underSessionId,
+            runtimeSnapshot: request.query.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
+            ownerMetadataOnly,
+        };
+        const fast = request.body.includeSnapshot && !request.body.includeMessages && !includeInitialTranscript
+            ? await readComponent(() => tryReadSessionBatchPostgresSingleStatement({
+                ...detailInput, includeTurns: sharedTurnResults !== undefined,
+            }))
+            : null;
+        const captured = fast ?? (request.body.sessionIds.length ? await readComponent(() => inReadSnapshot(async tx => {
+            const transcriptAccess = request.body.includeSnapshot && (request.body.includeMessages || includeInitialTranscript)
                 ? new Map<string, SessionTranscriptAccessWitness>() : undefined;
             const details = request.body.includeSnapshot ? await readComponent(() => readSessionDetails({
-                userId: request.userId, sessionIds: request.body.sessionIds, authentication,
-                accessProjectionVersion: request.body.accessProjectionVersion, storedContentCompatibility,
-                underSessionId: request.body.underSessionId,
+                ...detailInput,
                 includePrivateRuleProjection: false,
-                runtimeSnapshot: request.query.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
-                ownerMetadataOnly,
                 ...(sharedTurnResults ? { turnResults: sharedTurnResults } : {}),
-                ...(initialTranscriptResults ? { initialTranscriptResults } : {}),
             }, { tx, transcriptAccess })) : undefined;
             const turnResults = sharedTurnResults && details && 'status' in details ? details : sharedTurnResults;
-            const messageResults = request.body.includeMessages ? await readComponent(() => readSessionMessagePages({
-                userId: request.userId, sessionIds: request.body.sessionIds, authentication, previewRequest: request,
-                latestMessageOnly: request.body.latestMessageOnly,
-                messageAfterSeqBySessionId: request.body.messageAfterSeqs === undefined ? undefined
-                    : new Map(request.body.sessionIds.map((id, index) => [id, request.body.messageAfterSeqs![index]!])),
-            }, { tx, transcriptAccess })) : undefined;
+            const initialTranscriptIds = includeInitialTranscript && details && !('status' in details)
+                ? [...details].flatMap(([id, result]) => result.status === 'fulfilled' && result.value.status === 200
+                    && transcriptAccess?.get(id) ? [id] : [])
+                : [];
+            const messageResults = request.body.includeMessages || initialTranscriptIds.length > 0
+                ? await readComponent(() => readSessionMessagePages({
+                    userId: request.userId,
+                    sessionIds: includeInitialTranscript ? initialTranscriptIds : request.body.sessionIds,
+                    authentication,
+                    ...(includeInitialTranscript ? { scope: 'main' as const } : { previewRequest: request }),
+                    latestMessageOnly: request.body.latestMessageOnly,
+                    messageAfterSeqBySessionId: request.body.messageAfterSeqs === undefined ? undefined
+                        : new Map(request.body.sessionIds.map((id, index) => [id, request.body.messageAfterSeqs![index]!])),
+                }, { tx, transcriptAccess })) : undefined;
             // Only admitted Account details yield private Follow rule facts.
             const admittedIds = details && !('status' in details) ? [...details].flatMap(([id, detail]) =>
                 detail.status === 'fulfilled' && detail.value.status === 200 && detail.value.body.session.viewer ? [id] : []) : [];
@@ -92,7 +129,7 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                         sessionIds: admittedIds, ruleRows }) };
             }) : undefined;
             return { details, turnResults, messageResults, ruleProjection };
-        })) : undefined;
+        })) : undefined);
         const snapshotFailure = captured && 'status' in captured ? captured : undefined;
         const components = captured && !('status' in captured) ? captured : undefined;
         const componentFor = <T>(batch: ReadonlyMap<string, PromiseSettledResult<T>> | { status: 503; body: { error: string } } | undefined, id: string): T | { status: 503; body: { error: string } } => {
@@ -120,17 +157,25 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                 if (result.detail.status === 200 && request.body.includeTurns !== false) {
                     result.turns = await readComponent(async () => {
                         const turns = componentFor(components?.turnResults, sessionId);
-                        return SessionReadBatchTurnsV1Schema.parse({ ...turns,
-                            body: projectSessionTurnWaitingCompatibility(turns.body, storedContentCompatibility) });
+                        const body = projectSessionTurnWaitingCompatibility(turns.body, storedContentCompatibility);
+                        if (turns.status === 200 && body === turns.body) {
+                            return { status: 200 as const, body: admittedTurnsProjection.parse(turns.body) };
+                        }
+                        return SessionReadBatchTurnsV1Schema.parse({ ...turns, body });
                     });
                 }
             }
-            const initialTranscript = result.detail?.status === 200 && initialTranscriptResults?.has(sessionId);
+            const messageResults = components && 'messageResults' in components ? components.messageResults : undefined;
+            const initialTranscript = includeInitialTranscript && result.detail?.status === 200
+                && messageResults && ('status' in messageResults || messageResults.has(sessionId));
             if (request.body.includeMessages || initialTranscript) {
                 result.messages = await readComponent(async () => {
-                    const messages = componentFor(initialTranscript ? initialTranscriptResults : components?.messageResults ?? snapshotFailure, sessionId);
-                    return SessionReadBatchMessagesV1Schema.parse({ ...messages,
-                        body: projectSessionTurnWaitingCompatibility(messages.body, storedContentCompatibility) });
+                    const messages = componentFor(messageResults ?? snapshotFailure, sessionId);
+                    const body = projectSessionTurnWaitingCompatibility(messages.body, storedContentCompatibility);
+                    if (messages.status === 200 && body === messages.body) {
+                        return { status: 200 as const, body: admittedMessagesPageResponse.parse(messages.body) };
+                    }
+                    return SessionReadBatchMessagesV1Schema.parse({ ...messages, body });
                 });
             }
             return result;

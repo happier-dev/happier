@@ -62,8 +62,6 @@ import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { registerSessionFilteredListingRoute } from "./registerSessionFilteredListingRoute";
 import { assembleProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
 import { readSessionTurnsForRowsInTx } from './readSessionTurns';
-import { readSessionMessagePages } from './readSessionMessagePages';
-import type { SessionMessagePageResponse } from './sessionMessagePageProjection';
 import type { SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
 import {
     createSessionMetadataListRepresentabilityWhere,
@@ -241,7 +239,6 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
      * detail. The component decides its own `readTranscript` permission from those rows.
      */
     turnResults?: Map<string, PromiseSettledResult<Awaited<ReturnType<typeof readSessionTurnsForRowsInTx>> extends ReadonlyMap<string, infer R> ? (R extends PromiseSettledResult<infer V> ? V : never) : never>>;
-    initialTranscriptResults?: Map<string, PromiseSettledResult<SessionMessagePageResponse>>;
 }>;
 export type SessionDetailResponse =
     | { status: 200; body: z.infer<typeof V2SessionByIdResponseSchema> }
@@ -898,8 +895,7 @@ function canUsePostgresSessionDetailFastPath(
         && !input.authentication.contentDisclosureSessionId
         && input.usageProjection !== true
         && input.runtimeSnapshot !== true
-        && input.finishedTurn !== true
-        && input.initialTranscriptResults === undefined;
+        && input.finishedTurn !== true;
 }
 
 type PostgresSessionDetailFastBatchOutcome = Readonly<{
@@ -1170,6 +1166,7 @@ export async function tryReadSessionBatchPostgresSingleStatement(input: Readonly
     storedContentCompatibility: AccountStoredContentCompatibilityEvaluation;
     underSessionId?: string;
     runtimeSnapshot?: boolean;
+    ownerMetadataOnly?: boolean;
     includeTurns: boolean;
 }>): Promise<SessionBatchPostgresSingleStatementResult | null> {
     const ids = [...new Set(input.sessionIds)];
@@ -1186,6 +1183,7 @@ export async function tryReadSessionBatchPostgresSingleStatement(input: Readonly
         underSessionId: input.underSessionId,
         includePrivateRuleProjection: false,
         runtimeSnapshot: input.runtimeSnapshot,
+        ownerMetadataOnly: input.ownerMetadataOnly,
         ...(turnResults ? { turnResults } : {}),
     };
     const fast = await tryReadSessionDetailsBatchPostgres({
@@ -1405,18 +1403,6 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                                 ? { computerMachineBinding: computerBindings.get(session.id) } : {}) }) };
                         result.set(session.id, { kind: 'found', session: payload.session, observationCursor });
                     } catch (error) { result.set(session.id, sessionDetailFailure(error)); }
-                }
-                if (input.initialTranscriptResults && combined) {
-                    const transcriptAccess = new Map<string, SessionTranscriptAccessWitness>();
-                    for (const row of rows) {
-                        if (result.get(row.id)?.kind !== 'found') continue;
-                        const decision = combined[1]?.get(row.id);
-                        if (decision) transcriptAccess.set(row.id, { decision, row });
-                    }
-                    const pages = await readSessionMessagePages({
-                        userId, sessionIds: [...transcriptAccess.keys()], authentication, scope: 'main',
-                    }, { tx, transcriptAccess });
-                    for (const [id, page] of pages) input.initialTranscriptResults.set(id, page);
                 }
                 if (input.turnResults) {
                     const admittedIds = batch.filter(id => result.get(id)?.kind === 'found');

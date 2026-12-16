@@ -23,7 +23,7 @@ import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmiss
 import { type SessionMessagePageResponse, type SessionListPreviewQuery, isAdmittedSessionListPreviewRequest, readExternalShareableSequence, projectExternalShareableReferencedUserRow, resolveRequestedMessageRoles, buildRequestedMessageRoleWhere, SESSION_MESSAGE_PAGE_ROW_SELECT, findAvailableSessionToolOutputs, projectSessionMessagePage, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, POSTGRES_SESSION_MESSAGE_PAGE_COLUMNS_SQL, getPostgresSessionMessageRawReader, normalizePostgresSessionMessageRawRow, collectAvailableSessionToolOutputsFromProjection, type PostgresSessionMessagePageRawRow } from './sessionMessagePageProjection';
 import { decodeSessionMessageToolOutput } from '@/storage/sessionMessageToolOutput';
 import { readSessionMessagePageActivity } from './readSessionMessagePageActivity';
-import { readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
+import { groupStoredMessageReactionFacts, readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
 
 const MAX_CACHED_MESSAGE_PAGE_CTE_SQL = 64;
 const messagePageCteSqlCache = new Map<string, string>();
@@ -32,8 +32,9 @@ function buildSingleStatementMessagePageCteSql(
     filterSql: string,
     orderDirection: 'ASC' | 'DESC',
     limitParam: string,
+    includeReactions: boolean,
 ): string {
-    const key = `${orderDirection}\0${limitParam}\0${filterSql}`;
+    const key = `${orderDirection}\0${limitParam}\0${filterSql}\0${includeReactions}`;
     let sql = messagePageCteSqlCache.get(key);
     if (sql !== undefined) return sql;
     sql = `WITH session_access AS (
@@ -103,7 +104,16 @@ SELECT
     pr."msg_acceptedTurnKind", pr."msg_acceptedTurnId", pr."msg_turnStartWitnessId",
     pr."msg_createdAt", pr."msg_updatedAt", pr."msg_sourceCreatedAt", pr."msg_sourceUpdatedAt",
     pr."msg_transcriptObservationProvenance", pr."msg_surfaceItemReference",
-    pr."msg_inputAdmissionReceipt", pr."msg_authorAccountId", pr."msg_hasToolOutput"
+    pr."msg_inputAdmissionReceipt", pr."msg_authorAccountId", pr."msg_hasToolOutput",
+    ${includeReactions ? `(
+        SELECT jsonb_agg(jsonb_build_object(
+            'targetKind', r."targetKind", 'targetId', r."targetId", 'actorId', r."actorId",
+            'equalityToken', r."equalityToken", 'encryptedPayload', r."encryptedPayload"
+        ) ORDER BY r."actorId", r."equalityToken")
+        FROM "MessageReaction" r
+        WHERE r."targetKind" = 'session_message' AND r."targetId" = pr."msg_id"
+          AND pr."__rn" < ${limitParam}
+    )` : 'NULL'} AS "reactionFacts"
 FROM session_access sa
 CROSS JOIN author_profiles ap
 LEFT JOIN page_rows pr ON TRUE
@@ -116,6 +126,7 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
 
 type PostgresSingleStatementMessagePageRow = PostgresSessionAccessRawRow & Readonly<{
     authorProfiles: readonly AccountDisplayProfileRow[] | string | null;
+    reactionFacts: readonly unknown[] | string | null;
     msg_id: string | null;
     msg_sessionId: string | null;
     msg_seq: number | bigint | null;
@@ -260,6 +271,7 @@ export async function readSessionMessagePage(input: Readonly<{
             filterClauses.join(' AND '),
             orderDirection,
             limitParam,
+            !sessionListPreviewProjection,
         );
 
         const rawRows = await inReadSnapshot(async (tx) => {
@@ -298,6 +310,7 @@ export async function readSessionMessagePage(input: Readonly<{
                 const resultMessages: (ReturnType<typeof normalizePostgresSessionMessageRawRow> extends infer N
                     ? Omit<N, "content" | "contentBytes"> & { content: PrismaJson.SessionMessageContent }
                     : never)[] = [];
+                const storedReactionFacts: unknown[] = [];
                 let hasMore = false;
                 for (let i = 0; i < rawRows.length; i += 1) {
                     const row = rawRows[i]!;
@@ -305,6 +318,11 @@ export async function readSessionMessagePage(input: Readonly<{
                     if (resultMessages.length === limit) {
                         hasMore = true;
                         break;
+                    }
+                    if (row.reactionFacts !== null) {
+                        const facts = typeof row.reactionFacts === 'string'
+                            ? JSON.parse(row.reactionFacts) as unknown[] : row.reactionFacts;
+                        for (const fact of facts) storedReactionFacts.push(fact);
                     }
                     const rawSeq = row.msg_seq!;
                     const rawExpired = row.msg_toolOutputExpiredAfterDays;
@@ -394,8 +412,8 @@ export async function readSessionMessagePage(input: Readonly<{
                         },
                     }, resultMessages);
                 }
-                const reactionFactsByTarget = sessionListPreviewProjection || resultMessages.length === 0
-                    ? undefined : await readMessageReactionsForTargetsInTx(db, 'session_message', resultMessages.map(message => message.id));
+                const reactionFactsByTarget = storedReactionFacts.length > 0
+                    ? groupStoredMessageReactionFacts(storedReactionFacts) : undefined;
                 return projectSessionMessagePage({
                     sessionId,
                     resultMessages,

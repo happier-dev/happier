@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { SessionTurnTranscriptAnchorsV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionReadBatchResponseV1Schema, SessionReadBatchTurnsV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
 import { db } from '@/storage/db';
@@ -12,17 +13,6 @@ import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibi
 import { parseAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
-
-const turnsAdmissions = vi.hoisted(() => ({ count: 0 }));
-// Counts whole-component parses of the real turns schema; the real parse still runs.
-vi.mock('@happier-dev/protocol/sessions/read/sessionReadBatchV1', async importOriginal => {
-    const original = await importOriginal<typeof import('@happier-dev/protocol/sessions/read/sessionReadBatchV1')>();
-    let owner: object = original.SessionReadBatchTurnsV1Schema._zod;
-    while (!Object.hasOwn(owner, 'run')) owner = Object.getPrototypeOf(owner);
-    const run = Reflect.get(owner, 'run') as (...args: unknown[]) => unknown;
-    Reflect.set(owner, 'run', function (this: unknown, ...args: unknown[]) { turnsAdmissions.count++; return run.apply(this, args); });
-    return original;
-});
 
 describe('POST /v2/sessions/read-batch shared Session rows (SQLite integration)', () => {
     let harness: LightSqliteHarness;
@@ -38,7 +28,8 @@ describe('POST /v2/sessions/read-batch shared Session rows (SQLite integration)'
             const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(),
                 metadata: JSON.stringify({ name: `s${index}` }), encryptionMode: 'plain', latestTurnId: `turn-${index}` } });
             await db.sessionTurn.create({ data: { sessionId: session.id, turnId: `turn-${index}`, status: 'completed',
-                startedAt: 100n, updatedAt: 200n, terminalAt: 200n } });
+                startedAt: 100n, updatedAt: 200n, terminalAt: 200n,
+                transcriptAnchorsJson: JSON.stringify({ startSeqInclusive: 1, endSeqInclusive: 2 }) } });
             ids.push(session.id);
         }
         return { owner, ids, headers: { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' } };
@@ -132,16 +123,40 @@ describe('POST /v2/sessions/read-batch shared Session rows (SQLite integration)'
     it('emits turns components without a re-parse, byte-identical to their admission', async () => {
         const { ids, headers } = await seed();
         await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
-            turnsAdmissions.count = 0;
-            const response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers, payload: { sessionIds: ids } });
-            const parsesDuringRequest = turnsAdmissions.count;
+            const component = vi.spyOn(SessionReadBatchTurnsV1Schema._zod, 'run');
+            const anchors = vi.spyOn(SessionTurnTranscriptAnchorsV1Schema._zod, 'run');
+            let response;
+            try {
+                response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers, payload: { sessionIds: ids } });
+                expect(anchors.mock.calls).toHaveLength(ids.length);
+                expect(component.mock.calls).toHaveLength(0);
+            } finally {
+                anchors.mockRestore();
+                component.mockRestore();
+            }
             expect(response.statusCode, response.body).toBe(200);
             const turns = response.json().results.map((result: { turns: unknown }) => result.turns);
             expect(turns).toHaveLength(3);
             for (const component of turns) {
                 expect(JSON.stringify(SessionReadBatchTurnsV1Schema.parse(component))).toBe(JSON.stringify(component));
             }
-            expect(parsesDuringRequest).toBe(0);
+        });
+    });
+
+    it('refuses a malformed stored turn while preserving the sibling Session', async () => {
+        const { ids, headers } = await seed();
+        const malformed = ids[0]!;
+        const healthy = ids[1]!;
+        await db.sessionTurn.create({ data: { sessionId: malformed, turnId: '', status: 'completed',
+            startedAt: 100n, updatedAt: 200n, terminalAt: 200n } });
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers,
+                payload: { sessionIds: [malformed, healthy] } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(SessionReadBatchResponseV1Schema.parse(response.json()).results).toMatchObject([
+                { sessionId: malformed, detail: { status: 200 }, turns: { status: 503 } },
+                { sessionId: healthy, detail: { status: 200 }, turns: { status: 200 } },
+            ]);
         });
     });
 });

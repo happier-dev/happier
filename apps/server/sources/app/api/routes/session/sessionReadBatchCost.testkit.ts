@@ -111,7 +111,7 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                         args: unknown;
                         transactionId?: string;
                     }) => {
-                        if (request.model === 'Session' && request.transactionId) snapshots.add(request.transactionId);
+                        if (request.transactionId) snapshots.add(request.transactionId);
                         if (request.model === 'Account' && request.action === 'findMany') {
                             const args = request.args as {
                                 where: {
@@ -343,11 +343,19 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                     payload: { sessionIds: [ids[0]], includeSnapshot: false, includeMessages: true } });
                 expect(changed.json().results[0].messages.body.messages[0].content).toEqual(content(999));
                 const rows = observations;
-                expect(rows.map(row => row.transactions)).toEqual([1, 1, 1]);
-                // Related detail facts still have their independent Session queries. Adding
-                // transcript demand reuses detail's existing access/publication row read.
-                const sessionQueries = kind === 'messages' ? 1 : 2;
-                expect(rows.map(row => row.operations['Session.findMany'])).toEqual([sessionQueries, sessionQueries, sessionQueries]);
+                const postgres = provider === 'postgres';
+                const transactionCount = postgres && kind === 'turns' ? 0 : 1;
+                expect(rows.map(row => row.transactions)).toEqual(rows.map(() => transactionCount));
+                if (postgres) {
+                    // Snapshots read detail and turns in one statement. Transcript batches
+                    // still use a single transaction for their page, access, and related facts.
+                    const rawReads = kind === 'turns' ? 1 : kind === 'messages' ? 2 : 3;
+                    expect(rows.map(row => row.operations['raw.queryRaw'])).toEqual(rows.map(() => rawReads));
+                    expect(rows.map(row => row.operations['Session.findMany'] ?? 0)).toEqual(rows.map(() => 0));
+                } else {
+                    // Detail and transcript consume the same admitted Session rows.
+                    expect(rows.map(row => row.operations['Session.findMany'])).toEqual(rows.map(() => 1));
+                }
                 if (kind !== 'turns') {
                     // Reactions are one set read per page batch, chunked only at the portable bind limit; never per Session or row.
                     expect(rows.map(row => row.operations['MessageReaction.findMany'] ?? 0)).toEqual(rows.map(({ size }) => portableQueryChunks({
@@ -357,10 +365,15 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                 const batchOperations = rows.map(({ size, operations }) => {
                     const { 'SessionMessage.findMany': messageReads, 'MessageReaction.findMany': _reactionReads, ...rest } = operations;
                     if (kind !== 'turns') {
-                        const toolAvailabilityChunks = portableQueryChunks({
-                            values: Array.from({ length: size * 150 }), bindingsPerValue: 1, fixedBindings: 2,
-                        }).length;
-                        expect(messageReads).toBe(1 + toolAvailabilityChunks);
+                        if (postgres) {
+                            // PostgreSQL returns rows and tool-output presence together.
+                            expect(messageReads ?? 0).toBe(0);
+                        } else {
+                            const toolAvailabilityChunks = portableQueryChunks({
+                                values: Array.from({ length: size * 150 }), bindingsPerValue: 1, fixedBindings: 2,
+                            }).length;
+                            expect(messageReads).toBe(1 + toolAvailabilityChunks);
+                        }
                     }
                     return rest;
                 });
