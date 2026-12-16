@@ -2,16 +2,15 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { Modal } from '@/modal';
-import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { t } from '@/text';
 
 import type { ReviewInputSelection, ReviewInputSelectionProjection } from './useReviewExecutionRunLaunchOptions';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
 import { readReviewLauncherSteps } from './reviewLauncherSelection';
+import { createReviewStartSheetChrome } from './reviewStartSheetChrome';
 
 type LaunchSelection = ReviewInputSelection;
 export type ReviewInputSelectionRequest = Readonly<{
@@ -37,12 +36,8 @@ export function ReviewExecutionRunLaunchSelectionModal(props: CustomModalInjecte
     const sheet = React.useMemo(() => ({ onFooterChange: setFooter, onCancel: cancel }), [cancel]);
     // The sheet's one focus input is step Focus: drafted instructions seed the first step's Focus there.
     const initialActionInput = React.useMemo(() => seedReviewLauncherFocus(props.draft), [props.draft]);
-    useModalCardChrome(setChrome, React.useMemo(() => ({
-        ...createAnchoredSheetChrome({ title: t('commandPalette.commands.startReviewRunTitle'),
-            subtitle: t('reviewWalkthrough.start.sheetDescription'), anchor: props.anchor }),
-        footer,
-    }), [footer, props.anchor]));
-    return <View testID="review-execution-run-launch-selection" style={{ maxHeight: '100%', flexShrink: 1 }}>
+    useModalCardChrome(setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(props.anchor), footer }), [footer, props.anchor]));
+    return <View testID="review-execution-run-launch-selection">
         <SessionInteractiveExecutionRunDraftView sessionId={props.sessionId} serverId={props.serverId} workspace={props.workspace}
             intent="review" initialActionInput={initialActionInput}
             reviewSelectionProjection={props.projection} selectionIsCurrent={props.isCurrent} onLaunchSelection={onResolve}
@@ -71,8 +66,8 @@ export function presentReviewExecutionRunLaunchSelection(request: ReviewInputSel
         onRequestClose: close,
         onHostUnmount: close,
         closeOnBackdrop: true,
-        chrome: createAnchoredSheetChrome({ title: t('commandPalette.commands.startReviewRunTitle'),
-            subtitle: t('reviewWalkthrough.start.sheetDescription'), anchor: request.anchor }),
+        webPlacement: 'top',
+        chrome: createReviewStartSheetChrome(request.anchor),
     });
     if (!modalId) close();
     else if (hideAfterShow) Modal.hide(modalId);

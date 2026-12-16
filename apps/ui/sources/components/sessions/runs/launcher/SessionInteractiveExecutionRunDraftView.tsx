@@ -97,6 +97,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { readMountedComposerPresentationSnapshot, requestRegisteredComposerFocus, requestRegisteredComposerSubmit } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -198,6 +199,19 @@ type BoundedStartRetry = Readonly<{
     startedRunId: string | null;
     reviewInput?: Record<string, unknown>;
 }>;
+
+/**
+ * The start's fields, reading from the top. A Details pane's form scrolls itself; a flow sheet's stands on the sheet's
+ * one gutter inside the frame's scroll, which takes a phone's question head with it.
+ */
+function StartForm(props: Readonly<{ sheetHosted: boolean; children: React.ReactNode }>) {
+    const styles = stylesheet;
+    const sheetGutterPx = useFlowSheetGutterPx();
+    return props.sheetHosted
+        ? <View testID="execution-run-start-form" style={[styles.root, { paddingHorizontal: sheetGutterPx }]}>{props.children}</View>
+        : <ScrollView testID="execution-run-start-form" style={styles.scroll} contentContainerStyle={styles.root}
+            keyboardShouldPersistTaps="handled">{props.children}</ScrollView>;
+}
 
 /** A review's scope fields: the "Uncommitted · 4 files" chip asks these, Advanced asks the rest. */
 function isReviewScopeFieldPath(path: string): boolean {
@@ -1422,8 +1436,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 extraActionChips={startChips}
             /></View>;
     return (
-        <ScrollView testID="execution-run-start-form" style={styles.scroll} contentContainerStyle={styles.root}
-            keyboardShouldPersistTaps="handled">
+        <StartForm sheetHosted={sheetHosted}>
             {/* What this start is, right above the composer where the answer will appear (lab S1/S3).
                 An Ask Agent draft leads with the lead and the selected context instead (collab lab R1). */}
             {props.launchOrigin && selectionContext ? (
@@ -1554,6 +1567,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     <Text style={{ color: theme.colors.text.primary }}>{t('sessionDrafts.startAnother')}</Text>
                 </HappierPressable>
             ) : null}
-        </ScrollView>
+        </StartForm>
     );
 });

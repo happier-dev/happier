@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type {
   ReviewReviewerSelectionV1,
@@ -19,15 +19,22 @@ import {
   type ContextualStartSource,
 } from '@/components/sessions/authoring/ContextualStartComposer';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { createReviewStartSheetChrome } from '@/components/sessions/runs/launcher/reviewStartSheetChrome';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Modal } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalInjectedProps } from '@/modal/types';
 import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
 
 /**
- * Dev-only specimen of the Reviews start sheet's steps and once-per-review options (Reviews lab rounds 8–12:
- * `start-sheet`, `start-rounds`, `start-deep`), rendered through the real step, option and shared Who-list
- * owners with fixture reviewers. `?scene=rounds` opens three steps, `?scene=deep` adds DeepSec's estimate.
+ * Dev-only specimen of the Reviews start sheet (Presets & Crews r16 `review-a`; Reviews lab rounds 8–12 `start-rounds`,
+ * `start-deep`): the real sheet chrome, subject, step, option and shared Who-list owners with fixture reviewers. `?scene=rounds` opens three steps, `?scene=deep` adds DeepSec's estimate.
  * Fixture names are the lab's illustration, not product copy; nothing is started.
  */
 type Fixture = Readonly<{
@@ -39,6 +46,13 @@ type Fixture = Readonly<{
   mark: () => React.ReactNode;
   warning?: string;
 }>;
+
+/** What each change area holds in the lab (r16 `review-subj`). */
+const SPECIMEN_SUBJECT_CHANGES = {
+  committed: { files: 3, added: 41, removed: 6 },
+  uncommitted: { files: 9, added: 118, removed: 21 },
+  all: { files: 12, added: 159, removed: 27 },
+} as const;
 
 const SPECIMEN_NARRATORS = [
   { engineId: 'claude', label: 'Claude', enabled: true, structuredNarration: true },
@@ -252,8 +266,26 @@ function SpecimenWho(
 }
 
 export function ReviewStartSpecimen(props: Readonly<{ scene: string | null }>) {
-  const { width } = useWindowDimensions();
-  const phone = width < 600;
+  const open = React.useCallback(() => {
+    Modal.show({ component: SpecimenSheet, props: { scene: props.scene }, webPlacement: 'top',
+      chrome: createReviewStartSheetChrome() });
+  }, [props.scene]);
+  React.useEffect(() => { open(); }, [open]);
+  return <View testID="review-start-specimen" style={styles.root}>
+    <RoundButton title={t('commandPalette.commands.startReviewRunTitle')} onPress={open} />
+  </View>;
+}
+
+const noop = () => {};
+
+function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: string | null }>) {
+  const gutterPx = useFlowSheetGutterPx();
+  // The start's footer (lab r16): Cancel, Save as workflow and the one primary; nothing starts here.
+  useModalCardChrome(props.setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(),
+    footer: <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
+      <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>
+      <RoundButton title={t('runPage.launcher.start.review', { count: 1 })} onPress={noop} />
+    </ModalCardFooterActions> }), [props.onClose]));
   const scene = props.scene && SCENES[props.scene] ? props.scene : 'sheet';
   const [steps, setSteps] = React.useState<readonly ReviewStepV1[]>(
     SCENES[scene]!,
@@ -308,14 +340,9 @@ export function ReviewStartSpecimen(props: Readonly<{ scene: string | null }>) {
   );
 
   return (
-    <ScrollView
-      testID="review-start-specimen"
-      style={styles.root}
-      contentContainerStyle={phone ? styles.contentPhone : styles.content}
-    >
-      <View style={[styles.sheet, phone ? styles.sheetPhone : null]}>
+      <View testID="review-start-specimen-body" style={[styles.body, { paddingHorizontal: gutterPx }]}>
         <ReviewStartSubject options={['uncommitted', 'committed', 'all']} value={subject} onChange={setSubject}
-          detail={subject === 'uncommitted' ? 'main · 9 files' : null} />
+          changes={SPECIMEN_SUBJECT_CHANGES} />
         <ReviewStartSteps
           steps={steps}
           onStepsChange={setSteps}
@@ -343,23 +370,11 @@ export function ReviewStartSpecimen(props: Readonly<{ scene: string | null }>) {
           }
         />
       </View>
-    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  root: { flex: 1, backgroundColor: theme.colors.surface.inset },
-  content: { padding: theme.space.s24, alignItems: 'center' },
-  contentPhone: { padding: 0 },
-  sheet: {
-    width: 600,
-    maxWidth: '100%',
-    borderRadius: theme.parts.codeBlock.radius,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.border.default,
-    backgroundColor: theme.colors.surface.base,
-    paddingHorizontal: theme.space.s20,
-    paddingVertical: theme.space.s12,
-  },
-  sheetPhone: { width: '100%', borderRadius: 0, borderWidth: 0 },
+  root: { padding: theme.space.s24, alignItems: 'flex-start' },
+  // The start form's own rhythm (SessionInteractiveExecutionRunDraftView `root`).
+  body: { gap: theme.space.s12, paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
 }));

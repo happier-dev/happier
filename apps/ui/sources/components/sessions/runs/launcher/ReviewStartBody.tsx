@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { ReviewStartSteps, type ReviewStartStepsProps } from '@/components/reviews/start/ReviewStartSteps';
 import { ReviewStartOptions, type ReviewStartOptionsProps } from '@/components/reviews/start/ReviewStartOptions';
-import { ReviewStartSubject } from '@/components/reviews/start/ReviewStartSubject';
+import { ReviewStartSubject, type ReviewStartSubjectChanges } from '@/components/reviews/start/ReviewStartSubject';
 import { ReviewStartAudienceRow } from '@/components/reviews/start/ReviewStartAudienceRow';
 import { useReviewCreationAudience, type ReviewStartProjectSubject } from '@/components/reviews/start/useReviewCreationAudience';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
@@ -53,10 +53,11 @@ type Props = Readonly<{
     credentials?: React.ReactNode;
     onSaveAsWorkflow?: () => void;
     /**
-     * What to review, first in the sheet: the change areas the action offers and the chosen one's facts, and a branch
+     * What to review, first in the sheet: the change areas the action offers and what each holds, and a branch
      * when the checkout is on one (its commits, compared with the base chosen beside it).
      */
-    subject?: Readonly<{ options: readonly ReviewChangeType[]; detail?: string | null; branch?: ReviewStartBranchSubject | null }> | null;
+    subject?: Readonly<{ options: readonly ReviewChangeType[]; changes?: Partial<Record<ReviewChangeType, ReviewStartSubjectChanges>> | null;
+        branch?: ReviewStartBranchSubject | null }> | null;
     /** Launch settings the sheet asks once, inside Advanced. */
     more?: React.ReactNode;
 }>;
@@ -154,7 +155,7 @@ export function ReviewStartBody(props: Props) {
             enabled={props.source.enabled && whoDemanded} onChange={setParticipantSnapshot} /> : null}
         {props.subject && props.subject.options.length > 0 && subjectValue ? <ReviewStartSubject options={props.subject.options}
             branch={branch ? { head: branch.head } : null}
-            value={subjectValue} detail={props.subject.detail}
+            value={subjectValue} changes={props.subject.changes}
             disabled={props.disabled}
             onChange={value => props.onChange(previous => {
                 const { source: _previousSource, ...input } = previous;

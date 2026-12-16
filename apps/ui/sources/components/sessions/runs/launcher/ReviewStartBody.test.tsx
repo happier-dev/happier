@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { vi, it, expect, beforeEach } from 'vitest';
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { createSessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import * as candidateProjection from '@/components/discussions/discussionInviteCandidates';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -263,6 +264,13 @@ it('shows the walkthrough decision supplied by the comparison owner', async () =
     expect(input.outputs).toEqual([]);
     await screen.unmount();
 });
+/** What to review is one field: its press opens the areas, and a choice closes them. */
+async function chooseSubject(screen: Awaited<ReturnType<typeof renderScreen>>, area: 'committed' | 'uncommitted' | 'all' | 'branch') {
+    await screen.pressByTestIdAsync('review-start-subject-field.trigger');
+    const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-subject-field.menu')!;
+    await vi.waitFor(() => expect(menu().props.open).toBe(true));
+    await act(async () => menu().props.onSelect(area));
+}
 it('asks what to review first and records the chosen change area in the draft', async () => {
     let input: Record<string, unknown> = { changeType: 'uncommitted', reviewers: [{ kind: 'engine', engineId: 'claude' }] };
     const onChange: React.Dispatch<React.SetStateAction<Record<string, unknown>>> = update => {
@@ -276,7 +284,7 @@ it('asks what to review first and records the chosen change area in the draft', 
         && ['review-start-subject', 'review-start-steps'].includes(node.props.testID) && typeof node.type === 'string')
         .map(node => node.props.testID);
     expect(order[0]).toBe('review-start-subject');
-    await screen.pressByTestIdAsync('review-start-subject:all');
+    await chooseSubject(screen, 'all');
     expect(input.changeType).toBe('all');
     await screen.unmount();
 });
@@ -291,13 +299,13 @@ it('reviews the staged index when selected, then replaces its source when the pe
         choices: [], transcriptAvailable: false, walkthrough: false, disabled: false });
     const screen = await renderScreen(<ReviewStartBody {...props()} />);
     for (const next of ['uncommitted', 'all', 'branch'] as const) {
-        await screen.pressByTestIdAsync('review-start-subject:committed');
+        await chooseSubject(screen, 'committed');
         const admitted = ReviewStartInputSchema.parse(input);
         expect(ScmComparisonSourceSchema.parse(admitted.source)).toEqual({ kind: 'workingTree', area: 'included' });
         expect(admitted.changeType).toBe('uncommitted');
         await screen.update(<ReviewStartBody {...props()} />);
-        expect(screen.findByTestId('review-start-subject:committed')?.props.accessibilityState).toMatchObject({ selected: true });
-        await screen.pressByTestIdAsync(`review-start-subject:${next}`);
+        expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.subjectStaged'));
+        await chooseSubject(screen, next);
         expect(input.source).toBeUndefined();
         expect(input.changeType).toBe(next === 'branch' ? 'committed' : next);
         await screen.update(<ReviewStartBody {...props()} />);
@@ -316,13 +324,13 @@ it('reviews a branch against the base chosen beside it, and a change area drops 
             renderBase: (base: string | null, change: (branch: string) => void) => { chooseBase = change; return null; } } },
         choices: [], transcriptAvailable: false, walkthrough: false, disabled: false });
     const screen = await renderScreen(<ReviewStartBody {...props()} />);
-    await screen.pressByTestIdAsync('review-start-subject:branch');
+    await chooseSubject(screen, 'branch');
     expect(input).toMatchObject({ changeType: 'committed', base: { kind: 'branch', baseBranch: 'main' } });
     await screen.update(<ReviewStartBody {...props()} />);
     expect(chooseBase).not.toBeNull();
     chooseBase!('release/0.3');
     expect(input.base).toEqual({ kind: 'branch', baseBranch: 'release/0.3' });
-    await screen.pressByTestIdAsync('review-start-subject:uncommitted');
+    await chooseSubject(screen, 'uncommitted');
     expect(input).toMatchObject({ changeType: 'uncommitted', base: { kind: 'none' } });
     await screen.unmount();
 });

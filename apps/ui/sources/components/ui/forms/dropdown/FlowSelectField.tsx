@@ -2,10 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import {
   HappierField,
-  HappierFieldBoxChevron,
-  HappierFieldBoxTrigger,
   HappierPressable,
-  resolveHappierFieldBoxLabel,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -13,8 +10,8 @@ import {
   DropdownMenu,
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
-import { Text } from '@/components/ui/text/Text';
 
 /**
  * A choice in a flow sheet (DESIGN.md → Flow surfaces: "pickers are fields"): the label over a bordered box naming the
@@ -30,6 +27,10 @@ export const FlowSelectField = React.memo(function FlowSelectField(
     value: string;
     /** The box shows `value` as a prompt (placeholder ink), not a chosen value. */
     prompt?: boolean;
+    /** The chosen value's own mark before its name (a change area's glyph). */
+    leading?: React.ReactNode;
+    /** One quiet fact after the chosen value's name: what it holds ("9 files · +118 −21"). */
+    fact?: string | null;
     search?: boolean;
     /** The choice cannot be made right now: the field recedes. */
     disabled?: boolean;
@@ -44,8 +45,6 @@ export const FlowSelectField = React.memo(function FlowSelectField(
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const [open, setOpen] = React.useState(false);
   const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
-  // The shared field value: the same text a typed field beside it draws.
-  const valueLabel = resolveHappierFieldBoxLabel({ value: props.prompt ? null : props.value, placeholder: props.value, colors: fieldColors });
   return (
     <HappierField testID={props.testID} label={props.label} disabled={props.disabled} readOnly={props.readOnly} theme={pluginTheme}>
       <DropdownMenu
@@ -73,20 +72,19 @@ export const FlowSelectField = React.memo(function FlowSelectField(
             readOnly={props.readOnly}
             onPress={toggle}
           >
-            <HappierFieldBoxTrigger
-              colors={fieldColors}
-              trailing={
-                <HappierFieldBoxChevron
-                  open={open}
-                  color={theme.colors.text.secondary}
-                />
-              }
-              span="row"
-            >
-              <Text numberOfLines={1} style={[valueLabel.style, { minWidth: 0 }]}>
-                {valueLabel.text}
-              </Text>
-            </HappierFieldBoxTrigger>
+            {/* The same field box, value and quiet second half a page select draws. */}
+            {renderDropdownItemTriggerRightElement({
+              detail: props.prompt ? null : props.value,
+              placeholder: props.value,
+              open,
+              detailColor: theme.colors.text.secondary,
+              chevronColor: theme.colors.text.secondary,
+              field: fieldColors,
+              fieldSpan: 'row',
+              leading: props.leading,
+              secondary: props.fact ?? null,
+              secondaryColor: theme.colors.text.tertiary,
+            })}
           </HappierPressable>
         )}
       />
