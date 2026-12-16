@@ -36,6 +36,8 @@ interface AccountChangeWake {
     fromCursor: number;
     /** Null after a coalesced fact needs the ordinary Account-wide wake. */
     currentViewSessionId: string | null;
+    /** Machine whose socket already holds every change this wake covers, by ACK or update-machine. */
+    coveredMachineId: string | null;
     settingsVersion?: number;
     changeKinds: Set<ChangeKind>;
     entityIds: Set<string>;
@@ -195,16 +197,19 @@ function scheduleAccountChangeWake(
     tx: Tx, accountId: string, cursor: number, kind: ChangeKind, entityIds: readonly string[], hint?: unknown,
     currentViewSessionId?: string,
     artifactKinds?: readonly string[] | null,
+    coveredMachineId?: string,
 ): void {
     const state = publicationPhase(tx);
     const wakes: NonNullable<AccountPublicationPhase['wakes']> = state.wakes ??= new Map();
     const pending = wakes.get(accountId);
     const wake: AccountChangeWake = pending ?? {
-        cursor, fromCursor: cursor, currentViewSessionId: currentViewSessionId ?? null, changeKinds: new Set(), entityIds: new Set(),
+        cursor, fromCursor: cursor, currentViewSessionId: currentViewSessionId ?? null, coveredMachineId: coveredMachineId ?? null,
+        changeKinds: new Set(), entityIds: new Set(),
     };
     wake.cursor = Math.max(wake.cursor, cursor);
     wake.fromCursor = Math.min(wake.fromCursor, cursor);
     if (wake.currentViewSessionId !== currentViewSessionId) wake.currentViewSessionId = null;
+    if (wake.coveredMachineId !== (coveredMachineId ?? null)) wake.coveredMachineId = null;
     const settingsVersion = entityIds.length === 1
         ? readAccountSettingsVersionChangeV1({ kind, entityId: entityIds[0]!, hint }) : null;
     if (settingsVersion !== null) {
@@ -271,7 +276,8 @@ function scheduleAccountChangeWake(
                 ...(wake.sessionSystemRecords ? { sessionSystemRecords: [...wake.sessionSystemRecords.values()] } : {}),
             }),
             recipientFilter: { type: 'account-stored-content-v3',
-                ...(wake.currentViewSessionId ? { exceptSessionCurrentView: wake.currentViewSessionId } : {}) },
+                ...(wake.currentViewSessionId ? { exceptSessionCurrentView: wake.currentViewSessionId } : {}),
+                ...(wake.coveredMachineId ? { exceptMachineSocket: wake.coveredMachineId } : {}) },
         });
     });
 }
@@ -399,7 +405,7 @@ export type AccountChangeCursor = Readonly<{ accountId: string; cursor: number }
 
 function scheduleAccountProjectionWakes(
     tx: Tx, kind: ChangeKind, requests: readonly { accountId: string; entityId: string }[],
-    cursors: readonly AccountChangeCursor[], hint?: unknown,
+    cursors: readonly AccountChangeCursor[], hint?: unknown, coveredMachineId?: string,
     storedArtifactKinds?: ReadonlyMap<string, unknown>,
 ): void {
     const entityIdsByAccountId = new Map<string, string[]>();
@@ -417,7 +423,7 @@ function scheduleAccountProjectionWakes(
         const entityIds = entityIdsByAccountId.get(row.accountId)!;
         const kinds = storedArtifactKinds ? entityIds.map(id => artifactPublicationKinds(hint, storedArtifactKinds.get(id))) : [];
         scheduleAccountChangeWake(tx, row.accountId, row.cursor, kind, entityIds, hint,
-            undefined, kinds.includes(null) ? null : kinds.flatMap(value => value ?? []));
+            undefined, kinds.includes(null) ? null : kinds.flatMap(value => value ?? []), coveredMachineId);
         const wake = publicationPhase(tx).wakes!.get(row.accountId)!;
         wake.fromCursor = Math.min(wake.fromCursor, firstCursor);
         firstCursor = undefined;
@@ -471,6 +477,8 @@ export async function markAccountsChanged(
         wakeEntityIdForAccount?: (accountId: string) => string | undefined;
         /** This recipient's current-view publication replaces its duplicate viewer wake. */
         currentViewForAccount?: (accountId: string) => boolean;
+        /** The Machine socket holds this content write through its ACK or update-machine. */
+        machineSocketReceivesUpdate?: boolean;
         /** The writer updated this Session row in this transaction: its change rows link it without an existence read. */
         sessionRowWrittenInTx?: true;
     }>,
@@ -522,7 +530,8 @@ export async function markAccountsChanged(
         return cursors;
     }
 
-    return markAccountProjectionChanges(tx, kind, new Map([[entityId, accountIds]]));
+    return markAccountProjectionChanges(tx, kind, new Map([[entityId, accountIds]]), undefined,
+        kind === "machine" && params.machineSocketReceivesUpdate === true ? entityId : undefined);
 }
 
 /** Hint-free Session fanout allocates one distinct cursor per Account/entity pair. */
@@ -711,7 +720,7 @@ export async function markAccountProjectionChanges(
     if (pending.length === 0) return [];
     const state = publicationPhase(tx);
     const publish = async (transaction: Tx) => {
-        const cursors = await publishAccountProjectionChanges(transaction, kind, recipients, capturedHint, sessionPublication);
+        const cursors = await publishAccountProjectionChanges(transaction, kind, recipients, capturedHint, coveredMachineId, sessionPublication);
         if (cursors.length !== pending.length) throw new Error('Account publication allocation count changed');
         cursors.forEach((row, index) => pending[index].resolve(row.cursor));
     };
@@ -726,9 +735,10 @@ export async function markAccountProjectionChanges(
 
 async function publishAccountProjectionChanges(
     tx: Tx,
-    kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation",
+    kind: ProjectionChangeKind,
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
+    coveredMachineId?: string,
     sessionPublication?: SessionProjectionPublication,
 ): Promise<AccountChangeCursor[]> {
     const requests = [...recipientsByEntity.keys()].sort().flatMap(entityId =>
@@ -748,7 +758,7 @@ async function publishAccountProjectionChanges(
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
     const scheduleWakes = (cursors: readonly AccountChangeCursor[], storedArtifactKinds?: ReadonlyMap<string, unknown>) => {
         if (!sessionPublication) {
-            scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint, storedArtifactKinds);
+            scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint, coveredMachineId, storedArtifactKinds);
             return;
         }
         for (const { accountId, cursor } of cursors) {

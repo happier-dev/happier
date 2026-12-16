@@ -521,7 +521,9 @@ class EventRouter {
             case 'account-stored-content-v3':
                 return readAccountStoredContentCompatibilityForSocket(connection.socket).supportsPluginDataProtocol
                     && (!filter.exceptSessionCurrentView || !this.shouldSendToConnection(connection,
-                        { type: 'all-interested-in-session', sessionId: filter.exceptSessionCurrentView }));
+                        { type: 'all-interested-in-session', sessionId: filter.exceptSessionCurrentView }))
+                    && (!filter.exceptMachineSocket || !this.shouldSendToConnection(connection,
+                        { type: 'machine-only', machineId: filter.exceptMachineSocket }));
 
             case 'all-user-authenticated-connections':
                 // Send to all connection types (default behavior)
@@ -565,6 +567,13 @@ class EventRouter {
                 const coveredRooms = this.getEmitterTargetForFilter(params.userId,
                     { type: 'all-interested-in-session', sessionId: params.recipientFilter.exceptSessionCurrentView });
                 for (const room of Array.isArray(coveredRooms) ? coveredRooms : [coveredRooms]) {
+                    if (emitter.except) emitter = emitter.except(room);
+                }
+            }
+            if (params.recipientFilter.type === 'account-stored-content-v3' && params.recipientFilter.exceptMachineSocket) {
+                const coveredRoom = this.getEmitterTargetForFilter(params.userId,
+                    { type: 'machine-only', machineId: params.recipientFilter.exceptMachineSocket });
+                for (const room of Array.isArray(coveredRoom) ? coveredRoom : [coveredRoom]) {
                     if (emitter.except) emitter = emitter.except(room);
                 }
             }

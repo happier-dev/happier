@@ -113,6 +113,37 @@ describe("markAccountChanged", () => {
             } finally { for (const { connection } of sockets) eventRouter.removeConnection('a1', connection); }
         });
 
+    it.each(['covered-only', 'with-uncovered'] as const)(
+        "omits the wake only for the Machine's own socket when its content write is covered (%s)", async mode => {
+            process.env.HAPPIER_DB_PROVIDER = 'postgres';
+            let cursor = 0;
+            const tx = { ...inTxPostgresControlStatementMock, $queryRawUnsafe: async (query: string) =>
+                query.includes('INSERT INTO "AccountChange"') ? [{ accountId: 'a1', cursor: ++cursor }] : [] };
+            transaction.mockImplementationOnce(async fn => fn(tx));
+            const sockets = ['m1', 'm2'].map(machineId => {
+                const socket = Object.assign(createFakeSocket({ id: machineId }), { data: {} });
+                writeAccountStoredContentCompatibilityForSocket(socket,
+                    evaluateAccountStoredContentSocketCompatibility(buildAccountStoredContentCompatibilitySocketAuthV1(
+                        CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)));
+                const connection: ClientConnection = { connectionType: 'machine-scoped', userId: 'a1', machineId,
+                    socket: socket as unknown as ClientConnection['socket'] };
+                eventRouter.addConnection('a1', connection);
+                return { socket, connection };
+            });
+            try {
+                const { inTx } = await import('@/storage/inTx');
+                const { markAccountsChanged } = await import('./markAccountChanged');
+                await inTx(async transactionTx => {
+                    await markAccountsChanged(transactionTx, { accountIds: ['a1'], kind: 'machine', entityId: 'm1',
+                        machineSocketReceivesUpdate: true });
+                    if (mode === 'with-uncovered') await markAccountsChanged(transactionTx, { accountIds: ['a1'], kind: 'machine', entityId: 'm1' });
+                });
+                const wakes = sockets.map(({ socket }) => socket.emit.mock.calls
+                    .filter(([, payload]) => UpdateContainerSchema.parse(payload).body.t === 'account-change').length);
+                expect(wakes).toEqual(mode === 'covered-only' ? [0, 1] : [1, 1]);
+            } finally { for (const { connection } of sockets) eventRouter.removeConnection('a1', connection); }
+        });
+
     it.each([
         ['sqlite', 'read-first'], ['sqlite', 'resource-first'],
         ['postgres', 'read-first'], ['postgres', 'resource-first'],
