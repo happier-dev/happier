@@ -1905,9 +1905,6 @@ importers:
       '@react-navigation/native-stack':
         specifier: ^7.14.5
         version: 7.14.10(@react-native-masked-view/masked-view@0.3.2(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(@react-navigation/native@7.5.3(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native-safe-area-context@5.11.1(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native-screens@4.31.0(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=5d058c90b654ec23f50a055d816a5bb8ac114b090d079b9a346e472d401424a4)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
-      '@revenuecat/purchases-js':
-        specifier: ^1.11.1
-        version: 1.71.0
       '@ricky0123/vad-web':
         specifier: 0.0.31
         version: 0.0.31(patch_hash=5b7d09c14652ed9540a884d6a227290488685b394289f542f43c48d2a8aee812)
