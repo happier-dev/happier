@@ -12882,12 +12882,14 @@ Omit `subscriptionId` for standalone execution.
 In unreleased 0.3, the Database Workbench `queries/list` Action accepts an
 optional `connectionRef`. The saved-query Collection v2 migration derives two
 server-readable connection identifiers from each existing revision. The
-connection index applies the authorized Account or Team scope before reading
-the matching page. The saved SQL and certification content keep their existing
-format. Omitting the field uses the Account-wide or Team list. On upgrade,
-restart pagination from its first page if a retained cursor belongs to the old
-Collection contract. Use matching Workbench UI, daemon, and bundled Action and
-Collection declarations.
+connection index seeks the matching page for an authorized Account read. Team
+lists use the shared row index and filter each page by the requested connection,
+so a newer viewer can still read a revision held by an owner on v1. Continue
+through empty filtered pages when they carry a cursor. The saved SQL and
+certification content keep their existing format. Omitting the field uses the
+Account-wide or Team list. On upgrade, restart pagination from its first page
+if a retained cursor belongs to the old Collection contract. Use matching
+Workbench UI, daemon, and bundled Action and Collection declarations.
 
 The unreleased 0.3 `database.statement.run` result includes optional
 `durationMs` for each statement. The executor measures the statement call

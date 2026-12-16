@@ -46,8 +46,9 @@ export const savedDatabaseQueries = defineAccountCollection({
     readableSchemaVersions: [1],
     schema: defineProtocolObject({
         rowId: text,
-        connectionOwnerAccountId: text,
-        connectionId: text,
+        // A shared revision may still be read from its owner’s v1 writer.
+        connectionOwnerAccountId: text.optional(),
+        connectionId: text.optional(),
         body: SavedDatabaseQueryRevisionContentV1Schema,
         events: defineProtocolArray(queryEventSchema),
     }, closed),
@@ -305,7 +306,8 @@ export const listSavedDatabaseQueriesAction = {
 export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQueriesInput.parse>, context: PluginInvocationContext) {
     const { teamId, cursor, connectionRef } = input;
     const { collection, accountId } = queryAccount(context);
-    const query = connectionRef
+    // The Team index must exist on each owner’s retained writer.
+    const query = connectionRef && !teamId
         ? { index: connectionIndex, prefix: [connectionRef.ownerAccountId, connectionRef.connectionId], order: 'desc', cursor } as const
         : { index: rowIndex, order: 'desc', cursor } as const;
     const options = { signal: context.signal };

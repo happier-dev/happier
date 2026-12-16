@@ -9,6 +9,8 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import { resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
+import { decodePluginCollectionLogicalRowV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { normalizePluginAccountCollectionContractV1, resolvePluginCollectionContractReadPlanV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { describe, expect, it } from 'vitest';
 import {
@@ -365,5 +367,80 @@ it('returns only revisions for the requested connection while keeping account-wi
             queries: [{ rowId: value.rowId }],
         });
         expect(rowsRead).toEqual([3, 1]);
+    } finally { await kit.dispose(); }
+});
+
+it('reads retained v1 Team revisions through the scoped list and exact Action', async () => {
+    const declaration = workbenchPlugin.manifest.contributes.accountCollections.find(
+        collection => collection.id === savedDatabaseQueries.id,
+    );
+    if (!declaration) throw new Error('Missing saved-query Collection declaration');
+    const pluginId = plugin.manifest.id;
+    const requested = normalizePluginAccountCollectionContractV1({ pluginId, contribution: declaration });
+    const retained = normalizePluginAccountCollectionContractV1({ pluginId, contribution: {
+        ...declaration, schemaVersion: 1, readableSchemaVersions: [1], migrations: [], migrationArtifact: undefined,
+        serverReadable: ['rowId'],
+        indexes: [{ id: 'by-row', fields: [{ field: 'rowId', direction: 'asc' }] }],
+        schema: {
+            ...declaration.schema,
+            properties: Object.fromEntries(Object.entries(declaration.schema.properties ?? {})
+                .filter(([name]) => name === 'rowId' || name === 'body' || name === 'events')),
+            required: ['rowId', 'body', 'events'],
+        },
+    } });
+    const connectionRef = { ownerAccountId: 'owner', connectionId: 'sales' };
+    const body = { ownerAccountId: 'owner', rowId: 'report:2', revision: 2, queryId: 'report', label: 'Report',
+        connectionRef, sql: 'SELECT count(*) FROM orders', parameters: [], visibility: 'shared' };
+    const events = [{ kind: 'verified', byAccountId: body.ownerAccountId, at: 9,
+        contentDigest: computeSavedDatabaseQueryContentDigestV1(body) }];
+    function openRetainedRevision(storedBody: typeof body) {
+        const plan = resolvePluginCollectionContractReadPlanV1({ currentWriter: retained, requested });
+        if (plan?.access !== 'readOnly') throw new PluginError({ code: 'collection_update_required' });
+        const decoded = decodePluginCollectionLogicalRowV1({
+            contract: requested, encryptionMode: 'plain', material: null,
+            parseStoredLogicalValue: value => {
+                const parsed = savedDatabaseQueries.schema.safeParse(value);
+                return parsed.success ? parsed.data : null;
+            },
+            row: { rowId: storedBody.rowId, revision: 7, content: { t: 'plain', v: { body: storedBody, events } },
+                projection: { rowId: storedBody.rowId,
+                    ...Object.fromEntries([...(plan.absentProjectionFields ?? [])].map(field => [field, null])) } },
+        });
+        if (decoded.status !== 'decoded') throw new Error(decoded.reason);
+        return { rowId: decoded.rowId, revision: decoded.revision, value: decoded.value, ownerAccountId: body.ownerAccountId,
+            access: 'view' as const };
+    }
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId });
+    const shared: QueryCollection = { ...collection, sharing: { ...collection.sharing,
+        async get() { return openRetainedRevision(body); },
+        async sharedWithMe({ query, sharedWithTeamId } = {}) {
+            // Home only returns admitted rows with ready entries in their writer's requested index.
+            if (sharedWithTeamId !== 'analytics' || !retained.indexes.some(index => index.id === query?.index)) {
+                return { rows: [] };
+            }
+            return query?.cursor
+                ? { rows: [openRetainedRevision(body)] }
+                : { rows: [openRetainedRevision({ ...body, rowId: 'other:2',
+                    connectionRef: { ...connectionRef, connectionId: 'inventory' } })], nextCursor: 'page-2' };
+        },
+    } };
+    const account: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Saved queries must not read account KV'); },
+        collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
+            return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, shared);
+        },
+    };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+        services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+    try {
+        const request = { requesterAccount: { accountId: 'viewer' } };
+        const selection = { teamId: 'analytics', connectionRef };
+        const list = SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1;
+        const { ownerAccountId, rowId, revision } = body;
+        await expect.soft(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision }, request))
+            .resolves.toMatchObject({ rowId, status: 'verified', sql: body.sql });
+        await expect.soft(kit.invokeAction(list, selection, request)).resolves.toEqual({ queries: [], nextCursor: 'page-2' });
+        await expect(kit.invokeAction(list, { ...selection, cursor: 'page-2' }, request))
+            .resolves.toMatchObject({ queries: [{ rowId, status: 'verified', access: 'view' }] });
     } finally { await kit.dispose(); }
 });
