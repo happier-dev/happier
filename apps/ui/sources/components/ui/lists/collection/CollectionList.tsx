@@ -254,6 +254,7 @@ const collectionListHost: HappierCollectionListHost = {
             {...(props.anchorRef === undefined ? {} : { anchorRef: props.anchorRef as React.RefObject<View | null> })}
             {...(props.testID === undefined ? {} : { testID: props.testID })}
             {...(props.autoFocus ? { autoFocus: true } : {})}
+            {...(props.inputRef === undefined ? {} : { inputRef: props.inputRef as React.ComponentProps<typeof CompactSearchField>['inputRef'] })}
             {...(props.onKeyPress === undefined ? {} : { onKeyPress: props.onKeyPress as React.ComponentProps<typeof CompactSearchField>['onKeyPress'] })}
             {...(props.onBlur === undefined ? {} : { onBlur: props.onBlur as () => void })}
             {...(props.onClose === undefined ? {} : {

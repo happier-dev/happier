@@ -1,4 +1,4 @@
-import { act, createRef, useLayoutEffect, type ReactNode } from 'react';
+import { act, createRef, useLayoutEffect, type ReactNode, type RefObject } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -220,6 +220,32 @@ describe('HappierCollectionList (list presentation)', () => {
         await mount.render(column(state));
         expect(shown(mount.container), kind).toHaveLength(1);
         expect(anchor.current, kind).toBe(shown(mount.container)[0]);
+      }
+      mount.unmount();
+    });
+
+    // Reviews, live 2026-12-15: "zqx" matched nothing after "z", the grouped rows gave way to an empty list, and the
+    // rest of the word went nowhere.
+    it('keeps the search focused while its query takes a grouped list to no rows and back', async () => {
+      const searchHost: HappierCollectionListHost = {
+        ...columnHost,
+        SearchToggle: () => <View testID="magnifier" />,
+        SearchField: (props) => (
+          <TextInput ref={props.inputRef as RefObject<TextInput | null> | undefined} testID="field" value={props.value} />
+        ),
+      };
+      const column = (query: string, rows: ReactNode) => (
+        <HappierCollectionList host={searchHost} title="Reviews" scrollContent={rows}
+          search={{ value: query, onChangeText: () => undefined, placeholder: 'Search', collapsible: true }} />
+      );
+      const mount = mountThroughReactNativeWeb(column('z', columnRows('sections')));
+      const fields = () => [...mount.container.querySelectorAll<HTMLInputElement>('[data-testid="field"]')];
+      act(() => { fields()[0]!.focus(); });
+      for (const [query, rows] of [['zq', columnRows('flat', [])], ['z', columnRows('sections')]] as const) {
+        await mount.render(column(query, rows));
+        expect(fields(), query).toHaveLength(1);
+        expect(fields()[0]!.value).toBe(query);
+        expect(document.activeElement, query).toBe(fields()[0]);
       }
       mount.unmount();
     });

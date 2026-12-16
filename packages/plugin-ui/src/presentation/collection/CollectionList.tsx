@@ -1,4 +1,4 @@
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { CollectionFoldedSearchContext, useHappierSearchDisclosure, type HappierSearchDisclosureToggle } from './searchDisclosure.js';
 import {
   HappierColumnLeadContext,
@@ -8,6 +8,7 @@ import {
   type HappierColumnOffer,
   type HappierColumnScrollHeadParts,
 } from './columnScrollHead.js';
+import { useHappierColumnSearchFieldFocus, useHappierColumnSearchFocus, type HappierColumnSearchFocus } from './columnSearchFocus.js';
 import { Platform, View, type ViewStyle } from 'react-native';
 
 import { happierPageRowDividerWidth, useHappierPageSection } from '../layout/PageSection.js';
@@ -81,6 +82,8 @@ export type HappierCollectionListHost = Readonly<{
     anchorRef?: RefObject<unknown>;
     /** Focus on mount: only a field the person just opened from its magnifier. */
     autoFocus?: boolean;
+    /** Resolves to the input itself: a column moves focus to the field that takes the place of a focused one (web). */
+    inputRef?: RefObject<unknown>;
     /** A field standing in the title row (opened from its magnifier): Escape folds it away. */
     onKeyPress?: (event: Readonly<{ nativeEvent?: Readonly<{ key?: string }> }>) => void;
     onBlur?: (event: unknown) => void;
@@ -819,6 +822,7 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const { Text, Scroller, SearchField } = host;
   // Web only: a native column keeps its head above its rows (no sticky positioning there).
   const scrollHeadHost = Platform.OS === 'web' ? host.scrollHead ?? null : null;
+  const offersHead = scrollHeadHost !== null && props.scrollContent !== undefined;
   const showFilters = props.filters != null && props.filters.targetCount > 0;
   const tools = useToolsStyles(props.toolsInsetPx);
   const showHeader = props.title !== undefined || props.titleControl != null || props.count != null || props.headerAction != null
@@ -883,8 +887,12 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const headerRef = useRef<View>(null);
   const searchDisclosureBlur = searchDisclosure.onBlur;
   const onSearchBlur = useCallback((event: unknown) => searchDisclosureBlur(event, headerRef.current), [searchDisclosureBlur]);
+  const searchFocus = useHappierColumnSearchFocus(search !== null && searchOpen);
   const searchField = search === null || (!searchOpen && !retainSearchAction) ? null : (
-    <SearchField
+    <HeadSearchField
+      SearchField={SearchField}
+      focus={searchFocus}
+      keepsFocus={offersHead && searchOpen}
       value={search.value}
       onChangeText={search.onChangeText}
       placeholder={search.placeholder}
@@ -972,7 +980,6 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const leadOffer = useContext(HappierColumnLeadContext);
   const lead = useClaimHappierColumnOffer(leadOffer, scrollHeadHost !== null);
   const sentinelRef = useRef<View>(null);
-  const offersHead = scrollHeadHost !== null && props.scrollContent !== undefined;
   const headOfferState = useHappierColumnHeadOffer(offersHead);
   const leadBlock = scrollHeadHost === null ? null : (<>{lead}<View ref={sentinelRef} style={stickyHeadSentinelStyle} /></>);
   const renderHead = (pinned: boolean) => scrollHeadHost === null ? null : (
@@ -1013,6 +1020,16 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
 }
 
 export const HappierCollectionList = memo(HappierCollectionListImpl);
+
+/** The host's field, keeping its focus and caret when the list that draws the column's head changes under it. */
+function HeadSearchField({ SearchField, focus, keepsFocus, ...field }: ComponentProps<HappierCollectionListHost['SearchField']> & Readonly<{
+  SearchField: HappierCollectionListHost['SearchField'];
+  focus: RefObject<HappierColumnSearchFocus>;
+  keepsFocus: boolean;
+}>): ReactElement {
+  const inputRef = useHappierColumnSearchFieldFocus(focus, keepsFocus);
+  return <SearchField {...field} {...(keepsFocus ? { inputRef } : {})} />;
+}
 
 /** The scrolled distance over which the sticky head's ground and rule fade in. */
 const STICKY_HEAD_FADE_PX = 12;

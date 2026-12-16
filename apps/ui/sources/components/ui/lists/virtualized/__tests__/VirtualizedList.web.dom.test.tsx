@@ -18,6 +18,7 @@ import { useScmDiffExpandedKeys } from '@/components/workspaces/scm/review/useSc
 import { HappierColumnScrollHeadContext, type HappierColumnOffer, type HappierColumnScrollHeadParts } from '@happier-dev/plugin-ui/presentation';
 import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 import { CollectionShellColumnSurfaceContext } from '../../collection/CollectionList';
+import { ItemList } from '../../ItemList';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 
@@ -419,6 +420,113 @@ describe('VirtualizedList web DOM integration', () => {
         const shown = container.querySelectorAll('[data-testid="title"]');
         expect(shown).toHaveLength(1);
         expect(title.current).toBe(shown[0]);
+    });
+
+    // Settings' column: its pages scroll in one list, the results of a query in another, and a query with no match draws
+    // no list. Each draws the head, so the field being typed in is replaced at every one of those turns.
+    describe('a column that swaps its list while its search is typed in', () => {
+        const PAGES = ['theme', 'themes'];
+        const field = () => container.querySelector<HTMLInputElement>('input[data-testid="search"]');
+        const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+        function Column(props: Readonly<{ noMatches?: boolean; held?: boolean; oneList?: boolean }>) {
+            const [query, setQuery] = React.useState('');
+            const results = props.noMatches ? [] : PAGES.filter((page) => page.startsWith(query));
+            return (
+                <CollectionShellColumnSurfaceContext.Provider value="plane">
+                    <button data-testid="elsewhere" />
+                    <div id="virtualized-list-host" style={{ display: 'flex', flexDirection: 'column', height: 400 }}>
+                        <CollectionList title="Settings"
+                            search={{ testID: 'search', value: query, onChangeText: setQuery, placeholder: 'Search', held: props.held === true }}
+                            scrollContent={query === '' && !props.oneList
+                                ? <ItemList presentation="grouped"><div data-testid="pages" data-row-height="56" /></ItemList>
+                                : results.length === 0
+                                    ? <div data-testid="no-matches" />
+                                    : <VirtualizedList data={results} estimatedItemSize={56} keyExtractor={(page) => page}
+                                        renderItem={({ item }) => <div data-row-height="56" data-testid={`result-${item}`} />} />}
+                        />
+                    </div>
+                </CollectionShellColumnSurfaceContext.Provider>
+            );
+        }
+        const render = async (props: React.ComponentProps<typeof Column> = {}) => {
+            await act(async () => root.render(<Column {...props} />));
+            await flushLegendWork();
+        };
+        const openSearch = async () => {
+            await act(async () => at('search:toggle')!.click());
+            await flushLegendWork();
+            expect(document.activeElement).toBe(field());
+        };
+        // A key reaches whatever holds focus, at its caret: one pressed while nothing does is lost, as in the browser.
+        const edit = async (change: (text: string, caret: number) => readonly [text: string, caret: number]) => {
+            const input = document.activeElement;
+            if (!(input instanceof HTMLInputElement)) return;
+            const [text, caret] = change(input.value, input.selectionStart ?? input.value.length);
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+                input.setSelectionRange(caret, caret);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await flushLegendWork();
+        };
+        const type = async (text: string) => {
+            for (const key of text) await edit((value, caret) => [value.slice(0, caret) + key + value.slice(caret), caret + 1]);
+        };
+        const backspace = () => edit((value, caret) => [value.slice(0, caret - 1) + value.slice(caret), caret - 1]);
+
+        it('keeps every key, the focus and the caret through results, no matches and back to the pages', async () => {
+            await render();
+            await openSearch();
+            await type('theme');
+            expect(field()?.value).toBe('theme');
+            expect(document.activeElement).toBe(field());
+            expect(at('result-theme')).not.toBeNull();
+
+            // A key in the middle of the word: the next field has the caret where this one left it.
+            field()!.setSelectionRange(2, 2);
+            await type('z');
+            expect(at('no-matches')).not.toBeNull();
+            expect(document.activeElement).toBe(field());
+            expect([field()!.value, field()!.selectionStart, field()!.selectionEnd]).toEqual(['thzeme', 3, 3]);
+            await backspace();
+            expect(at('result-theme')).not.toBeNull();
+            expect([field()!.value, field()!.selectionStart]).toEqual(['theme', 2]);
+            expect(document.activeElement).toBe(field());
+
+            await edit(() => ['', 0]);
+            expect(at('pages')).not.toBeNull();
+            await type('th');
+            expect(field()?.value).toBe('th');
+        });
+
+        it('leaves focus alone when the person left the field before its list changed', async () => {
+            await render();
+            await openSearch();
+            await type('t');
+            at('elsewhere')!.focus();
+            await render({ noMatches: true });
+            expect(at('no-matches')).not.toBeNull();
+            expect(document.activeElement).toBe(at('elsewhere'));
+            // Left for nothing in particular, the next field does not take it either.
+            at('elsewhere')!.blur();
+            await render();
+            expect(at('result-theme')).not.toBeNull();
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        // One list throughout (Sessions): Legend takes the closed field away a commit after the column closed it.
+        it.each([false, true])('gives focus to the magnifier on Escape, and a field its menu opens next takes none (one list: %s)', async (oneList) => {
+            await render({ oneList });
+            await openSearch();
+            await type('t');
+            await act(async () => { field()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+            await flushLegendWork();
+            expect(field()).toBeNull();
+            expect(document.activeElement).toBe(at('search:toggle'));
+            await render({ oneList, held: true });
+            expect(field()).not.toBeNull();
+            expect(document.activeElement).not.toBe(field());
+        });
     });
 
     it('keeps a column head\'s list bounded to its viewport and its rows mounted when the head\'s height changes', async () => {
