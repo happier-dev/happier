@@ -1511,7 +1511,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 contentBodyVersion: created.revision.bodyVersion };
         } });
     let templates: ReturnType<typeof createDeploymentTemplateInstantiationForHost> | undefined;
-    const getTemplates = () => templates ??= createDeploymentTemplateInstantiationForHost({ ...host, storage, headers, assertCurrent, readInstallation,
+    const getTemplates = (): ReturnType<typeof createDeploymentTemplateInstantiationForHost> =>
+        templates ??= createDeploymentTemplateInstantiationForHost({ ...host, storage, headers, assertCurrent, readInstallation,
         sharedRepositoryWorkspace, repositoryFiles,
         async deploy(input, context, admittedTemplateSource) {
             const prepared = await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', input, context, admittedTemplateSource });
