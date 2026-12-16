@@ -8,7 +8,7 @@ import { ApprovalRequestDecideInputSchema } from '../actions/specs/approvals.js'
 import { ActionAutomationConsentV1Schema } from './approvalAutomaticChecks.js';
 import { createActionAutomationInvocationV1 } from '../actions/executor/actionSettlement.js';
 import type { ActionAutomationPortV1, ActionAutomationSelectionV1 } from '../actions/executor/actionAutomationAdmission.js';
-import { answerApprovalAutomaticConsentV1, createApprovalAutomaticChecksV1, createApprovalAutomaticContinuationV1,
+import { answerApprovalAutomaticConsentV1, createApprovalAutomaticChecksV1, createAutomaticApprovalContinuation,
   restoreApprovalAutomaticContextV1 } from '../actions/executor/automaticApprovalContinuation.js';
 
 const selected = [{ automationId: 'automation', triggerId: 'check', triggerRevision: 3, ownerAccountId: 'actor',
@@ -175,26 +175,20 @@ describe('automatic check approval invariants (PROGRAM D2/C3/D14)', () => {
       automaticChecks: { ...skipped, notices: [] } }).success).toBe(false);
   });
 
-  it('refuses admission when a selected wait check has neither a Run nor an explicit skip', async () => {
+  it('records a refused request when a selected wait check has neither a Run nor an explicit skip', async () => {
     const original = ApprovalRequestV2Schema.parse({ ...request,
       automaticChecks: createApprovalAutomaticChecksV1({ status: 'ready', subjects: [], before: selected, after: [] }, false),
     });
-    const continuation = createApprovalAutomaticContinuationV1<ApprovalRequestV2, ApprovalRequestV2>({
-      actionAutomations: {
-        select: async () => { throw new Error('admission must use the retained selection'); },
-        start: async () => ({ runs: [], notices: [] }),
-      },
-      parse: input => ApprovalRequestV2Schema.parse(input),
-      invocation: () => ({ actionId: original.actionId, input: original.actionArgs }),
-      write: async () => null,
-      refusal: (current, updatedAtMs, checks, failure) => ApprovalRequestV2Schema.parse({ ...current,
-        status: 'failed', updatedAtMs, automaticChecks: checks,
-        execution: projectApprovalExecutionFailureV2({ request: current, executedAtMs: updatedAtMs,
-          effectAttempted: false, failure }),
-      }),
-      readFailure: () => null,
-    });
-    await expect(continuation.admit('approval', original, { surface: 'cli', actionRequestId: 'request' }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    const continuation = createAutomaticApprovalContinuation({ actionAutomations: {
+      select: async () => { throw new Error('admission must use the retained selection'); },
+      start: async () => ({ runs: [], notices: [] }),
+    } }, async () => { throw new Error('a refused request must not be approved'); });
+    const refused = await continuation.admit('approval', original, { surface: 'cli', actionRequestId: 'request' });
+    expect(refused).toMatchObject({ status: 'failed', automaticChecks: { phase: 'refused', runs: [] },
+      execution: { ok: false, effectAttempted: false, errorCode: 'target_unavailable',
+        details: { automationId: selected[0]!.automationId, reason: 'start_unavailable' } } });
+    if ('ok' in refused) throw new Error('Expected a recorded refusal');
+    expect(decideApprovalRequestTransition(original, ApprovalRequestV2Schema.parse(refused)))
+      .toEqual({ ok: true, changed: true });
   });
 });

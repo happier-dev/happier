@@ -5205,6 +5205,7 @@ describe('createActionExecutor (approvals)', () => {
     const { sessionId: _session, ...machineOrigin } = proposal.executionOriginV1;
     let stored = ApprovalRequestV2Schema.parse({ ...proposal, ...(deciderRequirement ? { deciderRequirement } : {}),
       executionOriginV1: flow === 'blocking' ? { ...machineOrigin, accountId: 'owner',
+        authority: deciderRequirement === 'person' ? 'account_automation' : 'present_user',
         requestId: managedAction === 'start' ? deriveManagedStartApprovalRequestIdV1(managedStart) : 'managed-exec',
         target: { kind: 'machine', machineId: 'machine-1' },
       } : { ...proposal.executionOriginV1, accountId: 'owner' },
@@ -5250,8 +5251,10 @@ describe('createActionExecutor (approvals)', () => {
     expect(send).not.toHaveBeenCalled();
     if (flow === 'deferred') expect(route).toMatchObject({ kind: 'daemon' });
     // The policy's marked Ask is answered at its controller; an unmarked one at the host that is waiting on it.
-    else if (deciderRequirement) expect(route).toEqual({ kind: 'live_invocation', daemonMachineId: 'machine-1' });
-    else expect(liveCliScope).not.toBeNull();
+    else if (deciderRequirement) {
+      expect(route).toEqual({ kind: 'live_invocation', daemonMachineId: 'machine-1' });
+      expect(liveCliScope).toBeNull();
+    } else expect(liveCliScope).not.toBeNull();
 
     const accepted = await owner.execute('approval.request.decide', input, person);
     expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'executed' } });
