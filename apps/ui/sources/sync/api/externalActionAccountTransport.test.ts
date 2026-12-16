@@ -20,6 +20,7 @@ import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/execut
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { RestrictedSpawnBeforeActionSelectionV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -679,7 +680,9 @@ describe('captured Account Action response decoding', () => {
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
         }) });
         const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: 'restricted-encrypted-birth' };
-        const beforeRules = [{ automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 3 }];
+        const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse([
+            { automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 3 },
+        ]);
         const actionPath = `/v1/actions/${root.actionId}`;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const { envelope, restrictedSpawnBeforeActionSelection } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
