@@ -1,12 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
 const getStateSpy = vi.fn();
 
 // Machines carry answered presence, as live rows do; a bare literal is an unanswered cold target.
-const answeredMachines = (machines: Record<string, Parameters<typeof createAnsweredMachineFixture>[0]>) =>
-    Object.fromEntries(Object.entries(machines).map(([id, machine]) => [id, createAnsweredMachineFixture(machine)]));
+type AnsweredMachineOverrides = Omit<NonNullable<Parameters<typeof createAnsweredMachineFixture>[0]>, 'metadata'> & {
+    metadata: NonNullable<Parameters<typeof createMachineMetadataFixture>[0]>;
+};
+
+const answeredMachines = (machines: Record<string, AnsweredMachineOverrides>) =>
+    Object.fromEntries(Object.entries(machines).map(([id, { metadata, ...machine }]) => [
+        id, createAnsweredMachineFixture({
+            ...machine,
+            // No Home directory was published in cases that only name a host.
+            metadata: createMachineMetadataFixture({ homeDir: '', ...metadata }),
+        }),
+    ]));
 
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
