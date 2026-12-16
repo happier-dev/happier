@@ -6,7 +6,7 @@ import { useRouter, type Href } from 'expo-router';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { actionAutomationTriggerKeyV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
+import { actionAutomationTriggerKeyV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { ApprovalRequesterConfirmationV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readDiscussionDraftApproval } from './discussionDraftApproval';
@@ -529,8 +529,9 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             if (refreshed && triggerConsent && (skip || isStaleDecision)) {
               // The shared check can be skipped while the Action still waits for its own approval.
               const stored = approvalArtifactBodyMatchesHeaderV1(refreshed.header ?? {}, refreshed.body);
+              // Both variants declare automatic checks in the schema used by the stored body reader.
               const automaticChecks = stored?.family === 'target_action' || (stored?.family === 'built_in' && stored.request.v === 2)
-                ? stored.request.automaticChecks
+                ? stored.request.automaticChecks as ApprovalAutomaticChecksV1 | undefined
                 : undefined;
               if (skip && automaticChecks) {
                 const key = actionAutomationTriggerKeyV1(skip);
