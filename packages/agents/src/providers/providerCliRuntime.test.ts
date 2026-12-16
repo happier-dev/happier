@@ -141,6 +141,10 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
       expect(recipe).toContain('aaif-goose/goose');
       expect(recipe).toMatch(/CONFIGURE=.?false/);
     }
+    // Without pipefail a failed download leaves `bash` reading nothing and exiting 0: a silent non-install.
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(goose.manualInstallRecipes?.[platform]?.[0]?.args.at(-1)).toMatch(/^set -o pipefail; curl /);
+    }
     expect(goose.knownCommandCandidates).toContainEqual({ kind: 'homeBinDir', relativeDir: '.local/bin' });
   });
 

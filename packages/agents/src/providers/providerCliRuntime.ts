@@ -129,9 +129,11 @@ function powershellInstall(command: string): ProviderCliInstallCommand {
   };
 }
 
+// pipefail: a failed download otherwise leaves `bash` reading nothing and exiting 0, which the
+// installer would report as a successful install.
 const GOOSE_UNIX_INSTALL: ProviderCliInstallCommand = {
   cmd: 'bash',
-  args: ['-lc', 'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash'],
+  args: ['-lc', 'set -o pipefail; curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash'],
 };
 
 export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRuntimeSpec>> = {
