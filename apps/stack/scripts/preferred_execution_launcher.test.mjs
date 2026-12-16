@@ -1024,8 +1024,6 @@ ${original}`);
 });
 
 async function isolatedRoutingController(fixture) {
-  // Controller preparation must inspect its owned workspace, never publish
-  // Protocol exports into the test runner's concurrently changing checkout.
   const controller = await installNativeAdmissionFixture({ root: join(fixture.root, 'controller'), prepareDependencies: true });
   const controllerRoot = resolve(controller.launcher, '../../../..');
   fixture.invocation.cwd = controllerRoot;
@@ -3869,79 +3867,48 @@ test('AUTO queue selection excludes a worker whose final sync flush fails', asyn
   assert.doesNotMatch(result.stderr, /running locally/);
 });
 
-test('cancelling controller Protocol preparation reaches its producer before releasing the worker', async t => {
-  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000 });
+test('routed validation checks synchronized Protocol on the worker without repairing either checkout', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
   const controller = await isolatedRoutingController(fixture);
-  const scripts = join(fixture.invocation.cwd, 'packages/protocol/scripts');
-  await mkdir(scripts, { recursive: true });
-  const entry = join(scripts, 'generate-exports.mjs');
-  const ready = join(fixture.root, 'ready');
-  const cancelled = join(fixture.root, 'cancelled');
-  // Hold the real producer while loading its checkout's input. Touching the
-  // entry in teardown also releases it if the signal went to a shell instead.
-  const cache = join(fixture.stackDir, 'dev-target-command-load-native');
-  await writeFile(entry, `import { readdirSync, watch, writeFileSync } from 'node:fs';
-export { prepareProtocolExports } from ${JSON.stringify(new URL('../../../packages/protocol/scripts/generate-exports.mjs', import.meta.url).href)};
-if (process.argv[2] === '--prepare-protocol-exports') await new Promise(resolve => {
-  const gate = watch(import.meta.filename, () => gate.close());
-  gate.once('close', resolve);
-  process.once('SIGTERM', () => {
-    const active = readdirSync(${JSON.stringify(cache)}).filter(name => name.includes('.active.'));
-    writeFileSync(${JSON.stringify(cancelled)}, JSON.stringify(active));
-    gate.close();
-  });
-  writeFileSync(${JSON.stringify(ready)}, '');
-});`);
-  const child = spawn('/bin/sh', [controller, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
-  let stderr = '';
-  child.stderr.on('data', chunk => { stderr += chunk; });
-  const exited = new Promise(resolve => child.once('exit', resolve));
-  const closed = new Promise(resolve => child.once('close', resolve));
-  try {
-    await waitForRuntime(() => access(ready).then(() => true, () => false), () => stderr);
-    child.kill('SIGTERM');
-    assert.equal(await exited, 130, stderr);
-    assert.equal(JSON.parse(await readFile(cancelled, 'utf8')).length, 1);
-    assert.deepEqual((await readdir(cache)).filter(name => name.includes('.active.')), []);
-    assert.doesNotMatch(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /mutagen:sync flush/);
-  } finally {
-    await utimes(entry, new Date(), new Date());
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    await closed;
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  const checkout = resolve(worker.launcher, '../../../..');
+  const controllerRoot = join(fixture.invocation.cwd, 'packages/protocol');
+  const workerRoot = join(checkout, 'packages/protocol');
+  const generator = new URL('../../../packages/protocol/scripts/generate-exports.mjs', import.meta.url);
+  const stale = JSON.stringify({ name: '@happier-dev/protocol', exports: {} });
+  // Mutagen is the transport boundary. Both ends initially see the same stale authored input.
+  for (const root of [controllerRoot, workerRoot]) {
+    await mkdir(join(root, 'scripts'), { recursive: true });
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(join(root, 'scripts/generate-exports.mjs'),
+      `export { prepareProtocolExports } from ${JSON.stringify(generator.href)};`);
+    await writeFile(join(root, 'package.json'), stale);
+    await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'] }));
+    await writeFile(join(root, 'export-aliases.json'), '{}');
+    await writeFile(join(root, 'src/added.ts'), 'export const value = 1;');
   }
-});
-
-test('AUTO stops on missing controller Protocol inputs without marking any worker unavailable', async t => {
-  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
-  const controller = await isolatedRoutingController(fixture);
-  await installBusyAdmissionTransport(fixture);
-  const invoke = () => spawnSync('/bin/sh', [controller, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
-  const ready = invoke();
-  assert.equal(ready.status, 0, ready.stderr);
-  const { DISPATCHES, FIXTURE_TRACE } = fixture.invocation.env;
-  const dispatched = await readFile(DISPATCHES, 'utf8');
-  const flushes = async () => (await readFile(FIXTURE_TRACE, 'utf8')).match(/^mutagen:sync flush .*$/gm);
-  const before = await flushes();
-  assert.ok(before?.length);
-
-  // Use the real generator in an incomplete controller checkout. Its missing
-  // manifest cannot be repaired by dispatching to a different worker.
-  const scripts = join(fixture.invocation.cwd, 'packages/protocol/scripts');
-  await mkdir(scripts, { recursive: true });
-  const generator = new URL('../../../packages/protocol/scripts/generate-exports.mjs', import.meta.url).href;
-  await writeFile(join(scripts, 'generate-exports.mjs'), `export * from ${JSON.stringify(generator)};`);
+  await writeFile(join(checkout, 'focused.test.mjs'), "process.stdout.write('payload ran\\n');\n");
+  const invoke = () => spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved',
+    '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
   const failed = invoke();
+  assert.equal(await readFile(join(controllerRoot, 'package.json'), 'utf8'), stale, 'dispatch must not publish controller exports');
+  assert.match(failed.stderr, /Protocol exports are stale/, failed.stderr + failed.stdout);
   assert.notEqual(failed.status, 0);
-  assert.equal(failed.stderr.match(/ENOENT.*packages\/protocol\/package\.json/g)?.length, 1, failed.stderr);
-  assert.match(failed.stderr, /controller Protocol preparation failed/);
-  assert.doesNotMatch(failed.stderr, /reason=sync|=sync\b|sync flush failed/);
-  assert.deepEqual(await flushes(), before);
-  assert.equal(await readFile(DISPATCHES, 'utf8'), dispatched);
-  const cache = join(fixture.stackDir, 'dev-target-command-load-native');
-  assert.deepEqual((await readdir(cache)).filter(name => name.includes('.active.')), []);
-  for (const name of ['starved', 'roomy']) {
-    assert.doesNotMatch(await readFile(join(cache, `${name}.cache`), 'utf8'), /dispatch-sync/);
-  }
+  assert.doesNotMatch(failed.stdout, /payload ran/);
+  assert.equal(await readFile(join(workerRoot, 'package.json'), 'utf8'), stale);
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved']);
+
+  // The fake transport supplies corrected worker bytes. Leave the controller
+  // stale so a verifier aimed at the wrong checkout cannot pass.
+  const { generateProtocolExports } = await import(generator.href);
+  await generateProtocolExports({ packageRoot: workerRoot });
+  const ready = invoke();
+  assert.equal(await readFile(join(controllerRoot, 'package.json'), 'utf8'), stale);
+  assert.equal(ready.status, 0, ready.stderr + ready.stdout);
+  assert.match(ready.stdout, /payload ran/);
 });
 
 test('hosted CI public compiler scripts execute locally on a small host and preserve nested dispatch and failure', async (t) => {
@@ -10058,7 +10025,10 @@ test('native launcher flushes an automatically selected mirror and retries anoth
       `if [ "$2" = flush ]; then mkdir -p ${posixQuote(join(replica, 'bin'))}; cp ${posixQuote(sourceCommand)} ${posixQuote(join(replica, 'bin/source-relative'))}; fi`,
       `exec ${posixQuote(join(binDir, 'mutagen-base'))} "$@"`,
     ].join('\n'));
-    await executable(join(binDir, 'ssh'), [
+    // The shared SSH fixture decodes custody frames in sh before handing the
+    // resulting argv to this Node transport. Never inject shell code into JS.
+    const transport = join(binDir, 'seeded-transport.cjs');
+    await executable(transport, [
       `#!${process.execPath}`,
       'const { spawnSync } = require("node:child_process");',
       'const args = process.argv.slice(2); const command = args.at(-1) ?? "";',
@@ -10072,6 +10042,7 @@ test('native launcher flushes an automatically selected mirror and retries anoth
       '}',
       'if (result.error) throw result.error; process.exit(result.status ?? 1);',
     ].join('\n'));
+    await executable(join(binDir, 'ssh'), `#!/bin/sh\nexec ${posixQuote(transport)} "$@"\n`);
     try {
       const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--allow-target', '--target=mac2', '--', './bin/source-relative', 'after-seed'], {
         cwd: sibling, env, encoding: 'utf8',
