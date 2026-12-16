@@ -4034,8 +4034,8 @@ test('package output identity survives a byte-identical dependency generation sw
     dependencies: { 'fixture-types': '1.0.0' },
   }));
   writeFileSync(join(packageDir, 'src/index.ts'), 'export { value } from "fixture-types";\n');
-  const install = (generation) => {
-    const dir = join(root, '.happier/deps/node_modules', generation);
+  const install = (generation, base = join(root, '.happier/deps/node_modules')) => {
+    const dir = join(base, generation);
     const compiler = join(dir, 'node_modules/@typescript/native/bin/tsc');
     const external = join(dir, 'packages/consumer/node_modules/fixture-types');
     mkdirSync(dirname(compiler), { recursive: true });
@@ -4045,16 +4045,16 @@ test('package output identity survives a byte-identical dependency generation sw
     writeFileSync(join(external, 'package.json'), '{"name":"fixture-types","version":"1.0.0","main":"index.js"}');
     writeFileSync(join(external, 'index.js'), 'export const value = 1;');
     writeFileSync(join(external, 'index.d.ts'), 'export declare const value: 1;');
-    return { compiler, external, modules: dirname(external) };
+    return { dir, compiler, external, modules: dirname(external) };
   };
   const first = install('g000000001-11111111');
   const second = install('g000000002-22222222');
   const modules = join(packageDir, 'node_modules');
-  const select = ({ modules: target, compiler }) => {
+  const select = ({ modules: target, compiler }, options = {}) => {
     if (existsSync(modules)) rmSync(modules);
     symlinkSync(target, modules, process.platform === 'win32' ? 'junction' : 'dir');
     return readWorkspacePackageInputFingerprint({
-      packageDir, resolveTypeScriptCliInvocationImpl: () => ({ compilerPath: compiler }),
+      packageDir, resolveTypeScriptCliInvocationImpl: () => ({ compilerPath: compiler }), ...options,
     });
   };
   let compiles = 0;
@@ -4086,6 +4086,24 @@ test('package output identity survives a byte-identical dependency generation sw
   writeFileSync(join(second.external, 'index.d.ts'), 'export declare const value: 1;');
   writeFileSync(second.compiler, 'different compiler launcher');
   assert.notEqual(select(second), before, 'changed compiler bytes still invalidate the receipt');
+
+  // Exact trees borrow an installation outside the checkout. An unrelated
+  // lockfile edit changes its publication directory, even for identical tools.
+  const installs = mkdtempSync(join(tmpdir(), 'workspace-borrowed-installs-'));
+  t.after(() => rmSync(installs, { recursive: true, force: true }));
+  const borrowed = publication => {
+    const inputParts = {};
+    const fingerprint = select(publication, {
+      env: { HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: publication.dir }, inputParts,
+    });
+    return { fingerprint, inputParts };
+  };
+  const left = install('a'.repeat(64), installs);
+  const right = install('b'.repeat(64), installs);
+  const expected = borrowed(left);
+  assert.deepEqual(borrowed(right), expected, 'relocating the borrowed install preserves compiler and runtime inputs');
+  writeFileSync(join(right.external, 'index.js'), 'export const value = 2;');
+  assert.notEqual(borrowed(right).fingerprint, expected.fingerprint, 'runtime bytes still invalidate the receipt');
 });
 
 test('package input fingerprint changes with the selected compiler bytes', async (t) => {

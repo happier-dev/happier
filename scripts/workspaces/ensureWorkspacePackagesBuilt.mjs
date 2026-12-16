@@ -857,9 +857,15 @@ export function readWorkspacePackageInputFingerprint({
   // paths, so a relocated copy (snapshot, mirror, worktree) of the same bytes is current.
   const frameRoot = coerceHappyMonorepoRootFromPath(identityRepoDir && identitySourceRepoDir
     ? identityRepoDir : identitySourceRepoDir ?? packageDir);
+  const publication = env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
   const frameIdentity = path => {
     if (!frameRoot) return path;
-    const relativePath = relative(frameRoot, dependencyGenerationIdentityPath(frameRoot, path));
+    // Routed validation mounts the selected installation outside the checkout.
+    // Preserve its module layout and contents, not its lockfile-specific root.
+    const mountedPath = publication
+      ? remapPathToDirectory(path, { sourceDir: publication, destinationDir: frameRoot })
+      : path;
+    const relativePath = relative(frameRoot, dependencyGenerationIdentityPath(frameRoot, mountedPath));
     return relativePath && relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath)
       ? `repo:${relativePath.split(sep).join('/')}` : path;
   };
