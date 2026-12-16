@@ -80,6 +80,8 @@ started in the goose terminal or desktop app.
 - Run `goose --version` in the same environment as the Happier daemon. Happier
   checks `PATH`, `GOOSE_BIN_DIR`, and then `~/.local/bin`. To select a specific
   binary, set `HAPPIER_GOOSE_PATH` to its path in the daemon's environment.
+  If you installed Goose in a custom `GOOSE_BIN_DIR`, use the original
+  installation method to update that binary.
 - Run `goose configure` again if sessions fail with a provider or credential
   error, and confirm `goose session` works on its own.
 - If a model is missing, confirm that goose lists it for your provider.

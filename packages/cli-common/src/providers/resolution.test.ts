@@ -74,6 +74,20 @@ describe('resolveProviderCliCommandCandidates', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('finds the Antigravity vendor install in LOCALAPPDATA outside PATH', () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-agy-vendor-resolution-'));
+    const localAppData = join(root, 'redirected local data');
+    const launcher = join(localAppData, 'agy', 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy');
+    try {
+      mkdirSync(dirname(launcher), { recursive: true });
+      writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const processEnv = { HOME: root, USERPROFILE: root, PATH: '', LOCALAPPDATA: localAppData };
+      const expected = { source: 'system', command: launcher };
+      expect(resolveProviderCliCommand('agy', { processEnv })).toEqual(expected);
+      expect(resolveProviderCliCommandCandidates('agy', { processEnv })).toEqual([expected]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('finds a Goose executable or symlink in its configured installer directory outside PATH', () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-goose-vendor-resolution-'));
     const binDir = join(root, 'vendor bin');

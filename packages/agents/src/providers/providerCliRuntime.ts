@@ -484,7 +484,10 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
     id: 'agy',
     title: 'Antigravity CLI',
     binaryName: 'agy',
-    knownCommandCandidates: [{ kind: 'homeBinDir', relativeDir: '.local/bin' }],
+    knownCommandCandidates: [
+      { kind: 'envBinDir', envVar: 'LOCALAPPDATA', relativeDir: 'agy/bin' },
+      { kind: 'homeBinDir', relativeDir: '.local/bin' },
+    ],
     sourcePreferenceDefault: 'system-first',
     // `agy` stays system/vendor installed and serves every Happier session (`agy acp`).
     managedInstall: null,
