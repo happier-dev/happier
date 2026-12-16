@@ -112,3 +112,7 @@ export function prepareExactTreeInput(cwd, argv) {
     ...(measureCliCompilerMemory ? { measureCliCompilerMemory: true } : {}),
     command: command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests] };
 }
+
+export function exactTreePhases({ red, green }) {
+  return [...(red ? [{ name: 'RED', tree: red, expected: 1 }] : []), { name: 'GREEN', tree: green, expected: 0 }];
+}

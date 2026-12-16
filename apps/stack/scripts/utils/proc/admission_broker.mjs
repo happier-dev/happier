@@ -373,6 +373,7 @@ export function createAdmissionBroker({ root,
   const controls = new Set();
   const pendingConnections = new Set();
   const subscribers = new Map();
+  const capacityWatches = new Map();
   let overrunWake;
   let stallObservation;
   const watchers = new Map();
@@ -719,6 +720,10 @@ export function createAdmissionBroker({ root,
     return request.cpuCost === undefined || request.cpuCost === 'host' || request.cpuCost === 'workers'
       || (Number.isSafeInteger(request.cpuCost) && request.cpuCost > 0);
   }
+  function validCompilerMeasurement(request) {
+    return request.compilerMemoryMeasurement === undefined || (request.compilerMemoryMeasurement === true
+      && isTypeScriptCompilationClass(request.resourceClass ?? request.className));
+  }
   function validCompilerBudget(request) {
     const budget = request.compilerBudget;
     return budget === undefined || (budget && !request.compilerMemoryMeasurement
@@ -832,13 +837,14 @@ export function createAdmissionBroker({ root,
     // pauses that ownership while preserving the original arrival time.
     return waiting.find(item => protectedTurn(item, now) && canHoldHead(item));
   }
-  function headWaitDetail(item, observation) {
+  function headWaitDetail(item, observation, { requireProvisionalNoWait = false } = {}) {
     const reason = item?.waitReason;
     if (!reason) return null;
     const { device, ...detail } = reason;
-    if (reason.check === 'psi') return detail;
+    if (reason.check === 'psi' || reason.check === 'protected-turn') return detail;
     let blockingSlot;
     for (const slot of slots.values()) {
+      if (slot === item.slot) continue;
       let clearsShortfall;
       switch (reason.check) {
         case 'host-floor':
@@ -859,10 +865,11 @@ export function createAdmissionBroker({ root,
       if (!clearsShortfall) continue;
       // Only name a blocker when one live slot accounts for the shortfall.
       if (blockingSlot) return detail;
-      blockingSlot = { slotId: slot.slotId,
-        phase: slot.judgmentFinished ? 'settling' : slot.admitted || slot.recovered ? 'running' : 'offered' };
+      blockingSlot = slot;
     }
-    return blockingSlot ? { ...detail, blockingSlot } : detail;
+    if (!blockingSlot || (requireProvisionalNoWait && !provisionalNoWaitOffer(blockingSlot))) return detail;
+    const { slotId, judgmentFinished, admitted, recovered } = blockingSlot;
+    return { ...detail, blockingSlot: { slotId, phase: judgmentFinished ? 'settling' : admitted || recovered ? 'running' : 'offered' } };
   }
   function status(observation = cpu, includeForecast = true) {
     const now = Date.now();
@@ -1046,26 +1053,100 @@ export function createAdmissionBroker({ root,
         creditedResidentMemoryKiB: 0, achievableMemoryKiB: 0, unreservedMemoryKiB: 0 };
       // The failed pass does not decide the fate of unrelated waiters. Keep
       // their order, watchers and existing catch-up so the next pass can decide.
-    }).then(publishQueuePositions).then(publishAdmissionStatus);
+    }).then(publishQueuePositions).then(publishCapacityWatches).then(publishAdmissionStatus);
     return serial;
   }
+  const provisionalNoWaitOffer = slot => slot.noWait && !slot.admitted && !slot.recovered;
+  function capacityWatchBound(item, blockingOfferSlotId) {
+    const refusal = item.waitReason;
+    if (!refusal) return undefined;
+    if (refusal.check === 'disk') {
+      const disk = { ...diskSlotRequest(item), requiredAdditionalBytes: item.requiredAdditionalBytes };
+      const diskKey = JSON.stringify(disk);
+      return { capacityReason: 'disk', key: JSON.stringify([diskKey, blockingOfferSlotId]), diskKey, disk, blockingOfferSlotId };
+    }
+    const capacityReason = refusal.check === 'cpu' || refusal.check === 'protected-turn' ? 'slot' : 'memory';
+    // Keep only the actual admission inputs. This is observation of a declined
+    // request, so it cannot enter waiting, reserve a slot or inherit priority.
+    const { className, resourceClass, compilerBudget, compilerMemoryMeasurement, projects, arrivedAt, arrivalOrder,
+      queueOrder, queueFirst, headPriority, ownPriority, preparesClass, autoHostMemoryFloorKiB, floorKiB, floorOptions,
+      workerCeiling, durationClass, p99DurationMs, identityDuration, requiredAdditionalBytes, cacheBaseDir } = item;
+    const inputs = { className, resourceClass, compilerBudget, compilerMemoryMeasurement, projects, arrivedAt,
+      queueOrder, queueFirst, headPriority, ownPriority, preparesClass, autoHostMemoryFloorKiB, floorKiB, floorOptions,
+      workerCeiling, durationClass, p99DurationMs, identityDuration, requiredAdditionalBytes, cacheBaseDir: Boolean(cacheBaseDir) };
+    const arrival = queueOrder ?? arrivalOrder;
+    return { capacityReason, key: JSON.stringify([capacityReason, arrival, inputs]), offer: { ...inputs, arrivalOrder },
+      blockingOfferSlotId };
+  }
+  function armCapacityWatch(item, blockingOfferSlotId) {
+    const watch = capacityWatches.get(item.capacityWatchId);
+    if (!watch || watch.socket.destroyed) return undefined;
+    const bound = capacityWatchBound(item, blockingOfferSlotId);
+    if (!bound) return undefined;
+    watch.bounds.set(bound.key, bound);
+    return { capacityWatchArmed: true, capacityReason: bound.capacityReason, capacityWatchSequence: watch.sequence };
+  }
+  function capacityEdge(watch, capacityReason, extra) {
+    // A named edge covers the consumer's whole pass for that reason. Its
+    // new refusals rearm the watch. A targeted slot edge covers one offer.
+    if (!extra?.retiredOfferSlotId) {
+      for (const [key, bound] of watch.bounds) {
+        if (bound.capacityReason === capacityReason) watch.bounds.delete(key);
+      }
+    }
+    send(watch.socket, { kind: 'sample', capacityChanged: true, capacityReason,
+      capacityWatchId: watch.id, capacityWatchSequence: ++watch.sequence, ...extra }, {});
+  }
+  function publishCapacityOfferWatches(fitsOffer) {
+    for (const watch of capacityWatches.values()) {
+      if (watch.socket.destroyed) continue;
+      const reasons = new Set();
+      for (const bound of watch.bounds.values()) {
+        if (!bound.offer || reasons.has(bound.capacityReason) || !fitsOffer(bound.offer)) continue;
+        reasons.add(bound.capacityReason);
+      }
+      for (const reason of reasons) capacityEdge(watch, reason);
+    }
+  }
+  async function publishCapacityWatches() {
+    const checkDisk = watchDiskCapacityChanged;
+    watchDiskCapacityChanged = false;
+    if (closing || !capacityWatches.size || !checkDisk) return;
+    const diskByRequest = new Map();
+    for (const watch of capacityWatches.values()) {
+      if (watch.socket.destroyed) continue;
+      for (const bound of watch.bounds.values()) {
+        if (!bound.disk) continue;
+        if (!diskByRequest.has(bound.diskKey)) {
+          let fits = false;
+          try { fits = (await observeDiskAtOffer(bound.disk)).admitted; }
+          catch (error) { recordFailure(error); }
+          diskByRequest.set(bound.diskKey, fits);
+        }
+        if (!diskByRequest.get(bound.diskKey)) continue;
+        capacityEdge(watch, 'disk');
+        break;
+      }
+    }
+  }
+  let watchDiskCapacityChanged = false;
   function publishAdmissionStatus() {
     clearTimeout(overrunWake);
     overrunWake = undefined;
     if (closing || subscribers.size === 0) return;
-    const snapshot = observedStatus();
-    const identity = JSON.stringify({ activeCount: snapshot.activeCount,
+    const snapshot = [...subscribers.values()].some(subscriber => !subscriber.capacity) ? observedStatus() : undefined;
+    const identity = snapshot && JSON.stringify({ activeCount: snapshot.activeCount,
       ramDiskOverWarningThreshold: snapshot.ramDisk?.overWarningThreshold,
       durationHistoryUnavailableCount: snapshot.durationHistoryUnavailableCount,
       nextOverrunAt: snapshot.nextOverrunAt, overruns: snapshot.overruns.map(({ ageMs, ...slot }) => slot),
       waitingCount: snapshot.overruns.length ? snapshot.waitingCount : 0,
       stalledSlotIds: snapshot.stalledJobs.map(slot => slot.slotId) });
-    for (const [socket, previous] of subscribers) {
-      if (previous === identity) continue;
-      subscribers.set(socket, identity);
+    for (const [socket, subscriber] of subscribers) {
+      if (subscriber.capacity || subscriber.identity === identity) continue;
+      subscriber.identity = identity;
       send(socket, { kind: 'sample' }, snapshot);
     }
-    if (snapshot.nextOverrunAt !== null) {
+    if (snapshot?.nextOverrunAt != null) {
       // Node timers support signed 32-bit milliseconds. Long recorded classes
       // wake at that platform boundary and then retain their real deadline.
       overrunWake = setTimeout(() => enqueue(async () => {}),
@@ -1139,15 +1220,26 @@ export function createAdmissionBroker({ root,
     if (index !== -1) waiting.splice(index, 1);
     if (headPledge?.item === item) reserveHead();
   }
-  function refuse(item, reason, cause) {
+  function refuse(item, reason, cause, waitingFor) {
+    const preGrant = item.noWait && !item.settled && !item.slot?.admitted;
+    const blockingOfferSlotId = preGrant
+      ? headWaitDetail(item, cpu, { requireProvisionalNoWait: true })?.blockingSlot?.slotId : undefined;
+    const capacityArm = preGrant ? armCapacityWatch(item, blockingOfferSlotId) : undefined;
     removeWaiting(item);
     if (item.slot && !item.settled) {
       releaseReservation(item.slot);
       item.slot.peer?.destroy();
     }
     item.settled = true;
-    send(item.socket, { kind: 'refused', reason, ...(cause ? { cause } : {}) });
+    send(item.socket, { kind: 'refused', reason, ...(cause ? { cause } : {}),
+      ...(preGrant ? { preGrant: true, ...(waitingFor ? { waitingFor } : {}),
+        ...(blockingOfferSlotId ? { blockingOfferSlotId } : {}),
+        ...capacityArm } : {}) });
     item.socket.end();
+  }
+  function refuseDisk(item, disk) {
+    if (disk.reservedCapacity || disk.filesystems?.length) item.waitReason = { check: 'disk', ...disk.reservedCapacity };
+    refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason, disk.waitingForReservations ? 'disk' : undefined);
   }
   function readResources(item) {
     try { return item.observation.readState({ skipPriorityWhileHeld: true }); }
@@ -1183,10 +1275,20 @@ export function createAdmissionBroker({ root,
         }
       };
       const timer = setTimeout(() => {
-        if (needsResourceCatchUp()) return enqueue(async () => {
+        let watchOffers = false;
+        let watchDisk = false;
+        for (const watch of capacityWatches.values()) {
+          for (const bound of watch.bounds.values()) {
+            watchOffers ||= bound.offer !== undefined;
+            watchDisk ||= bound.disk !== undefined;
+          }
+        }
+        if (watchOffers || watchDisk || needsResourceCatchUp()) return enqueue(async () => {
           try {
             const before = sampleCount;
-            await resourcesChanged(waiting.filter(item => item.blocked), coherenceRunning() || memoryWaiting(), hasCpuWait() || diskRetryDue());
+            await resourcesChanged(waiting.filter(item => item.blocked),
+              watchOffers || coherenceRunning() || memoryWaiting(), hasCpuWait() || diskRetryDue());
+            watchDiskCapacityChanged ||= watchDisk;
             if (subscribers.size && sampleCount === before) ramDisk = readLinuxRamDiskUsage();
           } finally { finish(refreshWatchers); }
         });
@@ -1276,6 +1378,19 @@ export function createAdmissionBroker({ root,
   }
   function releaseReservation(slot) {
     if (!slots.delete(slot.address)) return false;
+    // A provisional blocker can reach ready before its eventual release.
+    if (slot.noWait) {
+      for (const watch of capacityWatches.values()) {
+        let retired = false;
+        for (const [key, bound] of watch.bounds) {
+          if (bound.blockingOfferSlotId !== slot.slotId) continue;
+          watch.bounds.delete(key);
+          retired = true;
+        }
+        if (retired) capacityEdge(watch, 'slot', { retiredOfferSlotId: slot.slotId });
+      }
+    }
+    if (slot.diskReservations?.length || slot.recoveringDisk) watchDiskCapacityChanged = true;
     refreshStallObservation();
     // Hold actual releases, including recovered slots, while the pledge is active.
     if (headReservation(headPledge?.item).active) {
@@ -1603,6 +1718,37 @@ export function createAdmissionBroker({ root,
     let foundCapacityWaiter = false;
     const firstProtected = protectedWaiter(now);
     const serviceComparison = compareService(now);
+    const offerOrder = (item, p99DurationMs) => {
+      const followsProtected = firstProtected && serviceComparison(item, firstProtected) > 0;
+      const behindHead = head && (!followsProtected || firstProtected === head);
+      const surplus = behindHead ? headSurplus : undefined;
+      const timedBackfill = behindHead && headStartAt !== undefined
+        && p99DurationMs > 0 && Date.now() + p99DurationMs <= headStartAt;
+      const backfillsHead = Boolean(surplus) || timedBackfill;
+      const protectedOrder = followsProtected && !backfillsHead && !(waitingOnlyForDisk(firstProtected)
+        && (!item.cacheBaseDir || workerDiskAdditionalBytes(diskClassFor(item), item.requiredAdditionalBytes) === 0));
+      return { surplus, timedBackfill, backfillsHead,
+        protectedBlock: protectedOrder ? backfillBlockedBy ?? 'HSTACK_CPU_BUSY' : undefined,
+        laterBlock: backfillBlockedBy && !backfillsHead ? backfillBlockedBy : undefined };
+    };
+    const offerCapacity = (item, { surplus, backfillsHead }) => {
+      const extraGate = !protectedTurn(item, now) && isCommitEntry(item) && item !== commitEntry && item !== gateHead;
+      const share = commitEntryShare(item);
+      const offerMemoryKiB = Math.min(availableMemoryKiB, surplus?.memoryKiB ?? Infinity);
+      const ordinaryCpuCores = Math.min(Math.max(0, availableCpuCores - share), surplus?.cpuCores ?? Infinity);
+      const offerCpuCores = backfillsHead ? ordinaryCpuCores
+        : !hasExemption && item === commitEntry
+          ? Math.min(cpuCoresWithoutPressure, availableCpuCores + COMMIT_ENTRY_CPU_SHARE)
+          : item === pressureHead && !hasExemption
+            ? Math.max(ordinaryCpuCores, cpuCoresWithoutPressure - share) : ordinaryCpuCores;
+      const fittingFor = cpuCores => item.floorOptions?.find(option => option.floorKiB <= offerMemoryKiB
+        && accountedCpuCores(item, option.workers) <= cpuCores);
+      const fitting = fittingFor(ordinaryCpuCores)
+        ?? (offerCpuCores > ordinaryCpuCores ? fittingFor(offerCpuCores) : undefined);
+      const fits = item.floorOptions ? fitting !== undefined
+        : item.floorKiB <= offerMemoryKiB && accountedCpuCores(item) <= offerCpuCores;
+      return { extraGate, offerMemoryKiB, offerCpuCores, fitting, fits };
+    };
     for (const item of ordered) {
       if (item.slot || item.blocked) continue;
       item.waitReason = undefined;
@@ -1622,15 +1768,12 @@ export function createAdmissionBroker({ root,
         return drain({ memoryObserved });
       }
       const { durationClass, p99DurationMs } = projectedDuration(item);
-      const followsProtected = firstProtected && serviceComparison(item, firstProtected) > 0;
-      const behindHead = head && (!followsProtected || firstProtected === head);
-      const surplus = behindHead ? headSurplus : undefined;
-      const timedBackfill = behindHead && headStartAt !== undefined
-        && p99DurationMs > 0 && Date.now() + p99DurationMs <= headStartAt;
-      const backfillsHead = Boolean(surplus) || timedBackfill;
-      if (followsProtected && !backfillsHead && !(waitingOnlyForDisk(firstProtected)
-        && (!item.cacheBaseDir || workerDiskAdditionalBytes(diskClassFor(item), item.requiredAdditionalBytes) === 0))) {
-        if (item.noWait) refuse(item, backfillBlockedBy ?? 'HSTACK_CPU_BUSY');
+      const offer = offerOrder(item, p99DurationMs);
+      if (offer.protectedBlock) {
+        if (item.noWait) {
+          item.waitReason = { check: 'protected-turn' };
+          refuse(item, offer.protectedBlock);
+        }
         continue;
       }
       const requiredHostKiB = item.autoHostMemoryFloorKiB ?? 0;
@@ -1655,37 +1798,29 @@ export function createAdmissionBroker({ root,
         }
         continue;
       }
-      if (backfillBlockedBy && !backfillsHead) {
-        if (item.noWait) refuse(item, backfillBlockedBy);
+      if (offer.laterBlock) {
+        if (item.noWait) {
+          item.waitReason = { check: 'protected-turn' };
+          refuse(item, offer.laterBlock);
+        }
         continue;
       }
-      const extraGate = !protectedTurn(item, now) && isCommitEntry(item) && item !== commitEntry && item !== gateHead;
-      const share = commitEntryShare(item);
-      const offerMemoryKiB = Math.min(availableMemoryKiB, surplus?.memoryKiB ?? Infinity);
-      const ordinaryCpuCores = Math.min(Math.max(0, availableCpuCores - share), surplus?.cpuCores ?? Infinity);
-      const offerCpuCores = backfillsHead ? ordinaryCpuCores
-        : !hasExemption && item === commitEntry
-          ? Math.min(cpuCoresWithoutPressure, availableCpuCores + COMMIT_ENTRY_CPU_SHARE)
-          : item === pressureHead && !hasExemption
-            ? Math.max(ordinaryCpuCores, cpuCoresWithoutPressure - share) : ordinaryCpuCores;
-      const fittingFor = cpuCores => item.floorOptions?.find(option => option.floorKiB <= offerMemoryKiB
-        && accountedCpuCores(item, option.workers) <= cpuCores);
-      const fitting = fittingFor(ordinaryCpuCores)
-        ?? (offerCpuCores > ordinaryCpuCores ? fittingFor(offerCpuCores) : undefined);
-      const fits = item.floorOptions ? fitting !== undefined
-        : item.floorKiB <= offerMemoryKiB && accountedCpuCores(item) <= offerCpuCores;
+      const { surplus, timedBackfill } = offer;
+      const { extraGate, offerMemoryKiB, offerCpuCores, fitting, fits } = offerCapacity(item, offer);
       if (extraGate && (foundCapacityWaiter || !fits)) {
         item.waitingForMemory = minimumFloorKiB > offerMemoryKiB;
         item.waitingForCpu = !item.waitingForMemory && !foundCapacityWaiter;
-        if (item.noWait) refuse(item, item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY');
-        else if (item.locks.length) send(item.socket, { kind: 'capacity-wait' });
+        if (item.noWait) {
+          item.waitReason = { check: 'protected-turn' };
+          refuse(item, item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY');
+        } else if (item.locks.length) send(item.socket, { kind: 'capacity-wait' });
         continue;
       }
       if (!fits) {
         item.waitingForMemory = minimumFloorKiB > offerMemoryKiB;
         item.waitingForCpu = !item.waitingForMemory;
         item.waitReason = item.waitingForMemory
-          ? hostMemoryStalled() ? { check: 'psi', thresholdPercent: memoryFullPressureThreshold,
+          ? hostMemoryStalled() ? { check: 'psi', requiredKiB: minimumFloorKiB, thresholdPercent: memoryFullPressureThreshold,
             observedPercent: sample.memoryFullPressureAvg10 }
             : { check: 'slice', requiredKiB: minimumFloorKiB, availableKiB: offerMemoryKiB }
           : { check: 'cpu', requiredCores: item.floorOptions ? Math.min(...item.floorOptions
@@ -1743,7 +1878,7 @@ export function createAdmissionBroker({ root,
       if (!disk.admitted) {
         item.waitReason = { check: 'disk', ...disk.reservedCapacity };
         if (!disk.waitingForReservations || item.noWait) {
-          refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
+          refuseDisk(item, disk);
         } else if (!item.waitingForDisk) {
           item.waitingForDisk = true;
           send(item.socket, { kind: 'capacity-wait', resource: 'disk' });
@@ -1759,7 +1894,10 @@ export function createAdmissionBroker({ root,
       } else if (timedBackfill) {
         const headStartInMs = headStartAt - Date.now();
         if (p99DurationMs > headStartInMs) {
-          if (item.noWait) refuse(item, backfillBlockedBy);
+          if (item.noWait) {
+            item.waitReason = { check: 'protected-turn' };
+            refuse(item, backfillBlockedBy);
+          }
           continue;
         }
         const pledgedKiB = headReservation(head, availableMemoryKiB).memoryKiB;
@@ -1774,7 +1912,7 @@ export function createAdmissionBroker({ root,
       const address = slotAddress(root, item.pid, floorKiB, slotId, cpuCores, pressureExempt, holdsDisk);
       const key = item.identityKey;
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
-        slotId, durationClass, p99DurationMs, identityKey: key,
+        slotId, noWait: item.noWait, durationClass, p99DurationMs, identityKey: key,
         compilerMemoryMeasurement: item.compilerMemoryMeasurement, compilerBudget: Boolean(item.compilerBudget),
         identityDuration: item.identityDuration,
         memoryWarmupMs: recordedMemoryWarmupMs(key), pressureExempt,
@@ -1797,6 +1935,12 @@ export function createAdmissionBroker({ root,
           ...(slot.resourceClass === 'gate-entry-loads' && slot.diskRequest.diskScratch ? { diskPhase: true } : {}) } : {}),
         ...(backfill ? { backfill } : {}) });
     }
+    publishCapacityOfferWatches(item => {
+      const order = offerOrder(item, projectedDuration(item).p99DurationMs);
+      if (order.protectedBlock || order.laterBlock || !hostMemoryFloorFits(item)) return false;
+      const { extraGate, fits } = offerCapacity(item, order);
+      return fits && !(extraGate && foundCapacityWaiter);
+    });
     reserveHead(head);
     // Tell the pledging waiter what it holds, so it can resend it to a successor.
     if (head?.headPledge && !head.socket.destroyed) {
@@ -1969,6 +2113,7 @@ export function createAdmissionBroker({ root,
           } else if (request.idle) {
             if (!slot.diskIdle) writeFileSync(diskIdlePath(slot), '', { flag: 'wx', mode: 0o600 });
             slot.diskIdle = true;
+            watchDiskCapacityChanged = true;
             diskScratchCredits.delete(slot);
             diskScratchScan?.invalidated.add(slot);
             send(socket, { kind: 'admitted' });
@@ -1989,7 +2134,16 @@ export function createAdmissionBroker({ root,
       }
       if (request.kind === 'watch') {
         if (subscribers.size === 0) ramDisk = readLinuxRamDiskUsage();
-        subscribers.set(socket, null);
+        const capacity = request.capacity === true;
+        const previous = subscribers.get(socket);
+        if (previous?.id) capacityWatches.delete(previous.id);
+        const subscriber = { capacity };
+        subscribers.set(socket, subscriber);
+        if (capacity) {
+          subscriber.id = randomUUID();
+          capacityWatches.set(subscriber.id, { id: subscriber.id, socket, sequence: 0, bounds: new Map() });
+          send(socket, { kind: 'sample', capacityWatchId: subscriber.id, capacityWatchSequence: 0, capacityChanged: false }, {});
+        }
         refreshResourceCatchUp();
         return;
       }
@@ -2062,7 +2216,13 @@ export function createAdmissionBroker({ root,
         try {
           disk = await observeDiskAtOffer(item);
           if (disk.admitted && checkHostMemoryFloor) {
-            hostMemoryFits = hostMemoryFloorFits(item, readHostAvailableMemoryKiB());
+            const hostAvailableMemoryKiB = readHostAvailableMemoryKiB();
+            const availableKiB = hostMemoryFloorAvailableKiB(item, hostAvailableMemoryKiB);
+            hostMemoryFits = availableKiB >= item.autoHostMemoryFloorKiB;
+            if (!hostMemoryFits) {
+              sample = { ...sample, hostAvailableMemoryKiB };
+              item.waitReason = { check: 'host-floor', requiredKiB: item.autoHostMemoryFloorKiB, availableKiB };
+            }
           }
         }
         catch (error) {
@@ -2076,7 +2236,7 @@ export function createAdmissionBroker({ root,
             returnOffer(item);
             item.waitingForDisk = true;
             send(socket, { kind: 'capacity-wait', releasedReservation: true, resource: 'disk' });
-          } else refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
+          } else refuseDisk(item, disk);
           await releaseDecision();
           return;
         }
@@ -2128,8 +2288,7 @@ export function createAdmissionBroker({ root,
       if (!validCpuRequest(request) || !validDuration(request)
         || request.kind !== 'acquire' || item || !Number.isSafeInteger(request.floorKiB) || request.floorKiB <= 0
         || !validCompilerBudget(request)
-        || (request.compilerMemoryMeasurement !== undefined && (request.compilerMemoryMeasurement !== true
-          || !isTypeScriptCompilationClass(request.resourceClass ?? request.className)))
+        || !validCompilerMeasurement(request)
         || !validQueuePosition(request)
         || (request.queueOrder !== undefined && (!Number.isSafeInteger(request.queueOrder) || request.queueOrder <= 0))
         || !validHostMemoryFloor(request)
@@ -2153,6 +2312,14 @@ export function createAdmissionBroker({ root,
             || !Number.isSafeInteger(option.workers) || option.workers <= 0)))
         || !Array.isArray(request.locks ?? []) || (request.locks ?? []).some(lock => !isWorkspaceBuildResourceRequest(lock))) {
         send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }); socket.end(); return;
+      }
+      if (request.capacityWatchId !== undefined && (request.noWait !== true
+        || typeof request.capacityWatchId !== 'string')) {
+        send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }); socket.end(); return;
+      }
+      if (request.capacityWatchId !== undefined && !capacityWatches.get(request.capacityWatchId)?.socket.writable) {
+        send(socket, { kind: 'refused', reason: 'HSTACK_CAPACITY_WATCH_STALE', preGrant: true }, {});
+        socket.end(); return;
       }
       const parentSlot = admittedAncestor(request.pid);
       if (parentSlot) {
@@ -2200,7 +2367,7 @@ export function createAdmissionBroker({ root,
         refreshWatchers();
         return;
       }
-      if (!disk.admitted) { refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason); refreshWatchers(); return; }
+      if (!disk.admitted) { refuseDisk(item, disk); refreshWatchers(); return; }
       // Existing memory demand already has an observation and the shared
       // recovery loop. Another waiter changes neither physical capacity nor
       // admitted floors, including when many clients reconnect after restart.
@@ -2213,6 +2380,8 @@ export function createAdmissionBroker({ root,
     socket.on('error', () => {});
     socket.once('close', () => {
       controls.delete(socket);
+      const subscriber = subscribers.get(socket);
+      if (subscriber?.id) capacityWatches.delete(subscriber.id);
       if (subscribers.delete(socket)) {
         refreshResourceCatchUp();
         publishAdmissionStatus();

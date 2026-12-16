@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
-import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { createAdmissionBroker } from '../../apps/stack/scripts/utils/proc/admission_broker.mjs';
 import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
-import { runExactTreeValidation, runGitTypecheckWorker } from '../workspaces/commitPackageTypecheck.mjs';
+import { runExactTreeValidation, runGitTypecheckWorker, stageExactTreePhase } from '../workspaces/commitPackageTypecheck.mjs';
 import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
 import { runTest } from './runExactTree.mjs';
 
@@ -423,17 +424,17 @@ function pickPreparation({ requiredTools, preparationScope }) {
 }
 
 async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [],
-  inputCommand = command, workerEnv = {}, changeLayout } = {}) {
+  inputCommand = command, workerEnv = {}, changeLayout, scoped = false } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource, changeLayout });
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
     '--red-patch', patch, '--patch', greenPatch, ...inputCommand]);
-  const remote = join(repo, 'worker.git');
+  const remote = scoped ? join(repo, '.happier-stack/cache/commit-typecheck-worker/controller-state/repo.git') : join(repo, 'worker.git');
   git('init', '--bare', '--quiet', remote);
   const gitIdentity = ['-c', 'user.name=Exact Tree Test', '-c', 'user.email=exact-tree@example.invalid'];
   const red = git(...gitIdentity, 'commit-tree', request.red, '-m', 'RED');
   const green = git(...gitIdentity, 'commit-tree', request.green, '-p', red, '-m', 'GREEN');
   const ref = 'rolling-exact-tests-turn/a7ce26a8-88eb-4875-90e8-615b90ba54b5';
-  git('push', '--quiet', remote, `${green}:refs/heads/${ref}`);
+  if (!scoped) git('push', '--quiet', remote, `${green}:refs/heads/${ref}`);
   const storage = join(repo, 'storage');
   const { installIdentity } = await inspectDependencyInputs({ installDir: repo });
   const install = join(storage, 'source-revision-trees', 'installs', installIdentity);
@@ -448,6 +449,7 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
   const localObjects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
     { cwd: toolingRoot, encoding: 'utf8' }).trim();
   writeFileSync(join(remote, 'objects/info/alternates'), `${localObjects}\n`);
+  if (scoped) writeFileSync(join(repo, '.git/objects/info/alternates'), `${localObjects}\n`);
   const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: storage, ...workerEnv };
   const workerOptions = testCommand => ({
     ssh: { alias: 'linux-fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'), hostMemoryFloorKiB: 0 },
@@ -455,10 +457,10 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
     args: ['--worker', `--ref=${ref}`], cwd: toolingRoot, env, request: { ...request, command: testCommand, tests },
     streamOutput: true,
   });
-  const start = (testCommand, signal, onData = () => {}) => runGitTypecheckWorker({
-    ...workerOptions(testCommand), signal,
-    // Substitute the SSH connection. The real worker shell, Git checkout,
-    // dependency view, admission launcher, and scratch owner still run.
+  // Substitute the SSH connection. The real worker shell, Git checkout,
+  // dependency view, admission launcher, and scratch owner still run.
+  const start = (testCommand, signal, onData, overrides) => runGitTypecheckWorker({
+    ...workerOptions(testCommand), signal, ...overrides,
     spawnWorker(_command, sshArgs, options) {
       const child = spawn('bash', ['-c', sshArgs.at(-1)], { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
       child.stdout.setEncoding('utf8').on('data', onData);
@@ -466,7 +468,7 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
       return child;
     },
   });
-  return { start, workerOptions, green, ref, repo, remote, git, request };
+  return { start, workerOptions, green, ref, repo, remote, git, request, toolingTree, env };
 }
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
@@ -525,6 +527,190 @@ function privateAdmissionToolingTree({ repo, remote, toolingTree, admissionRoot 
   git(['update-index', '--cacheinfo', '100644', blob, statePath]);
   return git(['write-tree']);
 }
+
+workerTest('an admitted exact continuation returns its payload status with custody input still open', { timeout: 10_000 }, async t => {
+  const { once } = await import('node:events');
+  const { createInterface } = await import('node:readline');
+  const scratch = mkdtempSync(join(tmpdir(), 'happier-exact-continuation-'));
+  const entry = new URL('../../apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs', import.meta.url);
+  const child = spawn(process.execPath, [entry.pathname, '--admitted', 'held-input'], {
+    env: { ...process.env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const closed = once(child, 'close');
+  const stop = () => child.kill();
+  t.signal.addEventListener('abort', stop, { once: true });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  try {
+    assert.equal((await lines.next()).value, 'HSTACK_EXACT_REQUEST_TURN:held-input', stderr);
+    child.stdin.write(JSON.stringify("printf 'PHASE_RETURNED\\n'; exit 23") + '\n');
+    assert.equal((await lines.next()).value, 'PHASE_RETURNED', stderr);
+    assert.deepEqual(await closed, [23, null], stderr);
+  } finally {
+    t.signal.removeEventListener('abort', stop);
+    if (child.exitCode === null && child.signalCode === null) stop();
+    await closed;
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+workerTest('two granted GREEN phases share a worker without sharing scratch or needing the RED tree', { timeout: 60_000 }, async t => {
+  const { openDevTargetExactAdmission, defaultSpawnProcess } = await import('../../apps/stack/scripts/utils/dev_targets/executor.mjs');
+  const { readExecutionProvenanceSince } = await import('../../apps/stack/scripts/utils/dev_targets/execution_provenance.mjs');
+  const { projectExactAdmission, requestAdmissionSample } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
+  const flags = ['--enable-source-maps', '--max-old-space-size=256'];
+  const { repo, remote, request, toolingTree, env } = await workerFixture(t, { scoped: true, setupSource(source) {
+    writeFileSync(join(source, 'component/hold.cjs'), `
+      const assert = require('node:assert/strict');
+      const { execFileSync } = require('node:child_process');
+      const { existsSync, readFileSync, watch } = require('node:fs');
+      const [release, expectedCargo] = process.argv.slice(2);
+      assert.deepEqual(process.execArgv, ${JSON.stringify(flags)});
+      const cargo = execFileSync('/bin/sh', ['-c', 'command -v cargo'], { encoding: 'utf8' }).trim();
+      assert.equal(cargo, expectedCargo);
+      assert.deepEqual(readFileSync('value'), Buffer.from([0, 0xff, 0x10, 0x0d, 0x0a]));
+      const check = () => { if (existsSync(release)) watcher.close(); };
+      const watcher = watch(require('node:path').dirname(release), check);
+      check();
+      console.log('ACTIVE=' + JSON.stringify({ scratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP,
+        pid: process.pid, slotPid: Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT), cwd: process.cwd() }));
+    `);
+  } });
+  const admissionRoot = mkdtempSync('/tmp/ha-phase-');
+  t.after(() => rmSync(admissionRoot, { recursive: true, force: true }));
+  const native = await installNativeAdmissionFixture({ root: repo, admissionRoot, totalCpuCores: 8 });
+  await native.setMemoryObservation({ totalMemoryKiB: 64 * 1024 * 1024, availableMemoryKiB: 64 * 1024 * 1024 });
+  const executorRepoDir = dirname(native.memoryOverridePath);
+  const driver = new URL('../../apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs', import.meta.url);
+  copyFileSync(driver, join(executorRepoDir, 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs'));
+  const resolverPath = 'packages/iroh-native/scripts/ensure-rust-toolchain.mjs';
+  const nativeResolver = join(executorRepoDir, resolverPath);
+  mkdirSync(dirname(nativeResolver), { recursive: true });
+  copyFileSync(new URL(`../../${resolverPath}`, import.meta.url), nativeResolver);
+  const cargoHome = join(repo, 'worker cargo home');
+  const cargo = join(cargoHome, 'bin/cargo');
+  mkdirSync(dirname(cargo), { recursive: true });
+  writeFileSync(cargo, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+
+  // Only the SSH executable is substituted. Git sends its pack through the
+  // fixture endpoint, and the scoped carrier runs the real custody shell.
+  writeFileSync(join(repo, 'ssh'), '#!/bin/bash\ncd -- "$HOME"\nexec /bin/bash -c "${!#}"\n', { mode: 0o700 });
+  const originalHome = process.env.HOME;
+  const originalPath = process.env.PATH;
+  process.env.HOME = repo;
+  process.env.PATH = `${repo}:${originalPath}`;
+  const connection = { alias: 'fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'), executorRepoDir,
+    remotePath: process.env.PATH.split(':'), hostMemoryFloorKiB: 0, hostDiskFloorBytes: 0 };
+  const fixtureEnv = { ...buildNativeAdmissionFixtureEnv(), HOME: repo, PATH: process.env.PATH, CARGO_HOME: cargoHome,
+    HAPPIER_STACK_HOME_DIR: repo,
+    HAPPIER_STACK_STORAGE_DIR: env.HAPPIER_STACK_STORAGE_DIR, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') };
+  if (fixtureEnv.TMPDIR === fixtureEnv.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete fixtureEnv.TMPDIR;
+  delete fixtureEnv.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+  const stop = new AbortController();
+  const hasAdmittedAncestor = async ({ pid, slotPid }) => (await requestAdmissionSample(admissionRoot,
+    { kind: 'admitted-ancestor', pid, slotPid })).admitted;
+  let scope;
+  const attempts = [];
+  try {
+    const loginCargo = spawnSync('/bin/sh', ['-c', 'command -v cargo'], { env: fixtureEnv, encoding: 'utf8' });
+    assert.notEqual(loginCargo.stdout.trim(), cargo);
+    scope = await openDevTargetExactAdmission({ worker: { name: 'linux1', connection }, env: fixtureEnv,
+      signal: AbortSignal.any([t.signal, stop.signal]) }, {
+      spawnProcess: input => defaultSpawnProcess({ ...input, command: '/bin/bash',
+        args: ['-c', input.args.at(-1).replace(/^exec bash -lc /u, 'exec bash -c ')], env: fixtureEnv }),
+    });
+    let output = '';
+    let refusedGrant = false;
+    let refusedTransfer = false;
+    const missingTool = await projectExactAdmission({ repoDir: repo, phase: 'GREEN',
+      request: { ...request, requiredTools: 'happier-fixture-missing-tool' } });
+    const refusal = await scope.attempt({ attemptId: randomUUID(), admission: missingTool, arrivedAt: Date.now(), signal: t.signal,
+      onGrant: () => { refusedGrant = true; },
+      async preparePayload() {
+        refusedTransfer = true;
+        throw new Error('The missing-tool offer reached Git staging');
+      },
+    });
+    assert.equal(refusal.status, 64);
+    assert.equal(refusal.code, 'HSTACK_COMMAND_REQUIREMENTS_MISSING');
+    assert.equal(refusal.ineligible, true);
+    assert.equal(refusal.preGrant, undefined);
+    assert.equal(refusedGrant, false);
+    assert.equal(refusedTransfer, false);
+    assert.notEqual(spawnSync('git', ['--git-dir', remote, 'cat-file', '-e', request.green]).status, 0);
+
+    async function startGreen(name) {
+      const id = randomUUID();
+      const release = join(repo, name);
+      const command = [process.execPath, ...flags, 'hold.cjs', release, cargo];
+      const authored = { ...request, command, requiredTools: 'cargo' };
+      const admission = await projectExactAdmission({ repoDir: repo, request: authored, phase: 'GREEN' });
+      const local = new AbortController();
+      const entered = Promise.withResolvers();
+      let phaseOutput = '';
+      let cleanup;
+      let grant;
+      const settled = scope.attempt({ attemptId: id, admission, arrivedAt: Date.now(), signal: local.signal,
+        onGrant: value => { grant = value; },
+        async preparePayload({ signal }) {
+          assert.ok(grant, 'staging follows the final broker grant');
+          const staged = await stageExactTreePhase({ repo, toolingTree, request: authored, id },
+            { phase: 'GREEN', worker: 'linux1', connection, signal, env: fixtureEnv });
+          cleanup = staged.cleanup;
+          return staged.launch;
+        },
+        onOutput({ stream, data }) {
+          const text = Buffer.from(data, 'base64').toString('utf8');
+          output += text;
+          if (stream !== 'stdout') return;
+          phaseOutput += text;
+          const active = /^ACTIVE=(.+)\n/mu.exec(phaseOutput)?.[1];
+          if (active) entered.resolve(JSON.parse(active));
+        },
+      }).then(async result => { await cleanup?.(result); return result; });
+      attempts.push(settled);
+      const active = await Promise.race([entered.promise, settled.then(result => {
+        assert.fail(`GREEN ${name} settled before checkout (${JSON.stringify(result)}): ${output}`);
+      })]);
+      assert.equal(await hasAdmittedAncestor(active), true);
+      assert.equal(active.cwd, join(active.scratch, 'GREEN', request.component));
+      return { active, grant, settled, local, release };
+    }
+
+    const first = await startGreen('release-first');
+    const second = await startGreen('release-second');
+    assert.notEqual(first.active.slotPid, second.active.slotPid);
+    assert.notEqual(first.grant.slotId, second.grant.slotId);
+    assert.notEqual(first.active.scratch, second.active.scratch);
+    assert.notEqual(spawnSync('git', ['--git-dir', remote, 'cat-file', '-e', request.red]).status, 0);
+    first.local.abort();
+    assert.equal((await first.settled).status, 130, output);
+    assert.equal(existsSync(first.active.scratch), false);
+    assert.equal(await hasAdmittedAncestor(first.active), false);
+    assert.equal(await hasAdmittedAncestor(second.active), true);
+    assert.deepEqual(readFileSync(join(second.active.cwd, 'value')), Buffer.from([0, 0xff, 0x10, 0x0d, 0x0a]));
+    writeFileSync(second.release, '');
+    assert.equal((await second.settled).status, 0, output);
+    assert.equal(existsSync(second.active.scratch), false);
+    assert.equal(execFileSync('git', ['--git-dir', remote, 'for-each-ref', 'refs/heads/rolling-exact-tests-turn'],
+      { encoding: 'utf8' }), '');
+    const provenance = join(admissionRoot, 'dev-target-command-load-native');
+    const admitted = (await readExecutionProvenanceSince(provenance, 0)).filter(row => row.phase === 'admitted');
+    assert.equal(admitted.length, 2);
+    for (const { slotId, admittedAt } of [first.grant, second.grant]) {
+      assert.ok(admitted.some(row => row.executionId === slotId && row.admittedAt === admittedAt));
+    }
+  } finally {
+    stop.abort();
+    await Promise.allSettled([...attempts, scope?.completion]);
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});
 
 workerTest('reconnects a waiting exact phase and never replays running or cancelled work', async t => {
   const { createServer } = await import('node:net');

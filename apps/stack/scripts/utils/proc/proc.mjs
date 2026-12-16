@@ -152,7 +152,7 @@ function writeWithPrefix(stream, prefix, bufState, chunk) {
   return writePrefixedLines(stream, prefix, consumeLineChunk(bufState, chunk));
 }
 
-function createOutputBackpressure(source) {
+export function createOutputBackpressure(source) {
   const pending = new Map();
   source?.once('close', () => {
     for (const dispose of pending.values()) dispose();

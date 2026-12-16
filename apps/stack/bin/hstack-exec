@@ -88,6 +88,7 @@ fi
 # Workload classes and memory requirements have one source owner. Load its
 # native projection before either direct admission or command placement.
 . "$script_dir/../scripts/utils/dev_targets/native_command_policy.sh" || exit 1
+docker_readiness_check='docker info >/dev/null 2>&1'
 . "$script_dir/../scripts/utils/dev_targets/native_dispatch_recovery.sh" || exit 1
 . "$script_dir/../scripts/utils/dev_targets/native_execution_signals.sh" || exit 1
 . "$script_dir/../scripts/utils/dev_targets/native_placement.sh" || exit 1
@@ -421,6 +422,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
   heavyweight_workspace_locks=
   heavyweight_admission_projects=
   heavyweight_forwarded_options=
+  heavyweight_exact_admission=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --admission-root=*) heavyweight_admission_root=${1#--admission-root=} ;;
@@ -434,7 +436,8 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
       --projects=*) heavyweight_admission_projects=${1#--projects=} ;;
       # The worker client gets the authored command identity and the same
       # validation inputs used for workspace preparation.
-      --arrived-at=*|--identity-arg=*|--identity-cwd=*|--judged-trees=*|--judged-file=*|--judged-files-file=*|--component-relative-dir=*|--validation-kind=*|--preparation-scope=*|--repo-dir=*|--required-tools=*)
+      --arrived-at=*|--identity-arg=*|--identity-cwd=*|--judged-trees=*|--judged-file=*|--judged-files-file=*|--exact-admission=*|--capacity-watch-id=*|--component-relative-dir=*|--validation-kind=*|--preparation-scope=*|--repo-dir=*|--required-tools=*)
+        [ "${1%%=*}" != --exact-admission ] || heavyweight_exact_admission=1
         if [ "${1%%=*}" = --required-tools ]; then
           policy_requiredTools=$heavyweight_declared_tools
           native_add_required_tools "${1#--required-tools=}" || exit $?
@@ -458,11 +461,28 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
     shift
   done
   case "$heavyweight_failure_id" in *[!A-Za-z0-9_-]*) exit 1 ;; esac
+  if [ "${heavyweight_exact_admission-0}" = 1 ] && [ -n "$heavyweight_declared_tools" ]; then
+    . "$script_dir/../scripts/utils/dev_targets/native_rust_environment.sh" || exit 1
+    if rust_toolchain_requested "$heavyweight_declared_tools"; then
+      configure_worker_rust_environment "$repo_root" || exit 1
+    fi
+  fi
   for heavyweight_declared_tool in $heavyweight_declared_tools; do
-    command -v "$heavyweight_declared_tool" >/dev/null 2>&1 || {
-      printf '[command-policy] HSTACK_COMMAND_REQUIREMENTS_MISSING: required executable %s is unavailable; select a target with the declared tools installed\n' "$heavyweight_declared_tool" >&2
-      exit 64
-    }
+    if [ "${heavyweight_exact_admission-0}" = 1 ] && [ "$heavyweight_declared_tool" = docker ]; then
+      # Exact AUTO used the placement observation budget before it moved
+      # this same worker readiness check into the scoped admission attempt.
+      timeout --foreground -s KILL "$(placement_probe_connect_timeout_seconds)" \
+        /bin/sh -c "exec $docker_readiness_check" 2>/dev/null && continue
+      heavyweight_missing_tool='Docker daemon is unavailable'
+    else
+      command -v "$heavyweight_declared_tool" >/dev/null 2>&1 && continue
+      heavyweight_missing_tool="required executable $heavyweight_declared_tool is unavailable"
+    fi
+    if [ "${heavyweight_exact_admission-0}" = 1 ] && [ -n "$heavyweight_failure_id" ]; then
+      printf 'HSTACK_EXACT_WORKER_INELIGIBLE:%s:HSTACK_COMMAND_REQUIREMENTS_MISSING\n' "$heavyweight_failure_id" >&2
+    fi
+    printf '[command-policy] HSTACK_COMMAND_REQUIREMENTS_MISSING: %s; select a target with the declared tools available\n' "$heavyweight_missing_tool" >&2
+    exit 64
   done
   # Only the admission owner can certify failure before bootstrap/payload.
   # A payload's exit code (including 75) is never a retry instruction.
@@ -487,6 +507,9 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
       printf '%s\n' '[preferred-execution] heavyweight admission cannot identify its worker host' >&2
       exit 1
     }
+  elif [ "$heavyweight_exact_admission" = 1 ]; then
+    printf '%s\n' '[preferred-execution] exact admission requires a Linux worker' >&2
+    exit 1
   fi
   if [ "$heavyweight_check_only" -eq 1 ]; then
     ensure_native_job_cpu_budget
@@ -1650,7 +1673,7 @@ remote_load_probe() {
   probe_mode=${2-}
   docker_probe_command=:
   case " $policy_requiredTools " in
-    *' docker '*) docker_probe_command='docker info >/dev/null 2>&1' ;;
+    *' docker '*) docker_probe_command=$docker_readiness_check ;;
   esac
   disk_probe_floor=
   if [ "$command_class" != host-observation ]; then

@@ -15,6 +15,7 @@ import { readyDevTargetSyncResult as readyListResult } from '../../testkit/core/
 
 import {
   inspectDevTargetSync,
+  openDevTargetExactAdmission,
   runDevTargetDependencyBootstrap,
   runDevTargetWorkspacePreparation,
   runDevTargetCommand as runDevTargetCommandImpl,
@@ -50,6 +51,103 @@ const target = {
   repoDir: '/home/dev/happier',
   cliHomeDir: '/home/dev/.happier/linux',
 };
+
+test('one scoped SSH session binds exact offers to the current capacity watch and relays its refusal and relief', {
+  skip: process.platform === 'win32', timeout: 10_000,
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-exact-scope-' });
+  const trace = fixture.path('ssh');
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!/bin/sh
+printf '%s\\n' "$*" >> "$EXACT_TRACE"
+exec "$EXACT_NODE" "$EXACT_PEER"
+` });
+  const peer = fixture.path('scope.cjs');
+  const blocker = '4a262342-9937-41ef-9af0-994fdbcc0c5d';
+  writeFileSync(peer, `const { createInterface } = require('node:readline');
+const send = data => console.log(JSON.stringify(data));
+const blockingOfferSlotId = ${JSON.stringify(blocker)};
+let watch = 'test-watch-A';
+send({kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0});
+// An obsolete marker can neither replace this baseline nor admit a turn.
+send({kind: 'scope-ready'});
+createInterface({input: process.stdin}).on('line', line => {
+  const {kind, attemptId, launch, capacityWatchId} = JSON.parse(line);
+  if (kind === 'offer' && capacityWatchId !== watch) {
+    send({kind: 'settled', attemptId, status: 1, code: 'fixture-wrong-watch'});
+    return;
+  }
+  if (kind === 'offer' && attemptId === 'refusal-1') {
+    send({kind: 'edge', capacityWatchId: watch, capacityReason: 'memory', capacityWatchSequence: 1});
+    send({kind: 'offer-retired', capacityWatchId: watch, retiredOfferSlotId: blockingOfferSlotId, capacityWatchSequence: 2});
+    send({kind: 'settled', attemptId, status: 75, code: 'HSTACK_MEMORY_BUSY', preGrant: true,
+      capacityWatchArmed: true, capacityReason: 'memory', capacityWatchSequence: 0, blockingOfferSlotId});
+    send({kind: 'unknown', code: 'worker-admission-broker-disconnected'});
+    send({kind: 'edge', capacityWatchId: watch, capacityReason: 'disk', capacityWatchSequence: 3});
+    watch = 'test-watch-C';
+    process.stdout.write([
+      {kind: 'baseline', capacityWatchId: 'test-watch-B', capacityWatchSequence: 0},
+      {kind: 'unknown', code: 'worker-admission-broker-disconnected'},
+      {kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0},
+    ].map(frame => JSON.stringify(frame) + '\\n').join(''));
+  } else if (kind === 'offer') {
+    send({kind: 'grant', attemptId, slotId: 'original-slot', admittedAt: 1700000000000});
+    send({kind: 'transfer', attemptId});
+  } else if (kind === 'payload' && launch === 'prepared phase') {
+    send({kind: 'stream', attemptId, stream: 'stdout', data: Buffer.from([0xff, 0x0a]).toString('base64')});
+    send({kind: 'settled', attemptId, status: 0});
+  }
+});
+`);
+  const stop = new AbortController();
+  const timeline = [];
+  const reconnected = Promise.withResolvers();
+  let interruptedOffer;
+  t.after(() => stop.abort());
+  const scope = openDevTargetExactAdmission({ worker: { name: target.name, connection: {
+    alias: target.ssh, cliHomeDir: target.cliHomeDir, executorRepoDir: '/home/dev/executor', config: '/dev/null',
+  } }, env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, EXACT_TRACE: trace,
+    EXACT_NODE: process.execPath, EXACT_PEER: peer, HAPPIER_STACK_RETAINED_QA_CUTS: '[]' },
+  signal: AbortSignal.any([stop.signal, t.signal]),
+  onCapacity(change) {
+    timeline.push(change);
+    if (change.capacityWatchId === 'test-watch-B') interruptedOffer = scope.attempt({
+      attemptId: 'interrupted-offer', admission, arrivedAt, signal: t.signal,
+      preparePayload: () => assert.fail('superseded watch started a payload'),
+    });
+    if (change.capacityWatchId === 'test-watch-C') reconnected.resolve();
+  },
+  onUnavailable: event => timeline.push(event) });
+  const arrivedAt = 1700000000000;
+  const admission = { className: 'focused-validation' };
+  const refused = await scope.attempt({ attemptId: 'refusal-1', admission, arrivedAt,
+    preparePayload: () => assert.fail('refusal requested a transfer') });
+  assert.deepEqual(refused, { worker: target.name, status: 75, code: 'HSTACK_MEMORY_BUSY', preGrant: true,
+    capacityWatchArmed: true, capacityReason: 'memory', capacityWatchSequence: 0, blockingOfferSlotId: blocker });
+  await reconnected.promise;
+  assert.deepEqual(timeline, [
+    { kind: 'baseline', capacityWatchId: 'test-watch-A', capacityWatchSequence: 0 },
+    { kind: 'edge', capacityWatchId: 'test-watch-A', capacityReason: 'memory', capacityWatchSequence: 1 },
+    { kind: 'offer-retired', capacityWatchId: 'test-watch-A', retiredOfferSlotId: blocker, capacityWatchSequence: 2 },
+    { code: 'worker-admission-broker-disconnected', terminal: false },
+    { kind: 'baseline', capacityWatchId: 'test-watch-B', capacityWatchSequence: 0 },
+    { code: 'worker-admission-broker-disconnected', terminal: false },
+    { kind: 'baseline', capacityWatchId: 'test-watch-C', capacityWatchSequence: 0 },
+  ]);
+  assert.deepEqual(await interruptedOffer, { worker: target.name, status: 75, code: 'worker-admission-broker-disconnected' });
+  timeline.length = 0;
+  const granted = await scope.attempt({ attemptId: 'granted-1', admission, arrivedAt,
+    onGrant: ({ slotId }) => timeline.push(slotId),
+    preparePayload: () => { timeline.push('transfer'); return 'prepared phase'; },
+    onOutput: ({ data }) => timeline.push([...Buffer.from(data, 'base64')]),
+  });
+  assert.deepEqual(granted, { worker: target.name, status: 0 });
+  assert.deepEqual(timeline, ['original-slot', 'transfer', [0xff, 0x0a]]);
+  stop.abort();
+  await scope.completion;
+  const executions = readFileSync(trace, 'utf8').trim().split('\n');
+  assert.equal(executions.length, 1);
+  assert.match(executions[0], /exact_admission_scope\.mjs/u);
+});
 
 test('workspace aliases prepare their manifest component before remote payload admission', async t => {
   const sourceDir = mkdtempSync(join(tmpdir(), 'happier-workspace-alias-executor-'));

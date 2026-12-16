@@ -1,0 +1,216 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { resolveNativeHostAdmissionContext, watchAdmissionSamples } from '../proc/admission_client.mjs';
+import { createOutputBackpressure } from '../proc/proc.mjs';
+
+const entry = fileURLToPath(import.meta.url);
+const custody = './apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh';
+const launcher = './apps/stack/bin/hstack-exec';
+
+function send(frame) {
+  if (process.stdout.destroyed) return true;
+  return process.stdout.write(`${JSON.stringify(frame)}\n`);
+}
+
+async function observeCapacity(signal, watch) {
+  try {
+    const { root } = await resolveNativeHostAdmissionContext(process.env, signal);
+    for await (const sample of watchAdmissionSamples(root, { signal, capacity: true })) {
+      const { capacityWatchId, capacityWatchSequence, capacityReason, retiredOfferSlotId } = sample;
+      if (sample.kind === 'watch-disconnected') {
+        watch.id = undefined;
+        send({ kind: 'unknown', code: 'worker-admission-broker-disconnected' });
+      } else if (sample.capacityChanged === false && typeof capacityWatchId === 'string' && capacityWatchId
+        && capacityWatchSequence === 0) {
+        watch.id = capacityWatchId;
+        send({ kind: 'baseline', capacityWatchId, capacityWatchSequence });
+        watch.started.resolve(true);
+      } else if (!watch.id) {
+        send({ kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true });
+        return;
+      } else if (sample.capacityChanged === true && capacityWatchId === watch.id
+        && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence > 0) {
+        if (typeof retiredOfferSlotId === 'string' && retiredOfferSlotId) {
+          send({ kind: 'offer-retired', capacityWatchId, capacityWatchSequence, retiredOfferSlotId });
+        } else if (typeof capacityReason === 'string' && capacityReason) {
+          send({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason });
+        }
+      }
+    }
+  } catch (error) {
+    if (!signal.aborted) send({ kind: 'unknown', code: error.code ?? 'worker-admission-capacity-watch-unavailable', terminal: true });
+  } finally {
+    watch.id = undefined;
+    watch.started.resolve(false);
+  }
+}
+
+function forwardAttemptOutput(readable, observe, isPayload, stream, attemptId) {
+  let pending = Buffer.alloc(0);
+  const backpressure = createOutputBackpressure(readable);
+  const forward = chunk => backpressure(
+    process.stdout, send({ kind: 'stream', attemptId, stream, data: chunk.toString('base64') }),
+  );
+  readable.on('data', chunk => {
+    if (isPayload() && !pending.length) return forward(chunk);
+    pending = Buffer.concat([pending, chunk]);
+    for (let newline = pending.indexOf(10); newline !== -1; newline = pending.indexOf(10)) {
+      const line = pending.subarray(0, newline + 1);
+      pending = pending.subarray(newline + 1);
+      if (!observe(line.toString().trimEnd())) forward(line);
+    }
+  });
+  readable.once('end', () => { if (pending.length) forward(pending); });
+}
+
+function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId }, cliHomeDir, worker) {
+  const execution = randomUUID();
+  const env = { ...process.env, HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' };
+  if (env.TMPDIR === env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete env.TMPDIR;
+  delete env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+  const child = spawn('bash', [custody, 'run', join(cliHomeDir, 'remote-exec', `${execution}.pid`), execution,
+    launcher, '--heavyweight-admission', `--class=${admission.className}`, `--machine=${worker}`,
+    '--no-wait', `--failure-id=${attemptId}`, `--arrived-at=${arrivedAt}`,
+    ...(queueFirst ? ['--queue-first'] : []),
+    ...(admission.requiredTools ? [`--required-tools=${admission.requiredTools}`] : []),
+    `--exact-admission=${JSON.stringify(admission)}`, `--capacity-watch-id=${capacityWatchId}`,
+    '--', process.execPath, entry, '--admitted', attemptId,
+  ], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const grant = `HSTACK_ADMISSION_GRANT:${attemptId}:`;
+  const refusal = `HSTACK_ADMISSION_PRE_GRANT:${attemptId}:`;
+  const nativeFailure = `HSTACK_ADMISSION_FAILURE:${attemptId}:`;
+  const toolUnavailable = `HSTACK_EXACT_WORKER_INELIGIBLE:${attemptId}:HSTACK_COMMAND_REQUIREMENTS_MISSING`;
+  const transfer = `HSTACK_EXACT_REQUEST_TURN:${attemptId}`;
+  let granted = false;
+  let refused;
+  let ineligible = false;
+  let requested = false;
+  let launchSent = false;
+  let cancelled = false;
+  let failure;
+  const requestPayload = () => {
+    if (granted && requested) send({ kind: 'transfer', attemptId });
+  };
+  forwardAttemptOutput(child.stderr, line => {
+    if (line.startsWith(grant) && !granted) {
+      const [slotId, stamp] = line.slice(grant.length).split(':');
+      const admittedAt = Number(stamp);
+      if (slotId && Number.isSafeInteger(admittedAt) && admittedAt > 0) {
+        granted = true;
+        send({ kind: 'grant', attemptId, slotId, admittedAt });
+        requestPayload();
+        return true;
+      }
+    }
+    if (!granted && line.startsWith(refusal)) {
+      const match = /^(HSTACK_[A-Z0-9_]+)(?::blocker=([a-z0-9-]+))?(?::armed=([a-z]+):seq=(\d+))?$/u.exec(line.slice(refusal.length));
+      if (match) {
+        const [, code, blockingOfferSlotId, capacityReason, rawSequence] = match;
+        const capacityWatchSequence = Number(rawSequence);
+        refused = {
+          code, preGrant: true,
+          ...(blockingOfferSlotId ? { blockingOfferSlotId } : {}),
+          ...(capacityReason && Number.isSafeInteger(capacityWatchSequence)
+            ? { capacityWatchArmed: true, capacityReason, capacityWatchSequence } : {}),
+        };
+        return true;
+      }
+    }
+    if (line.startsWith(nativeFailure)) {
+      const code = /^HSTACK_[A-Z0-9_]+$/u.exec(line.slice(nativeFailure.length))?.[0];
+      if (code) { failure = code; return true; }
+    }
+    if (!granted && line === toolUnavailable) { ineligible = true; return true; }
+    return false;
+  }, () => launchSent, 'stderr', attemptId);
+  forwardAttemptOutput(child.stdout, line => {
+    if (line !== transfer || requested) return false;
+    requested = true;
+    requestPayload();
+    return true;
+  }, () => launchSent, 'stdout', attemptId);
+  child.stdin.on('error', () => {});
+  child.once('error', error => { failure = error.code; });
+  const completion = new Promise(resolve => child.once('close', status => {
+    const retiredBeforeGrant = !cancelled && !granted && status > 0 && status !== 130;
+    const completedWithoutPayload = status === 0 && !launchSent;
+    send({ kind: 'settled', attemptId, status: cancelled ? 130 : completedWithoutPayload ? 1 : status ?? 1,
+      ...(retiredBeforeGrant && refused ? refused : retiredBeforeGrant && status === 64 && ineligible ? {
+        code: 'HSTACK_COMMAND_REQUIREMENTS_MISSING', ineligible: true,
+      } : completedWithoutPayload ? { code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' } : failure ? { code: failure } : {}),
+    });
+    resolve();
+  }));
+  return {
+    completion,
+    cancel() { cancelled = true; child.stdin.end(); },
+    payload(launch) {
+      if (!granted || !requested || launchSent || cancelled || typeof launch !== 'string') return;
+      launchSent = true;
+      child.stdin.write(`${JSON.stringify(launch)}\n`);
+    },
+  };
+}
+
+async function runScope(cliHomeDir, worker) {
+  const input = createInterface({ input: process.stdin });
+  const cancellation = new AbortController();
+  const stop = () => { cancellation.abort(); input.close(); };
+  const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'];
+  for (const signal of signals) process.once(signal, stop);
+  process.stdout.on('error', stop);
+  input.once('close', stop);
+  const active = new Map();
+  const watch = { id: undefined, started: Promise.withResolvers() };
+  const observing = observeCapacity(cancellation.signal, watch);
+  try {
+    if (!await watch.started.promise || cancellation.signal.aborted) return;
+    for await (const line of input) {
+      const frame = JSON.parse(line);
+      const { attemptId } = frame;
+      if (frame.kind === 'offer' && !active.has(attemptId)) {
+        if (!watch.id || watch.id !== frame.capacityWatchId) {
+          // Neither a native admission child nor a broker request exists for this attempt.
+          send({ kind: 'settled', attemptId, status: 75, code: 'worker-admission-broker-disconnected' });
+          continue;
+        }
+        const attempt = startAttempt(frame, cliHomeDir, worker);
+        active.set(attemptId, attempt);
+        void attempt.completion.then(() => active.delete(attemptId));
+      } else if (frame.kind === 'cancel') active.get(attemptId)?.cancel();
+      else if (frame.kind === 'payload') active.get(attemptId)?.payload(frame.launch);
+    }
+  } finally {
+    stop();
+    for (const attempt of active.values()) attempt.cancel();
+    await Promise.all([...active.values()].map(({ completion }) => completion));
+    await observing;
+    for (const signal of signals) process.removeListener(signal, stop);
+  }
+}
+
+async function runAdmittedContinuation(attemptId) {
+  const path = join(process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, 'exact-launch.sh');
+  const input = createInterface({ input: process.stdin });
+  process.stdout.write(`HSTACK_EXACT_REQUEST_TURN:${attemptId}\n`);
+  for await (const line of input) {
+    // Custody keeps stdin open as the lifeline. The continuation consumes one launch.
+    input.close();
+    const launch = JSON.parse(line);
+    if (typeof launch !== 'string') throw new TypeError('Invalid exact payload');
+    await writeFile(path, launch, { mode: 0o600, flag: 'wx' });
+    const child = spawn('bash', [path], { stdio: ['ignore', 'inherit', 'inherit'] });
+    return await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', status => resolve(status ?? 1));
+    });
+  }
+  return 130;
+}
+
+if (process.argv[2] === '--admitted') process.exitCode = await runAdmittedContinuation(process.argv[3]);
+else if (process.argv[2] === '--scope') await runScope(process.argv[3], process.argv[4]);

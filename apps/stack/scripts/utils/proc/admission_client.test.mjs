@@ -4,7 +4,7 @@ import childProcess from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { once, setMaxListeners } from 'node:events';
 import fs from 'node:fs';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer, Socket } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -1172,6 +1172,8 @@ test('placement leaves inline programs and option values on the selected worker'
   const entry = (...args) => admissionClient.admissionCommandIdentity({ command: 'pnpm', args: ['exec', ...args], forPlacement: true }).entry;
   assert.equal(entry('node', '--test', 'private.test.mjs'), 'node --test');
   assert.equal(entry('node', '--conditions=happier-source', '--import=./setup.mjs', '--test', 'private.test.mjs'), 'node --test');
+  assert.equal(entry('node', '--import', './private-loader.mjs', '--test', 'private.test.mjs'), 'node --test');
+  assert.equal(entry('node', '-r', 'setup', '--enable-source-maps', 'scripts/suite.mjs'), 'node scripts/suite.mjs');
   assert.equal(entry('node', 'scripts/suite.mjs', 'private.test.mjs'), 'node scripts/suite.mjs');
   assert.equal(entry('node', '--eval=void(0)', 'private.test.mjs'), 'node');
   assert.equal(entry('bash', '-c', 'private/input'), 'bash');
@@ -1194,6 +1196,9 @@ test('a command identity names the program it runs, not its env prefix or packag
   // Unchanged forms keep their recorded keys.
   assert.equal(identity('pnpm', 'run', 'test:local', '--run', 'x.test.tsx'), 'pnpm run test:local');
   assert.equal(identity('node', '--test', 'a.test.mjs'), 'node --test');
+  assert.equal(identity('node', '--import', './private-loader.mjs', '--test', 'a.test.mjs'), 'node --test');
+  assert.equal(identity('node', '--eval=run()', 'private.txt'), 'node');
+  assert.equal(identity('node', '-e', 'run()'), 'node');
   // A tool is its own identity: its arguments (subcommands, file lists) never split it.
   // b50ffd2d5eb peeled `pnpm exec vitest run <files>` to `vitest run <file>`, a new identity
   // per test file that took the class's related maximum (9 GiB instead of 1.5 GiB).
@@ -1201,6 +1206,351 @@ test('a command identity names the program it runs, not its env prefix or packag
   assert.equal(identity('npx', 'vitest', 'run', 'sources/b.test.ts'), 'vitest');
   assert.equal(identity('vitest', 'sources/c.test.ts'), 'vitest');
 });
+
+test('an exact admission offer carries the same identity and judgment without sending authored argv',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const requests = [];
+    const busy = { kind: 'refused', reason: 'HSTACK_MEMORY_BUSY', preGrant: true };
+    let response = busy;
+    const peer = createServer(socket => {
+      const lines = createInterface({ input: socket });
+      lines.once('line', line => {
+        requests.push(JSON.parse(line));
+        socket.end(response ? JSON.stringify(response) + '\n' : undefined);
+        response ??= busy;
+      });
+    });
+    peer.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(peer, 'listening');
+    t.after(() => new Promise(resolve => peer.close(resolve)));
+    const testA = 'private/selected-a.test.mjs';
+    const testB = 'private/selected-b.test.mjs';
+    const secret = 'private_inline_program()';
+    const red = 'a'.repeat(40);
+    const green = 'b'.repeat(40);
+    const cases = [
+      ['focused-validation', ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1'], [testA], 'RED', 'vitest'],
+      ['focused-validation', ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1'], [testB], 'GREEN', 'vitest'],
+      ['focused-validation', ['node', '--import', './private-loader.mjs', '--test', testA], [testA], 'GREEN', 'node --test'],
+      ['focused-validation', ['node', '-e', secret], [], 'GREEN', 'node'],
+      ['focused-validation', ['node', '--enable-source-maps', 'scripts/compiler.mjs'], [], 'GREEN', 'node scripts/compiler.mjs'],
+      ['focused-validation', ['node', '--max-old-space-size=4096', 'scripts/compiler.mjs'], [], 'GREEN', 'node scripts/compiler.mjs'],
+      ['compilation-cli', ['node', 'scripts/compiler.mjs', '--singleThreaded'], [], 'GREEN', 'node scripts/compiler.mjs'],
+      ['compilation-cli', ['node', 'scripts/compiler.mjs', '--singleThreaded=false'], [], 'GREEN', 'node scripts/compiler.mjs'],
+    ];
+    const matchAcquire = acquire => Object.fromEntries([
+      'className', 'resourceClass', 'floorKiB', 'entry', 'component', 'projects', 'locks',
+      'noWait', 'queueFirst', 'arrivedAt', 'cpuCost', 'judgment',
+    ].map(key => [key, acquire[key]]));
+    const seen = [];
+    for (const [resourceClass, command, tests, phase, entry] of cases) {
+      const component = resourceClass === 'compilation-cli' ? 'apps/cli' : 'apps/stack';
+      const request = { resourceClass, component, command, tests, red, green };
+      const arrival = ['--no-wait', '--arrived-at=1797352347902', '--queue-first'];
+      const tree = phase === 'RED' ? red : green;
+      const reference = fixture.start('process.exit(42)', [...arrival, `--identity-cwd=${component}`, '--projects=.',
+        `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`),
+        ...command.map(arg => `--identity-arg=${arg}`)], { className: resourceClass });
+      assert.deepEqual(await reference.closed, [75, null], reference.stderr());
+      assert.doesNotMatch(reference.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:/mu);
+      assert.match(reference.stderr(), /^HSTACK_ADMISSION_BUSY:restart-client$/mu);
+      const admission = await admissionClient.projectExactAdmission({ repoDir: fixture.root, request, phase });
+      assert.doesNotMatch(JSON.stringify(admission), /private(?:[\/_-])/u);
+      assert.equal(admission.entry, entry);
+      const offered = fixture.start('process.exit(42)', [...arrival, `--exact-admission=${JSON.stringify(admission)}`],
+        { className: resourceClass });
+      assert.deepEqual(await offered.closed, [75, null], offered.stderr());
+      assert.match(offered.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_MEMORY_BUSY$/mu);
+      assert.doesNotMatch(offered.stderr(), /^HSTACK_ADMISSION_BUSY:/mu);
+      const [legacy, offer] = requests.slice(-2).map(matchAcquire);
+      assert.deepEqual(offer, legacy);
+      assert.deepEqual(offer.judgment.treeIds, [tree]);
+      assert.equal(offer.arrivedAt, 1797352347902);
+      assert.equal(offer.queueFirst, true);
+      assert.deepEqual(offer.locks, []);
+      assert.equal(offer.noWait, true);
+      seen.push(offer);
+    }
+    assert.equal(requests.length, cases.length * 2);
+    assert.notEqual(seen[0].judgment.commandDigest, seen[1].judgment.commandDigest);
+    assert.ok(seen.at(-2).cpuCost < seen.at(-1).cpuCost);
+    for (const command of [['bash', '-c', secret], ['node', '--env-file', 'private.env', 'scripts/compiler.mjs']]) {
+      assert.equal(await admissionClient.projectExactAdmission({ repoDir: fixture.root, phase: 'GREEN',
+        request: { resourceClass: 'focused-validation', component: 'apps/stack', command, tests: [], green } }), null);
+    }
+    const admission = await admissionClient.projectExactAdmission({ repoDir: fixture.root, phase: 'GREEN',
+      request: { resourceClass: 'focused-validation', component: 'apps/stack', command: ['node', '--test'],
+        tests: [testA], green } });
+    const watchId = 'fixture-watch/broker-B';
+    const offer = () => fixture.start('process.exit(42)', [
+      '--no-wait', `--exact-admission=${JSON.stringify(admission)}`, `--capacity-watch-id=${watchId}`,
+    ], { className: admission.className });
+    const blockingOfferSlotId = 'c0d0d356-c085-4782-a787-6fced7614c0f';
+    response = { ...busy, blockingOfferSlotId, capacityWatchArmed: true, capacityReason: 'memory', capacityWatchSequence: 17 };
+    const blocked = offer();
+    assert.deepEqual(await blocked.closed, [75, null], blocked.stderr());
+    assert.equal(requests.at(-1).capacityWatchId, watchId);
+    assert.ok(blocked.stderr().split('\n').includes(
+      `HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_MEMORY_BUSY:blocker=${blockingOfferSlotId}:armed=memory:seq=17`), blocked.stderr());
+    response = { ...busy, preGrant: false, blockingOfferSlotId, capacityWatchArmed: true, capacityReason: 'slot',
+      capacityWatchSequence: 17 };
+    const noProof = offer();
+    assert.deepEqual(await noProof.closed, [75, null], noProof.stderr());
+    assert.match(noProof.stderr(), /^HSTACK_ADMISSION_FAILURE:restart-client:HSTACK_MEMORY_BUSY$/mu);
+    assert.doesNotMatch(noProof.stderr(), /HSTACK_ADMISSION_PRE_GRANT:|:blocker=|:armed/u);
+    const disk = { kind: 'refused', reason: 'HSTACK_DISK_UNAVAILABLE', preGrant: true };
+    response = { ...disk, waitingFor: 'disk', capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0 };
+    const waiting = offer();
+    assert.deepEqual(await waiting.closed, [75, null], waiting.stderr());
+    assert.match(waiting.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_DISK_UNAVAILABLE:armed=disk:seq=0$/mu);
+    response = disk;
+    const exhausted = offer();
+    assert.deepEqual(await exhausted.closed, [75, null], exhausted.stderr());
+    assert.match(exhausted.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_DISK_UNAVAILABLE$/mu);
+    response = { ...busy, reason: 'HSTACK_WORKSPACE_RESOURCE_BUSY' };
+    const locked = offer();
+    assert.deepEqual(await locked.closed, [75, null], locked.stderr());
+    assert.match(locked.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_WORKSPACE_RESOURCE_BUSY$/mu);
+    response = { kind: 'refused', reason: 'HSTACK_CAPACITY_WATCH_STALE', preGrant: true };
+    const stale = offer();
+    assert.deepEqual(await stale.closed, [75, null], stale.stderr());
+    assert.match(stale.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_CAPACITY_WATCH_STALE$/mu);
+    response = null;
+    const disconnected = offer();
+    assert.deepEqual(await disconnected.closed, [75, null], disconnected.stderr());
+    assert.match(disconnected.stderr(), /^HSTACK_ADMISSION_FAILURE:restart-client:HSTACK_ADMISSION_OUTCOME_UNKNOWN$/mu);
+    assert.doesNotMatch(disconnected.stderr(), /HSTACK_ADMISSION_PRE_GRANT:/u);
+    assert.equal(requests.length, cases.length * 2 + 7);
+  });
+
+test('an exact admission offer requires a usable Docker daemon only when requested',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    await fixture.native.setMemoryObservation({ availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 });
+    writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
+    const trace = fixture.path('docker-calls');
+    await writeFile(trace, '');
+    writeFakeBin({ root: fixture.root, name: 'docker', content: `#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = info ] || exit 98
+printf '%s\n' "$DOCKER_FIXTURE_STATUS" >> "$DOCKER_FIXTURE_TRACE"
+exit "$DOCKER_FIXTURE_STATUS"
+` });
+    const className = 'focused-validation';
+    const observations = admissionClient.watchAdmissionSamples(fixture.native.admissionRoot, { signal: t.signal, capacity: true });
+    const { value: baseline } = await observations.next();
+    assert.ok(baseline.capacityWatchId);
+    async function offer(id, requiredTools, dockerStatus) {
+      const admission = await admissionClient.projectExactAdmission({ repoDir: fixture.root, phase: 'GREEN',
+        request: { resourceClass: className, component: 'apps/stack', command: ['node', 'scripts/check.mjs'],
+          tests: [], green: 'b'.repeat(40), requiredTools } });
+      const { child, closed } = fixture.own(spawn('/bin/sh', [fixture.native.launcher, '--heavyweight-admission',
+        `--class=${className}`, '--machine=worker', '--no-wait', `--failure-id=${id}`, `--required-tools=${requiredTools}`,
+        `--exact-admission=${JSON.stringify(admission)}`, `--capacity-watch-id=${baseline.capacityWatchId}`,
+        '--', process.execPath, '-e', 'console.log("payload ran")'], {
+        env: { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:${process.env.PATH}`,
+          HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_PM_CACHE_BASE_DIR: '',
+          DOCKER_FIXTURE_STATUS: String(dockerStatus), DOCKER_FIXTURE_TRACE: trace },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }));
+      let stdout = '', stderr = '';
+      child.stdout.on('data', value => { stdout += value; });
+      child.stderr.on('data', value => { stderr += value; });
+      return { result: await closed, stdout, stderr };
+    }
+    try {
+      const unavailable = await offer('docker-dead', 'docker', 1);
+      assert.deepEqual(unavailable.result, [64, null], unavailable.stderr);
+      assert.match(unavailable.stderr, /^HSTACK_EXACT_WORKER_INELIGIBLE:docker-dead:HSTACK_COMMAND_REQUIREMENTS_MISSING$/mu);
+      assert.doesNotMatch(unavailable.stderr, /HSTACK_ADMISSION_GRANT:/u);
+      assert.equal(unavailable.stdout, '');
+      const unrelated = await offer('tool-free', 'sh', 1);
+      assert.deepEqual(unrelated.result, [0, null], unrelated.stderr);
+      assert.equal(unrelated.stdout.trim(), 'payload ran');
+      assert.equal(await readFile(trace, 'utf8'), '1\n');
+      const available = await offer('docker-ready', 'docker', 0);
+      assert.deepEqual(available.result, [0, null], available.stderr);
+      assert.match(available.stderr, /^HSTACK_ADMISSION_GRANT:docker-ready:/mu);
+      assert.equal(available.stdout.trim(), 'payload ran');
+      assert.equal(await readFile(trace, 'utf8'), '1\n0\n');
+    } finally {
+      await observations.return();
+    }
+  });
+
+test('an exact admission offer starts its continuation with one native grant',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const workerMemoryKiB = 64 * 1024 * 1024;
+    await fixture.native.setMemoryObservation({ availableMemoryKiB: workerMemoryKiB, totalMemoryKiB: workerMemoryKiB });
+    const trace = fixture.path('acquisitions');
+    const preload = fixture.path('observe-socket.mjs');
+    await writeFile(preload, `import { Socket } from 'node:net';
+import { appendFileSync } from 'node:fs';
+const write = Socket.prototype.write;
+Socket.prototype.write = function (chunk, ...args) {
+  if (typeof chunk === 'string' && chunk.startsWith('{"kind":"acquire"')) {
+    appendFileSync(${JSON.stringify(trace)}, chunk);
+  }
+  return write.call(this, chunk, ...args);
+};`);
+    writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
+    const className = 'focused-validation';
+    const learnedFloorKiB = 2 * 1024 * 1024;
+    await writeFile(join(fixture.native.admissionRoot, 'identity-kernel-peaks.json'), JSON.stringify({
+      [JSON.stringify([className, 'apps/stack', 'node scripts/compiler.mjs', ['.']])]: [learnedFloorKiB],
+      [JSON.stringify([className, 'apps/stack', 'node', ['.']])]: [128 * 1024 * 1024],
+    }));
+    const admission = await admissionClient.projectExactAdmission({ repoDir: fixture.root, phase: 'GREEN',
+      request: { resourceClass: className, component: 'apps/stack', command: ['node', '--enable-source-maps',
+        '--max-old-space-size=4096', 'scripts/compiler.mjs'],
+        tests: ['private.test.mjs'], green: 'b'.repeat(40), requiredTools: 'sh' } });
+    const workerEnv = buildNativeAdmissionFixtureEnv({
+      PATH: [fixture.path('bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
+      HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: '',
+    });
+    // The first watcher can start the broker; use the copy wired to fixture OS observations.
+    const { watchAdmissionSamples } = await import(pathToFileURL(fixture.native.admissionClientPath));
+    const watchStop = new AbortController();
+    const observations = watchAdmissionSamples(fixture.native.admissionRoot, { signal: watchStop.signal, capacity: true });
+    t.after(async () => {
+      watchStop.abort();
+      await observations.return();
+    });
+    const { value: baseline } = await observations.next();
+    assert.equal(baseline.capacityChanged, false);
+    assert.equal(baseline.capacityWatchSequence, 0);
+    assert.ok(baseline.capacityWatchId);
+    assert.equal((await fixture.native.brokerStatus()).totalMemoryKiB, workerMemoryKiB,
+      'capacity watch started the broker that reads the isolated worker memory observation');
+    const child = fixture.own(spawn('/bin/sh', [fixture.native.launcher, '--heavyweight-admission',
+      `--class=${className}`, '--machine=worker', '--no-wait', '--failure-id=exact-offer', '--required-tools=sh',
+      `--exact-admission=${JSON.stringify(admission)}`, `--capacity-watch-id=${baseline.capacityWatchId}`,
+      '--', process.execPath, '-e',
+      'console.log(JSON.stringify({slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, '
+        + ' floor: Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB)})); process.exitCode = 75'], {
+      env: { ...workerEnv, NODE_OPTIONS: `${workerEnv.NODE_OPTIONS} --import=${pathToFileURL(preload).href}` },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+    let stdout = '', stderr = '';
+    child.child.stdout.on('data', value => { stdout += value; });
+    child.child.stderr.on('data', value => { stderr += value; });
+    const exit = await child.closed;
+    const output = `Launcher stdout = ${JSON.stringify(stdout)}\nLauncher stderr = ${JSON.stringify(stderr)}`;
+    assert.deepEqual(exit, [75, null], output);
+    assert.doesNotMatch(stderr, /HSTACK_ADMISSION_PRE_GRANT:/u, output);
+    assert.match(stderr, /HSTACK_ADMISSION_GRANT:exact-offer:[^:\n]+:\d+/u, output);
+    const rows = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(rows.length, 1, output);
+    assert.equal(stdout.trim(), JSON.stringify({ slot: String(rows[0].pid), floor: learnedFloorKiB }), output);
+    assert.equal(rows[0].noWait, true);
+    assert.equal(rows[0].capacityWatchId, baseline.capacityWatchId);
+    assert.equal((await fixture.native.brokerStatus()).activeCount, 0);
+  });
+
+test('a scoped carrier suppresses a detached offer and rebinds a fresh native acquire on the same connection',
+  { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const watchRequests = [Promise.withResolvers(), Promise.withResolvers()];
+    const [firstWatch, successorWatch] = watchRequests.map(({ promise }) => promise);
+    const acquired = Promise.withResolvers();
+    const brokerConnections = new Set();
+    const acquisitions = [];
+    const broker = createServer(socket => {
+      brokerConnections.add(socket);
+      socket.once('close', () => brokerConnections.delete(socket));
+      createInterface({ input: socket }).once('line', line => {
+        const request = JSON.parse(line);
+        if (request.kind === 'watch' && request.capacity) {
+          watchRequests.shift()?.resolve(socket);
+        } else if (request.kind === 'acquire') {
+          acquisitions.push(request);
+          acquired.resolve(socket);
+        }
+      });
+    });
+    t.after(() => {
+      for (const socket of brokerConnections) socket.destroy();
+      broker.close();
+    });
+    broker.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(broker, 'listening', { signal: t.signal });
+    const checkout = dirname(fixture.native.memoryOverridePath);
+    const driver = join(checkout, 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs');
+    await copyFile(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url), driver);
+    const { child, closed } = fixture.own(spawn(process.execPath, [driver, '--scope', fixture.path('cli'), 'fixture'], {
+      cwd: checkout, env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
+        HAPPIER_STACK_HOME_DIR: fixture.root }, stdio: ['pipe', 'pipe', 'pipe'],
+    }));
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.stdin.on('error', error => { stderr += error.message; });
+    const lines = createInterface({ input: child.stdout, signal: t.signal })[Symbol.asyncIterator]();
+    const next = async () => {
+      for (;;) {
+        const { value, done } = await lines.next();
+        assert.equal(done, false, stderr);
+        const frame = JSON.parse(value);
+        if (frame.kind !== 'stream') return frame;
+      }
+    };
+    const send = (stream, frame) => stream.write(JSON.stringify(frame) + '\n');
+    const baseline = (socket, capacityWatchId) =>
+      send(socket, { kind: 'sample', capacityWatchId, capacityChanged: false, capacityWatchSequence: 0 });
+    try {
+      const original = await Promise.race([firstWatch, closed.then(() => assert.fail(stderr))]);
+      baseline(original, 'watch-original');
+      assert.deepEqual(await next(), { kind: 'baseline', capacityWatchId: 'watch-original', capacityWatchSequence: 0 });
+      original.end();
+      assert.deepEqual(await next(), { kind: 'unknown', code: 'worker-admission-broker-disconnected' });
+      const successor = await successorWatch;
+      const admission = await admissionClient.projectExactAdmission({ repoDir: checkout, phase: 'GREEN',
+        request: { resourceClass: 'focused-validation', component: '.', command: ['node', '--test'],
+          tests: [], green: 'b'.repeat(40) } });
+      const offer = (attemptId, capacityWatchId) => send(child.stdin, {
+        kind: 'offer', attemptId, admission, arrivedAt: Date.now(), capacityWatchId,
+      });
+      offer('detached', 'watch-original');
+      assert.deepEqual(await next(), { kind: 'settled', attemptId: 'detached', status: 75,
+        code: 'worker-admission-broker-disconnected' });
+      assert.deepEqual(acquisitions, []);
+
+      baseline(successor, 'watch-successor');
+      assert.deepEqual(await next(), { kind: 'baseline', capacityWatchId: 'watch-successor', capacityWatchSequence: 0 });
+      offer('old-epoch', 'watch-original');
+      assert.deepEqual(await next(), { kind: 'settled', attemptId: 'old-epoch', status: 75,
+        code: 'worker-admission-broker-disconnected' });
+      assert.deepEqual(acquisitions, []);
+
+      offer('live', 'watch-successor');
+      const duringOffer = next();
+      const live = await Promise.race([acquired.promise, duringOffer.then(frame => {
+        assert.fail(`Scope settled before acquisition: ${JSON.stringify(frame)}`);
+      })]);
+      assert.equal(acquisitions.length, 1);
+      assert.equal(acquisitions[0].capacityWatchId, 'watch-successor');
+      send(successor, { kind: 'sample', capacityChanged: true, capacityWatchId: 'watch-original',
+        capacityReason: 'disk', capacityWatchSequence: 1 });
+      send(successor, { kind: 'sample', capacityChanged: true, capacityWatchId: 'watch-successor',
+        capacityReason: 'memory', capacityWatchSequence: 1 });
+      assert.deepEqual(await duringOffer, { kind: 'edge', capacityWatchId: 'watch-successor',
+        capacityReason: 'memory', capacityWatchSequence: 1 });
+      const blockingOfferSlotId = 'c0d0d356-c085-4782-a787-6fced7614c0f';
+      send(successor, { kind: 'sample', capacityChanged: true, capacityWatchId: 'watch-successor',
+        capacityReason: 'slot', capacityWatchSequence: 2, retiredOfferSlotId: blockingOfferSlotId });
+      assert.deepEqual(await next(), { kind: 'offer-retired', capacityWatchId: 'watch-successor',
+        retiredOfferSlotId: blockingOfferSlotId, capacityWatchSequence: 2 });
+      live.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY', preGrant: true,
+        capacityWatchArmed: true, capacityReason: 'memory', capacityWatchSequence: 1, blockingOfferSlotId }) + '\n');
+      assert.deepEqual(await next(), { kind: 'settled', attemptId: 'live', status: 75,
+        code: 'HSTACK_MEMORY_BUSY', preGrant: true, capacityWatchArmed: true, capacityReason: 'memory',
+        capacityWatchSequence: 1, blockingOfferSlotId });
+    } finally {
+      child.stdin.end();
+      await closed;
+    }
+  });
 
 test('Git gate client forwards its scratch floor and restores its disk charge on broker succession',
   { skip: process.platform !== 'linux', timeout: 8000 }, async t => {

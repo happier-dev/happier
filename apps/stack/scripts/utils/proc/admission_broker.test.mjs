@@ -3590,6 +3590,38 @@ for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head admi
   assert.equal((await requestAdmissionSample(root)).waitingCount, 0, 'the head starts as soon as its grant fits');
 });
 
+test('named watch retains an actual no-wait refusal behind a protected ordinary turn', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  const { root } = await fixture(t, { cpuCores: 7, readCpuPressure: () => 0 });
+  const timed = p99DurationMs => ({ durationClass: 'targeted-validation', p99DurationMs });
+  const long = await (await acquire(root, 40, t, { ...timed(100_000), cpuCost: 2 })).admit();
+  const ending = await (await acquire(root, 20, t, { ...timed(1_000), cpuCost: 3 })).admit();
+  const head = await acquire(root, 50, t, { arrivedAt: Date.now() - headReservationDelayMs, cpuCost: 1 });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  let earlyEdge = false;
+  const edge = watch.next().then(value => { earlyEdge = true; return value; });
+  const attempt = () => acquire(root, 10, t, { ...timed(5_000), cpuCost: 1, noWait: true, capacityWatchId });
+  const initial = await requestAdmissionSample(root);
+  assert.equal(initial.availableMemoryKiB, 100);
+  const refusal = await (await attempt()).next();
+  assert.equal(refusal.reason, 'HSTACK_MEMORY_BUSY');
+  await clock.tick();
+  const same = await (await attempt()).next();
+  assert.equal(same.reason, refusal.reason);
+  assert.equal(refusal.capacityWatchArmed, true);
+  assert.equal(same.capacityWatchArmed, true);
+  assert.equal(earlyEdge, false);
+  await ending.release();
+  const runningHead = await head.admit();
+  assert.equal((await edge).capacityReason, refusal.capacityReason);
+  const started = await (await attempt()).admit();
+  await started.release();
+  await runningHead.release();
+  await long.release();
+});
+
 test('windows2-linux: a short backfill can use an overdue head’s pledge during a known long holder', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -4630,6 +4662,313 @@ test('a rendered commit worker drops its disk charge and checks capacity before 
   await started.release();
   assert.equal((await phase(false)).kind, 'admitted');
   await holder.release();
+});
+
+test('capacity subscribers receive only wake frames while legacy subscribers receive diagnostics', linux, async t => {
+  const { root } = await fixture(t);
+  const capacityWatch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => capacityWatch.socket.destroy());
+  const baseline = await capacityWatch.next();
+  assert.deepEqual(baseline, { kind: 'sample', capacityChanged: false,
+    capacityWatchId: baseline.capacityWatchId, capacityWatchSequence: 0 });
+  assert.equal(typeof baseline.capacityWatchId, 'string');
+  const legacyWatch = await request(root, { kind: 'watch' });
+  t.after(() => legacyWatch.socket.destroy());
+  const initial = await legacyWatch.next();
+  assert.equal(initial.kind, 'sample');
+  assert.equal(initial.activeCount, 0);
+  assert.ok(Object.hasOwn(initial, 'expectedStartMs'));
+  assert.equal(initial.capacityChanged, undefined);
+
+  const holder = await (await acquire(root, 1, t)).admit();
+  capacityWatch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.equal((await capacityWatch.next()).activeCount, 1);
+  assert.equal((await legacyWatch.next()).activeCount, 1);
+  await holder.release();
+});
+
+test('a no-wait disk reservation refusal wakes when its holder idles without exiting', { ...linux, timeout: 5000 }, async t => {
+  const totalBytes = 40_000_000_000;
+  let availableBytes = 22_500_000_000;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.resourceClass,
+    observeFilesystem: () => ({ device: 'worker-scratch', totalBytes, availableBytes }) });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk });
+  const scratch = join(root, 'render-scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const options = { resourceClass: 'gate-entry-loads', minimumFreeBytes: 20_000_000_000 };
+  const holder = await (await acquire(root, 10, t, { ...options, diskScratch: scratch })).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const initial = await requestAdmissionSample(root);
+  assert.equal(initial.activeCount, 1);
+  assert.equal(initial.waitingCount, 0);
+
+  const refused = await (await acquire(root, 10, t, { ...options, noWait: true, capacityWatchId })).next();
+  assert.equal(refused.kind, 'refused');
+  assert.equal(refused.preGrant, true);
+  assert.equal(refused.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal(refused.waitingFor, 'disk');
+  assert.equal(refused.capacityWatchArmed, true);
+  assert.equal(refused.capacityReason, 'disk');
+
+  availableBytes = options.minimumFreeBytes - 1;
+  const exhausted = await (await acquire(root, 10, t, { ...options, noWait: true, capacityWatchId })).next();
+  assert.equal(exhausted.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal(exhausted.waitingFor, undefined, 'physical shortfall cannot be retried on a reservation change');
+  assert.equal(exhausted.capacityWatchArmed, true);
+  assert.equal(exhausted.capacityReason, 'disk');
+
+  const phase = await request(root, { kind: 'slot-disk-phase', address: holder.slotAddress, idle: true });
+  assert.equal((await phase.next()).kind, 'admitted');
+  // The actual disk owner still refuses while physical space is below the
+  // floor, even though its reservation has gone idle.
+  availableBytes = 22_500_000_000;
+  assert.deepEqual(await watch.next(), { kind: 'sample', capacityChanged: true, capacityReason: 'disk',
+    capacityWatchId, capacityWatchSequence: 1 });
+  const wake = await requestAdmissionSample(root);
+  assert.equal(wake.activeCount, initial.activeCount);
+  assert.equal(wake.waitingCount, initial.waitingCount);
+  const next = await (await acquire(root, 10, t, { ...options, noWait: true })).admit();
+  await next.release();
+  await holder.release();
+});
+
+test('named disk watch scans distinct scratch paths on one device', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  let observations = 0;
+  let availableBytes = 18_000_000_000;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.resourceClass,
+    observeFilesystem: () => {
+      observations += 1;
+      return { device: 'shared-device', totalBytes: 40_000_000_000, availableBytes };
+    } });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  for (const name of ['render-a', 'render-b']) {
+    const diskScratch = join(root, name);
+    await mkdir(diskScratch, { mode: 0o700 });
+    const refusal = await (await acquire(root, 10, t, { resourceClass: 'gate-entry-loads',
+      minimumFreeBytes: 20_000_000_000, diskScratch, noWait: true, capacityWatchId })).next();
+    assert.equal(refusal.capacityReason, 'disk');
+  }
+  observations = 0;
+  availableBytes = 40_000_000_000;
+  await clock.tick();
+  assert.equal((await watch.next()).capacityReason, 'disk');
+  console.log(JSON.stringify({ sameDeviceDistinctScratchFilesystemObservations: observations }));
+});
+
+test('a no-wait offer reports a competing disk reservation found at ready', linux, async t => {
+  const totalBytes = 40_000_000_000;
+  let availableBytes = totalBytes;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.resourceClass,
+    observeFilesystem: () => ({ device: 'worker-scratch', totalBytes, availableBytes }) });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk });
+  const options = { resourceClass: 'gate-entry-loads', minimumFreeBytes: 20_000_000_000 };
+  const holder = await (await acquire(root, 10, t, options)).admit();
+  const offer = await acquire(root, 10, t, { ...options, noWait: true });
+  const { admitted: refused } = await offer.admit(() => { availableBytes = 22_500_000_000; }, 'refused');
+  assert.equal(refused.preGrant, true);
+  assert.equal(refused.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal(refused.waitingFor, 'disk');
+  assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+  await holder.release();
+});
+
+test('a capacity watcher distinguishes its own refused offer from a separate blocker retiring', linux, async t => {
+  const { root } = await fixture(t);
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const unrelated = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => unrelated.socket.destroy());
+  assert.equal((await unrelated.next()).capacityChanged, false);
+
+  const offer = await acquire(root, 70, t, { noWait: true });
+  const blocked = await (await acquire(root, 70, t, { noWait: true, capacityWatchId })).next();
+  assert.equal(blocked.capacityWatchArmed, true);
+  assert.equal(blocked.capacityReason, 'memory');
+  assert.equal(blocked.reason, 'HSTACK_MEMORY_BUSY');
+  const reserved = await offer.next();
+  assert.equal(reserved.kind, 'reserved');
+  offer.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
+  const refusal = await offer.next();
+  assert.equal(refusal.reason, 'HSTACK_WORKSPACE_RESOURCE_BUSY');
+  assert.equal(refusal.preGrant, true);
+
+  const change = await watch.next();
+  assert.deepEqual(change, { kind: 'sample', capacityChanged: true, capacityReason: 'slot',
+    capacityWatchId, capacityWatchSequence: 1, retiredOfferSlotId: blocked.blockingOfferSlotId });
+  unrelated.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.equal((await unrelated.next()).activeCount, 0);
+  assert.ok(change.retiredOfferSlotId);
+  assert.equal(refusal.blockingOfferSlotId, undefined);
+  // The already-open stream supplies a barrier after the offer and refusal.
+  // Neither transition should publish a generic capacity wake to any observer.
+  watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.equal((await watch.next()).capacityChanged, undefined);
+  const next = await (await acquire(root, 70, t, { noWait: true })).admit();
+  await next.release();
+});
+
+test('capacity watch keeps a separate holder release while a no-wait offer retires', linux, async t => {
+  const { root } = await fixture(t);
+  const holder = await (await acquire(root, 35, t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+
+  const offer = await acquire(root, 35, t, { noWait: true });
+  const reserved = await offer.next();
+  assert.equal(reserved.kind, 'reserved');
+  const refused = await (await acquire(root, 65, t, { noWait: true, capacityWatchId })).next();
+  assert.equal(refused.capacityReason, 'memory');
+  assert.equal(refused.blockingOfferSlotId, undefined);
+  await holder.release();
+  // The no-wait offer is still held here. A real release must wake the watcher
+  // even though the number of held slots is back at its previous value.
+  assert.deepEqual(await watch.next(), { kind: 'sample', capacityChanged: true, capacityReason: 'memory',
+    capacityWatchId, capacityWatchSequence: 1 });
+  const release = await requestAdmissionSample(root);
+  assert.equal(release.unreservedMemoryKiB, 65);
+  offer.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
+  const refusal = await offer.next();
+  assert.equal(refusal.preGrant, true);
+  assert.equal(refusal.blockingOfferSlotId, undefined);
+  watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.equal((await watch.next()).capacityChanged, undefined);
+});
+
+test('capacity watch crosses the younger memory bound and reconnect has a fresh baseline', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  const gib = 1024 * 1024;
+  let availableMemoryKiB = 0.75 * gib;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 8 * gib }) });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId, capacityChanged } = await watch.next();
+  assert.equal(capacityChanged, false);
+  assert.equal(typeof capacityWatchId, 'string');
+  const attempt = async (floorKiB, id = capacityWatchId) =>
+    (await acquire(root, floorKiB, t, { noWait: true, capacityWatchId: id })).next();
+  for (const demand of [3 * gib, gib, gib]) {
+    const refused = await attempt(demand);
+    assert.equal(refused.reason, 'HSTACK_MEMORY_BUSY');
+    assert.equal(refused.preGrant, true);
+    assert.equal(refused.capacityWatchArmed, true);
+    assert.equal(refused.capacityReason, 'memory');
+  }
+
+  availableMemoryKiB = 0.875 * gib;
+  await clock.tick();
+  watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.equal((await watch.next()).capacityChanged, undefined);
+  // sample ends the connection. Rebind once without synthesizing an edge.
+  const reconnected = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => reconnected.socket.destroy());
+  const baseline = await reconnected.next();
+  assert.equal(baseline.capacityChanged, false);
+  assert.notEqual(baseline.capacityWatchId, capacityWatchId);
+  const stale = await attempt(gib);
+  assert.equal(stale.reason, 'HSTACK_CAPACITY_WATCH_STALE');
+  assert.equal(stale.preGrant, true);
+  assert.equal(stale.capacityWatchArmed, undefined);
+  for (const demand of [3 * gib, gib, gib]) {
+    assert.equal((await attempt(demand, baseline.capacityWatchId)).capacityWatchArmed, true);
+  }
+
+  availableMemoryKiB = 1.5 * gib;
+  await clock.tick();
+  assert.deepEqual(await reconnected.next(), { kind: 'sample', capacityChanged: true, capacityReason: 'memory',
+    capacityWatchId: baseline.capacityWatchId, capacityWatchSequence: 1 });
+  assert.equal((await attempt(3 * gib, baseline.capacityWatchId)).reason, 'HSTACK_MEMORY_BUSY');
+  const start = await (await acquire(root, gib, t, { noWait: true, capacityWatchId: baseline.capacityWatchId })).admit();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+  reconnected.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.equal((await reconnected.next()).capacityChanged, undefined);
+  await start.release();
+});
+
+test('named memory recovery can clear a refusal while its provisional blocker keeps running', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  let availableMemoryKiB = 55;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }) });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const first = await acquire(root, 40, t, { noWait: true });
+  const contend = () => acquire(root, 30, t, { noWait: true, capacityWatchId });
+  const refused = await (await contend()).next();
+  const running = await first.admit();
+  assert.equal(refused.blockingOfferSlotId, running.admitted.slotId);
+  assert.equal(refused.capacityReason, 'memory');
+  availableMemoryKiB = 80;
+  await clock.tick();
+  const edge = await watch.next();
+  assert.equal(edge.capacityReason, 'memory');
+  const second = await (await contend()).admit();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+  await second.release();
+  await running.release();
+});
+
+test('broker orders capacity edges against the refusal that armed them across sockets', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  let availableMemoryKiB = 20;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }) });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId, capacityWatchSequence } = await watch.next();
+  const refuse = async floor => (await acquire(root, floor, t, { noWait: true, capacityWatchId })).next();
+
+  const low = await refuse(30);
+  availableMemoryKiB = 40;
+  await clock.tick();
+  const high = await refuse(50);
+  // Read the older edge after the newest refusal, like a controller whose
+  // watch relay and launched attempt complete in the opposite order.
+  const olderEdge = await watch.next();
+  assert.equal(low.capacityWatchSequence, capacityWatchSequence);
+  assert.ok(olderEdge.capacityWatchSequence > low.capacityWatchSequence);
+  assert.equal(olderEdge.capacityWatchSequence, high.capacityWatchSequence);
+  availableMemoryKiB = 60;
+  await clock.tick();
+  const newerEdge = await watch.next();
+  assert.ok(newerEdge.capacityWatchSequence > high.capacityWatchSequence);
+});
+
+test('one memory edge retires the old pass before another first-fit pass rearms', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  let availableMemoryKiB = 20;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }) });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const attempt = floor => acquire(root, floor, t, { noWait: true, capacityWatchId });
+  for (let pass = 1; pass <= 4; pass += 1) {
+    availableMemoryKiB = 20;
+    assert.equal((await (await attempt(75)).next()).capacityReason, 'memory');
+    assert.equal((await (await attempt(30)).next()).capacityReason, 'memory');
+    availableMemoryKiB = 50;
+    await clock.tick();
+    const edge = await watch.next();
+    assert.equal(edge.capacityWatchSequence, pass);
+    if (pass === 4) {
+      // The old request was withdrawn and the young one went to an alternate
+      // worker. Neither will rearm on this worker after the latest edge.
+      break;
+    }
+    const younger = await (await attempt(30)).admit();
+    await younger.release();
+  }
+  availableMemoryKiB = 100;
+  await clock.tick();
+  watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.equal((await watch.next()).capacityChanged, undefined, 'covered refusals cannot outlive their delivered pass');
 });
 
 test('a typecheck declaring its own class cannot reserve more than half of host memory', linux, async t => {
@@ -5900,6 +6239,17 @@ for (const elapsed of [false, true]) test(`a protected compiler lends only the s
   if (elapsed) {
     assert.equal((await (await follower(1)).next()).kind, 'refused', 'two seconds cannot fit the remaining second');
     now += 1_001;
+  }
+  if (!elapsed) {
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    const refused = await (await acquire(root, 3 * gib, t, { cpuCost: 1, queueFirst: true, noWait: true, capacityWatchId })).next();
+    assert.equal(refused.capacityWatchArmed, true);
+    assert.equal(refused.capacityReason, 'memory');
+    await clock.tick();
+    watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+    assert.equal((await watch.next()).capacityChanged, undefined, 'unused raw memory cannot bypass the actual head surplus');
   }
   assert.equal((await (await follower(3)).next()).kind, 'refused', '3 GiB would use the head’s 40 GiB host floor');
   assert.equal((await (await follower(1, 3)).next()).kind, 'refused', 'three cores would leave too few for the head');

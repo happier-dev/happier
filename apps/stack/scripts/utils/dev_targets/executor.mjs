@@ -174,6 +174,155 @@ export async function watchDevTargetAdmission({ target, stackBaseDir, env = proc
   return result;
 }
 
+/** One existing SSH and custody lifetime carries the worker's offers. */
+export function openDevTargetExactAdmission({ worker, env = process.env, signal, onCapacity, onUnavailable }, dependencies = {}) {
+  const { name, connection } = worker;
+  const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostMemoryFloorKiB, hostDiskFloorBytes } = connection;
+  const target = { name, platform: 'posix', ssh: alias, sshConfigFile: config, cliHomeDir, repoDir: executorRepoDir, remotePath };
+  const stop = new AbortController();
+  const scopeSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  const ready = Promise.withResolvers();
+  const attempts = new Map();
+  let child;
+  let endCode;
+  let capacityWatchId;
+  // The carrier already owns a remote lifeline. Closing it joins normal
+  // custody teardown without opening another SSH session to send a cancel.
+  const closeInput = () => child?.stdin.end();
+  const send = frame => child.stdin.write(`${JSON.stringify(frame)}\n`, error => {
+    if (error) stop.abort(error);
+  });
+  const settle = (attempt, result) => attempt.settling ??= (async () => {
+    attempt.transfer.abort();
+    await attempt.preparation;
+    attempts.delete(attempt.id);
+    attempt.done.resolve({ worker: name, ...result });
+  })();
+  const onLine = ({ stream, line }) => {
+    if (stream !== 'stdout') return;
+    let frame;
+    try { frame = JSON.parse(line); } catch { return; }
+    const { capacityWatchSequence } = frame ?? {};
+    if (frame?.kind === 'baseline' && !endCode && typeof frame.capacityWatchId === 'string' && frame.capacityWatchId
+      && capacityWatchSequence === 0) {
+      capacityWatchId = frame.capacityWatchId;
+      ready.resolve(true);
+      onCapacity?.({ kind: 'baseline', capacityWatchId, capacityWatchSequence });
+      return;
+    }
+    if (capacityWatchId && frame?.capacityWatchId === capacityWatchId
+      && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence > 0) {
+      if (frame.kind === 'edge' && typeof frame.capacityReason === 'string' && frame.capacityReason) {
+        onCapacity?.({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason: frame.capacityReason });
+        return;
+      }
+      if (frame.kind === 'offer-retired' && typeof frame.retiredOfferSlotId === 'string' && frame.retiredOfferSlotId) {
+        onCapacity?.({ kind: 'offer-retired', capacityWatchId, capacityWatchSequence, retiredOfferSlotId: frame.retiredOfferSlotId });
+        return;
+      }
+    }
+    if (frame?.kind === 'unknown' && !endCode) {
+      capacityWatchId = undefined;
+      const terminal = frame.terminal === true;
+      if (terminal) endCode = frame.code ?? 'worker-exact-scope-ended';
+      onUnavailable?.({ code: frame.code, terminal });
+      return;
+    }
+    if ((frame?.kind === 'scope-ready' || frame?.kind === 'baseline') && !endCode && !capacityWatchId) {
+      endCode = 'worker-admission-capacity-watch-unsupported';
+      onUnavailable?.({ code: endCode, terminal: true });
+      stop.abort();
+      return;
+    }
+    const attempt = attempts.get(frame?.attemptId);
+    if (!attempt) return;
+    if (frame.kind === 'grant' && !attempt.granted) {
+      attempt.granted = true;
+      attempt.onGrant?.({ slotId: frame.slotId, admittedAt: frame.admittedAt });
+    } else if (frame.kind === 'transfer' && attempt.granted && !attempt.preparation && !attempt.transfer.signal.aborted) {
+      attempt.preparation = Promise.resolve().then(async () => {
+        const launch = await attempt.preparePayload({ signal: attempt.transfer.signal });
+        if (typeof launch !== 'string') throw new TypeError('Invalid exact payload');
+        if (!attempt.transfer.signal.aborted) send({ kind: 'payload', attemptId: attempt.id, launch });
+      }).catch(error => {
+        if (attempt.transfer.signal.aborted) return;
+        attempt.preparationError = error?.code ?? 'worker-exact-transfer-failed';
+        send({ kind: 'cancel', attemptId: attempt.id });
+      });
+    } else if (frame.kind === 'stream') {
+      attempt.onOutput?.({ stream: frame.stream, data: frame.data });
+    } else if (frame.kind === 'settled') {
+      const code = attempt.preparationError ?? frame.code;
+      void settle(attempt, { status: frame.status, ...(code ? { code } : {}),
+        ...(!attempt.granted && frame.preGrant === true ? { preGrant: true,
+          ...(frame.blockingOfferSlotId ? { blockingOfferSlotId: frame.blockingOfferSlotId } : {}),
+          ...(frame.capacityWatchArmed === true && typeof frame.capacityReason === 'string' && frame.capacityReason
+            && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence >= 0
+            ? { capacityWatchArmed: true, capacityReason: frame.capacityReason, capacityWatchSequence } : {}),
+        } : {}),
+        ...(!attempt.granted && frame.ineligible ? { ineligible: true } : {}),
+      });
+    }
+  };
+  scopeSignal.addEventListener('abort', closeInput, { once: true });
+  const completion = runDevTargetCommand({
+    target, env, controlStdin: true, silent: true, persistOutput: false, onLine,
+    sourceAdmission: 'skip', dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
+    commandArgs: ['node', './apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs', '--scope', cliHomeDir, name],
+    environment: {
+      HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: `${cliHomeDir}/cache`,
+      ...(hostMemoryFloorKiB > 0 ? { HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(hostMemoryFloorKiB) } : {}),
+      ...(Number.isSafeInteger(hostDiskFloorBytes) ? { HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(hostDiskFloorBytes) } : {}),
+    },
+  }, { ...dependencies, spawnProcess: input => {
+    scopeSignal.throwIfAborted();
+    child = (dependencies.spawnProcess ?? defaultSpawnProcess)(input);
+    child.stdin.on('error', () => {});
+    return child;
+  } }).catch(error => ({ code: 1, error })).then(async result => {
+    scopeSignal.removeEventListener('abort', closeInput);
+    const reportUnavailable = !endCode && !scopeSignal.aborted;
+    endCode ??= result?.diagnosticReason ?? result?.error?.code ?? 'worker-exact-scope-ended';
+    ready.resolve(false);
+    await Promise.all([...attempts.values()].map(attempt => settle(attempt, { status: result?.code === 130 ? 130 : 255,
+      code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' })));
+    if (reportUnavailable) onUnavailable?.({ code: endCode, terminal: true });
+    return result;
+  });
+  return {
+    completion,
+    async attempt({ attemptId, admission, arrivedAt, queueFirst, signal: attemptSignal, onGrant, preparePayload, onOutput }) {
+      const offeredWatchId = capacityWatchId;
+      const cancelled = Promise.withResolvers();
+      const cancel = () => cancelled.resolve(false);
+      attemptSignal?.addEventListener('abort', cancel, { once: true });
+      if (attemptSignal?.aborted) cancel();
+      const opened = await Promise.race([ready.promise, cancelled.promise]);
+      attemptSignal?.removeEventListener('abort', cancel);
+      if (attemptSignal?.aborted) return { worker: name, status: 130 };
+      if (!opened || endCode || scopeSignal.aborted || child?.stdin.destroyed) {
+        return { worker: name, status: 255, code: endCode ?? 'worker-exact-scope-ended' };
+      }
+      if (!capacityWatchId || (offeredWatchId && offeredWatchId !== capacityWatchId)) {
+        return { worker: name, status: 75, code: 'worker-admission-broker-disconnected' };
+      }
+      const attempt = { id: attemptId, done: Promise.withResolvers(), transfer: new AbortController(), onGrant, preparePayload, onOutput };
+      const cancelAttempt = () => {
+        attempt.transfer.abort();
+        send({ kind: 'cancel', attemptId });
+      };
+      attempts.set(attemptId, attempt);
+      try {
+        send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId });
+        attemptSignal?.addEventListener('abort', cancelAttempt, { once: true });
+        if (attemptSignal?.aborted) cancelAttempt();
+        return await attempt.done.promise;
+      } finally { attemptSignal?.removeEventListener('abort', cancelAttempt); }
+    },
+  };
+}
+
 async function flushDevTarget(
   { target, stackBaseDir, env = process.env, timeoutMs = null },
   { runCaptureResult: runCaptureResultImpl = defaultRunCaptureResult } = {},
