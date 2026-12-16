@@ -18,9 +18,8 @@ export function StoreSkillListing(props: Readonly<{
     children: (state: StoreSkillListingState) => React.ReactNode;
 }>): React.ReactNode {
     const params = React.useMemo<OpenSkillAddModalParams>(() => ({ initialSelection: props.selection,
-        sourceId: props.selection.sourceId, onAdded: props.onAdded }),
-    [props.selection.sourceId, props.selection.itemId, props.selection.version, props.onAdded]);
-    return <SkillAddController params={params} onClose={props.onClose}>{(config, resolving, requestClose) => props.children({
+        sourceId: props.selection.sourceId }), [props.selection.sourceId, props.selection.itemId, props.selection.version]);
+    return <SkillAddController params={params} onClose={props.onClose} onOpenSaved={props.onAdded ?? props.onClose}>{(config, resolving, requestClose) => props.children({
         config, resolving, requestClose, item: config?.catalog.items.find(item => item.sourceId === props.selection.sourceId
             && item.itemId === props.selection.itemId && (!props.selection.version || item.version === props.selection.version)) ?? null,
     })}</SkillAddController>;

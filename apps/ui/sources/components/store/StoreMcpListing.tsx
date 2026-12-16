@@ -19,9 +19,9 @@ export function StoreMcpListing(props: Readonly<{
     children: (state: StoreMcpListingState) => React.ReactNode;
 }>): React.ReactNode {
     const params = React.useMemo<OpenMcpAddModalParams>(() => ({ initialSelection: props.selection,
-        sourceId: props.selection.sourceId, onAdded: props.onAdded, continuationId: props.continuationId }),
-    [props.selection.sourceId, props.selection.itemId, props.selection.version, props.onAdded, props.continuationId]);
-    return <McpAddController params={params} onClose={props.onClose}>
+        sourceId: props.selection.sourceId, continuationId: props.continuationId }),
+    [props.selection.sourceId, props.selection.itemId, props.selection.version, props.continuationId]);
+    return <McpAddController params={params} onClose={props.onClose} onOpenSaved={props.onAdded ?? props.onClose}>
         {(config, resolving) => props.children({ config, resolving, item: config?.catalog.items.find((item): item is RegistryCatalogItemSummary =>
             !isMcpAddSuggestion(item) && item.sourceId === props.selection.sourceId && item.itemId === props.selection.itemId
             && (!props.selection.version || item.version === props.selection.version)) ?? null })}

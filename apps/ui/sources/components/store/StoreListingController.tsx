@@ -16,7 +16,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useStoreBrowserProfileScope, useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
@@ -274,19 +274,23 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
 export function StoreListingController(props: Readonly<{
     reference: Exclude<MarketplaceCatalogReferenceV1, { type: 'software' }>;
     onClose: () => void;
+    onOpen?: (href: Href) => void;
     continuationId?: string;
     children: (state: StoreListingState) => React.ReactNode;
 }>): React.ReactNode {
-    const { reference, children, onClose } = props;
+    const { reference, children, onClose, onOpen } = props;
     const router = useRouter();
-    const openMcp = React.useCallback<NonNullable<React.ComponentProps<typeof StoreMcpListing>['onAdded']>>((serverId, options) => {
-        const result = runGuardedNavigation(() => router.push(mcpServerRoute(serverId, options) as never));
-        if (result !== true) fireAndForget(result, { tag: 'StoreListingController.mcp' });
-    }, [router]);
-    const openSkill = React.useCallback((skillId: string) => {
-        const result = runGuardedNavigation(() => router.push(skillHref(skillId) as never));
-        if (result !== true) fireAndForget(result, { tag: 'StoreListingController.skill' });
-    }, [router]);
+    const openRoute = React.useCallback((href: Href) => {
+        if (onOpen) return onOpen(href);
+        const result = runGuardedNavigation(() => {
+            onClose();
+            router.push(href);
+        });
+        if (result !== true) fireAndForget(result, { tag: 'StoreListingController.open' });
+    }, [onClose, onOpen, router]);
+    const openMcp = React.useCallback<NonNullable<React.ComponentProps<typeof StoreMcpListing>['onAdded']>>((serverId, options) =>
+        openRoute(mcpServerRoute(serverId, options) as Href), [openRoute]);
+    const openSkill = React.useCallback((skillId: string) => openRoute(skillHref(skillId) as Href), [openRoute]);
     if (reference.type !== 'registryItem') {
         const href = resolveStoreContributionRoute(reference);
         return children(href ? { kind: 'continuation', href } : { kind: 'unavailable' });
@@ -318,7 +322,7 @@ export function StoreListingController(props: Readonly<{
             {state => children({ kind: 'mcpServer', ...state })}</StoreMcpListing>;
         case 'skill': return <StoreSkillListing key={key} selection={reference} onClose={onClose} onAdded={openSkill}>
             {state => children({ kind: 'skill', ...state })}</StoreSkillListing>;
-        case 'agent': return <StoreAgentListing key={key} selection={reference} onClose={onClose}>
+        case 'agent': return <StoreAgentListing key={key} selection={reference} onClose={onClose} openRoute={openRoute}>
             {state => children({ kind: 'agent', ...state })}</StoreAgentListing>;
         case 'plugin': return <StorePluginListing key={key} reference={reference}>
             {state => children({ kind: 'plugin', ...state })}</StorePluginListing>;

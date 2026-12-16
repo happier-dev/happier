@@ -116,11 +116,14 @@ type SkillAddModalProps = CustomModalInjectedProps & Readonly<{
   params: OpenSkillAddModalParams; registerDismissGuard?: (guard: CustomModalDismissGuard | null) => void;
 }>;
 type SkillAddControllerProps = SkillAddModalProps & Readonly<{
+  onOpenSaved: NonNullable<OpenSkillAddModalParams['onAdded']>;
   children: (config: CapabilityAddModalConfig<Row> | null, resolving: boolean, requestClose: () => void) => React.ReactNode;
 }>;
 
 export function SkillAddModal(props: SkillAddModalProps): React.ReactElement {
-  return <SkillAddController {...props}>{(config, resolving, requestClose) => config
+  const { onClose, params } = props;
+  const openSaved = React.useCallback((id: string) => { onClose(); params.onAdded?.(id); }, [onClose, params.onAdded]);
+  return <SkillAddController {...props} onOpenSaved={openSaved}>{(config, resolving, requestClose) => config
     ? <CapabilityAddModalBody {...props} onClose={requestClose} config={config} />
     : <SurfaceStateCard kind={resolving ? 'loading' : 'error'} size="line"
       title={resolving ? t('common.loading') : t('common.unavailable')} testID={`${TEST_ID}.unavailable`} />}
@@ -198,8 +201,7 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
     if (await exit.requestExit() && writeDraft.isCurrent()) leave();
   }, [exit.requestExit, linkDraft, uploadDraft, writeDraft.isCurrent, writeDraft.store]);
   const close = React.useCallback(() => depart(props.onClose), [depart, props.onClose]);
-  const openSkill = React.useCallback((id: string) => depart(() => { props.onClose(); params.onAdded?.(id); }),
-    [depart, params.onAdded, props.onClose]);
+  const openSkill = React.useCallback((id: string) => depart(() => props.onOpenSaved(id)), [depart, props.onOpenSaved]);
   React.useEffect(() => {
     props.registerDismissGuard?.(exit.requestExit);
     return () => props.registerDismissGuard?.(null);

@@ -268,7 +268,7 @@ export type CapabilityListingConfig<Item> = Pick<CapabilityAddModalConfig<Item>,
 export function CapabilityListingDetail<Item>(props: Readonly<{
   config: CapabilityListingConfig<Item>;
   item: Item;
-  onClose: () => void;
+  onClose?: () => void;
   /** The listing is a phone page. */
   pushed: boolean;
 }>): React.ReactElement {

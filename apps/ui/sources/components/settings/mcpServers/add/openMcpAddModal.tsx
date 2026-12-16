@@ -96,7 +96,12 @@ type McpAddModalProps = CustomModalInjectedProps & Readonly<{ params: OpenMcpAdd
   registerDismissGuard?: (guard: CustomModalDismissGuard | null) => void }>;
 
 export function McpAddModal(props: McpAddModalProps): React.ReactElement {
-  return <McpAddController {...props} inputs>{(config, resolving) => config
+  const { onClose, params } = props;
+  const openSaved = React.useCallback<NonNullable<OpenMcpAddModalParams['onAdded']>>((serverId, options) => {
+    onClose();
+    params.onAdded?.(serverId, options);
+  }, [onClose, params.onAdded]);
+  return <McpAddController {...props} onOpenSaved={openSaved} inputs>{(config, resolving) => config
     ? <CapabilityAddModalBody {...props} config={config} />
     : <>
       <ModalCardHeader inset="wide" title={t('capabilities.mcpAdd.title')} onClose={props.onClose} closeButtonTestID={`${TEST_ID}:close`} />
@@ -108,6 +113,7 @@ export function McpAddModal(props: McpAddModalProps): React.ReactElement {
 type McpAddControllerProps = McpAddModalProps & Readonly<{
   /** The dialog's Paste and Custom inputs; a Store listing reviews its one catalog item without them. */
   inputs?: true;
+  onOpenSaved: NonNullable<OpenMcpAddModalParams['onAdded']>;
   children: (config: CapabilityAddModalConfig<Row> | null, resolving: boolean) => React.ReactNode;
 }>;
 
@@ -329,10 +335,8 @@ function McpAddModalContent(props: McpAddContentProps & Readonly<{ inputs: McpAd
     if (execution.isCurrent()) leave();
   }, [inputs, execution.isCurrent]);
   const closeTask = React.useCallback(() => requestDeparture(props.onClose), [requestDeparture, props.onClose]);
-  const openServer = React.useCallback((serverId: string, options?: Readonly<{ afterRegistryAdd: true }>) => requestDeparture(() => {
-    props.onClose();
-    params.onAdded?.(serverId, options);
-  }), [requestDeparture, props.onClose, params.onAdded]);
+  const openServer = React.useCallback((serverId: string, options?: Readonly<{ afterRegistryAdd: true }>) =>
+    requestDeparture(() => props.onOpenSaved(serverId, options)), [requestDeparture, props.onOpenSaved]);
   const { sources: allSources } = useRegistrySources('mcpServer');
   const sourceTitle = React.useCallback(
     (sourceId: string) =>

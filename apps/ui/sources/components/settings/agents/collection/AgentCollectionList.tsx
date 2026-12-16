@@ -1,7 +1,7 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
-import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useGlobalSearchParams, usePathname, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -123,19 +123,23 @@ export function useOpenAgentBrowse() {
 }
 
 /** The same native continuation routes for the Add dialog and a Store listing. */
-export function useAgentAddContinuations(): Pick<OpenAgentAddModalParams, 'onOpenDefinition' | 'onOpenAgent'> {
+export function useAgentAddContinuations(openRoute?: (href: Href) => void): Pick<OpenAgentAddModalParams, 'onOpenDefinition' | 'onOpenAgent'> {
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const besideDetail = useHappierCollectionLayout()?.mode === 'split'
         && pathname.startsWith('/settings/agents/');
     return React.useMemo<Pick<OpenAgentAddModalParams, 'onOpenDefinition' | 'onOpenAgent'>>(() => ({
-        onOpenDefinition: (definitionId) => openCustomAcpEditor(router, definitionId, besideDetail),
+        onOpenDefinition: (definitionId) => {
+            if (openRoute) openRoute(createCustomAcpAgentSettingsRoute(definitionId) as Href);
+            else openCustomAcpEditor(router, definitionId, besideDetail);
+        },
         onOpenAgent: (entry) => {
-            const href = createAgentSettingsRoute(entry) as never;
+            const href = createAgentSettingsRoute(entry) as Href;
+            if (openRoute) return openRoute(href);
             const result = runGuardedNavigation(() => (besideDetail ? router.replace(href) : router.push(href)));
             if (result !== true) fireAndForget(result, { tag: 'AddAgentMenu.openAgent' });
         },
-    }), [besideDetail, router]);
+    }), [besideDetail, openRoute, router]);
 }
 
 export const AddAgentMenu = React.memo(function AddAgentMenu(props: Readonly<{

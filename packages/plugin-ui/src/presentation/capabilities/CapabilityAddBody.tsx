@@ -1026,8 +1026,8 @@ export type HappierCapabilityListingDetailProps<Item> = Readonly<{
   detailScrollOffset?: { current: number };
   /** The primary resolved `then: 'close'`: the caller continues to the added item. */
   onAdded?: (result: Readonly<{ itemId: string }>) => void;
-  /** Leaves the listing (Done, or the after-add way to the item). */
-  onClose: () => void;
+  /** Closes the listing before an after-add action. Omit when the footer callbacks own departure. */
+  onClose?: () => void;
   /** The listing is a phone page: the action takes its own full-width line. */
   pushed: boolean;
   phone: boolean;
@@ -1122,7 +1122,7 @@ function AddDetail<Item>(
     beginOperation: () => boolean;
     finishOperation: (error: string | null) => void;
     primaryDisplay: 'primary' | 'secondary';
-    onCloseDialog: () => void;
+    onCloseDialog: (() => void) | undefined;
     onPrimaryDone: (
       result: Readonly<{ itemId: string; then?: 'close' | 'stay' }>,
     ) => void;
@@ -1177,7 +1177,7 @@ function AddDetail<Item>(
                   title={afterAdd.open.label}
                   display={nextLeads ? props.primaryDisplay : 'secondary'}
                   onPress={() => {
-                    props.onCloseDialog();
+                    props.onCloseDialog?.();
                     afterAdd.open?.onPress();
                   }}
                   testID={`${props.testID}:open-added`}
@@ -1188,7 +1188,7 @@ function AddDetail<Item>(
               title={labels.done}
               display={nextLeads ? 'secondary' : props.primaryDisplay}
               onPress={() => {
-                props.onCloseDialog();
+                props.onCloseDialog?.();
                 afterAdd.onDone?.();
               }}
               testID={`${props.testID}:done`}

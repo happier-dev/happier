@@ -13,7 +13,7 @@ import type {
 
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import {
   CapabilityAddModalBody,
   openCapabilityAddModalHost,
@@ -241,10 +241,16 @@ export function AgentAddModal(props: AgentAddModalProps): React.ReactElement {
 
 /** Reuse the selected-read, plugin handoff and setup/receipt controller in every listing host. */
 export function AgentAddController(props: AgentAddModalProps & Readonly<{
+  openRoute?: (href: Href) => void;
   children: (config: CapabilityAddModalConfig<AgentAddRow>, resolving: boolean) => React.ReactNode;
 }>): React.ReactNode {
-  const { params, onAddedStay } = props;
+  const { params, onAddedStay, onClose, openRoute } = props;
   const router = useRouter();
+  const openPluginReview = React.useCallback((href: ReturnType<typeof buildPluginListingRoute>) => {
+    if (openRoute) return openRoute(href);
+    onClose();
+    router.push(href);
+  }, [onClose, openRoute, router]);
   const { theme } = useUnistyles();
   const scope = useAccountSettingsScope();
   const execution = useMountedActionExecution(scope);
@@ -598,8 +604,7 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
               ...(row.summary.problem ? { disabledReason: t('capabilities.agentAdd.detail.unsupportedEntry') } : {}),
               onPress: async () => {
                 if (row.summary.problem || currentDraft(row) !== draft) return null;
-                props.onClose();
-                router.push(buildPluginListingRoute('settings', { sourceId: row.summary.sourceId,
+                openPluginReview(buildPluginListingRoute('settings', { sourceId: row.summary.sourceId,
                   itemId: row.summary.itemId, pluginId: listing.pluginId, version: listing.distribution.version }));
                 return null;
               },
@@ -630,6 +635,7 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
                     }),
                     onPress: () => { if (rowCurrent(row)) params.onOpenDefinition(addedState.definitionId); },
                   },
+                  ...(openRoute ? { onDone: onClose } : {}),
                 },
               }
             : {}),
@@ -691,8 +697,9 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
       seedRead.loading,
       seedRead.error,
       seedRead.refresh,
-      props.onClose,
-      router,
+      onClose,
+      openRoute,
+      openPluginReview,
       rows,
       acpSourceId,
       scope,

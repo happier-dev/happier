@@ -16,6 +16,7 @@ import {
   useIsFocused,
   useRouter,
   useLocalSearchParams,
+  type Href,
 } from '@/components/appShell/workspace/destinationRoute';
 import { CapabilityListingDetail } from '@/components/capabilities/add/CapabilityAddModal';
 import type { CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
@@ -272,12 +273,16 @@ export function StoreListingPage(
   const router = useRouter();
   const params = useLocalSearchParams<{ continuation?: string }>();
   const maxWidth = useLayoutMaxWidthStyle();
-  const close = React.useCallback(() => {
-    releaseMcpAddDraftContinuation(typeof params.continuation === 'string' ? params.continuation : undefined);
-    const result = runGuardedNavigation(() => router.back());
+  const leave = React.useCallback((href?: Href) => {
+    const result = runGuardedNavigation(() => {
+      releaseMcpAddDraftContinuation(typeof params.continuation === 'string' ? params.continuation : undefined);
+      if (href) router.replace(href);
+      else router.back();
+    });
     if (result !== true)
-      fireAndForget(result, { tag: 'StoreListingPage.close' });
+      fireAndForget(result, { tag: 'StoreListingPage.leave' });
   }, [params.continuation, router]);
+  const close = React.useCallback(() => leave(), [leave]);
   const kindWord = storeListingKindWord(props.reference);
   const pageTitle = useStoreListingPaneTitleOverride(referenceKey(props.reference));
   return (
@@ -291,6 +296,7 @@ export function StoreListingPage(
             presentation="page"
             continuationId={typeof params.continuation === 'string' ? params.continuation : undefined}
             onClose={close}
+            onOpen={leave}
           />
         </StoreListingPaneTitleContext.Provider>
       </View>
@@ -310,6 +316,7 @@ export function StoreListingBody(
     presentation: Presentation;
     continuationId?: string;
     onClose: () => void;
+    onOpen?: (href: Href) => void;
   }>,
 ): React.ReactElement {
   const phone = useDeviceType() === 'phone';
@@ -339,7 +346,7 @@ export function StoreListingBody(
   const reference = props.reference;
   return (
     <ListingTitleFocus>
-      <StoreListingController reference={reference} onClose={props.onClose} continuationId={props.continuationId}>
+      <StoreListingController reference={reference} onClose={props.onClose} onOpen={props.onOpen} continuationId={props.continuationId}>
         {(state) => (
           <ListingContent
             state={state}
@@ -449,7 +456,6 @@ function ListingContent(
           <CapabilityListingDetail
             config={state.config}
             item={state.item}
-            onClose={props.onClose}
             pushed={props.pushed}
           />
         );
@@ -471,7 +477,6 @@ function ListingContent(
           <CapabilityListingDetail
             config={state.config}
             item={state.item}
-            onClose={props.onClose}
             pushed={props.pushed}
           />
         );

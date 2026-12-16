@@ -10,6 +10,8 @@ const nav = vi.hoisted(() => {
   const stack: Entry[] = [{ pathname: '/plugins', params: {} }];
   const listeners = new Set<() => void>();
   let version = 0;
+  let deferredBrowserBack: (() => void) | null = null;
+  let queueBrowserBack = false;
   const resetOverrides = { current: () => {} };
   const notify = () => {
     version += 1;
@@ -31,6 +33,10 @@ const nav = vi.hoisted(() => {
     };
     return { pathname, params: { ...params } };
   };
+  const back = () => {
+    if (stack.length > 1) stack.pop();
+    notify();
+  };
   return {
     stack,
     /** What the page publishes to its native bar, newest last. */
@@ -44,6 +50,8 @@ const nav = vi.hoisted(() => {
     version: () => version,
     top: () => stack[stack.length - 1]!,
     reset: () => {
+      deferredBrowserBack = null;
+      queueBrowserBack = false;
       stack.splice(0, stack.length, { pathname: '/plugins', params: {} });
       notify();
     },
@@ -51,9 +59,19 @@ const nav = vi.hoisted(() => {
       stack.push(parse(href));
       notify();
     },
-    back: () => {
-      if (stack.length > 1) stack.pop();
+    replace: (href: unknown) => {
+      stack[stack.length - 1] = parse(href);
       notify();
+    },
+    back: () => {
+      if (queueBrowserBack) deferredBrowserBack = back;
+      else back();
+    },
+    deferBrowserBack: () => { queueBrowserBack = true; },
+    flushBrowserBack: () => {
+      queueBrowserBack = false;
+      deferredBrowserBack?.();
+      deferredBrowserBack = null;
     },
     setParams: (value: Record<string, string | undefined>) => {
       const top = stack[stack.length - 1]!;
@@ -92,6 +110,7 @@ installPromptRegistriesCommonModuleMocks({
       params: () => nav.top().params,
       router: {
         push: nav.push,
+        replace: nav.replace,
         back: nav.back,
         setParams: nav.setParams,
         canGoBack: () => nav.stack.length > 1,
@@ -804,6 +823,58 @@ it('hands native MCP Text edits through a lazy pane-to-page transition without U
   await waitForHomeGovernance(() => expect(screen.findByTestId('mcp.add.env.row.0')).not.toBeNull());
   await measureEnv();
   expect(screen.findHostByTestId(field)?.props.value).toBeUndefined();
+});
+
+it('opens the acknowledged MCP server from a pushed listing and Back returns to the Store job', async () => {
+  const { buildStoreListingRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+  const { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema } =
+    await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
+  const reference = { type: 'registryItem', kind: 'mcpServer', sourceId: 'builtin:mcp-registry',
+    itemId: 'io.github.microsoft/playwright-mcp', version: '0.0.86' } as const;
+  const server = { name: reference.itemId, title: 'Playwright', description: 'Control a browser', version: reference.version,
+    packages: [{ registryType: 'npm', identifier: '@playwright/mcp', version: reference.version,
+      transport: { type: 'stdio' } }] };
+  type McpCatalogContent = Extract<NonNullable<ReturnType<typeof McpServerCatalogRowMutationV1Schema.parse>['content']>, { t: 'plain' }>;
+  let content: McpCatalogContent = { t: 'plain', v: { v: 1, servers: [], bindings: [] } };
+  let revision = 1;
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://store-mcp-open-saved.test',
+    { key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] } }, 'updated', {
+      handleRequest: async (path, init) => {
+        if (path !== MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return null;
+        if (init?.method !== 'POST') return Response.json({ status: 'present', revision, content });
+        const mutation = McpServerCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
+        if (mutation.expectedRevision !== revision || mutation.content?.t !== 'plain') {
+          return Response.json({ status: 'conflict', revision });
+        }
+        content = mutation.content;
+        revision += 1;
+        return Response.json({ status: 'updated', revision, cursor: revision });
+      },
+      handleExternalRequest: async href => {
+        const url = new URL(href);
+        if (url.hostname !== 'registry.modelcontextprotocol.io') return new Response(null, { status: 503 });
+        return Response.json(url.pathname.endsWith('/v0.1/servers') ? { servers: [{ server }], metadata: { count: 1 } } : { server });
+      },
+    });
+  onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); nav.reset(); });
+  nav.reset();
+  detailsPane.available = false;
+  nav.setParams({ view: 'job', job: 'browser' });
+  nav.push(buildStoreListingRoute(reference, null));
+  const screen = await renderScreen(<AppPaneProvider><Harness nativeListing /></AppPaneProvider>);
+  await waitForHomeGovernance(() => expect(screen.findAllByTestId('mcp.add:primary')
+    .find(node => typeof node.props.onPress === 'function')?.props.disabled).toBe(false));
+  await press(screen, 'mcp.add:primary');
+  await waitForHomeGovernance(() => expect(content.v.servers).toHaveLength(1));
+  await waitForHomeGovernance(() => expect(screen.findByTestId('mcp.add:added')).not.toBeNull());
+
+  // Expo's browser Back traversal settles after the press has already pushed the next route.
+  nav.deferBrowserBack();
+  await press(screen, 'mcp.add:open-added');
+  await act(async () => { nav.flushBrowserBack(); });
+  expect(nav.top()).toEqual({ pathname: `/settings/mcp/${content.v.servers[0]!.id}`, params: { afterRegistryAdd: '1' } });
+  await act(async () => { nav.back(); });
+  expect(nav.top()).toEqual({ pathname: '/plugins', params: { view: 'job', job: 'browser' } });
 });
 
 const selected = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
