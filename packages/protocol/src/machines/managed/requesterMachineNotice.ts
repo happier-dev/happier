@@ -9,6 +9,8 @@ export const requesterMachineNoticeEnglish = {
     runsOn: ({ owner, machine }: { owner: string; machine: string }) => `Runs on ${owner}’s ${machine}`,
     runsOnSomeoneElses: ({ machine }: { machine: string }) => `Runs on someone else’s ${machine}`,
     toldOnce: 'Your Happier sign-in is stored on this machine while you work on it. Anyone with terminal or agent access could use your account and see your sessions’ files there.',
+    /** A Session start the Home made scoped: no sign-in or Account key goes to that Machine. */
+    scopedStart: 'They can see everything in the Sessions you start there. Starting one doesn’t give them your Happier sign-in or Account key.',
 };
 
 // Object rows mark a pending notice. Discard all fields, including old owner text.

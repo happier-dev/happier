@@ -16,7 +16,9 @@ export type MachineSharingCopy = Readonly<{
     /** Machine grant access class: Full lets whoever controls the Machine read a recipient's Account; Restricted never sends it. */
     accessClass: Readonly<{ full: string; restricted: string; grantLabel: string; fullDetail: string; restrictedDetail: string;
         restrictedForMe: string; restrictedForMeDetail: string; reasonMachine: string; reasonSource: string; reasonDirect: string; reasonRestricted: string;
-        reasonThrough: string; firstUseTitle: string; firstUseBody: string; firstUseContinue: string; firstUseRestrict: string; thisMachine: string }>;
+        reasonThrough: string; firstUseTitle: string; firstUseBody: string; firstUseContinue: string; firstUseRestrict: string; thisMachine: string;
+        /** Before the first Session start the Home made scoped: what the Machine's owner can see, with no sign-in sent. */
+        scopedStartTitle: string; scopedStartBody: string; scopedStartContinue: string }>;
     /** Guest execution without separate users: the people added run as the owner. */
     fallback: Readonly<{ lead: string;
         /** Said to the owner when sharing a Machine whose isolation is off: the people added work as them. */
@@ -75,6 +77,9 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             firstUseBody: (parameters: Readonly<{ owner: string; machine: string }>) => format(copy.accessClass.firstUseBody, parameters),
             firstUseContinue: copy.accessClass.firstUseContinue, firstUseRestrict: copy.accessClass.firstUseRestrict,
             thisMachine: copy.accessClass.thisMachine,
+            scopedStartTitle: (parameters: Readonly<{ owner: string }>) => format(copy.accessClass.scopedStartTitle, parameters),
+            scopedStartBody: (parameters: Readonly<{ owner: string; machine: string }>) => format(copy.accessClass.scopedStartBody, parameters),
+            scopedStartContinue: copy.accessClass.scopedStartContinue,
         },
         fallback: {
             lead: machine(copy.fallback.lead), ownerLead: machine(copy.fallback.ownerLead), detail: machine(copy.fallback.detail), offer: machine(copy.fallback.offer),

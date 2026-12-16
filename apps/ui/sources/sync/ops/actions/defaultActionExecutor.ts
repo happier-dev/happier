@@ -284,7 +284,7 @@ import { captureLazyActionAccountContext, captureApprovalSettlementAccount, with
 import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
-import { askBeforeFirstFullUse } from '@/sync/ops/account/requesterMachineNotice';
+import { askBeforeFirstMachineUse } from '@/sync/ops/account/requesterMachineNotice';
 import { MachineAccessMutationResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
 import { createReviewLinkMaterialRegistry, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
@@ -1167,14 +1167,17 @@ function deferActionPort<T>(create: () => T): () => T {
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
       let startsScoped = disposition?.kind === 'requester' && disposition.sessionStart === 'scoped';
-      // The first Full use of a teammate's Machine is asked about in the app; Restrict narrows the person's own share first.
-      if (disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full' && context.surface === 'ui') {
-        const answer = await askBeforeFirstFullUse(accountContext, { serverId, machineId: executionTarget.machineId,
+      // The first use of another person's Machine is asked about in the app. A start the Home made scoped says what that
+      // person can see; a Full use also offers Restrict, which narrows the person's own share first.
+      const restrictableSources = startsScoped ? [] : disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full'
+        ? disposition.accessClass.restrictableSources : null;
+      if (disposition?.kind === 'requester' && restrictableSources && context.surface === 'ui') {
+        const answer = await askBeforeFirstMachineUse(accountContext, { serverId, machineId: executionTarget.machineId,
           owner: disposition.disclosure.custodian.displayName || disposition.disclosure.custodian.accountId,
-          canRestrict: disposition.accessClass.restrictableSources.length > 0 });
+          canRestrict: restrictableSources.length > 0, startsScoped });
         accountContext.assertCurrent();
         if (answer === 'dismissed') return { type: 'error' as const, code: 'cancelled' as const, retryable: false as const };
-        if (answer === 'restrict') for (const principal of disposition.accessClass.restrictableSources) {
+        if (answer === 'restrict') for (const principal of restrictableSources) {
           const saved = await machineAccessAction!({ actionId: 'machines.access.grant.set',
             input: { serverId, machineId: executionTarget.machineId, principal, restrictSelf: true }, context: context ?? {}, ...(signal ? { signal } : {}) });
           accountContext.assertCurrent();

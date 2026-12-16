@@ -161,11 +161,12 @@ export async function continueUiRequesterMachineFirstFullUse<T>(
     return result;
 }
 
-/** The person's answer to the question asked before their first use of a teammate's Machine. */
+/** The person's answer to the question asked before their first use of another person's Machine, Full or scoped. */
 export function installPersonFirstUseAnswerBoundary(): () => void {
     const ask = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (title, _message, buttons) => {
         const { t } = await import('@/text');
-        const answer = buttons?.find(button => button.text === t('machines.sharing.accessClass.firstUseContinue'));
+        const go = [t('machines.sharing.accessClass.firstUseContinue'), t('machines.sharing.accessClass.scopedStartContinue')];
+        const answer = buttons?.find(button => button.text !== undefined && go.includes(button.text));
         if (!answer) throw new Error(`Unexpected question: ${title}`);
         answer.onPress?.();
     });

@@ -41,13 +41,15 @@ export function tellRequesterMachineUseOnce(
 }
 
 /**
- * Before the first Full use of a teammate's Machine, say what Full means and offer Restricted (owner ruling 12-10,
- * wording 3.11–3.13). The Account KV told-once row is the memory, so an answer on any device counts. Continue records
- * it, which also keeps the later told-once notice from repeating the same news; Restrict leaves it unrecorded, so
- * widening back to Full still asks first. An unreadable row asks rather than skipping.
+ * Before the first use of another person's Machine, say what that person can see (owner ruling 12-10, wording
+ * 3.11–3.13). A Full use hands over the Account key and offers Restricted; a start the Home made scoped
+ * (`startsScoped`, PQ-PATH2 U5) carries no sign-in, so it says what the Sessions expose and only asks to Start.
+ * The Account KV told-once row is the memory, so an answer on any device counts. Continue records it, which also
+ * keeps the later told-once notice from repeating the same news; Restrict leaves it unrecorded, so widening back to
+ * Full still asks first. An unreadable row asks rather than skipping.
  */
-export async function askBeforeFirstFullUse(account: NoticeAccount, params: Readonly<{
-    serverId: string; machineId: string; owner: string; canRestrict: boolean;
+export async function askBeforeFirstMachineUse(account: NoticeAccount, params: Readonly<{
+    serverId: string; machineId: string; owner: string; canRestrict: boolean; startsScoped: boolean;
 }>): Promise<'told' | 'continue' | 'restrict' | 'dismissed'> {
     const { encryption } = await account.resolveAccountEncryption();
     const transport = createAccountKvJsonTransport({ credentials: account.credentials, request: account.request,
@@ -58,11 +60,17 @@ export async function askBeforeFirstFullUse(account: NoticeAccount, params: Read
     const machine = keepHyphenatedNameTogether(readDisplayedMachineName(record) ?? params.machineId);
     // The buttons' callbacks set it; a plain annotation would narrow it to 'dismissed' at the read below.
     let answer = 'dismissed' as 'continue' | 'restrict' | 'dismissed';
-    await Modal.alertAsync(
+    const cancel = { text: t('common.cancel'), style: 'cancel' as const };
+    if (params.startsScoped) await Modal.alertAsync(
+        t('machines.sharing.accessClass.scopedStartTitle', { owner: params.owner }),
+        t('machines.sharing.accessClass.scopedStartBody', { owner: params.owner, machine }),
+        [cancel, { text: t('machines.sharing.accessClass.scopedStartContinue'), onPress: () => { answer = 'continue'; } }],
+    );
+    else await Modal.alertAsync(
         t('machines.sharing.accessClass.firstUseTitle', { owner: params.owner }),
         t('machines.sharing.accessClass.firstUseBody', { owner: params.owner, machine }),
         [
-            { text: t('common.cancel'), style: 'cancel' },
+            cancel,
             ...(params.canRestrict ? [{ text: t('machines.sharing.accessClass.firstUseRestrict'), onPress: () => { answer = 'restrict'; } }] : []),
             { text: t('machines.sharing.accessClass.firstUseContinue'), onPress: () => { answer = 'continue'; } },
         ],

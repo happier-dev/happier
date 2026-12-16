@@ -73,7 +73,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { requesterMachineNoticeEnglish, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createExternalActionSourceMachineRpcExecution, dispatchManagedSessionStart, dispatchOriginalAccountAction, readExternalActionRequesterInvocation, readReviewedDeploymentChildRoot, requiresOriginalAccountMachineActionProof } from './externalActionExecutionAuthorization';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
@@ -3169,12 +3169,51 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           { surface: 'cli', authority: 'present_user', actionRequestId: requestId })).resolves.toMatchObject({ ok: true });
         await vi.waitFor(() => expect(requesterMachineNotices.get(key)?.value).toBe(encoded(true)));
       }
-      await vi.waitFor(() => expect(events.filter(event => event === 'notice-claim')).toHaveLength(state === 'pending with forged owner' ? 3 : 2));
+      await vi.waitFor(() => expect(events.filter(event => event === 'notice-claim')).toHaveLength(state === 'pending with forged owner' ? 2 : 1));
       const notices = () => stderr.mock.calls.filter(([value]) => String(value).includes('Your Happier sign-in is stored on this machine'));
       if (!appAlreadyTold) await vi.waitFor(() => expect(notices()).toHaveLength(1));
       expect(notices()).toHaveLength(appAlreadyTold ? 0 : 1);
       if (!appAlreadyTold) expect(String(notices()[0]?.[0])).toContain('Runs on Alice’s ');
       expect(requesterMachineNotices.get(key)?.value).toBe(encoded(true));
+    } finally { stderr.mockRestore(); }
+  });
+
+  // PQ-PATH2 U5: a Session start the Home made scoped carries no sign-in. The CLI says once whose Machine it runs on
+  // and what that person can see, and never that the sign-in is stored there.
+  it.each(['unseen', 'app already told'] as const)('prints the scoped-start notice once for Sessions that carry no sign-in (%s)', async state => {
+    const events: string[] = [];
+    const requesterMachineNotices = new Map<string, { value: string; version: number }>();
+    const key = requesterMachineNoticeKey('alice-machine');
+    const encoded = (value: unknown) => encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: value })));
+    if (state === 'app already told') requesterMachineNotices.set(key, { value: encoded(true), version: 0 });
+    const actionId = 'session.spawn_new' as const;
+    const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true, requesterMachineNotices });
+    const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      for (const creationKey of ['scoped-first', 'scoped-second']) {
+        // The fixture Home answers for `request-1`.
+        const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
+          input: { creationKey, executionTarget: placement, sessionPlacement: { kind: 'machine', target: placement },
+            directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+          target: { kind: 'machine', machineId: placement.machineId },
+          credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+          serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
+          invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+        expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived())
+          .executionAuthorization?.requesterAccountContext).toBeUndefined();
+        // The claim settles the row, so silence below is an answer and not an unfinished write.
+        await vi.waitFor(() => expect(events).toContain('notice-claim'));
+        await vi.waitFor(() => expect(requesterMachineNotices.get(key)?.value).toBe(encoded(true)));
+      }
+      const written = () => stderr.mock.calls.map(([value]) => String(value));
+      const scoped = () => written().filter(line => line.includes(requesterMachineNoticeEnglish.scopedStart));
+      if (state === 'unseen') await vi.waitFor(() => expect(scoped()).toHaveLength(1));
+      expect(scoped()).toHaveLength(state === 'unseen' ? 1 : 0);
+      if (state === 'unseen') expect(scoped()[0]).toContain('Runs on Alice’s ');
+      expect(written().some(line => line.includes(requesterMachineNoticeEnglish.toldOnce))).toBe(false);
     } finally { stderr.mockRestore(); }
   });
 

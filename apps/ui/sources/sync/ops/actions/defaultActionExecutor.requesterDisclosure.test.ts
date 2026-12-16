@@ -106,12 +106,14 @@ function answerDaemonCarriedReview(serverId: string, serverIdentityId: string, a
 const machineDispatch = vi.hoisted(() => vi.fn());
 const requesterConsent = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
 // The person's answer to a choice dialog: the button they press, or none (dismissed).
-const choiceAnswer = vi.hoisted(() => ({ text: null as string | null, titles: [] as string[] }));
+const choiceAnswer = vi.hoisted(() => ({ text: null as string | readonly string[] | null, titles: [] as string[],
+    asked: [] as { title: string; message: string | undefined; buttons: string[] }[] }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { confirm: requesterConsent, alertAsync: async (title, _message, buttons) => {
+    return createModalModuleMock({ spies: { confirm: requesterConsent, alertAsync: async (title, message, buttons) => {
         choiceAnswer.titles.push(title);
-        buttons?.find(button => button.text === choiceAnswer.text)?.onPress?.();
+        choiceAnswer.asked.push({ title, message, buttons: buttons?.map(button => button.text ?? '') ?? [] });
+        buttons?.find(button => [choiceAnswer.text].flat().includes(button.text ?? null))?.onPress?.();
     } } }).module;
 });
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
@@ -136,7 +138,7 @@ const { createDaemonApprovalExecutionOriginCurrentness } = await vi.importActual
 describe('requester credential disclosure at the human Action front door', () => {
     beforeEach(async () => {
         await harness.reset(); machineDispatch.mockReset(); requesterConsent.mockReset().mockResolvedValue(false);
-        choiceAnswer.text = null; choiceAnswer.titles = [];
+        choiceAnswer.text = null; choiceAnswer.titles = []; choiceAnswer.asked = [];
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.show).mockClear();
         machineDispatch.mockImplementation(async request => {
@@ -689,6 +691,62 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(machineDispatch).not.toHaveBeenCalled();
     });
 
+    // PQ-PATH2 U5: a start the Home makes scoped carries no sign-in. Its first use says what the owner can see, on Full
+    // and Restricted alike, never that the sign-in is stored there, and offers no Restrict: the start is already scoped.
+    it.each(['full', 'restricted', 'dismissed', 'told'] as const)('tells the person once before their first start without a sign-in (%s)', async choice => {
+        const homeId = 'srv_scoped_first_start';
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Team Home', serverUrl: 'https://scoped-first-start.test',
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['ui'] } },
+        } }, version: 1 } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const principal = { kind: 'team' as const, teamId: 'team' };
+        const accessClass = choice === 'restricted' ? 'restricted' as const : 'full' as const;
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
+            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
+        answerMachineAccessClass(serverId, machine, () => accessClass, () => true);
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
+            machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: accessClass, sessionStart: 'scoped' },
+            ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted: accessClass === 'restricted' }],
+        } }) });
+        const noticeKey = requesterMachineNoticeKey('alice-machine');
+        const noticeWrites = answerAccountKvRows(serverId, choice === 'told' ? [{ key: noticeKey,
+            value: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: true }))) }] : []);
+        // The Home's own scoped answer is proved at the Home; here only whether the start is asked for matters.
+        let minted = 0;
+        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: () => {
+            minted += 1;
+            return { status: 403, body: { error: 'credential_scope_denied' } };
+        } });
+        const { t } = await import('@/text');
+        choiceAnswer.text = choice === 'full' || choice === 'restricted' ? t('machines.sharing.accessClass.scopedStartContinue') : null;
+        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+            executionTarget: { serverId: homeId, machineId: 'alice-machine' },
+            directory: { kind: 'path', path: '/workspace/project' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }), { surface: 'ui', serverId, actionRequestId: `scoped-first-start-${choice}` });
+        if (choice === 'told') {
+            expect(choiceAnswer.asked).toEqual([]);
+        } else {
+            expect(choiceAnswer.asked.map(({ title, buttons }) => ({ title, buttons }))).toEqual([{
+                title: t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' }),
+                buttons: [t('common.cancel'), t('machines.sharing.accessClass.scopedStartContinue')] }]);
+            expect(choiceAnswer.asked[0]?.message).toContain('Alice');
+        }
+        expect(minted, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
+        if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
+        // Start records the Account-wide row, so another device or the CLI doesn't tell it again.
+        expect(noticeWrites).toEqual(choice === 'full' || choice === 'restricted' ? [noticeKey] : []);
+        expect(machineDispatch).not.toHaveBeenCalled();
+    });
+
     // An encrypted Restricted start, and any start by a post-quantum Account, carries no sign-in, so the person's Before rules are settled here and the Home
     // signs the result. `[]` means "checked, none apply"; when nobody could read the rules, the start stops here and says so.
     it.each(['restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted start that carries no sign-in (%s)', async scenario => {
@@ -744,14 +802,18 @@ describe('requester credential disclosure at the human Action front door', () =>
             return { status: 403, body: { error: 'credential_scope_denied' } };
         } });
         const { t } = await import('@/text');
-        choiceAnswer.text = scenario === 'full-post-quantum' ? t('machines.sharing.accessClass.firstUseContinue')
-            : t('machines.sharing.accessClass.firstUseRestrict');
+        // Every first start is told once: a start without the sign-in gets its own notice; Full still offers Restricted.
+        // Accepted glitch: Restrict leaves the row unrecorded (widening back asks again), so the now-scoped start's
+        // own pass tells the scoped notice once more before it goes ahead.
+        choiceAnswer.text = [t('machines.sharing.accessClass.firstUseRestrict'), t('machines.sharing.accessClass.scopedStartContinue')];
         const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         }), { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
-        expect(choiceAnswer.titles).toHaveLength(asks ? 1 : 0);
+        const scopedTitle = t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' });
+        expect(choiceAnswer.titles).toEqual(scenario === 'answers-restrict'
+            ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' }), scopedTitle] : [scopedTitle]);
         expect(sent, JSON.stringify(result)).toEqual(scenario === 'rules-unreadable' ? [] : [[]]);
         expect(result).toMatchObject(scenario === 'rules-unreadable'
             ? { ok: false, errorCode: 'target_unavailable', effectAttempted: false,

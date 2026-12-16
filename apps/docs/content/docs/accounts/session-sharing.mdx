@@ -45,6 +45,10 @@ can't reopen it on that Machine and keeps your draft.
 
 On a shared Machine, open **Your access** and turn on **Restricted for me** to narrow your own access. Turning it off returns to the grant defaults. A Restricted Machine or any applicable Restricted grant takes precedence, including when a separate Full grant gives you a stronger Machine role. In the app, the first Full Session launch asks whether to continue with Full access and offers **Restrict for me** when the Home supports that choice for your grants.
 
+A Session that starts without your sign-in asks something else the first time: one on a Restricted Machine, or one on any other person's Machine when your Account uses post-quantum encryption. The notice says that the Machine's owner, and anyone else who controls it, can see everything in the Sessions you start there: your messages, the Agent's replies, the files it works with, and any secret or connected account you pick, which they could copy. Starting such a Session doesn't give them your other Sessions, Settings or secrets, your Happier sign-in or your Account key. Anything they see or copy can't be taken back, even if you delete the Session. The CLI prints this once and continues.
+
+If someone takes over the Home itself, they could read a Session you start on another person's Machine; this is true for everything people share in Happier today.
+
 Happier shows the first-use notice once per Account and Machine. It appears in the app or CLI where you start work, or in the app when an agent starts it.
 
 The OS administrator can inspect material delivered to the Machine even with separate users. Restricting or removing access cannot take back material already copied. If the work summary is unavailable, recheck before assuming the Machine is idle. See [Automations](/extras/automations) for how scheduled work resumes after sign-in or access changes.

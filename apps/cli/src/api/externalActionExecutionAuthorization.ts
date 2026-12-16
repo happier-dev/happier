@@ -2141,6 +2141,10 @@ async function prepareOriginalAccountAction(
             if (foreign && authorization.requesterAccountContext && !controllerMaterial) {
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
                 owner: (scopedController?.custodian ?? access?.custodian)?.displayName || null });
+            } else if (restrictedSpawn && surface === 'cli') {
+              // The person's own scoped start sends no sign-in; an Agent's start leaves the notice for the app, as before.
+              reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
+                owner: access?.custodian?.displayName || null, startsScoped: true });
             }
             if (wake?.target.controller && wake.requesterCredentialDisclosure) {
               reportRequesterMachineUse({ ...notice, machineId: wake.target.controller.machineId,
