@@ -152,6 +152,21 @@ publication. Changing its top-level trigger for npm trusted publishing belongs
 to the hmaint owner. The shared channel executor does not grant environment
 access: the ordered `v0.3` ruleset/environment prerequisites below still apply.
 
+Hosted CLI, server runtime, HStack, Runner, and self-hosted web releases use
+`scripts/pipeline/release/release-graph.mjs` for build, immutable publication,
+verification, and rolling promotion. Each selected product carries the admitted
+source SHA, version, and native build run through the graph. Binary products
+consume the signed Mutagen acquisition result. Web publication uses the existing
+GitHub rolling allocator and uploads source maps from the exact published input.
+
+The native build placements receive the admitted source as an archive. Signing
+and publication run trusted workflow code in `release-shared`. Runner and the
+other binary products verify signed checksums and manifest provenance before
+rolling promotion. A resume with already verified immutable bytes skips the
+build and consumes the recorded version. Shared validation still governs each
+product's applicable release journeys. A product can progress when an
+unrelated product fails.
+
 ## Release flow (maintainers)
 
 Run the private conductor on the configured macOS authority. The canonical

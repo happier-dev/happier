@@ -62,7 +62,8 @@ test('signed engine acquisition gates only runtime consumers in a mixed release'
     needs.plan.outputs.publish_stack = 'true';
     needs.plan.outputs.publish_server_runtime_needed = 'true';
     needs.plan.outputs.publish_runner_binaries_needed = 'true';
-    assert.equal(evaluate(workflow.jobs[job].if, needs), false, `${job} refuses failed signed-engine acquisition`);
+    if (job === 'publish_cli_binaries') assert.equal(evaluate(workflow.jobs[job].if, needs), false);
+    else assert.match(workflow.jobs[job].with.request, /"mutagenResult": .*needs\.mutagen_engine_release_gate\.result/, job);
   }
   needs.plan.outputs.publish_cli_binaries_needed = 'false';
   needs.plan.outputs.publish_stack = 'false';

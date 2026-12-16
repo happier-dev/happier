@@ -52,21 +52,26 @@ test('resume proof still skips suites only for exact admitted immutable versions
   const proof = profile.steps.find(step => step.id === 'resume_proof');
   assert.ok(proof, 'the lightweight planning job consumes the existing admission before starting both verification paths');
   const evaluate = (expression, steps, inputs = {}) => Function('steps', 'inputs', `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(steps, inputs);
-  for (const [label, admitted, mutable, stackVersion, shouldVerify] of [
+  for (const [label, admitted, mutable, stackVersion, shouldVerify, graphVersions, graphVerified] of [
     ['exact-immutable', { cli: '1.2.3' }, false, '', false],
     ['partial-immutable', { cli: '1.2.3' }, false, '1.2.4', true],
     ['different-version', { cli: '1.2.2' }, false, '', true],
     ['mutable-refs', { cli: '1.2.3' }, true, '', true],
+    ['graph-exact-keeps-suites', {}, false, '1.2.4', true, { stack: '1.2.4' }, true],
+    ['graph-wrong-version', {}, false, '1.2.4', true, { stack: '1.2.3' }, false],
+    ['graph-cannot-prove-current-refs', {}, true, '1.2.4', true, { stack: '1.2.4' }, false],
   ]) {
     const output = join(scratch, label);
     const result = spawnSync('bash', ['-c', proof.run], { cwd: scratch, encoding: 'utf8', env: {
       ...process.env, GITHUB_OUTPUT: output, ADMITTED_VERSIONS: JSON.stringify(admitted),
+      GRAPH_VERIFIED_VERSIONS: JSON.stringify(graphVersions ?? {}),
       CLI_VERSION: '1.2.3', STACK_VERSION: stackVersion, SERVER_VERSION: '', RUNNER_VERSION: '', UI_WEB_VERSION: '',
       VERIFY_CURRENT_REFS: String(mutable),
     } });
     assert.equal(result.status, 0, result.stderr);
     const outputs = Object.fromEntries((await readFile(output, 'utf8')).trim().split('\n').map(line => line.split('=')));
     assert.equal(outputs.needs_verification, String(shouldVerify), label);
+    assert.equal(outputs.stack_graph_verified, String(graphVerified ?? false), label);
     assert.equal(evaluate(profile.steps.find(step => step.id === 'profile').if, { resume_proof: { outputs } }), shouldVerify, label);
     assert.equal(evaluate(profile.steps.find(step => step.id === 'profile').env.CANDIDATE_CLI_VERSION,
       { resume_proof: { outputs } }, { candidate_cli_version: '1.2.3' }), outputs.cli_reused === 'true' ? '' : '1.2.3',

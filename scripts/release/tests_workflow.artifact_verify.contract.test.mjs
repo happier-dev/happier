@@ -61,9 +61,9 @@ test('promote-server runtime publishing uses the shared server binary publisher'
   const promote = workflow?.jobs?.promote;
 
   assert.ok(publisher, 'promote-server should define the optional runtime publisher');
-  assert.equal(publisher.uses, './.github/workflows/publish-server-runtime.yml');
-  assert.equal(publisher.with?.source_ref, '${{ needs.apply_bump.outputs.release_sha }}');
-  assert.equal(publisher.with?.authorized_sha, '${{ needs.apply_bump.outputs.release_sha }}');
+  assert.equal(publisher.uses, './.github/workflows/release-product.yml');
+  assert.match(publisher.with.request, /"plannedSourceSha": .*needs\.apply_bump\.outputs\.release_sha/);
+  assert.match(publisher.with.request, /"validatedSourceSha": .*needs\.validate_candidate\.outputs\.validated_source_sha/);
   assert.equal(publisher.secrets, 'inherit');
   assert.ok(
     publisher.needs?.includes('validate_candidate'),

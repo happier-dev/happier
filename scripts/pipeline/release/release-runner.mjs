@@ -12,7 +12,8 @@ export async function runRelease(admitted, { execute, previous = {}, reattach, s
   if (admitted.dryRun) return { plan: plan.map(({ id }) => id) };
 
   const work = new Map();
-  const results = admitted.verifiedImmutable ? { 'cli:verify': assertReleaseNodeIdentity(admitted, admitted.verifiedImmutable) } : {};
+  const verifyId = `${admitted.product ?? 'cli'}:verify`;
+  const results = admitted.verifiedImmutable ? { [verifyId]: assertReleaseNodeIdentity(admitted, admitted.verifiedImmutable) } : {};
   for (const node of plan) {
     const runNode = async () => {
       await Promise.all(node.deps.map((id) => work.get(id)));
@@ -25,7 +26,7 @@ export async function runRelease(admitted, { execute, previous = {}, reattach, s
       const prior = checkpoint?.result;
       const result = assertReleaseNodeIdentity(admitted, prior ?? (run
         ? await reattach(node, run, admitted, results)
-        : await execute(node, { ...admitted, dependencies: Object.fromEntries(node.deps.filter((id) => results[id]).map((id) => [id, results[id]])) }, recordRun)));
+        : await execute(node, { ...admitted, verifiedImmutable: results[verifyId], dependencies: Object.fromEntries(node.deps.filter((id) => results[id]).map((id) => [id, results[id]])) }, recordRun)));
       results[node.id] = { ...result, ...(run && { run }) };
       await save(node.id, { run, result });
     };

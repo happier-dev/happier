@@ -109,199 +109,52 @@ test('reachable release graph has one CLI GitHub Release writer for every signed
   );
 });
 
-test('signed publishers bind trusted control checkouts to the called workflow repository and SHA', () => {
-  const expectedControlCheckouts = {
-    'publish-hstack-binaries.yml': {
-      prepare: 'Checkout trusted workflow control bytes',
-      finalize_darwin: 'Checkout trusted workflow control bytes',
-      finalize_publish: 'Checkout trusted workflow control bytes',
-      promote_existing: 'Checkout trusted workflow control bytes',
-    },
-    'publish-runner-binaries.yml': {
-      prepare: 'Checkout trusted workflow control bytes',
-      finalize_publish: 'Checkout trusted workflow control bytes',
-      promote_existing: 'Checkout trusted workflow control bytes',
-    },
-    'publish-ui-web.yml': {
-      prepare: 'Checkout trusted workflow control bytes',
-      publish: 'Checkout trusted workflow control bytes',
-      promote_existing: 'Checkout trusted workflow control bytes',
-    },
-    'publish-server-runtime.yml': {
-      prepare: 'Checkout trusted workflow control bytes',
-      finalize_darwin: 'Checkout trusted workflow control bytes',
-      finalize_publish: 'Checkout trusted workflow control bytes',
-      promote_existing: 'Checkout trusted workflow control bytes',
-    },
-  };
+test('signed graph placements pin trusted control bytes', () => {
+   const graph = workflow('release.yml').jobs;
+   const placed = [workflow('release-product.yml').jobs.run, graph.product_node_publish_or_promote,
+     graph.release_node_verify, workflow('release-build-stack.yml').jobs.finalize_darwin,
+     workflow('release-build-server.yml').jobs.finalize_darwin];
+   for (const job of placed) {
+     const checkouts = job.steps.filter(step => usesAction(step, 'actions/checkout'));
+     assert.equal(checkouts.length, 1);
+     assert.equal(checkouts[0].with.repository, '${{ job.workflow_repository }}');
+     assert.equal(checkouts[0].with.ref, '${{ job.workflow_sha }}');
+     assert.equal(checkouts[0].with['persist-credentials'], false);
+   }
+ });
 
-  for (const [name, expectedByJob] of Object.entries(expectedControlCheckouts)) {
-    const jobs = workflow(name).jobs;
-    const guard = jobs.trusted_ref_guard;
-    assert.ok(guard, `${name} must reject untrusted called-workflow control refs`);
-    const guardStep = (guard.steps ?? []).find(
-      (step) => step.name === 'Reject cross-repository or untrusted workflow control',
-    );
-    assert.ok(guardStep, `${name} trusted-ref guard step`);
-    assert.equal(guardStep.env?.CALLER_REPOSITORY, '${{ github.repository }}');
-    assert.equal(guardStep.env?.WORKFLOW_REPOSITORY, '${{ job.workflow_repository }}');
-    assert.equal(guardStep.env?.WORKFLOW_REF, '${{ job.workflow_ref }}');
-    assert.match(guardStep.run, /test "\$CALLER_REPOSITORY" = "\$WORKFLOW_REPOSITORY"/);
-    const guardSource = JSON.stringify(guardStep);
-    assert.match(guardSource, /job\.workflow_repository/, `${name} guard workflow repository`);
-    assert.match(guardSource, /job\.workflow_ref/, `${name} guard workflow ref`);
-    assert.match(guardSource, new RegExp(`${name.replaceAll('.', '\\.')}@refs/heads/(?:dev|preview|main)`));
+test('graph transports exact inert candidate source from the admission job', () => {
+   const prepare = workflow('release.yml').jobs.product_node_prepare;
+   const checkout = prepare.steps.find(step => usesAction(step, 'actions/checkout'));
+   assert.deepEqual(prepare.needs, ['admit_cli_graph_node']);
+   assert.equal(checkout.with.path, '.candidate-source');
+   assert.equal(checkout.with['persist-credentials'], false);
+   assert.equal(checkout.with.ref, '${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}');
+   assert.match(prepare.steps.find(step => step.run).run, /git -C \.candidate-source archive/);
+ });
 
-    for (const [jobName, stepName] of Object.entries(expectedByJob)) {
-      const step = (jobs[jobName].steps ?? []).find(
-        (candidate) => usesAction(candidate, 'actions/checkout') && (candidate.name === stepName || (jobName === 'prepare' && ['Checkout', 'Checkout trusted workflow bytes'].includes(candidate.name))),
-      );
-      assert.ok(step, `${name}/${jobName}/${stepName}`);
-      assert.equal(step.with?.repository, '${{ job.workflow_repository }}', `${name}/${jobName} repository`);
-      assert.equal(step.with?.ref, '${{ job.workflow_sha }}', `${name}/${jobName} ref`);
-      assert.equal(step.with?.['persist-credentials'], false, `${name}/${jobName} credentials`);
-      assert.ok(
-        transitivelyNeeds(jobs, jobName, 'trusted_ref_guard'),
-        `${name}/${jobName} must depend on trusted_ref_guard`,
-      );
-    }
-    assert.doesNotMatch(JSON.stringify(jobs), /github\.workflow_sha/, `${name} must not use caller-scoped workflow SHA`);
-  }
-});
+test('graph builders consume the inert source without signing or repository authority', () => {
+   const supplied = workflow('release.yml').jobs.product_node_prepare.steps.find(step => usesAction(step, 'actions/upload-artifact')).with.name;
+   for (const [file, buildJobs] of [['stack', ['build_windows_service_launcher', 'build_candidate']],
+     ['server', ['prepare_ui', 'build_native']], ['runner', ['build_candidate']], ['ui-web', ['build_candidate']]]) {
+     const jobs = workflow(`release-build-${file}.yml`).jobs;
+     for (const id of buildJobs) {
+       const job = jobs[id];
+       assert.deepEqual(job.permissions, {}, id);
+       assert.equal(job.environment, undefined, id);
+       assert.doesNotMatch(JSON.stringify(job), /secrets\.|actions\/checkout/);
+       const transport = job.steps.find(step => step.name === 'Download exact candidate source transport');
+       assert.equal(transport.with.name.replace('fromJSON(inputs.request)', 'fromJSON(needs.admit_cli_graph_node.outputs.request)'), supplied);
+     }
+   }
+ });
 
-test('signed publishers keep authorized product source checkouts distinct from control bytes', () => {
-  const expectedSourceCheckouts = {
-    'publish-hstack-binaries.yml': {
-      prepare: 'Checkout exact source as inert data',
-    },
-    'publish-runner-binaries.yml': {
-      prepare: 'Checkout exact source as inert data',
-    },
-    'publish-ui-web.yml': {
-      prepare: 'Checkout exact source as inert data',
-    },
-    'publish-server-runtime.yml': {
-      prepare: 'Checkout exact source as inert data',
-    },
-  };
-
-  for (const [name, expectedByJob] of Object.entries(expectedSourceCheckouts)) {
-    const jobs = workflow(name).jobs;
-    for (const [jobName, stepName] of Object.entries(expectedByJob)) {
-      const step = (jobs[jobName].steps ?? []).find(
-        (candidate) => usesAction(candidate, 'actions/checkout') && candidate.name === stepName,
-      );
-      assert.ok(step, `${name}/${jobName}/${stepName}`);
-      assert.equal(step.with?.repository, '${{ job.workflow_repository }}');
-      assert.notEqual(step.with?.ref, '${{ job.workflow_sha }}');
-      assert.match(String(step.with?.ref ?? ''), /source|authorized_sha/);
-      assert.equal(step.with?.['persist-credentials'], false);
-      assert.equal(step.with?.path, '.candidate-source', `${name}/${jobName} inert source path`);
-    }
-  }
-});
-
-test('HStack, Runner, and server candidate builders consume inert source artifacts without repository authority', () => {
-  for (const [name, sourceArtifactPrefix] of [
-    ['publish-hstack-binaries.yml', 'hstack-source-'],
-    ['publish-runner-binaries.yml', 'runner-source-'],
-    ['publish-server-runtime.yml', 'server-runtime-source-'],
-  ]) {
-    const jobs = workflow(name).jobs;
-    const prepare = jobs.prepare;
-    const build = name === 'publish-server-runtime.yml' ? jobs.build_native : jobs.build_candidate;
-    assert.ok(prepare, `${name} trusted prepare job`);
-    assert.ok(build, `${name} candidate builder`);
-    assert.deepEqual(build.permissions, {}, `${name} candidate builder permissions`);
-    assert.equal(
-      (build.steps ?? []).some((step) => usesAction(step, 'actions/checkout')),
-      false,
-      `${name} candidate builder must not have repository checkout authority`,
-    );
-    const buildSource = JSON.stringify(build);
-    assert.match(buildSource, new RegExp(`${sourceArtifactPrefix}.*needs\\.prepare\\.outputs\\.source_sha`));
-    assert.match(buildSource, /Download exact candidate source transport/);
-    assert.match(buildSource, /Materialize candidate source without repository authority/);
-    if (name === 'publish-server-runtime.yml') {
-      assert.match(buildSource, /Verify extracted server archive loads its packaged Iroh addon/);
-      assert.match(buildSource, /server-runtime-native-/);
-    } else {
-      assert.match(
-        buildSource,
-        /verify-artifacts\.mjs[\s\S]*?--require-all-archives-checksummed[\s\S]*?find dist\/release-assets\/[^ ]+ -type f ! -name '\*\.(?:tar\.gz|zip)' -delete/,
-        `${name} must retain archive admission and compatible-platform smoke before its unsigned handoff`,
-      );
-    }
-    assert.doesNotMatch(
-      buildSource,
-      /github\.token|GH_TOKEN|GITHUB_TOKEN|id-token|attestations|artifact-metadata|secrets\./,
-      `${name} candidate-controlled code must have no repository, provenance, signing, or publication authority`,
-    );
-
-    const sourceCheckout = prepare.steps.find(
-      (step) => step.name === 'Checkout exact source as inert data',
-    );
-    assert.equal(sourceCheckout?.with?.path, '.candidate-source');
-    const trustedCheckout = prepare.steps.find(
-      (step) => usesAction(step, 'actions/checkout') && step.with?.ref === '${{ job.workflow_sha }}',
-    );
-    assert.equal(trustedCheckout?.with?.ref, '${{ job.workflow_sha }}');
-    assert.equal(trustedCheckout?.with?.path, undefined);
-  }
-});
-
-test('HStack, Runner, and server allocate from exact canonical candidate base versions using trusted control bytes', async () => {
-  const { normalizeRollingBaseVersion } = await import(
-    '../pipeline/release/lib/rolling-version-allocation.mjs'
-  );
-  for (const maliciousVersion of [
-    '1.2.3\nmalicious_key=$(touch /tmp/happier-release-pwned)',
-    '1.2.3; touch /tmp/happier-release-pwned',
-  ]) {
-    assert.throws(() => normalizeRollingBaseVersion(maliciousVersion), /Invalid version/);
-  }
-
-  for (const [name, packagePath] of [
-    ['publish-hstack-binaries.yml', '.candidate-source/apps/stack/package.json'],
-    ['publish-runner-binaries.yml', '.candidate-source/apps/cli/package.json'],
-    ['publish-server-runtime.yml', '.candidate-source/apps/server/package.json'],
-  ]) {
-    const prepare = workflow(name).jobs.prepare;
-    const readBaseVersion = prepare.steps.find(
-      (step) => step.name === 'Read candidate base version as data',
-    );
-    assert.ok(readBaseVersion, `${name} candidate base-version reader`);
-    const readRun = String(readBaseVersion.run ?? '');
-    assert.match(readRun, /normalizeRollingBaseVersion/);
-    assert.match(readRun, /normalizeRollingBaseVersion\(value\)\s*!==\s*value/);
-    assert.match(readRun, new RegExp(packagePath.replaceAll('.', '\\.').replaceAll('/', '\\/')));
-    assert.doesNotMatch(readRun, /\.candidate-source\/scripts/);
-
-    const allocate = prepare.steps.find((step) => step.name === 'Allocate immutable version');
-    assert.equal(
-      allocate?.env?.CANDIDATE_BASE_VERSION,
-      '${{ steps.candidate_base.outputs.base_version }}',
-    );
-    assert.match(String(allocate?.run ?? ''), /--base-version "\$CANDIDATE_BASE_VERSION"/);
-    assert.doesNotMatch(
-      String(allocate?.run ?? ''),
-      /\$\{\{\s*steps\.candidate_base\.outputs\.base_version\s*\}\}/,
-    );
-    assert.equal(prepare.outputs?.base_version, '${{ steps.candidate_base.outputs.base_version }}');
-    const finalize = workflow(name).jobs.finalize_publish;
-    const publisher = finalize.steps.find((step) => String(step.run ?? '').includes('--prepared-artifacts'));
-    assert.equal(
-      publisher?.env?.CANDIDATE_BASE_VERSION,
-      '${{ needs.prepare.outputs.base_version }}',
-    );
-    assert.match(String(publisher?.run ?? ''), /--base-version "\$CANDIDATE_BASE_VERSION"/);
-    assert.match(
-      String(publisher?.run ?? ''),
-      /--skip-smoke/,
-      `${name} privileged publisher must not execute candidate binaries`,
-    );
-  }
-});
+test('all product coordinators use authorized source manifest bytes and the canonical allocator', () => {
+   const launcher = readFileSync(new URL('../pipeline/release/run-release-operation.mjs', import.meta.url), 'utf8');
+   assert.match(launcher, /resolveAuthorizedReleaseSource[\s\S]*?execFileSync\('git', \['show', `\$\{request.sourceSha\}:\$\{config.manifest\}`\]/);
+   assert.match(launcher, /await resolveRollingPublishVersion\(\{[\s\S]*?productId: request.product/);
+   assert.match(launcher, /product === 'ui-web' && \{ publishSurface: 'github' \}/);
+ });
 
 test('standalone publisher credential-bearing shells receive untrusted values only through env', async () => {
   const maliciousReleaseMessage = 'notes"; touch /tmp/happier-release-pwned; #\nnext=value';
@@ -358,27 +211,21 @@ test('standalone publisher credential-bearing shells receive untrusted values on
   }
 });
 
-test('signed publishers serialize one repository/product/channel writer across refs', () => {
-  for (const [name, product] of signedPublishers) {
-    const concurrency = workflow(name).concurrency;
-    assert.equal(concurrency.group, `${product}-\${{ github.repository }}-\${{ inputs.channel }}`);
-    assert.equal(concurrency['cancel-in-progress'], false);
-    assert.doesNotMatch(concurrency.group, /github\.ref/);
-  }
-});
+test('the graph locks product writers by repository, product and channel across refs', () => {
+   const lock = workflow('release-product.yml').concurrency;
+   assert.match(lock.group, /github\.repository.*fromJSON\(inputs\.request\)\.product.*fromJSON\(inputs\.request\)\.environment/);
+   assert.equal(lock['cancel-in-progress'], false);
+ });
 
-test('Runner publishing keeps signing credentials outside candidate builds', () => {
-  const jobs = workflow('publish-runner-binaries.yml').jobs;
-  assert.deepEqual(jobs.build_candidate.permissions, {});
-  const finalize = jobs.finalize_publish.steps.find((step) => String(step.run ?? '').includes('publish-runner-binaries.mjs'));
-  assert.ok(finalize);
-  assert.match(finalize.run, /--prepared-artifacts/);
-  assert.match(finalize.run, /--skip-smoke/);
-  assert.equal(finalize.env.MINISIGN_SECRET_KEY, '${{ secrets.MINISIGN_SECRET_KEY }}');
-  assert.equal(jobs.finalize_publish.permissions.contents, 'write');
-  assert.equal(jobs.build_candidate.environment, undefined);
-  assert.doesNotMatch(JSON.stringify(jobs.build_candidate), /secrets\.|GH_TOKEN|GITHUB_TOKEN/);
-});
+test('Runner releases sign only in the trusted publication job', () => {
+   const build = workflow('release-build-runner.yml').jobs.build_candidate;
+   const publish = workflow('release.yml').jobs.product_node_publish_or_promote;
+   assert.doesNotMatch(JSON.stringify(build), /secrets\./);
+   assert.equal(build.environment, undefined);
+   assert.equal(publish.environment, 'release-shared');
+   assert.equal(publish.permissions.contents, 'read');
+   assert.ok(publish.steps.some(step => step.env?.MINISIGN_SECRET_KEY === '${{ secrets.MINISIGN_SECRET_KEY }}'));
+ });
 
 test('every App token reachable from full or nightly release has exact repository and permission scope', () => {
   const refWriters = new Set([
@@ -427,7 +274,7 @@ test('every App token reachable from full or nightly release has exact repositor
 test('full release binds one candidate SHA for runtime publication and deployment', () => {
   const jobs = workflow('release-channel.yml').jobs;
   assert.ok(jobs.plan);
-  assert.equal(jobs.publish_server_runtime.with.authorized_sha, '${{ needs.plan.outputs.source_sha }}');
+  assert.match(jobs.publish_server_runtime.with.request, /"plannedSourceSha": .*needs\.plan\.outputs\.source_sha/);
   assert.equal(jobs.deploy_server.with.source_ref, '${{ needs.plan.outputs.source_sha }}');
   const deployNeeds = Array.isArray(jobs.deploy_server.needs) ? jobs.deploy_server.needs : [jobs.deploy_server.needs];
   assert.ok(deployNeeds.includes('publish_server_runtime'));
@@ -469,22 +316,14 @@ test('preview release forwards one complete CLI candidate identity and binds it 
   assert.ok(request.includes('"plannedSourceSha": \${{ toJSON(needs.plan.outputs.source_sha) }}'));
 });
 
-test('server candidate is secret-free and the privileged finalizer consumes only the frozen candidate identity', () => {
-  const jobs = workflow('publish-server-runtime.yml').jobs;
-  const candidate = jobs.build_native;
-  const finalizer = jobs.finalize_publish;
-  assert.equal(candidate.environment, undefined);
-  assert.doesNotMatch(JSON.stringify(candidate), /MINISIGN_SECRET_KEY.*secrets|RELEASE_BOT_PRIVATE_KEY|create-github-app-token/);
-  assert.deepEqual(finalizer.needs, ['prepare', 'build_native', 'finalize_darwin']);
-  const darwinFinalizer = jobs.finalize_darwin;
-  assert.deepEqual(darwinFinalizer.needs, ['prepare', 'build_native']);
-  assert.match(JSON.stringify(darwinFinalizer), /needs\.prepare\.outputs\.source_sha/);
-  const finalizerSource = JSON.stringify(finalizer);
-  assert.match(finalizerSource, /needs\.prepare\.outputs\.source_sha/);
-  assert.match(finalizerSource, /needs\.prepare\.outputs\.version/);
-  assert.match(finalizerSource, /--prepared-artifacts/);
-  assert.doesNotMatch(finalizerSource, /steps\.channel_meta\.outputs\.source_ref/);
-});
+test('server Darwin finalization consumes the exact source and version leaves', () => {
+   const jobs = workflow('release-build-server.yml').jobs;
+   const upload = jobs.build_native.steps.find(step => usesAction(step, 'actions/upload-artifact'));
+   const finalized = jobs.finalize_darwin.steps.filter(step => usesAction(step, 'actions/download-artifact'));
+   assert.deepEqual(jobs.finalize_darwin.needs, ['build_native']);
+   assert.deepEqual(finalized.map(step => step.with.name), ['darwin-arm64', 'darwin-x64'].map(platform =>
+     upload.with.name.replace('${{ matrix.platform_key }}', platform)));
+ });
 
 test('CLI graph placement keeps source builds separate from signing and publication', () => {
   const { jobs } = workflow('release.yml');
@@ -516,30 +355,17 @@ test('CLI graph placement keeps source builds separate from signing and publicat
   assert.ok(publish.steps.some(step => step.id === 'app_token'));
 });
 
-test('rolling promotion validates and authorizes on one runner for all signed publishers', () => {
-  for (const [name] of signedPublishers) {
-    const { prepare, promote_existing: promote } = workflow(name).jobs;
-    assert.match(prepare.if, /!\(inputs\.retry_version != '' && inputs\.resume_version == ''\)/, name);
-    assert.deepEqual(promote.needs, ['trusted_ref_guard'], name);
-    assert.doesNotMatch(promote.if, /needs\.prepare/);
-    const validation = promote.steps.findIndex(step => String(step.run).includes('release-arguments.mjs'));
-    const actor = promote.steps.findIndex(step => step.uses === './.github/actions/release-actor-guard');
-    const token = promote.steps.findIndex(step => step.id === 'app_token');
-    assert.ok(validation >= 0 && actor > validation && token > actor, name);
-    assert.equal(promote.steps.some(step => step.name === 'Bind exact immutable tag SHA'), false);
-    const publication = promote.steps.find(step => step.name === 'Recover rolling projection from immutable bytes');
-    assert.equal(publication.env.AUTHORIZED_SHA, '${{ inputs.authorized_sha }}');
-  }
-});
+test('rolling publication dispatch is admitted before the protected writer can run', () => {
+   const graph = workflow('release.yml').jobs;
+   const writer = graph.product_node_publish_or_promote;
+   assert.deepEqual(writer.needs, ['admit_cli_graph_node']);
+   assert.match(writer.if, /needs\.admit_cli_graph_node\.result == 'success'/);
+   const write = writer.steps.find(step => step.name === 'Publish or promote the admitted product');
+   assert.equal(write.env.RELEASE_NODE_REQUEST, '${{ needs.admit_cli_graph_node.outputs.request }}');
+   assert.equal(write.env.GH_TOKEN, '${{ steps.app_token.outputs.token }}');
+ });
 
-test('publisher phase owner preserves alpha and rejects channel aliases and conflicting recovery', async () => {
-  const { validatePublisherPhaseInputs: validate } = await import('../pipeline/release/lib/release-arguments.mjs');
-  const authorizedSha = 'a'.repeat(40);
-  for (const channel of ['stable', 'preview', 'dev', 'alpha']) assert.doesNotThrow(() => validate({channel, retryVersion:'1.2.3', authorizedSha}));
-  for (const channel of ['', 'production', 'nightly', ' dev']) assert.throws(() => validate({channel}), /channel/);
-  assert.throws(() => validate({channel:'dev', retryVersion:'1.2.3', resumeVersion:'1.2.3', authorizedSha}));
-  assert.throws(() => validate({channel:'dev', retryVersion:'1.2.3'}), /authorized_sha/);
-});
+
 
 test('dev admission runs actor guard before decisions and yielding emits no downstream decision', () => {
   const jobs = workflow('release.yml').jobs;

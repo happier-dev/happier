@@ -1,10 +1,29 @@
-const cliBuild = { id: 'cli:build', placement: 'native', deps: [] };
-const cliSign = { id: 'cli:sign-darwin', placement: 'darwin', deps: [cliBuild.id] };
-const cliPublish = { id: 'cli:publish', placement: 'release-shared', deps: [cliBuild.id, cliSign.id] };
-const cliVerify = { id: 'cli:verify', placement: 'verify', deps: [cliPublish.id] };
-const cliPromote = { id: 'cli:promote', placement: 'release-shared', deps: [cliVerify.id] };
+// These products share release sequencing but keep their own native build placements.
+export const RELEASE_PRODUCTS = Object.freeze({
+  cli: { manifest: 'apps/cli/package.json', publisher: 'publish-cli-binaries', signedEngine: true },
+  stack: { manifest: 'apps/stack/package.json', publisher: 'publish-hstack-binaries', signedEngine: true },
+  server: { manifest: 'apps/server/package.json', publisher: 'publish-server-runtime', signedEngine: true },
+  runner: { manifest: 'apps/cli/package.json', publisher: 'publish-runner-binaries', signedEngine: true },
+  'ui-web': { manifest: 'apps/ui/package.json', publisher: 'publish-ui-web', signedEngine: false },
+});
 
-export const RELEASE_NODES = Object.freeze([cliBuild, cliSign, cliPublish, cliVerify, cliPromote]);
+export function getReleaseProduct(product) {
+  if (!Object.hasOwn(RELEASE_PRODUCTS, product)) throw new Error(`[release] unknown release product: ${product}`);
+  return RELEASE_PRODUCTS[product];
+}
+
+function productNodes(product) {
+  const build = { id: `${product}:build`, product, phase: 'build', placement: 'native', deps: [] };
+  const sign = product === 'cli'
+    ? [{ id: 'cli:sign-darwin', product, phase: 'sign-darwin', placement: 'darwin', deps: [build.id] }]
+    : [];
+  const publish = { id: `${product}:publish`, product, phase: 'publish', placement: 'release-shared', deps: [build.id, ...sign.map(({ id }) => id)] };
+  const verify = { id: `${product}:verify`, product, phase: 'verify', placement: 'verify', deps: [publish.id, build.id] };
+  const promote = { id: `${product}:promote`, product, phase: 'promote', placement: 'release-shared', deps: [verify.id] };
+  return [build, ...sign, publish, verify, promote];
+}
+
+export const RELEASE_NODES = Object.freeze(Object.keys(RELEASE_PRODUCTS).flatMap(productNodes));
 
 export function getReleaseNode(id) {
   const match = RELEASE_NODES.find((node) => node.id === id);
@@ -14,13 +33,17 @@ export function getReleaseNode(id) {
 
 export function planGraph(admitted) {
   if (!admitted.selected) return [];
+  const product = admitted.product ?? 'cli';
+  const nodes = RELEASE_NODES.filter((node) => node.product === product);
   if (admitted.phase === 'promote') {
-    if (!admitted.verifiedImmutable) throw new Error('[release] CLI promotion requires the verified immutable result');
-    return admitted.rollingComplete ? [] : [cliPromote];
+    if (!admitted.verifiedImmutable) throw new Error('[release] promotion requires the verified immutable result');
+    return admitted.rollingComplete ? [] : nodes.filter((node) => node.phase === 'promote');
   }
-  const completed = admitted.verifiedImmutable ? [cliBuild.id, cliSign.id, cliPublish.id, cliVerify.id]
-    : admitted.existingImmutable ? [cliBuild.id, cliSign.id, cliPublish.id]
-      : admitted.historicalCandidate ? [cliBuild.id, cliSign.id] : [];
-  if (admitted.rollingComplete || admitted.phase === 'candidate') completed.push(cliPromote.id);
-  return RELEASE_NODES.filter((node) => !completed.includes(node.id));
+  return nodes.filter(({ phase }) => {
+    if (phase === 'promote' && (admitted.rollingComplete || admitted.phase === 'candidate')) return false;
+    if (admitted.verifiedImmutable) return phase === 'promote';
+    if (admitted.existingImmutable) return phase === 'verify' || phase === 'promote';
+    if (admitted.historicalCandidate) return phase !== 'build' && phase !== 'sign-darwin';
+    return true;
+  });
 }

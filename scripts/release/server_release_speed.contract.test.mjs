@@ -10,7 +10,7 @@ const root = new URL('../../', import.meta.url);
 const workflow = async (name) => YAML.parse(await readFile(new URL(`.github/workflows/${name}`, root), 'utf8'));
 
 test('server notarization overlaps both architectures and waits for failures before handing off', async (t) => {
-  const job = (await workflow('publish-server-runtime.yml')).jobs.finalize_darwin;
+  const job = (await workflow('release-build-server.yml')).jobs.finalize_darwin;
   const signing = job.steps.find((step) => /Sign, notarize/.test(step.name) && /darwin-arm64/.test(step.run) && /darwin-x64/.test(step.run));
   assert.ok(signing, 'both architectures must be finalized concurrently in one signing step');
   const dir = await mkdtemp(join(tmpdir(), 'server-signing-contract-'));
@@ -53,18 +53,18 @@ test('server notarization overlaps both architectures and waits for failures bef
 });
 
 test('server, CLI and HStack publication use the isolated signing dependency owner', async () => {
-  for (const name of ['publish-server-runtime.yml', 'release.yml', 'publish-hstack-binaries.yml']) {
-    const jobs = (await workflow(name)).jobs;
-    for (const job of jobs.finalize_publish ? [jobs.finalize_publish] : [jobs.cli_node_publish_or_promote, jobs.cli_node_verify]) {
+  const jobs = (await workflow('release.yml')).jobs;
+  for (const job of [jobs.product_node_publish_or_promote, jobs.cli_node_publish_or_promote, jobs.release_node_verify]) {
       assert.ok(job.steps.some(step => step.uses === './.github/actions/install-signing-dependencies'));
-      assert.ok(!job.steps.some(step => /install-(?:yarn|pnpm)-dependencies/.test(step.uses ?? '')));
+      for (const step of job.steps.filter(step => /install-(?:yarn|pnpm)-dependencies/.test(step.uses ?? ''))) {
+        assert.match(step.if, /runner:publish.*ui-web:publish/);
+      }
       for (const step of job.steps.filter(step => step.run)) {
         for (const command of step.run.split('\n').filter(line => /^\s*node\s/.test(line))) {
           assert.match(command, /node --conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime\.mjs /);
         }
         assert.equal(step.env?.NODE_OPTIONS, undefined);
       }
-    }
   }
 });
 
@@ -87,7 +87,7 @@ test('candidate verification reuses isolated signing dependencies in the trusted
 
 
 test('all native server builders consume one source-bound prepared UI artifact', async () => {
-  const jobs = (await workflow('publish-server-runtime.yml')).jobs;
+  const jobs = (await workflow('release-build-server.yml')).jobs;
   const prepare = jobs.prepare_ui;
   assert.ok(prepare);
   assert.equal(prepare['timeout-minutes'], 360);
@@ -98,6 +98,6 @@ test('all native server builders consume one source-bound prepared UI artifact',
   const download = jobs.build_native.steps.find(step => step.with?.name === upload?.with?.name);
   assert.ok(jobs.build_native.needs.includes('prepare_ui'));
   assert.ok(download);
-  assert.match(JSON.stringify(upload), /source_sha/);
+  assert.match(JSON.stringify(upload), /sourceSha/);
   assert.match(JSON.stringify(jobs.build_native), /--ui-web-dist/);
 });

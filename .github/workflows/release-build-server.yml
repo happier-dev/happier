@@ -1,0 +1,358 @@
+name: Release build — server
+on:
+  workflow_call:
+    inputs:
+      request:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  prepare_ui:
+    # Preserve the GitHub-hosted job default used before extracting this phase.
+    timeout-minutes: 360
+    name: Prepare embedded server UI once
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Download exact candidate source transport
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-product-source-${{ fromJSON(inputs.request).sourceSha }}
+          path: ${{ runner.temp }}/release-product-source
+      - name: Materialize candidate source without repository authority
+        env:
+          SOURCE_SHA: ${{ fromJSON(inputs.request).sourceSha }}
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/release-product-source/release-product-source-${SOURCE_SHA}.tar.gz"
+          test -f "$archive"
+          tar -xzf - -C "$GITHUB_WORKSPACE" < "$archive"
+          test -f "$GITHUB_WORKSPACE/apps/server/package.json"
+          test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+      - name: Install dependencies
+        env:
+          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+      - name: Export and precompress the channel-specific embedded UI
+        shell: bash
+        env:
+          HAPPIER_EMBEDDED_POLICY_ENV: ${{ fromJSON(inputs.request).embeddedPolicy }}
+          RELEASE_CHANNEL: ${{ fromJSON(inputs.request).channel }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { prepareUiWebDist } from './scripts/pipeline/release/lib/binary-release.mjs';
+          import { resolveUiWebBuildEnvForChannel } from './scripts/pipeline/release/lib/public-release-rings.mjs';
+          await prepareUiWebDist({ repoRoot: process.cwd(), env: {
+            ...process.env, ...resolveUiWebBuildEnvForChannel(process.env.RELEASE_CHANNEL, process.env),
+          } });
+          NODE
+      - name: Upload source-bound embedded UI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: server-runtime-ui-${{ fromJSON(inputs.request).version }}-${{ fromJSON(inputs.request).sourceSha }}
+          path: apps/ui/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 2
+
+  build_native:
+    name: Build and verify server (${{ matrix.platform_key }})
+    needs: [prepare_ui]
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform_key: linux-x64
+            runner: ubuntu-24.04
+            server_target: linux-x64
+            bun_target: bun-linux-x64-baseline
+            iroh_addon_target: linux-x64
+          - platform_key: linux-arm64
+            runner: ubuntu-24.04-arm
+            server_target: linux-arm64
+            bun_target: bun-linux-arm64
+            iroh_addon_target: linux-arm64
+          - platform_key: darwin-x64
+            runner: macos-15-intel
+            server_target: darwin-x64
+            bun_target: bun-darwin-x64
+            iroh_addon_target: darwin-x64
+          - platform_key: darwin-arm64
+            runner: macos-15
+            server_target: darwin-arm64
+            bun_target: bun-darwin-arm64
+            iroh_addon_target: darwin-arm64
+          - platform_key: windows-x64
+            runner: windows-2025
+            server_target: windows-x64
+            bun_target: bun-windows-x64
+            iroh_addon_target: win32-x64
+    steps:
+      - name: Download exact candidate source transport
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-product-source-${{ fromJSON(inputs.request).sourceSha }}
+          path: ${{ runner.temp }}/release-product-source
+      - name: Materialize candidate source without repository authority
+        env:
+          SOURCE_SHA: ${{ fromJSON(inputs.request).sourceSha }}
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/release-product-source/release-product-source-${SOURCE_SHA}.tar.gz"
+          test -f "$archive"
+          tar -xzf - -C "$GITHUB_WORKSPACE" < "$archive"
+          test -f "$GITHUB_WORKSPACE/apps/server/package.json"
+          test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+      - name: Setup pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.94.1 --profile minimal
+          rustup default 1.94.1
+          rustc --version | grep -F 'rustc 1.94.1 '
+      - name: Install dependencies
+        env:
+          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+          cross-target-optionals: 'true'
+      - name: Build and load the target Iroh lifecycle addon
+        shell: bash
+        env:
+          BUN_TARGET: ${{ matrix.bun_target }}
+          IROH_SMOKE_SUFFIX: ${{ matrix.platform_key == 'windows-x64' && '.exe' || '' }}
+        run: |
+          set -euo pipefail
+          pnpm --filter @happier-dev/iroh-native... run build
+          pnpm --filter @happier-dev/iroh-native run build:native
+          pnpm --filter @happier-dev/iroh-native run verify:native
+          pnpm --filter @happier-dev/iroh-native run verify:native:bun
+          HAPPIER_IROH_REQUIRE_NODE_ADDON=1 pnpm --filter @happier-dev/iroh-native run verify:native:lifecycle
+          IROH_COMPILED_SMOKE="${GITHUB_WORKSPACE}/dist/iroh-native-server-compiled-smoke${IROH_SMOKE_SUFFIX}"
+          mkdir -p "$(dirname "$IROH_COMPILED_SMOKE")"
+          bun build --compile --target "$BUN_TARGET" \
+            packages/iroh-native/scripts/verify-node-addon-load.mjs \
+            --outfile "$IROH_COMPILED_SMOKE"
+          "$IROH_COMPILED_SMOKE" --package-root "$GITHUB_WORKSPACE/packages/iroh-native"
+      - name: Verify Windows endpoint-key security and active-stream shutdown
+        if: matrix.platform_key == 'windows-x64'
+        shell: bash
+        run: pnpm --filter @happier-dev/iroh-native run verify:native:windows
+      - name: Download source-bound embedded UI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: server-runtime-ui-${{ fromJSON(inputs.request).version }}-${{ fromJSON(inputs.request).sourceSha }}
+          path: apps/ui/dist
+      - name: Build exact native server archive
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ""
+          MINISIGN_PASSPHRASE: ""
+          HAPPIER_SERVER_REQUIRE_IROH_NATIVE: "1"
+          HAPPIER_EMBEDDED_POLICY_ENV: ${{ fromJSON(inputs.request).embeddedPolicy }}
+          RELEASE_CHANNEL: ${{ fromJSON(inputs.request).channel }}
+          RELEASE_VERSION: ${{ fromJSON(inputs.request).version }}
+          SERVER_TARGET: ${{ matrix.server_target }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/release/build-server-binaries.mjs \
+            --channel "$RELEASE_CHANNEL" \
+            --version "$RELEASE_VERSION" \
+            --targets "$SERVER_TARGET" \
+            --ui-web-dist apps/ui/dist
+      - name: Verify extracted server archive loads its packaged Iroh addon
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ fromJSON(inputs.request).version }}
+          SERVER_TARGET: ${{ matrix.server_target }}
+          PLATFORM_KEY: ${{ matrix.platform_key }}
+          IROH_ADDON_TARGET: ${{ matrix.iroh_addon_target }}
+          IROH_SMOKE_SUFFIX: ${{ matrix.platform_key == 'windows-x64' && '.exe' || '' }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/server/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}.tar.gz"
+          EXTRACT_DIR="${RUNNER_TEMP}/packaged-server-${PLATFORM_KEY}"
+          rm -rf "$EXTRACT_DIR"
+          node scripts/pipeline/release/node-archive.mjs \
+            --extract-archive-path "$ARCHIVE" \
+            --extract-dir "$EXTRACT_DIR"
+          PACKAGED_PAYLOAD_PATH="${EXTRACT_DIR}/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}"
+          PACKAGED_IROH_ROOT="${PACKAGED_PAYLOAD_PATH}/node_modules/@happier-dev/iroh-native"
+          test -f "${PACKAGED_IROH_ROOT}/native/happier-iroh-native-lifecycle.${IROH_ADDON_TARGET}.node"
+          node "${PACKAGED_IROH_ROOT}/scripts/generate-native-release-evidence.mjs" \
+            --manifest-path "${GITHUB_WORKSPACE}/packages/iroh-native/rust/Cargo.toml" \
+            --output-dir "${PACKAGED_IROH_ROOT}/release-evidence" \
+            --check
+          node "${PACKAGED_IROH_ROOT}/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
+          bun "${PACKAGED_IROH_ROOT}/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
+          PACKAGED_IROH_SMOKE="${PACKAGED_PAYLOAD_PATH}/iroh-native-server-compiled-smoke${IROH_SMOKE_SUFFIX}"
+          cp "${GITHUB_WORKSPACE}/dist/iroh-native-server-compiled-smoke${IROH_SMOKE_SUFFIX}" "$PACKAGED_IROH_SMOKE"
+          "$PACKAGED_IROH_SMOKE"
+      - name: Upload exact unsigned native server leaf
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: server-runtime-native-${{ matrix.platform_key }}-${{ fromJSON(inputs.request).version }}-${{ fromJSON(inputs.request).sourceSha }}
+          path: dist/release-assets/server/happier-server-v${{ fromJSON(inputs.request).version }}-${{ matrix.server_target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+
+  finalize_darwin:
+    name: Sign and notarize server (both architectures)
+    needs: [build_native]
+    timeout-minutes: 240
+    runs-on: macos-15
+    environment: release-shared
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
+      - name: Require Apple signing and notarization credentials
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_API_PRIVATE_KEY; do
+            if [ -z "${!name:-}" ]; then
+              echo "Missing required macOS payload signing/notarization secret: ${name}" >&2
+              exit 1
+            fi
+          done
+      - name: Setup Apple code signing identity
+        id: apple_id
+        uses: ./.github/actions/setup-apple-codesigning
+        with:
+          certificate: ${{ secrets.APPLE_CERTIFICATE }}
+          certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - name: Download unsigned candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: server-runtime-native-darwin-arm64-${{ fromJSON(inputs.request).version }}-${{ fromJSON(inputs.request).sourceSha }}
+          path: dist/release-assets/server
+      - name: Download unsigned candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: server-runtime-native-darwin-x64-${{ fromJSON(inputs.request).version }}-${{ fromJSON(inputs.request).sourceSha }}
+          path: dist/release-assets/server
+      - name: Sign, notarize, and verify exact server archive
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          RELEASE_VERSION: ${{ fromJSON(inputs.request).version }}
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          finalize_archive() (
+            SERVER_TARGET="$1"
+            PLATFORM_KEY="$1"
+            ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/server/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}.tar.gz"
+            PAYLOAD="happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}"
+            EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.server.json"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
+              --archive "${ARCHIVE}" \
+              --expected-payload "${PAYLOAD}" \
+              --identity "${APPLE_SIGNING_IDENTITY}" \
+              --out "${EVIDENCE}"
+            VERIFY_DIR="${RUNNER_TEMP}/server-verify-${PLATFORM_KEY}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
+              --extract-archive-path "${ARCHIVE}" \
+              --extract-dir "${VERIFY_DIR}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
+              --verify-evidence \
+              --payload "${VERIFY_DIR}/${PAYLOAD}" \
+              --evidence "${EVIDENCE}"
+          )
+          finalize_archive darwin-arm64 &
+          arm64_pid=$!
+          finalize_archive darwin-x64 &
+          x64_pid=$!
+          status=0
+          wait "$arm64_pid" || status=$?
+          wait "$x64_pid" || status=$?
+          exit "$status"
+      - name: Assemble signed Darwin leaf handoff
+        env:
+          RELEASE_VERSION: ${{ fromJSON(inputs.request).version }}
+          SERVER_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
+        run: |
+          set -euo pipefail
+          rm -rf dist/signed-leaf
+          mkdir -p dist/signed-leaf
+          cp "dist/release-assets/server/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}.tar.gz" dist/signed-leaf/
+          cp "dist/notary/${PLATFORM_KEY}.server.json" dist/signed-leaf/
+          cp "dist/notary/${PLATFORM_KEY}.server.json.notary-log.json" dist/signed-leaf/
+      - name: Upload signed Darwin leaf and evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: server-runtime-signed-darwin-arm64-${{ fromJSON(inputs.request).version }}-${{ fromJSON(inputs.request).sourceSha }}
+          path: dist/signed-leaf
+          if-no-files-found: error
+          retention-days: 2
+      - name: Assemble signed Darwin leaf handoff
+        env:
+          RELEASE_VERSION: ${{ fromJSON(inputs.request).version }}
+          SERVER_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+        run: |
+          set -euo pipefail
+          rm -rf dist/signed-leaf
+          mkdir -p dist/signed-leaf
+          cp "dist/release-assets/server/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}.tar.gz" dist/signed-leaf/
+          cp "dist/notary/${PLATFORM_KEY}.server.json" dist/signed-leaf/
+          cp "dist/notary/${PLATFORM_KEY}.server.json.notary-log.json" dist/signed-leaf/
+      - name: Upload signed Darwin leaf and evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: server-runtime-signed-darwin-x64-${{ fromJSON(inputs.request).version }}-${{ fromJSON(inputs.request).sourceSha }}
+          path: dist/signed-leaf
+          if-no-files-found: error
+          retention-days: 2
+      - name: Clean Apple signing material
+        if: always()
+        env:
+          APPLE_KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
+          APPLE_CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
+        run: |
+          security delete-keychain "$APPLE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          rm -f "$APPLE_CERTIFICATE_PATH"

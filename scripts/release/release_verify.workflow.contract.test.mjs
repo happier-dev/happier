@@ -376,9 +376,9 @@ test('shared verification retains independent run provenance and signed artifact
     assert.match(identity.if, /always\(\)/, 'a failed sibling cannot skip this check');
     assert.equal(identity['continue-on-error'], undefined, 'real provenance failure still fails the workflow');
     const verdict = candidate.outputs[`${product}_verified`];
-    const evaluate = (identityResult, artifactResult) => Function('steps', `return (${verdict.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)({
+    const evaluate = (identityResult, artifactResult) => Function('steps', 'needs', `return (${verdict.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)({
       [`identity_${product}`]: { outcome: identityResult }, [`verify_${product}`]: { outcome: artifactResult },
-    });
+    }, { resolve_validation_profile: { outputs: {} } });
     assert.equal(evaluate('success', 'success'), true);
     assert.equal(evaluate('failure', 'success'), false);
     assert.equal(evaluate('success', 'failure'), false);

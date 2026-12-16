@@ -30,10 +30,10 @@ test('release workflow verifies immutable candidates before promoting preview or
 
   const cliCandidate = workflow.jobs.publish_cli_binaries.steps.find(step => step.id === 'run');
   assert.match(cliCandidate.env.CLI_RELEASE_REQUEST, /"phase": "candidate"/);
-  assert.equal(workflow.jobs.publish_hstack_binaries.with.publish_rolling, false);
-  assert.equal(workflow.jobs.publish_runner_binaries.with.publish_rolling, false);
-  assert.equal(workflow.jobs.publish_server_runtime.with.publish_rolling, false);
-  assert.equal(workflow.jobs.publish_ui_web.with.publish_rolling, false);
+  assert.match(workflow.jobs.publish_hstack_binaries.with.request, /"phase": \$\{\{ toJSON\('candidate'\) \}\}/);
+  assert.match(workflow.jobs.publish_runner_binaries.with.request, /"phase": \$\{\{ toJSON\('candidate'\) \}\}/);
+  assert.match(workflow.jobs.publish_server_runtime.with.request, /"phase": \$\{\{ toJSON\('candidate'\) \}\}/);
+  assert.match(workflow.jobs.publish_ui_web.with.request, /"phase": \$\{\{ toJSON\('candidate'\) \}\}/);
   assert.equal(candidateVerify.uses, undefined, 'aggregate consumes product results without re-downloading artifacts');
   for (const [product, publisher] of [['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['runner', 'runner_binaries'], ['ui_web', 'ui_web']]) {
     const verifier = workflow.jobs.verify_candidates;
@@ -438,7 +438,8 @@ test('runtime consumers require the external signed Mutagen engine release gate'
   assert.ok(!(workflow.jobs.plan.needs ?? []).includes(gateJobName));
   for (const job of ['publish_cli_binaries', 'publish_hstack_binaries', 'publish_server_runtime', 'publish_runner_binaries']) {
     assert.ok(workflow.jobs[job].needs.includes(gateJobName));
-    assert.match(workflow.jobs[job].if, /needs\.mutagen_engine_release_gate\.result == 'success'/);
+    if (job === 'publish_cli_binaries') assert.match(workflow.jobs[job].if, /needs\.mutagen_engine_release_gate\.result == 'success'/);
+    else assert.match(workflow.jobs[job].with.request, /"mutagenResult": .*needs\.mutagen_engine_release_gate\.result/);
   }
 
   // The pinned engine release is now published, immutable and Minisign-signed, so CI may
@@ -601,11 +602,8 @@ test('release workflow consumes the public validation profile, projects exact-ca
   assert.match(workflow.jobs.publish_cli_binaries.steps.find(step => step.id === 'run').env.CLI_RELEASE_REQUEST,
     /"releaseMessage": .*needs\.trusted_decisions\.outputs\.release_notes_github_markdown/);
   for (const jobName of ['publish_hstack_binaries', 'publish_server_runtime', 'publish_ui_web']) {
-    assert.equal(
-      workflow.jobs[jobName].with.release_message,
-      '${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}',
-      `${jobName} must pass the canonical GitHub/rolling notes projection`,
-    );
+    assert.match(workflow.jobs[jobName].with.request,
+      /"releaseMessage": .*needs\.trusted_decisions\.outputs\.release_notes_github_markdown/, jobName);
   }
   assert.equal(
     workflow.jobs.deploy_ui.with.release_notes_id,

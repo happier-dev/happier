@@ -38,7 +38,7 @@ test('the web publisher admits the pinned Rust, wasm32 target and wasm-bindgen b
   // image supplies neither, so the release job has to install them, and it has
   // to do so before the bundle build rather than anywhere in the job.
   const { channel, wasmBindgen } = await readCanonicalPins();
-  const workflow = await read('.github/workflows/publish-ui-web.yml');
+  const workflow = await read('.github/workflows/release-build-ui-web.yml');
 
   const buildJob = workflow.slice(workflow.indexOf('\n  build_candidate:'), workflow.indexOf('\n  publish:'));
   assert.ok(buildJob.length > 0, 'expected the unsigned UI-web candidate build job');

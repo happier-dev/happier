@@ -714,10 +714,6 @@ jobs:
       - prepare_release_candidate
       - plan_dev
       - prepare_ui_mobile
-      - prepare_stack_production
-      - prepare_server_production
-      - prepare_runner_production
-      - prepare_ui_web_production
       - prepare_desktop_production
     permissions:
       attestations: write
@@ -765,87 +761,7 @@ jobs:
       candidate_version: ${{ inputs.candidate_version }}
       candidate_source_sha: ${{ inputs.candidate_source_sha }}
       plugin_versions: ${{ needs.release_preflight.outputs.plugin_versions }}
-      shared_prepared_stack_version: ${{ needs[format('prepare_stack_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
-      shared_prepared_server_version: ${{ needs[format('prepare_server_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
-      shared_prepared_runner_version: ${{ needs[format('prepare_runner_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
-      shared_prepared_ui_web_version: ${{ needs[format('prepare_ui_web_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
     if: ${{ always() && needs.source_validation.result == 'success' && (needs.release_preflight.result == 'success' || needs.plan_dev.result == 'success') }}
-  prepare_stack_production:
-    name: Prepare unsigned stack for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_stack == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_stack_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_stack == 'true')) }}
-    needs:
-      - release_preflight
-      - plan_production
-      - prepare_release_candidate
-      - plan_dev
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-hstack-binaries.yml
-    secrets: inherit
-    with:
-      preparation_only: true
-      channel: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || 'stable' }}
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      allow_stable: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) }}
-      publish_rolling: false
-  prepare_server_production:
-    name: Prepare unsigned server for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_server_runtime_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_server_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_server_runtime_needed == 'true')) }}
-    needs:
-      - release_preflight
-      - plan_production
-      - prepare_release_candidate
-      - plan_dev
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-server-runtime.yml
-    secrets: inherit
-    with:
-      preparation_only: true
-      channel: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || 'stable' }}
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      allow_stable: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) }}
-      publish_rolling: false
-  prepare_runner_production:
-    name: Prepare unsigned runner for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_runner_binaries_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_runner_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_runner_binaries_needed == 'true')) }}
-    needs:
-      - release_preflight
-      - plan_production
-      - prepare_release_candidate
-      - plan_dev
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-runner-binaries.yml
-    secrets: inherit
-    with:
-      preparation_only: true
-      channel: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || 'stable' }}
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      allow_stable: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) }}
-      publish_rolling: false
-  prepare_ui_web_production:
-    name: Prepare unsigned ui_web for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_ui_web_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_ui_web_version == '' && fromJSON(needs.plan_dev.outputs.plan_json).reuse_ui_web_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_ui_web_needed == 'true' && fromJSON(needs.plan_production.outputs.plan_json).reuse_ui_web_version == '')) }}
-    needs:
-      - release_preflight
-      - plan_production
-      - prepare_release_candidate
-      - plan_dev
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-ui-web.yml
-    secrets: inherit
-    with:
-      preparation_only: true
-      channel: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || 'stable' }}
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      allow_stable: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) }}
-      publish_rolling: false
   prepare_desktop_production:
     name: Prepare unsigned desktop before source validation finishes
     if: ${{ (!cancelled() && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).deploy_ui_requested == 'true' && fromJSON(needs.plan_production.outputs.plan_json).deploy_ui_desktop_mode != 'none') }}
@@ -1792,9 +1708,9 @@ jobs:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
         run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs
-  cli_node_verify:
+  release_node_verify:
     needs: [admit_cli_graph_node]
-    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'cli:verify' }}
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':verify') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -1813,8 +1729,152 @@ jobs:
           node-version-file: .node-version
       - uses: ./.github/actions/bootstrap-minisign
       - uses: ./.github/actions/install-signing-dependencies
-      - name: Verify the exact immutable CLI
+      - name: Verify the exact immutable product
         env:
           GH_TOKEN: ${{ github.token }}
-          CLI_NODE_REQUEST: ${{ needs.admit_cli_graph_node.outputs.request }}
+          RELEASE_NODE_REQUEST: ${{ needs.admit_cli_graph_node.outputs.request }}
+        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs
+
+  product_node_prepare:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':build') && fromJSON(needs.admit_cli_graph_node.outputs.request).product != 'cli' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout admitted candidate as inert data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: .candidate-source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Package exact candidate source for the isolated build
+        env:
+          SOURCE_SHA: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C .candidate-source rev-parse HEAD)" = "$SOURCE_SHA"
+          git -C .candidate-source archive --format=tar.gz --output "$RUNNER_TEMP/release-product-source-$SOURCE_SHA.tar.gz" "$SOURCE_SHA"
+      - name: Upload exact candidate source transport
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-product-source-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}
+          path: ${{ runner.temp }}/release-product-source-${{ fromJSON(needs.admit_cli_graph_node.outputs.request).sourceSha }}.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+
+  product_node_build_stack:
+    needs: [admit_cli_graph_node, product_node_prepare]
+    if: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'stack:build' }}
+    uses: ./.github/workflows/release-build-stack.yml
+    permissions:
+      contents: read
+    with:
+      request: ${{ needs.admit_cli_graph_node.outputs.request }}
+    secrets: inherit
+
+  product_node_build_server:
+    needs: [admit_cli_graph_node, product_node_prepare]
+    if: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'server:build' }}
+    uses: ./.github/workflows/release-build-server.yml
+    permissions:
+      contents: read
+    with:
+      request: ${{ needs.admit_cli_graph_node.outputs.request }}
+    secrets: inherit
+
+  product_node_build_runner:
+    needs: [admit_cli_graph_node, product_node_prepare]
+    if: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'runner:build' }}
+    uses: ./.github/workflows/release-build-runner.yml
+    permissions:
+      contents: read
+    with:
+      request: ${{ needs.admit_cli_graph_node.outputs.request }}
+
+  product_node_build_ui_web:
+    needs: [admit_cli_graph_node, product_node_prepare]
+    if: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'ui-web:build' }}
+    uses: ./.github/workflows/release-build-ui-web.yml
+    permissions:
+      contents: read
+    with:
+      request: ${{ needs.admit_cli_graph_node.outputs.request }}
+
+  product_node_publish_or_promote:
+    needs: [admit_cli_graph_node]
+    if: ${{ needs.admit_cli_graph_node.result == 'success' && fromJSON(needs.admit_cli_graph_node.outputs.request).product != 'cli' && (endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':publish') || endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':promote')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: release-shared
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/bootstrap-minisign
+      - uses: ./.github/actions/install-signing-dependencies
+      - name: Install packaging dependencies for Runner and web publication
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'runner:publish' || fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'ui-web:publish'
+        env:
+          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+          npm_config_production: "false"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+      - name: Stage native build output from its admitted run
+        if: endsWith(fromJSON(needs.admit_cli_graph_node.outputs.request).node, ':publish')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NODE_REQUEST: ${{ needs.admit_cli_graph_node.outputs.request }}
+        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs --stage
+      - name: Upload exact UI-web source maps to Sentry
+        if: fromJSON(needs.admit_cli_graph_node.outputs.request).node == 'ui-web:publish'
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_RELEASE: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+          VERSION: ${{ fromJSON(needs.admit_cli_graph_node.outputs.request).version }}
+        run: |
+          set -euo pipefail
+          source_archive="dist/release-assets/ui-web/happier-ui-web-v${VERSION}-web-any.tar.gz"
+          extract_dir="${RUNNER_TEMP}/ui-web-sourcemaps"
+          bundle_dir="${extract_dir}/happier-ui-web-v${VERSION}-web-any"
+          rm -rf "$extract_dir"
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
+            --extract-archive-path "$source_archive" \
+            --extract-dir "$extract_dir"
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/expo/sentry-upload-sourcemaps.mjs \
+            --ui-dir "$GITHUB_WORKSPACE/apps/ui" \
+            --dist-dir "$bundle_dir"
+
+      - name: Create GitHub App token
+        id: app_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Publish or promote the admitted product
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_NODE_REQUEST: ${{ needs.admit_cli_graph_node.outputs.request }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
         run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/release-node.mjs

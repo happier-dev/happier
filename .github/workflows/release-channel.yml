@@ -136,22 +136,6 @@ on:
         required: false
         default: ""
         type: string
-      shared_prepared_stack_version:
-        required: false
-        default: ""
-        type: string
-      shared_prepared_server_version:
-        required: false
-        default: ""
-        type: string
-      shared_prepared_runner_version:
-        required: false
-        default: ""
-        type: string
-      shared_prepared_ui_web_version:
-        required: false
-        default: ""
-        type: string
     outputs:
       release_complete:
         description: The channel's canonical terminal release status is complete or published
@@ -693,46 +677,86 @@ jobs:
       run_tests: false
       qualified_v4_activation_approval: ${{ inputs.qualified_v4_activation_approval }}
   publish_server_runtime:
-    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (needs.mutagen_engine_release_gate.result == 'success' && always() && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_server_runtime_needed == 'true')) }}
+    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_server_runtime_needed == 'true')) }}
     needs:
       - plan
       - trusted_decisions
       - mutagen_engine_release_gate
     permissions:
-      contents: write
-    uses: ./.github/workflows/publish-server-runtime.yml
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      channel: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || 'stable' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      resume_version: ${{ needs.plan.outputs.resume_server_version }}
-      allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
-      publish_rolling: false
-      prepared_version: ${{ inputs.shared_prepared_server_version }}
+      request: >-
+        {
+          "product": ${{ toJSON('server') }},
+          "phase": ${{ toJSON('candidate') }},
+          "selected": ${{ toJSON(needs.plan.outputs.publish_server_runtime_needed == 'true') }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "validatedSourceSha": ${{ toJSON(inputs.shared_source_validation_sha) }},
+          "environment": ${{ toJSON(inputs.environment) }},
+          "ciResult": ${{ toJSON(inputs.shared_ci_result) }},
+          "checksProfile": ${{ toJSON(needs.plan.outputs.checks_profile) }},
+          "sourceChecksWaived": ${{ toJSON(inputs.waive_ci) }},
+          "dryRun": ${{ toJSON(inputs.dry_run) }},
+          "mutagenResult": ${{ toJSON(needs.mutagen_engine_release_gate.result) }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "releaseMessage": ${{ toJSON(needs.trusted_decisions.outputs.release_notes_github_markdown) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "resumeVersion": ${{ toJSON(needs.plan.outputs.resume_server_version) }},
+          "resumeVerified": ${{ toJSON(fromJSON(needs.plan.outputs.resume_verified_versions_json || '{}')['server'] == (needs.plan.outputs.resume_server_version) && (needs.plan.outputs.resume_server_version) != '') }},
+          "gates": {
+            "mysql": ${{ toJSON(inputs.shared_mysql_result) }},
+            "platform": ${{ toJSON(inputs.shared_platform_result) }},
+            "trustRoots": ${{ toJSON(inputs.shared_trust_roots_result) }}
+          },
+          "risks": {
+            "mysqlContract": ${{ toJSON(needs.plan.outputs.risk_mysql_contract == 'true') }},
+            "platformServices": ${{ toJSON(needs.plan.outputs.risk_platform_services == 'true') }},
+            "trustRoots": ${{ toJSON(needs.plan.outputs.risk_trust_roots == 'true') }}
+          }
+        }
   publish_ui_web:
     if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_ui_web_needed == 'true')) }}
     needs:
       - plan
       - trusted_decisions
     permissions:
-      contents: write
-    uses: ./.github/workflows/publish-ui-web.yml
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      channel: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || 'stable' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      resume_version: ${{ needs.plan.outputs.resume_ui_web_version || needs.plan.outputs.reuse_ui_web_version }}
-      allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
-      publish_rolling: false
-      prepared_version: ${{ inputs.shared_prepared_ui_web_version }}
+      request: >-
+        {
+          "product": ${{ toJSON('ui-web') }},
+          "phase": ${{ toJSON('candidate') }},
+          "selected": ${{ toJSON(needs.plan.outputs.publish_ui_web_needed == 'true') }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "validatedSourceSha": ${{ toJSON(inputs.shared_source_validation_sha) }},
+          "environment": ${{ toJSON(inputs.environment) }},
+          "ciResult": ${{ toJSON(inputs.shared_ci_result) }},
+          "checksProfile": ${{ toJSON(needs.plan.outputs.checks_profile) }},
+          "sourceChecksWaived": ${{ toJSON(inputs.waive_ci) }},
+          "dryRun": ${{ toJSON(inputs.dry_run) }},
+          "mutagenResult": ${{ toJSON('skipped') }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "releaseMessage": ${{ toJSON(needs.trusted_decisions.outputs.release_notes_github_markdown) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "resumeVersion": ${{ toJSON(needs.plan.outputs.resume_ui_web_version || needs.plan.outputs.reuse_ui_web_version) }},
+          "resumeVerified": ${{ toJSON(fromJSON(needs.plan.outputs.resume_verified_versions_json || '{}')['ui-web'] == (needs.plan.outputs.resume_ui_web_version || needs.plan.outputs.reuse_ui_web_version) && (needs.plan.outputs.resume_ui_web_version || needs.plan.outputs.reuse_ui_web_version) != '') }},
+          "gates": {
+            "mysql": ${{ toJSON(inputs.shared_mysql_result) }},
+            "platform": ${{ toJSON(inputs.shared_platform_result) }},
+            "trustRoots": ${{ toJSON(inputs.shared_trust_roots_result) }}
+          },
+          "risks": {
+            "mysqlContract": ${{ toJSON(needs.plan.outputs.risk_mysql_contract == 'true') }},
+            "platformServices": ${{ toJSON(needs.plan.outputs.risk_platform_services == 'true') }},
+            "trustRoots": ${{ toJSON(needs.plan.outputs.risk_trust_roots == 'true') }}
+          }
+        }
   publish_cli_binaries:
     if: ${{ needs.trusted_decisions.result == 'success' && (always() && !cancelled() && needs.plan.result == 'success' && (inputs.dry_run == true || (needs.mutagen_engine_release_gate.result == 'success' && needs.plan.outputs.publish_cli_binaries_needed == 'true'))) }}
     needs:
@@ -799,47 +823,87 @@ jobs:
             }
         run: node scripts/pipeline/release/run-release-operation.mjs
   publish_hstack_binaries:
-    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (needs.mutagen_engine_release_gate.result == 'success' && always() && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_stack == 'true')) }}
+    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_stack == 'true')) }}
     needs:
       - plan
       - trusted_decisions
       - mutagen_engine_release_gate
     permissions:
-      contents: write
-    uses: ./.github/workflows/publish-hstack-binaries.yml
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      channel: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || 'stable' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      resume_version: ${{ needs.plan.outputs.resume_stack_version }}
-      allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
-      publish_rolling: false
-      prepared_version: ${{ inputs.shared_prepared_stack_version }}
+      request: >-
+        {
+          "product": ${{ toJSON('stack') }},
+          "phase": ${{ toJSON('candidate') }},
+          "selected": ${{ toJSON(needs.plan.outputs.publish_stack == 'true') }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "validatedSourceSha": ${{ toJSON(inputs.shared_source_validation_sha) }},
+          "environment": ${{ toJSON(inputs.environment) }},
+          "ciResult": ${{ toJSON(inputs.shared_ci_result) }},
+          "checksProfile": ${{ toJSON(needs.plan.outputs.checks_profile) }},
+          "sourceChecksWaived": ${{ toJSON(inputs.waive_ci) }},
+          "dryRun": ${{ toJSON(inputs.dry_run) }},
+          "mutagenResult": ${{ toJSON(needs.mutagen_engine_release_gate.result) }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "releaseMessage": ${{ toJSON(needs.trusted_decisions.outputs.release_notes_github_markdown) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "resumeVersion": ${{ toJSON(needs.plan.outputs.resume_stack_version) }},
+          "resumeVerified": ${{ toJSON(fromJSON(needs.plan.outputs.resume_verified_versions_json || '{}')['stack'] == (needs.plan.outputs.resume_stack_version) && (needs.plan.outputs.resume_stack_version) != '') }},
+          "gates": {
+            "mysql": ${{ toJSON(inputs.shared_mysql_result) }},
+            "platform": ${{ toJSON(inputs.shared_platform_result) }},
+            "trustRoots": ${{ toJSON(inputs.shared_trust_roots_result) }}
+          },
+          "risks": {
+            "mysqlContract": ${{ toJSON(needs.plan.outputs.risk_mysql_contract == 'true') }},
+            "platformServices": ${{ toJSON(needs.plan.outputs.risk_platform_services == 'true') }},
+            "trustRoots": ${{ toJSON(needs.plan.outputs.risk_trust_roots == 'true') }}
+          }
+        }
   publish_runner_binaries:
-    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (needs.mutagen_engine_release_gate.result == 'success' && always() && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_runner_binaries_needed == 'true')) }}
+    if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.publish_runner_binaries_needed == 'true')) }}
     needs:
       - plan
       - trusted_decisions
       - mutagen_engine_release_gate
     permissions:
-      contents: write
-    uses: ./.github/workflows/publish-runner-binaries.yml
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      channel: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || 'stable' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      resume_version: ${{ needs.plan.outputs.resume_runner_version }}
-      allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
-      publish_rolling: false
-      prepared_version: ${{ inputs.shared_prepared_runner_version }}
+      request: >-
+        {
+          "product": ${{ toJSON('runner') }},
+          "phase": ${{ toJSON('candidate') }},
+          "selected": ${{ toJSON(needs.plan.outputs.publish_runner_binaries_needed == 'true') }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "validatedSourceSha": ${{ toJSON(inputs.shared_source_validation_sha) }},
+          "environment": ${{ toJSON(inputs.environment) }},
+          "ciResult": ${{ toJSON(inputs.shared_ci_result) }},
+          "checksProfile": ${{ toJSON(needs.plan.outputs.checks_profile) }},
+          "sourceChecksWaived": ${{ toJSON(inputs.waive_ci) }},
+          "dryRun": ${{ toJSON(inputs.dry_run) }},
+          "mutagenResult": ${{ toJSON(needs.mutagen_engine_release_gate.result) }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "releaseMessage": ${{ toJSON(needs.trusted_decisions.outputs.release_notes_github_markdown) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "resumeVersion": ${{ toJSON(needs.plan.outputs.resume_runner_version) }},
+          "resumeVerified": ${{ toJSON(fromJSON(needs.plan.outputs.resume_verified_versions_json || '{}')['runner'] == (needs.plan.outputs.resume_runner_version) && (needs.plan.outputs.resume_runner_version) != '') }},
+          "gates": {
+            "mysql": ${{ toJSON(inputs.shared_mysql_result) }},
+            "platform": ${{ toJSON(inputs.shared_platform_result) }},
+            "trustRoots": ${{ toJSON(inputs.shared_trust_roots_result) }}
+          },
+          "risks": {
+            "mysqlContract": ${{ toJSON(needs.plan.outputs.risk_mysql_contract == 'true') }},
+            "platformServices": ${{ toJSON(needs.plan.outputs.risk_platform_services == 'true') }},
+            "trustRoots": ${{ toJSON(needs.plan.outputs.risk_trust_roots == 'true') }}
+          }
+        }
   verify_candidates:
     permissions:
       contents: write
@@ -858,6 +922,13 @@ jobs:
     uses: ./.github/workflows/release-verify.yml
     with:
       resume_verified_versions_json: ${{ needs.plan.outputs.resume_verified_versions_json }}
+      graph_verified_versions_json: >-
+        {
+          "stack": ${{ toJSON(needs.publish_hstack_binaries.outputs.version) }},
+          "server": ${{ toJSON(needs.publish_server_runtime.outputs.version) }},
+          "runner": ${{ toJSON(needs.publish_runner_binaries.outputs.version) }},
+          "ui-web": ${{ toJSON(needs.publish_ui_web.outputs.version) }}
+        }
       verify_channel_ref: false
       source_binary_smoke_validated: ${{ inputs[format('shared_binary_smoke_{0}', inputs.environment)] == 'success' }}
       channel: ${{ inputs.environment }}
@@ -905,19 +976,42 @@ jobs:
       - trusted_decisions
       - verify_candidates
       - publish_server_runtime
+      - mutagen_engine_release_gate
     permissions:
-      contents: write
-    uses: ./.github/workflows/publish-server-runtime.yml
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      channel: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || 'stable' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
-      retry_version: ${{ needs.publish_server_runtime.outputs.version }}
+      request: >-
+        {
+          "product": ${{ toJSON('server') }},
+          "phase": ${{ toJSON('promote') }},
+          "selected": ${{ toJSON(needs.plan.outputs.publish_server_runtime_needed == 'true') }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "validatedSourceSha": ${{ toJSON(inputs.shared_source_validation_sha) }},
+          "environment": ${{ toJSON(inputs.environment) }},
+          "ciResult": ${{ toJSON(inputs.shared_ci_result) }},
+          "checksProfile": ${{ toJSON(needs.plan.outputs.checks_profile) }},
+          "sourceChecksWaived": ${{ toJSON(inputs.waive_ci) }},
+          "dryRun": ${{ toJSON(inputs.dry_run) }},
+          "mutagenResult": ${{ toJSON(needs.mutagen_engine_release_gate.result) }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "releaseMessage": ${{ toJSON(needs.trusted_decisions.outputs.release_notes_github_markdown) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "resumeVersion": ${{ toJSON(needs.publish_server_runtime.outputs.version) }},
+          "resumeVerified": ${{ toJSON(true) }},
+          "gates": {
+            "mysql": ${{ toJSON(inputs.shared_mysql_result) }},
+            "platform": ${{ toJSON(inputs.shared_platform_result) }},
+            "trustRoots": ${{ toJSON(inputs.shared_trust_roots_result) }}
+          },
+          "risks": {
+            "mysqlContract": ${{ toJSON(needs.plan.outputs.risk_mysql_contract == 'true') }},
+            "platformServices": ${{ toJSON(needs.plan.outputs.risk_platform_services == 'true') }},
+            "trustRoots": ${{ toJSON(needs.plan.outputs.risk_trust_roots == 'true') }}
+          }
+        }
   promote_ui_web:
     if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.outputs.resume_ui_web_rolling_complete != 'true' && needs.verify_candidates.outputs.ui_web_verified == 'true' && needs.publish_ui_web.result == 'success' && needs.publish_ui_web.outputs.version != '')) }}
     needs:
@@ -926,18 +1020,40 @@ jobs:
       - verify_candidates
       - publish_ui_web
     permissions:
-      contents: write
-    uses: ./.github/workflows/publish-ui-web.yml
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      channel: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || 'stable' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
-      retry_version: ${{ needs.publish_ui_web.outputs.version }}
+      request: >-
+        {
+          "product": ${{ toJSON('ui-web') }},
+          "phase": ${{ toJSON('promote') }},
+          "selected": ${{ toJSON(needs.plan.outputs.publish_ui_web_needed == 'true') }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "validatedSourceSha": ${{ toJSON(inputs.shared_source_validation_sha) }},
+          "environment": ${{ toJSON(inputs.environment) }},
+          "ciResult": ${{ toJSON(inputs.shared_ci_result) }},
+          "checksProfile": ${{ toJSON(needs.plan.outputs.checks_profile) }},
+          "sourceChecksWaived": ${{ toJSON(inputs.waive_ci) }},
+          "dryRun": ${{ toJSON(inputs.dry_run) }},
+          "mutagenResult": ${{ toJSON('skipped') }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "releaseMessage": ${{ toJSON(needs.trusted_decisions.outputs.release_notes_github_markdown) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "resumeVersion": ${{ toJSON(needs.publish_ui_web.outputs.version) }},
+          "resumeVerified": ${{ toJSON(true) }},
+          "gates": {
+            "mysql": ${{ toJSON(inputs.shared_mysql_result) }},
+            "platform": ${{ toJSON(inputs.shared_platform_result) }},
+            "trustRoots": ${{ toJSON(inputs.shared_trust_roots_result) }}
+          },
+          "risks": {
+            "mysqlContract": ${{ toJSON(needs.plan.outputs.risk_mysql_contract == 'true') }},
+            "platformServices": ${{ toJSON(needs.plan.outputs.risk_platform_services == 'true') }},
+            "trustRoots": ${{ toJSON(needs.plan.outputs.risk_trust_roots == 'true') }}
+          }
+        }
   promote_cli_binaries:
     if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.outputs.resume_cli_rolling_complete != 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version != '')) }}
     needs:
@@ -1005,19 +1121,42 @@ jobs:
       - trusted_decisions
       - verify_candidates
       - publish_hstack_binaries
+      - mutagen_engine_release_gate
     permissions:
-      contents: write
-    uses: ./.github/workflows/publish-hstack-binaries.yml
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      channel: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || 'stable' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
-      retry_version: ${{ needs.publish_hstack_binaries.outputs.version }}
+      request: >-
+        {
+          "product": ${{ toJSON('stack') }},
+          "phase": ${{ toJSON('promote') }},
+          "selected": ${{ toJSON(needs.plan.outputs.publish_stack == 'true') }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "validatedSourceSha": ${{ toJSON(inputs.shared_source_validation_sha) }},
+          "environment": ${{ toJSON(inputs.environment) }},
+          "ciResult": ${{ toJSON(inputs.shared_ci_result) }},
+          "checksProfile": ${{ toJSON(needs.plan.outputs.checks_profile) }},
+          "sourceChecksWaived": ${{ toJSON(inputs.waive_ci) }},
+          "dryRun": ${{ toJSON(inputs.dry_run) }},
+          "mutagenResult": ${{ toJSON(needs.mutagen_engine_release_gate.result) }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "releaseMessage": ${{ toJSON(needs.trusted_decisions.outputs.release_notes_github_markdown) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "resumeVersion": ${{ toJSON(needs.publish_hstack_binaries.outputs.version) }},
+          "resumeVerified": ${{ toJSON(true) }},
+          "gates": {
+            "mysql": ${{ toJSON(inputs.shared_mysql_result) }},
+            "platform": ${{ toJSON(inputs.shared_platform_result) }},
+            "trustRoots": ${{ toJSON(inputs.shared_trust_roots_result) }}
+          },
+          "risks": {
+            "mysqlContract": ${{ toJSON(needs.plan.outputs.risk_mysql_contract == 'true') }},
+            "platformServices": ${{ toJSON(needs.plan.outputs.risk_platform_services == 'true') }},
+            "trustRoots": ${{ toJSON(needs.plan.outputs.risk_trust_roots == 'true') }}
+          }
+        }
   promote_runner_binaries:
     if: ${{ needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.outputs.resume_runner_rolling_complete != 'true' && needs.verify_candidates.outputs.runner_verified == 'true' && needs.publish_runner_binaries.result == 'success' && needs.publish_runner_binaries.outputs.version != '')) }}
     needs:
@@ -1025,19 +1164,42 @@ jobs:
       - trusted_decisions
       - verify_candidates
       - publish_runner_binaries
+      - mutagen_engine_release_gate
     permissions:
-      contents: write
-    uses: ./.github/workflows/publish-runner-binaries.yml
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-product.yml
     secrets: inherit
     with:
-      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-      source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || inputs.environment)] }}
-      channel: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && inputs.environment || 'stable' }}
-      source_ref: ${{ needs.plan.outputs.source_sha }}
-      authorized_sha: ${{ needs.plan.outputs.source_sha }}
-      allow_stable: ${{ inputs.environment == 'production' }}
-      release_message: ${{ needs.trusted_decisions.outputs.release_notes_github_markdown }}
-      retry_version: ${{ needs.publish_runner_binaries.outputs.version }}
+      request: >-
+        {
+          "product": ${{ toJSON('runner') }},
+          "phase": ${{ toJSON('promote') }},
+          "selected": ${{ toJSON(needs.plan.outputs.publish_runner_binaries_needed == 'true') }},
+          "plannedSourceSha": ${{ toJSON(needs.plan.outputs.source_sha) }},
+          "validatedSourceSha": ${{ toJSON(inputs.shared_source_validation_sha) }},
+          "environment": ${{ toJSON(inputs.environment) }},
+          "ciResult": ${{ toJSON(inputs.shared_ci_result) }},
+          "checksProfile": ${{ toJSON(needs.plan.outputs.checks_profile) }},
+          "sourceChecksWaived": ${{ toJSON(inputs.waive_ci) }},
+          "dryRun": ${{ toJSON(inputs.dry_run) }},
+          "mutagenResult": ${{ toJSON(needs.mutagen_engine_release_gate.result) }},
+          "sourceContractsResult": ${{ toJSON(inputs[format('shared_source_contracts_{0}', inputs.environment)]) }},
+          "releaseMessage": ${{ toJSON(needs.trusted_decisions.outputs.release_notes_github_markdown) }},
+          "resumeRunId": ${{ toJSON(inputs.resume_run_id) }},
+          "resumeVersion": ${{ toJSON(needs.publish_runner_binaries.outputs.version) }},
+          "resumeVerified": ${{ toJSON(true) }},
+          "gates": {
+            "mysql": ${{ toJSON(inputs.shared_mysql_result) }},
+            "platform": ${{ toJSON(inputs.shared_platform_result) }},
+            "trustRoots": ${{ toJSON(inputs.shared_trust_roots_result) }}
+          },
+          "risks": {
+            "mysqlContract": ${{ toJSON(needs.plan.outputs.risk_mysql_contract == 'true') }},
+            "platformServices": ${{ toJSON(needs.plan.outputs.risk_platform_services == 'true') }},
+            "trustRoots": ${{ toJSON(needs.plan.outputs.risk_trust_roots == 'true') }}
+          }
+        }
   publish_docker:
     if: ${{ needs.trusted_decisions.result == 'success' && inputs.dry_run != true && (((inputs.environment == 'dev' || inputs.environment == 'alpha') && needs.plan.result == 'success' && needs.verify_release_candidates.result == 'success' && needs.plan.outputs.resume_docker_complete != 'true') || (!(inputs.environment == 'dev' || inputs.environment == 'alpha') && (needs.trusted_decisions.result == 'success' && (inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.outputs.resume_docker_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && ((inputs.validation_profile == 'hotfix' && (needs.plan.outputs.publish_server_runtime_needed == 'true' || needs.plan.outputs.publish_cli_binaries_needed == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true')) || (inputs.validation_profile != 'hotfix' && (inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true'))) && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')))))) }}
     needs:
@@ -1258,9 +1420,9 @@ jobs:
           PUBLICATION_RUN_ID: ${{ github.run_id }}
           CURRENT_RUN_ID: ${{ github.run_id }}
           RETAINED_CLI_VERSION: ${{ needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version }}
-          RETAINED_STACK_VERSION: ${{ needs.plan.outputs.resume_stack_version }}
-          RETAINED_SERVER_VERSION: ${{ needs.plan.outputs.resume_server_version }}
-          RETAINED_RUNNER_VERSION: ${{ needs.plan.outputs.resume_runner_version }}
+          RETAINED_STACK_VERSION: ${{ needs.publish_hstack_binaries.outputs.version || needs.plan.outputs.resume_stack_version }}
+          RETAINED_SERVER_VERSION: ${{ needs.publish_server_runtime.outputs.version || needs.plan.outputs.resume_server_version }}
+          RETAINED_RUNNER_VERSION: ${{ needs.publish_runner_binaries.outputs.version || needs.plan.outputs.resume_runner_version }}
           CANDIDATE_CLI_VERSION: ""
           CANDIDATE_STACK_VERSION: ""
           CANDIDATE_SERVER_VERSION: ""

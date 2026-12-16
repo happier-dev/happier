@@ -126,6 +126,11 @@ on:
       ui_web_verified:
         value: ${{ jobs.product_results.outputs.ui_web_verified }}
     inputs:
+      graph_verified_versions_json:
+        description: Exact immutable versions already verified by release graph nodes
+        required: false
+        default: "{}"
+        type: string
       resume_verified_versions_json:
         description: Internal exact-version proof from the canonical resume admission
         required: false
@@ -279,10 +284,10 @@ jobs:
       ui_web_reused: ${{ needs.resolve_validation_profile.outputs.ui_web_reused }}
       needs_verification: ${{ needs.resolve_validation_profile.outputs.needs_verification }}
       cli_verified: ${{ steps.identity_cli.outcome == 'success' && steps.verify_cli.outcome == 'success' }}
-      stack_verified: ${{ steps.identity_stack.outcome == 'success' && steps.verify_stack.outcome == 'success' }}
-      server_verified: ${{ steps.identity_server.outcome == 'success' && steps.verify_server.outcome == 'success' }}
-      runner_verified: ${{ steps.identity_runner.outcome == 'success' && steps.verify_runner.outcome == 'success' }}
-      ui_web_verified: ${{ steps.identity_ui_web.outcome == 'success' && steps.verify_ui_web.outcome == 'success' }}
+      stack_verified: ${{ (needs.resolve_validation_profile.outputs.stack_graph_verified == 'true') || (steps.identity_stack.outcome == 'success' && steps.verify_stack.outcome == 'success') }}
+      server_verified: ${{ (needs.resolve_validation_profile.outputs.server_graph_verified == 'true') || (steps.identity_server.outcome == 'success' && steps.verify_server.outcome == 'success') }}
+      runner_verified: ${{ (needs.resolve_validation_profile.outputs.runner_graph_verified == 'true') || (steps.identity_runner.outcome == 'success' && steps.verify_runner.outcome == 'success') }}
+      ui_web_verified: ${{ (needs.resolve_validation_profile.outputs.ui_web_graph_verified == 'true') || (steps.identity_ui_web.outcome == 'success' && steps.verify_ui_web.outcome == 'success') }}
     name: Verify exact deployed and artifact candidate identities
     runs-on: ubuntu-24.04
     steps:
@@ -435,7 +440,7 @@ jobs:
 
       - name: Verify stack candidate run and manifest identity
         id: identity_stack
-        if: ${{ always() && inputs.candidate_stack_version != '' && needs.resolve_validation_profile.outputs.stack_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_stack_version != '' && needs.resolve_validation_profile.outputs.stack_reused != 'true' && !(needs.resolve_validation_profile.outputs.stack_graph_verified == 'true') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -497,7 +502,7 @@ jobs:
 
       - name: Verify server candidate run and manifest identity
         id: identity_server
-        if: ${{ always() && inputs.candidate_server_version != '' && needs.resolve_validation_profile.outputs.server_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_server_version != '' && needs.resolve_validation_profile.outputs.server_reused != 'true' && !(needs.resolve_validation_profile.outputs.server_graph_verified == 'true') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -559,7 +564,7 @@ jobs:
 
       - name: Verify runner candidate run and manifest identity
         id: identity_runner
-        if: ${{ always() && inputs.candidate_runner_version != '' && needs.resolve_validation_profile.outputs.runner_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_runner_version != '' && needs.resolve_validation_profile.outputs.runner_reused != 'true' && !(needs.resolve_validation_profile.outputs.runner_graph_verified == 'true') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -621,7 +626,7 @@ jobs:
 
       - name: Verify ui_web candidate run and manifest identity
         id: identity_ui_web
-        if: ${{ always() && inputs.candidate_ui_web_version != '' && needs.resolve_validation_profile.outputs.ui_web_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_ui_web_version != '' && needs.resolve_validation_profile.outputs.ui_web_reused != 'true' && !(needs.resolve_validation_profile.outputs.ui_web_graph_verified == 'true') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -694,7 +699,7 @@ jobs:
 
       - name: Verify HStack immutable candidate bytes
         id: verify_stack
-        if: ${{ always() && inputs.candidate_stack_version != '' && needs.resolve_validation_profile.outputs.stack_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_stack_version != '' && needs.resolve_validation_profile.outputs.stack_reused != 'true' && !(needs.resolve_validation_profile.outputs.stack_graph_verified == 'true') }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -705,7 +710,7 @@ jobs:
 
       - name: Verify server immutable candidate bytes
         id: verify_server
-        if: ${{ always() && inputs.candidate_server_version != '' && needs.resolve_validation_profile.outputs.server_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_server_version != '' && needs.resolve_validation_profile.outputs.server_reused != 'true' && !(needs.resolve_validation_profile.outputs.server_graph_verified == 'true') }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -716,7 +721,7 @@ jobs:
 
       - name: Verify Runner immutable candidate bytes
         id: verify_runner
-        if: ${{ always() && inputs.candidate_runner_version != '' && needs.resolve_validation_profile.outputs.runner_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_runner_version != '' && needs.resolve_validation_profile.outputs.runner_reused != 'true' && !(needs.resolve_validation_profile.outputs.runner_graph_verified == 'true') }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -727,7 +732,7 @@ jobs:
 
       - name: Verify UI-web immutable candidate bytes
         id: verify_ui_web
-        if: ${{ always() && inputs.candidate_ui_web_version != '' && needs.resolve_validation_profile.outputs.ui_web_reused != 'true' }}
+        if: ${{ always() && inputs.candidate_ui_web_version != '' && needs.resolve_validation_profile.outputs.ui_web_reused != 'true' && !(needs.resolve_validation_profile.outputs.ui_web_graph_verified == 'true') }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -764,9 +769,13 @@ jobs:
     outputs:
       cli_reused: ${{ steps.resume_proof.outputs.cli_reused }}
       stack_reused: ${{ steps.resume_proof.outputs.stack_reused }}
+      stack_graph_verified: ${{ steps.resume_proof.outputs.stack_graph_verified }}
       server_reused: ${{ steps.resume_proof.outputs.server_reused }}
+      server_graph_verified: ${{ steps.resume_proof.outputs.server_graph_verified }}
       runner_reused: ${{ steps.resume_proof.outputs.runner_reused }}
+      runner_graph_verified: ${{ steps.resume_proof.outputs.runner_graph_verified }}
       ui_web_reused: ${{ steps.resume_proof.outputs.ui_web_reused }}
+      ui_web_graph_verified: ${{ steps.resume_proof.outputs.ui_web_graph_verified }}
       needs_verification: ${{ steps.resume_proof.outputs.needs_verification }}
       any_suite_selected: ${{ steps.profile.outputs.any_suite_selected }}
       run_installers_smoke: ${{ steps.profile.outputs.run_installers_smoke }}
@@ -799,6 +808,7 @@ jobs:
         id: resume_proof
         env:
           ADMITTED_VERSIONS: ${{ inputs.resume_verified_versions_json || '{}' }}
+          GRAPH_VERIFIED_VERSIONS: ${{ inputs.graph_verified_versions_json || '{}' }}
           CLI_VERSION: ${{ inputs.candidate_cli_version }}
           STACK_VERSION: ${{ inputs.candidate_stack_version }}
           SERVER_VERSION: ${{ inputs.candidate_server_version }}
@@ -813,6 +823,11 @@ jobs:
           // Current refs and deployments remain mutable and never consume immutable-only proof.
           const reused = resolveReleaseVerificationReuse({ versions,
             admittedVersions: process.env.VERIFY_CURRENT_REFS === 'true' ? {} : JSON.parse(process.env.ADMITTED_VERSIONS) });
+          const graphVerified = resolveReleaseVerificationReuse({ versions,
+            admittedVersions: process.env.VERIFY_CURRENT_REFS === 'true' ? {} : JSON.parse(process.env.GRAPH_VERIFIED_VERSIONS || '{}') });
+          for (const [product, value] of Object.entries(graphVerified)) {
+            appendFileSync(process.env.GITHUB_OUTPUT, `${product}_graph_verified=${value}\n`);
+          }
           const needsVerification = process.env.VERIFY_CURRENT_REFS === 'true' || Object.entries(versions).some(([product, version]) => version && !reused[product]);
           appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(reused).map(([product, value]) => `${product}_reused=${value}\n`).join('') + `needs_verification=${needsVerification}\n`);
           NODE

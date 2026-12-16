@@ -105,6 +105,8 @@ test('channel planning sends an existing same-source web version through signed 
   assert.equal(candidate.env.RESUME_VERSION, '${{ steps.resolve_resume.outputs.ui_web_version }}');
   assert.match(candidate.run, /resolve-ui-web-candidate\.mjs/);
   assert.equal(plan.outputs.reuse_ui_web_version, '${{ steps.ui_web_candidate.outputs.reuse_version }}');
-  assert.equal(evaluate(jobs.publish_ui_web.with.resume_version, {}, { plan: { outputs: { resume_ui_web_version: '', reuse_ui_web_version: version } } }), version);
-  assert.equal(evaluate(jobs.publish_ui_web.with.resume_version, {}, { plan: { outputs: { resume_ui_web_version: '0.2.98', reuse_ui_web_version: version } } }), '0.2.98');
+  const expression = jobs.publish_ui_web.with.request.match(/"resumeVersion": \$\{\{ toJSON\(([^\n]+)\) \}\}/)[1];
+  for (const [resume, expected] of [['', version], ['0.2.98', '0.2.98']]) {
+    assert.equal(evaluate(expression, {}, { plan: { outputs: { resume_ui_web_version: resume, reuse_ui_web_version: version } } }), expected);
+  }
 });

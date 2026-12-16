@@ -7,15 +7,15 @@ import { pathToFileURL } from 'node:url';
 import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun } from '../deploy/dispatch-and-await-run.mjs';
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
-import { admitCliRelease } from './admit-release.mjs';
-import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
-import { formatPublicReleaseChannel, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel } from './lib/public-release-rings.mjs';
-import { getReleaseNode } from './release-graph.mjs';
+import { admitReleaseProduct } from './admit-release.mjs';
+import { normalizeRollingBaseVersion, resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
+import { formatPublicReleaseChannel, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel, getPublicReleaseRingEntry } from './lib/public-release-rings.mjs';
+import { getReleaseNode, getReleaseProduct } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
 
 export const runReleaseOperation = runRelease;
 
-const modePrefix = 'cli-graph/';
+const modePrefix = 'cli-graph/'; // Existing internal node-mode input and checkpoint format.
 const workflow = '.github/workflows/release.yml';
 const releaseApp = 'happier-release-bot[bot]';
 const shaPattern = /^[a-f0-9]{40}$/u;
@@ -51,22 +51,29 @@ export function admitNodeDispatch(inputs, env) {
   }
   const node = getReleaseNode(inputs.deploy_targets.slice(modePrefix.length));
   const detail = JSON.parse(inputs.public_sdk_release_approval);
-  const request = admitCliRelease({
-    ...detail, selected: true, dryRun: false, controlSha: env.CONTROL_SHA,
+  if (detail.product && detail.product !== node.product) throw new Error('[release] node product does not match');
+  const buildRunId = detail.dependencies?.[`${node.product}:build`]?.run?.id;
+  if (node.phase === 'publish' && node.product !== 'cli' && !runIdPattern.test(buildRunId)) {
+    throw new Error('[release] publication requires the exact native build run');
+  }
+  const request = admitReleaseProduct({
+    ...detail, product: node.product, selected: true, dryRun: false, controlSha: env.CONTROL_SHA,
     sourceSha: inputs.authorized_promotion_source_sha, parentRunId: inputs.hmaint_operation_id, repository,
   });
   if (inputs.hmaint_attempt_id !== request.version) throw new Error('[release] CLI node version does not match');
   const channel = normalizePublicReleaseChannel(request.environment);
   validateExactRollingPublishVersion({
-    productId: 'cli', channel,
+    productId: request.product, channel,
     baseVersion: request.baseVersion, version: request.version,
   });
-  if (node.id === 'cli:promote' && (request.verifiedImmutable?.sourceSha !== request.sourceSha
+  if (node.phase === 'promote' && (request.verifiedImmutable?.sourceSha !== request.sourceSha
       || request.verifiedImmutable.version !== request.version)) {
-    throw new Error('[release] CLI promotion requires the verified immutable result');
+    throw new Error('[release] promotion requires the verified immutable result');
   }
   return { ...request, node: node.id, channel: formatPublicReleaseChannel(channel),
-    embeddedPolicy: resolveEmbeddedPolicyForChannel(channel) };
+    embeddedPolicy: resolveEmbeddedPolicyForChannel(channel),
+    ...((node.product === 'ui-web' || node.product === 'server') && { webEnv: resolveUiWebBuildEnvForChannel(channel, {}), appScheme: getPublicReleaseRingEntry(channel).appScheme }),
+  };
 }
 
 function output(values) {
@@ -90,13 +97,18 @@ async function listPriorNodes(command, request) {
       && run.path === workflow && run.event === 'workflow_dispatch' && run.actor?.login === releaseApp);
 }
 
-export async function executeHostedCli(input, env = process.env) {
-  const request = admitCliRelease(input);
+export async function executeHostedProduct(input, env = process.env) {
+  const product = input.product ?? 'cli';
+  const config = getReleaseProduct(product);
+  const request = admitReleaseProduct({ ...input, product });
   if (!request.selected || request.dryRun) return runRelease(request, {});
   const root = process.cwd();
   const channel = normalizePublicReleaseChannel(request.environment);
   await resolveAuthorizedReleaseSource({ repoRoot: root, remoteUrl: 'origin', sourceRef: request.sourceSha });
-  const baseVersion = JSON.parse(execFileSync('git', ['show', `${request.sourceSha}:apps/cli/package.json`], { encoding: 'utf8' })).version;
+  const baseVersion = JSON.parse(execFileSync('git', ['show', `${request.sourceSha}:${config.manifest}`], { encoding: 'utf8' })).version;
+  if (typeof baseVersion !== 'string' || normalizeRollingBaseVersion(baseVersion) !== baseVersion) {
+    throw new Error(`[release] ${product} source requires an exact base version`);
+  }
   const read = createGitHubCommand(env);
   const token = createReleaseAppTokenProvider(request.repository, () => env, 'hosted');
   const resolveCommand = async () => createGitHubCommand({ ...env, GH_TOKEN: await token() });
@@ -104,8 +116,8 @@ export async function executeHostedCli(input, env = process.env) {
   const previous = {};
   let interruptedVersion;
   for (const run of priorNodes) {
-    const [, id, sha, version] = /^RELEASE node \(\d+, cli-graph\/(cli:[a-z-]+), ([a-f0-9]{40}), ([0-9A-Za-z.-]+)\)$/u.exec(run.display_title) ?? [];
-    if (!id || sha !== request.sourceSha || previous[id]) continue;
+    const [, id, sha, version] = /^RELEASE node \(\d+, cli-graph\/([a-z-]+:[a-z-]+), ([a-f0-9]{40}), ([0-9A-Za-z.-]+)\)$/u.exec(run.display_title) ?? [];
+    if (!id?.startsWith(`${product}:`) || sha !== request.sourceSha || previous[id]) continue;
     if (run.status === 'completed' && run.conclusion !== 'success') continue;
     if (request.resumeVersion && request.resumeVersion !== version) continue;
     if (interruptedVersion && interruptedVersion !== version) continue;
@@ -113,7 +125,7 @@ export async function executeHostedCli(input, env = process.env) {
     previous[id] = { run: { ...resumeRun(request.repository, run), controlSha: run.head_sha } };
   }
   const exactCandidateFields = [request.candidateRunId, request.candidateSourceSha, request.candidateVersion];
-  const historicalRequested = exactCandidateFields.some(Boolean);
+  const historicalRequested = product === 'cli' && exactCandidateFields.some(Boolean);
   if (historicalRequested && (!runIdPattern.test(request.candidateRunId) || !request.candidateVersion
       || request.candidateSourceSha !== request.sourceSha || request.resumeVersion)) {
     throw new Error('[release] historical CLI candidate requires matching run, version and source');
@@ -131,11 +143,12 @@ export async function executeHostedCli(input, env = process.env) {
   }
   const exactVersion = request.resumeVersion || historicalCandidate?.version || interruptedVersion;
   const { version } = exactVersion ? { version: exactVersion } : await resolveRollingPublishVersion({
-    repoRoot: root, productId: 'cli', channel, baseVersion, env,
+    repoRoot: root, productId: request.product, channel, baseVersion, env,
+    ...(product === 'ui-web' && { publishSurface: 'github' }),
   });
   const admitted = { ...request, version, baseVersion, historicalCandidate, channel: formatPublicReleaseChannel(channel),
     embeddedPolicy: resolveEmbeddedPolicyForChannel(channel) };
-  if (exactVersion) validateExactRollingPublishVersion({ productId: 'cli', channel, baseVersion, version });
+  if (exactVersion) validateExactRollingPublishVersion({ productId: request.product, channel, baseVersion, version });
   if (request.resumeVersion) {
     admitted.existingImmutable = true;
     if (request.resumeVerified) admitted.verifiedImmutable = { sourceSha: request.sourceSha, version };
@@ -149,7 +162,7 @@ export async function executeHostedCli(input, env = process.env) {
   };
   const reattach = async (node, run) => {
     await awaitHostedRun(run, waitOptions);
-    const dir = await mkdtemp(join(tmpdir(), 'happier-cli-node-'));
+    const dir = await mkdtemp(join(tmpdir(), 'happier-release-node-'));
     try {
       await read(['run', 'download', String(run.id), '--repo', request.repository, '--name', 'release-node-identity', '--dir', dir]);
       const recorded = JSON.parse(await readFile(join(dir, 'request.json'), 'utf8'));
@@ -173,7 +186,17 @@ export async function executeHostedCli(input, env = process.env) {
 }
 
 function fromEnvironment(env) {
-  const input = JSON.parse(env.CLI_RELEASE_REQUEST);
+  const input = JSON.parse(env.RELEASE_PRODUCT_REQUEST ?? env.CLI_RELEASE_REQUEST);
+  if (env.RELEASE_PRODUCT_REQUEST && (
+    env.GITHUB_REPOSITORY !== 'happier-dev/happier' || env.WORKFLOW_REPOSITORY !== env.GITHUB_REPOSITORY
+    || !['main', 'preview', 'dev', 'v0.3'].includes(env.GITHUB_REF_NAME)
+    || !['release.yml', 'nightly-alpha.yml', 'promote-server.yml'].some((file) =>
+      env.GITHUB_WORKFLOW_REF === `${env.GITHUB_REPOSITORY}/.github/workflows/${file}@${env.GITHUB_REF}`)
+  )) throw new Error('[release] release product requires trusted workflow control');
+  if (input.entry === 'server-promotion' && env.GITHUB_WORKFLOW_REF !==
+      `${env.GITHUB_REPOSITORY}/.github/workflows/promote-server.yml@${env.GITHUB_REF}`) {
+    throw new Error('[release] server promotion evidence requires the standalone promotion workflow');
+  }
   return {
     ...input,
     sourceSha: input.plannedSourceSha, controlSha: env.CONTROL_SHA, repository: env.GITHUB_REPOSITORY,
@@ -191,16 +214,20 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     }
     return;
   }
-  const result = await executeHostedCli(fromEnvironment(env), env);
+  const input = fromEnvironment(env);
+  const result = await executeHostedProduct(input, env);
   console.log(JSON.stringify(result, null, 2));
-  if (result['cli:verify']) {
+  const product = input.product ?? 'cli';
+  const verified = result[`${product}:verify`];
+  if (verified) {
     output({
-      version: result['cli:verify'].version,
+      version: verified.version,
       cli_build_run_id: result['cli:build']?.run?.id ?? '',
       cli_publication_run_id: result['cli:publish']?.run?.id ?? '',
-      rolling: Boolean(result['cli:promote']),
+      rolling: Boolean(result[`${product}:promote`]),
     });
   }
 }
+
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

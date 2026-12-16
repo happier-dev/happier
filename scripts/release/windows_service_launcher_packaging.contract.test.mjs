@@ -29,7 +29,7 @@ test('CLI native Windows publication compiles and tests the GUI launcher before 
 });
 
 test('HStack transports the exact source launcher with a product-specific artifact name', () => {
-  const jobs = workflow('publish-hstack-binaries').jobs;
+  const jobs = workflow('release-build-stack').jobs;
   assert.ok(jobs.build_windows_service_launcher, 'cross-platform HStack packaging needs an MSVC producer');
   assert.ok(buildsLauncher(jobs.build_windows_service_launcher.steps));
   assert.ok(testsLauncher(jobs.build_windows_service_launcher.steps));

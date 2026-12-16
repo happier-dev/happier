@@ -103,11 +103,10 @@ test('release workflow fans a versioned Stack target through immutable publicati
   const finalVerifier = jobs.release_verify;
   const verifierInputs = parse(verifierRaw)?.on?.workflow_call?.inputs ?? {};
 
-  assert.equal(publisher?.uses, './.github/workflows/publish-hstack-binaries.yml');
+  assert.equal(publisher?.uses, './.github/workflows/release-product.yml');
   assert.match(String(publisher?.if ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
-  assert.match(String(publisher?.with?.source_ref ?? ''), /needs\.plan\.outputs\.source_sha/);
-  assert.match(String(publisher?.with?.authorized_sha ?? ''), /needs\.plan\.outputs\.source_sha/);
-  assert.equal(publisher?.with?.publish_rolling, false);
+  assert.match(publisher.with.request, /"plannedSourceSha": .*needs\.plan\.outputs\.source_sha/);
+  assert.match(publisher.with.request, /"phase": .*'candidate'/);
 
   assert.equal(candidateVerifier?.uses, './.github/workflows/release-verify.yml');
   assert.ok(candidateVerifier?.needs?.includes('publish_hstack_binaries'));
@@ -125,11 +124,11 @@ test('release workflow fans a versioned Stack target through immutable publicati
   assert.equal(evaluate(candidateGate.if, { dry_run: false }, needs), false, 'unverified selected Stack cannot pass publication admission');
   needs.verify_candidates.outputs.stack_verified = 'true';
 
-  assert.equal(promoter?.uses, './.github/workflows/publish-hstack-binaries.yml');
+  assert.equal(promoter?.uses, './.github/workflows/release-product.yml');
   assert.ok(promoter.needs.includes('verify_candidates'));
   assert.ok(promoter?.needs?.includes('publish_hstack_binaries'));
   assert.ok(everyTruthyPathRequires(promoter.if, (atom) => atom === "needs.verify_candidates.outputs.stack_verified == 'true'"));
-  assert.match(String(promoter?.with?.retry_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
+  assert.match(promoter.with.request, /needs\.publish_hstack_binaries\.outputs\.version/);
 
   assert.ok(npm.needs.includes('verify_candidates'));
   assert.match(String(npm?.if ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
@@ -172,24 +171,25 @@ test('release workflow publishes server runner only when explicitly requested', 
   assert.match(planning, /node scripts\/pipeline\/run\.mjs release-resolve-bump-plan/);
   assert.match(planning, /--deploy-targets "\$\{DEPLOY_TARGETS\}"/);
   const { jobs } = parse(await loadWorkflow('release-channel.yml'));
-  assert.equal(jobs.publish_server_runtime.uses, './.github/workflows/publish-server-runtime.yml');
+  assert.equal(jobs.publish_server_runtime.uses, './.github/workflows/release-product.yml');
   for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev'], ['alpha', 'alpha']]) {
-    for (const id of ['publish_server_runtime', 'publish_ui_web', 'publish_docker']) {
+    for (const id of ['publish_docker']) {
       assert.equal(evaluate(jobs[id].with.channel, { environment }, {}), channel, id);
     }
-    assert.equal(evaluate(jobs.publish_server_runtime.with.allow_stable, { environment }, {}), environment === 'production');
-    const sha = 'b'.repeat(40);
-    assert.equal(evaluate(jobs.publish_server_runtime.with.source_ref, { environment }, { plan: { outputs: { source_sha: sha } } }), sha);
+    for (const id of ['publish_server_runtime', 'publish_ui_web']) {
+      assert.match(jobs[id].with.request, /"environment": .*inputs\.environment/);
+      assert.match(jobs[id].with.request, /"plannedSourceSha": .*needs\.plan\.outputs\.source_sha/);
+    }
   }
   assert.equal(jobs.deploy_server.with.publish_runtime_release, false, 'SaaS deploy must not implicitly publish a runtime');
 });
 
-test('release workflow can publish self-host UI web bundle via a dedicated workflow', async () => {
+test('release workflow can publish self-host UI web bundle via the release graph', async () => {
   const raw = await loadWorkflow('release-channel.yml');
   assert.match(
     raw,
-    /publish_ui_web:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-ui-web\.yml/,
-    'self-host UI web bundle publishing should be handled by a dedicated workflow',
+    /publish_ui_web:[\s\S]*?uses:\s*\.\/\.github\/workflows\/release-product\.yml/,
+    'self-host UI web bundle publishing should be handled by the release graph',
   );
 });
 

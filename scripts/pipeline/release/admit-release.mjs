@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { getReleaseProduct } from './release-graph.mjs';
 // @ts-check
 
 import { pathToFileURL } from 'node:url';
@@ -296,20 +297,40 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; }
 }
 
-/** Admission for the consumed CLI graph. The channel planner and trusted gates supply
+/** Admission for the hosted release product graph. The channel planner and trusted gates supply
  * the exact prepared source and evidence. The graph carries their result across placements.
  * @param {Parameters<typeof admitRelease>[0] & {
- *   sourceSha: string; controlSha: string; selected: boolean; mutagenResult?: string;
+ *   sourceSha: string; controlSha: string; selected: boolean; product?: string; phase?: 'candidate' | 'promote'; mutagenResult?: string; entry?: 'server-promotion';
  * }} input
  */
-export function admitCliRelease(input) {
+export function admitReleaseProduct(input) {
+  const product = input.product ?? 'cli';
+  const { signedEngine } = getReleaseProduct(product);
+  if (input.phase !== undefined && !['candidate', 'promote'].includes(input.phase)) {
+    throw new Error('[release] release product phase must be candidate or promote');
+  }
   if (!FULL_COMMIT_SHA.test(input.sourceSha) || !FULL_COMMIT_SHA.test(input.controlSha)
       || input.sourceSha !== input.plannedSourceSha) {
-    throw new Error('[release] CLI graph requires the exact admitted source and workflow control');
+    throw new Error('[release] product graph requires the exact admitted source and workflow control');
   }
-  admitRelease(input);
-  if (input.selected && !input.dryRun && input.mutagenResult !== 'success') {
-    throw new Error('[release] CLI publication requires the signed Mutagen engine gate');
+  if (input.entry === 'server-promotion') {
+    // The standalone server promotion validates its exact post-bump source in
+    // validate_candidate, including the qualified-migration and contract gates.
+    if (product !== 'server' || !['preview', 'production'].includes(input.environment)
+        || input.validatedSourceSha !== input.sourceSha) {
+      throw new Error('[release] server promotion requires its exact validated source');
+    }
+  } else {
+    admitRelease({
+      ...input,
+      publishCliBinariesNeeded: input.publishCliBinariesNeeded || (product === 'cli' && input.selected),
+      publishServerRuntimeNeeded: input.publishServerRuntimeNeeded || (product === 'server' && input.selected),
+      publishStack: input.publishStack || (product === 'stack' && input.selected),
+      publishRunner: input.publishRunner || (product === 'runner' && input.selected),
+    });
+  }
+  if (signedEngine && input.selected && !input.dryRun && input.mutagenResult !== 'success') {
+    throw new Error('[release] binary publication requires the signed Mutagen engine gate');
   }
   return input;
 }

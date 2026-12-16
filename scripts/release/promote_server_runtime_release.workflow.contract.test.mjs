@@ -16,7 +16,7 @@ test('promote-server delegates server runtime publishing to the trusted reusable
 
   assert.match(
     raw,
-    /publish_runtime_release:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-server-runtime\.yml[\s\S]*?authorized_sha:/,
+    /publish_runtime_release:[\s\S]*?uses:\s*\.\/\.github\/workflows\/release-product\.yml[\s\S]*?"plannedSourceSha":/,
     'promote-server should keep runtime publishing delegated to the trusted reusable workflow',
   );
   assert.doesNotMatch(raw, /gh release upload/, 'promote-server should not embed gh release upload');
@@ -29,6 +29,6 @@ test('promote-server does not inline signing setup in the promotion workflow', a
   assert.doesNotMatch(
     raw,
     /bootstrap-minisign|apt-get install -y minisign/,
-    'promote-server should leave signing setup to publish-server-runtime.yml',
+    'promote-server should leave signing setup to release-product.yml',
   );
 });

@@ -17,7 +17,7 @@ test('root performs ref, control SHA, dispatch, source and actor admission befor
   }
   assert.ok(admission.steps.some(step => step.id === 'source'), 'exact release source remains bound');
   for (const [id, job] of Object.entries(jobs).filter(([, job]) => job.uses)) {
-    assert.ok(job.needs.includes('release_preflight') || job.needs.some(id => ['prepare_release_candidate'].includes(id) || jobs[id]?.uses === './.github/workflows/release-channel.yml'));
+    assert.ok(job.needs.includes('release_preflight') || job.needs.some(id => ['prepare_release_candidate', 'admit_cli_graph_node'].includes(id) || jobs[id]?.uses === './.github/workflows/release-channel.yml'));
   }
 });
 test('channel has one preparation runner and preserves source, notes, risk admission, resume and deploy decisions', () => {
@@ -108,43 +108,25 @@ test('publication admission checks exactly the products the plan will publish', 
   }
 });
 
-test('Runner preparation preserves fresh source transport and verified resume without an actor producer job', () => {
-  const w = workflow('publish-runner-binaries.yml');
-  assert.equal(w.jobs.release_actor_guard, undefined);
-  const prepare = w.jobs.prepare;
-  assert.equal(prepare.outputs.resume_version, '${{ steps.resume.outputs.version }}');
-  assert.match(w.on.workflow_call.outputs.version.value, /jobs\.prepare\.outputs\.resume_version/);
-  assert.deepEqual(w.jobs.promote_existing.needs, ['trusted_ref_guard']);
-  const validation = prepare.steps.find(step => step.name === 'Validate publisher phase inputs');
-  assert.ok(validation, 'channel validation must survive inherited ref admission');
-  for (const [CHANNEL, expected] of [['stable', 0], ['dev', 0], ['alpha', 0], ['forged', 1]]) assert.equal(spawnSync('bash', ['-c', validation.run], { env: { ...process.env, CHANNEL, PREPARATION_ONLY: 'false' } }).status, expected);
-  const recovery = validation;
-  const verify = prepare.steps.find(step => step.id === 'resume');
-  const source = prepare.steps.find(step => step.name === 'Package exact candidate source as inert transport data');
-  for (const [retry_version, resume_version, fresh, resumed, valid] of [
-    ['', '', true, false, true], ['', '1.2.3', false, true, true],
-    ['1.2.3', '', false, false, true], ['1.2.3', '1.2.3', false, true, false],
-  ]) {
-    const inputs = { retry_version, resume_version, prepared_version: '', preparation_only: false };
-    assert.equal(evaluate(source.if, inputs, {}), fresh);
-    assert.equal(evaluate(verify.if, inputs, {}), resumed);
-    assert.equal(spawnSync('bash', ['-c', recovery.run], { env: { ...process.env, CHANNEL: 'dev', AUTHORIZED_SHA: 'a'.repeat(40), RETRY_VERSION: retry_version, RESUME_VERSION: resume_version } }).status === 0, valid);
-  }
-  assert.match(verify.run, /--candidate-product runner/);
-  assert.match(verify.run, /--candidate-source-sha "\$AUTHORIZED_SHA"/);
-});
+test('Runner build follows node admission and transports the exact source to its isolated runner', () => {
+   const graph = workflow('release.yml').jobs;
+   const call = graph.product_node_build_runner;
+   assert.deepEqual(call.needs, ['admit_cli_graph_node', 'product_node_prepare']);
+   assert.equal(call.with.request, '${{ needs.admit_cli_graph_node.outputs.request }}');
+   assert.match(call.if, /runner:build/);
+   const build = workflow('release-build-runner.yml').jobs.build_candidate;
+   assert.deepEqual(build.permissions, {});
+   assert.ok(build.steps.some(step => step.with?.name === 'release-product-source-${{ fromJSON(inputs.request).sourceSha }}'));
+ });
 
-test('publisher preparation keeps the pinned Node toolchain for both fresh and resumed tooling', () => {
-  for (const product of ['hstack-binaries', 'ui-web', 'server-runtime', 'runner-binaries']) {
-    const prepare = workflow(`publish-${product}.yml`).jobs.prepare;
-    for (const [retry_version, resume_version, expected] of [['', '', 1], ['', '1.2.3', 1], ['1.2.3', '', 0]]) {
-      const admitted = evaluate(prepare.if, { retry_version, resume_version }, {trusted_ref_guard: {result:'success'}});
-      const setup = (admitted ? prepare.steps : []).filter(step => step.uses?.startsWith('actions/setup-node@') && evaluate(step.if ?? '${{ true }}', { retry_version, resume_version, prepared_version: '', preparation_only: false }, {}));
-      assert.equal(setup.length, expected, `${product}: retry=${retry_version} resume=${resume_version}`);
-      if (setup.length) assert.equal(setup[0].with['node-version-file'], '.node-version');
-    }
-  }
-});
+test('product coordination, verification and signing use the trusted Node toolchain', () => {
+   const graph = workflow('release.yml').jobs;
+   const coordinator = workflow('release-product.yml').jobs.run;
+   for (const job of [coordinator, graph.product_node_publish_or_promote, graph.release_node_verify]) {
+     const setup = job.steps.find(step => step.uses?.startsWith('actions/setup-node@'));
+     assert.equal(setup?.with['node-version-file'], '.node-version');
+   }
+ });
 
 // A skipped ancestor affects implicit success(), even beyond direct needs.
 test('descendants of skipped ref admission use explicit dependency results', () => {

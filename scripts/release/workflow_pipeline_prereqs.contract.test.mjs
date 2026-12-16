@@ -94,8 +94,9 @@ test('workflows running pipeline scripts materialize verified source and set up 
           return false;
         }
         const run = typeof step.run === 'string' ? step.run : '';
-        return /tar\s+-xzf\s+"\$archive"\s+-C\s+"\$GITHUB_WORKSPACE"/.test(run)
-          && run.includes('test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"');
+        const extractsArchive = /tar\s+-xzf\s+"\$archive"\s+-C\s+"\$GITHUB_WORKSPACE"/.test(run)
+          || /tar\s+-xzf\s+-\s+-C\s+"\$GITHUB_WORKSPACE"\s+<\s+"\$archive"/.test(run);
+        return extractsArchive && run.includes('test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"');
       });
       const hasVerifiedAuthorityFreeSourceArtifact = sourceArtifactDownloadIndex >= 0
         && verifiedSourceMaterializationIndex > sourceArtifactDownloadIndex

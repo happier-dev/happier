@@ -1,0 +1,42 @@
+name: Release product graph
+on:
+  workflow_call:
+    inputs:
+      request:
+        required: true
+        type: string
+    outputs:
+      version:
+        value: ${{ jobs.run.outputs.version }}
+concurrency:
+  group: release-product-${{ github.repository }}-${{ fromJSON(inputs.request).product }}-${{ fromJSON(inputs.request).environment }}
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    environment: release-shared
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.run.outputs.version }}
+    steps:
+      - name: Checkout trusted workflow control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Run admitted release product
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BOT_APP_ID: ${{ secrets.RELEASE_BOT_APP_ID }}
+          RELEASE_BOT_PRIVATE_KEY: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          CONTROL_SHA: ${{ job.workflow_sha }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          RELEASE_PRODUCT_REQUEST: ${{ inputs.request }}
+        run: node scripts/pipeline/release/run-release-operation.mjs

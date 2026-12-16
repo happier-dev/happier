@@ -26,24 +26,21 @@ test('CLI native builders install the complete cross-target optional native pack
 for (const product of [
   {
     id: 'hstack',
-    workflow: 'publish-hstack-binaries.yml',
+    workflow: 'release-build-stack.yml',
     archiveProduct: 'hstack',
     evidenceSuffix: 'hstack',
-    publishNeeds: ['prepare', 'build_candidate', 'finalize_darwin'],
   },
   {
     id: 'server',
-    workflow: 'publish-server-runtime.yml',
+    workflow: 'release-build-server.yml',
     archiveProduct: 'happier-server',
     evidenceSuffix: 'server',
-    publishNeeds: ['prepare', 'build_native', 'finalize_darwin'],
   },
 ]) {
   test(`${product.id} publisher replaces both Darwin leaves with native Developer-ID signed and notarized archives before publication`, async () => {
     const { raw, workflow } = await loadWorkflow(product.workflow);
     const jobs = workflow.jobs;
     const darwin = jobs.finalize_darwin;
-    const publish = jobs.finalize_publish;
 
     assert.ok(darwin, `${product.id} must have one Darwin finalization matrix`);
     assert.equal(darwin['runs-on'], 'macos-15');
@@ -72,17 +69,13 @@ for (const product of [
     assert.match(source, /--verify-evidence/);
     assert.match(source, /actions\/upload-artifact/);
 
-    assert.deepEqual(publish.needs, product.publishNeeds);
-    const publishSource = JSON.stringify(publish);
-    assert.match(publishSource, /actions\/download-artifact/);
-    assert.match(publishSource, /--prepared-artifacts/);
-    assert.match(publishSource, new RegExp(`darwin-arm64\\.${product.evidenceSuffix}\\.json`));
-    assert.match(publishSource, new RegExp(`darwin-x64\\.${product.evidenceSuffix}\\.json`));
-    assert.doesNotMatch(
-      publishSource,
-      /--finalized-artifacts/,
-      'publisher must generate the checksum and minisign envelope only after signed Darwin leaves are overlaid',
-    );
+    const release = (await loadWorkflow('release.yml')).workflow;
+    const build = release.jobs[`product_node_build_${product.id === 'hstack' ? 'stack' : product.id}`];
+    assert.equal(build.uses, `./.github/workflows/${product.workflow}`);
+    const publisher = release.jobs.product_node_publish_or_promote.steps;
+    const stage = publisher.findIndex(step => step.run?.includes('release-node.mjs --stage'));
+    const upload = publisher.findIndex(step => step.name === 'Publish or promote the admitted product');
+    assert.ok(stage >= 0 && stage < upload, 'the trusted publisher overlays signed leaves before checksumming');
     assert.match(raw, /setup-apple-codesigning/);
   });
 }
@@ -108,8 +101,8 @@ test('Apple certificate import and identity resolution have one reusable workflo
   for (const [workflowName, actionPath] of [
     ['build-tauri.yml', './.github/actions/setup-apple-codesigning'],
     ['release.yml', './.github/actions/setup-apple-codesigning'],
-    ['publish-hstack-binaries.yml', './.github/actions/setup-apple-codesigning'],
-    ['publish-server-runtime.yml', './.github/actions/setup-apple-codesigning'],
+    ['release-build-stack.yml', './.github/actions/setup-apple-codesigning'],
+    ['release-build-server.yml', './.github/actions/setup-apple-codesigning'],
   ]) {
     const workflow = await readFile(
       new URL(`../../.github/workflows/${workflowName}`, import.meta.url),

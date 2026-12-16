@@ -13,9 +13,7 @@ const pnpm = JSON.parse(readFileSync(join(root, 'package.json'))).packageManager
 const workflow = name => YAML.parse(readFileSync(join(root, '.github/workflows', name), 'utf8'));
 const binaryPublishers = ['hstack-binaries', 'server-runtime', ...(pnpm ? ['runner-binaries'] : [])];
 const publishers = [...binaryPublishers, 'ui-web'];
-const promotionJobs = [...publishers.map(name => [`publish-${name}.yml`, 'promote_existing']), ['release.yml', 'cli_node_publish_or_promote']];
-if (pnpm) promotionJobs.push(['build-tauri.yml', 'promote_stable_feed']);
-else promotionJobs.push(['publish-server-runtime.yml', 'promote_existing_fresh_runner_retry']);
+const promotionJobs = ['cli_node_publish_or_promote', 'product_node_publish_or_promote'].map(id => ['release.yml', id]);
 
 function evaluate(expression, inputs = {}, needs = {}) {
   const github = { repository: 'happier-dev/happier', ref: 'refs/heads/main', event_name: 'workflow_dispatch', actor: 'maintainer', triggering_actor: 'maintainer', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/main' };
@@ -53,8 +51,8 @@ test('npm runners retain Ubuntu 22 only for the existing Sapling job path', () =
 });
 
 test('inert publisher candidates need only their exact tree', () => {
-  const prepares = [...publishers.map(name => [name, workflow(`publish-${name}.yml`).jobs.prepare]),
-    ['cli', workflow('release.yml').jobs.cli_node_prepare]];
+  const { cli_node_prepare, product_node_prepare } = workflow('release.yml').jobs;
+  const prepares = [['cli', cli_node_prepare], ['product', product_node_prepare]];
   for (const [name, job] of prepares) {
     const step = job.steps.find(step => ['.candidate-source', 'authorized-source'].includes(step.with?.path));
     assert.ok(step, name);
@@ -78,7 +76,9 @@ test('promotion jobs install the signing closure through the existing action', (
   for (const [file, id] of promotionJobs) {
     const job = workflow(file).jobs[id];
     assert.ok(job.steps.some(step => step.uses === './.github/actions/install-signing-dependencies'), `${file}/${id}`);
-    assert.ok(!job.steps.some(step => /install-(?:yarn|pnpm)-dependencies/.test(step.uses ?? '')), `${file}/${id}`);
+    for (const step of job.steps.filter(step => /install-(?:yarn|pnpm)-dependencies/.test(step.uses ?? ''))) {
+      assert.match(step.if, /runner:publish.*ui-web:publish/);
+    }
     if (pnpm) {
       for (const step of job.steps.filter(step => /node scripts\/pipeline\/(?:release\/publish-|github\/promote-rolling)/.test(step.run ?? ''))) {
         assert.fail(`${file}/${id}/${step.name} must use the authored-source release runtime after the isolated install`);
@@ -87,14 +87,11 @@ test('promotion jobs install the signing closure through the existing action', (
   }
 });
 
-test('resume-only publisher tooling uses the same signing closure', { skip: !pnpm }, () => {
-  for (const name of publishers) {
-    const steps = workflow(`publish-${name}.yml`).jobs.prepare.steps;
-    assert.ok(steps.some(step => step.uses === './.github/actions/install-signing-dependencies' && step.if?.includes("inputs.resume_version != ''")), name);
-    const verify = steps.find(step => step.name?.startsWith('Verify resumed immutable'));
-    assert.match(verify.run, /node --conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime\.mjs scripts\/pipeline\/release\/verify-release-candidate-identity\.mjs/);
-  }
-});
+test('immutable verification uses the signing dependency closure without installing application dependencies', () => {
+   const steps = workflow('release.yml').jobs.release_node_verify.steps;
+   assert.ok(steps.some(step => step.uses === './.github/actions/install-signing-dependencies'));
+   assert.ok(steps.every(step => step.uses !== './.github/actions/install-pnpm-dependencies'));
+ });
 
 // Cover transitive local imports and the actual subprocess entry points used by
 // promote-rolling. Build and contract-test branches are not reached in this phase.

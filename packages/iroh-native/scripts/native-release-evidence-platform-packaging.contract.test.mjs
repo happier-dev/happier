@@ -77,7 +77,7 @@ test('Tauri build generates and bundles the same locked-Cargo evidence', () => {
 test('pinned Rust actions name the toolchain whose targets they install', () => {
   for (const workflowPath of [
     '.github/workflows/build-tauri.yml',
-    '.github/workflows/publish-ui-web.yml',
+    '.github/workflows/release-build-ui-web.yml',
     '.github/workflows/tests.yml',
   ]) {
     const workflow = readRepoFile(workflowPath);
