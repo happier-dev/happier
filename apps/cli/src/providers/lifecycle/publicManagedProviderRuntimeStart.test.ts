@@ -18,6 +18,8 @@ import {
 import type { ResolvedManagedProviderRuntime } from '@/plugins/projection/registry/types';
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 import { logger } from '@/ui/logger';
+import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
+import { CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME } from '../../../../../packages/plugins/cliproxyapi/src/provider/publicManagedRuntime';
 
 import { createProviderLaunchResourceScope } from './resourceScope';
 import { startPublicManagedProviderRuntime } from './publicManagedProviderRuntimeStart';
@@ -1282,4 +1284,46 @@ it('keeps the startup refusal when releasing launch resources also fails', async
     startFailureCode: 'managed_provider_runtime_unavailable', errorClass: 'Error', errorCode: 'EIO',
   });
   expect(JSON.stringify(result)).not.toContain('private-fixture-value');
+});
+
+it('reports a failed Gateway disposal beside the typed readiness refusal', async ({ onTestFinished }) => {
+  const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+  onTestFinished(() => warning.mockRestore());
+  const [purpose] = CLIPROXYAPI_PROVIDER_CONTRIBUTION.connectedAccounts;
+  const service = managedServiceHandle(async () => {
+    throw Object.assign(new Error('private-fixture-cleanup-detail'), { code: 'EIO' });
+  });
+  const result = await startPublicManagedProviderRuntime({
+    identity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+    request: { reason: 'explicitStartLocal', endpointTemplateIds: [purpose.endpointTemplateIds[0]!] },
+    acquireRuntime: async () => resolvedRuntime(CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME),
+    connectedAccounts: {
+      ...connectedAccounts(),
+      getBinding: async id => id === purpose.purpose ? {
+        purpose: id, service: purpose.service, account: { service: purpose.service, accountId: 'fixture-account' },
+        target: { kind: 'account', displayName: 'Fixture' },
+      } : null,
+    },
+    custody: {
+      managedServices: {
+        ...managedServices(),
+        supervise: async () => ({
+          ...service,
+          snapshot: () => ({ ...service.snapshot(), state: 'running', lastHealthyAtMs: null }),
+          waitUntilHealthy: async () => { throw new PluginError({ code: 'plugin_managed_service_health_timeout' }); },
+        }),
+      },
+      projectEndpointAccess: async () => null,
+    },
+    isAuthorizationCurrent: () => true,
+    revalidateAuthorization: async () => true,
+    signal: new AbortController().signal,
+    launchResourceScope: createProviderLaunchResourceScope(),
+  });
+
+  expect(result).toMatchObject({ ok: false, code: 'managed_provider_start_failed',
+    startupFailure: { failureCause: { errorCode: 'plugin_managed_service_health_timeout' } } });
+  expect(warning).toHaveBeenCalledWith('[Provider] Managed runtime rollback failed', {
+    startFailureCode: 'managed_provider_start_failed', errorClass: 'Error', errorCode: 'EIO',
+  });
 });

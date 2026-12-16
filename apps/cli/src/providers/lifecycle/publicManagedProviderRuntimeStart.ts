@@ -351,6 +351,14 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
   launchResourceScope: ProviderLaunchResourceScope;
 }>): Promise<PublicManagedProviderRuntimeStartResult<TAccess>> {
   let retireInvocation: (() => void) | null = null;
+  const reportRollbackFailure = (code: PublicManagedProviderRuntimeStartFailureCode, error: unknown): void => {
+    const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
+    try {
+      logger.warnLocalFile('[Provider] Managed runtime rollback failed', { startFailureCode: code, errorClass, errorCode });
+    } catch {
+      // The startup result survives a failure to write its diagnostics.
+    }
+  };
   const fail = async (
     code: PublicManagedProviderRuntimeStartFailureCode,
     startupFailure?: PublicManagedProviderRuntimeStartupFailure,
@@ -359,12 +367,7 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
     try {
       await input.launchResourceScope.release();
     } catch (error) {
-      const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
-      try {
-        logger.warnLocalFile('[Provider] Managed runtime rollback failed', { startFailureCode: code, errorClass, errorCode });
-      } catch {
-        // The startup result survives a failure to write its diagnostics.
-      }
+      reportRollbackFailure(code, error);
     }
     return Object.freeze({ ok: false, code, ...(startupFailure ? { startupFailure } : {}) });
   };
@@ -431,14 +434,16 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
     }));
   } catch (error) {
     const runtimeInstallationUnavailable = isPermanentManagedRuntimeInstallationFailure(error);
-    return await fail(
-      invocationAbort.signal.aborted
-        ? 'managed_provider_start_aborted'
-        : runtimeInstallationUnavailable
-          ? 'managed_provider_runtime_unavailable'
-          : 'managed_provider_start_failed',
-      readStartupFailure(error),
-    );
+    const code = invocationAbort.signal.aborted
+      ? 'managed_provider_start_aborted'
+      : runtimeInstallationUnavailable
+        ? 'managed_provider_runtime_unavailable'
+        : 'managed_provider_start_failed';
+    if (error instanceof AggregateError) {
+      // Managed runtimes append their rollback failures after the primary cause.
+      for (const cleanupError of error.errors.slice(1)) reportRollbackFailure(code, cleanupError);
+    }
+    return await fail(code, readStartupFailure(error));
   }
   let service: ManagedServiceHandle;
   let endpoints: readonly PublicManagedProviderEndpointPath[] | null;
