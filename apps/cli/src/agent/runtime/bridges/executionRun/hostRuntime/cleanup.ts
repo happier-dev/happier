@@ -17,6 +17,7 @@ export function withExecutionRunHostRuntimeCleanup(
         readPrepareInputBudget: () => runtime.prepareInputBudget?.bind(runtime),
         readModelContextWindowTokens: () => runtime.readModelContextWindowTokens?.bind(runtime),
         readProviderSessionId: () => runtime.readProviderSessionId?.bind(runtime),
+        readOwnedVendorSessionId: () => runtime.readOwnedVendorSessionId?.bind(runtime),
         readCanContinueAfterCancellation: () => runtime.canContinueAfterCancellation?.bind(runtime),
         provisionRuntime: (opts) => runtime.provisionRuntime(opts),
         deliverInput: (runtimeId, input, context) => runtime.deliverInput(runtimeId, input, context),

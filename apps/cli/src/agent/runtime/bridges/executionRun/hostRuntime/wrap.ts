@@ -17,6 +17,7 @@ export type ExecutionRunHostRuntimeWrapper = Readonly<{
   readPrepareInputBudget: () => ExecutionRunHostRuntime['prepareInputBudget'];
   readModelContextWindowTokens: () => ExecutionRunHostRuntime['readModelContextWindowTokens'];
   readProviderSessionId: () => ExecutionRunHostRuntime['readProviderSessionId'];
+  readOwnedVendorSessionId?: () => ExecutionRunHostRuntime['readOwnedVendorSessionId'];
   readCanContinueAfterCancellation: () => ExecutionRunHostRuntime['canContinueAfterCancellation'];
   provisionRuntime: ExecutionRunHostRuntime['provisionRuntime'];
   deliverInput: ExecutionRunHostRuntime['deliverInput'];
@@ -70,6 +71,9 @@ export function wrapExecutionRunHostRuntime(
     },
     get readProviderSessionId() {
       return wrapper.readProviderSessionId();
+    },
+    get readOwnedVendorSessionId() {
+      return wrapper.readOwnedVendorSessionId?.();
     },
     get canContinueAfterCancellation() {
       return wrapper.readCanContinueAfterCancellation();

@@ -86,6 +86,8 @@ export type ExecutionRunHostRuntime = Readonly<{
     readModelContextWindowTokens?: () => number | undefined;
     /** Authoritative provider thread identity; never the host dispatch runtime id. */
     readProviderSessionId?: () => string | null;
+    /** A vendor transcript created for this Run, independent of the ability to resume it. */
+    readOwnedVendorSessionId?: () => string | null;
     /** Retained Session owner joins cancellation before proving another turn is admissible. */
     canContinueAfterCancellation?: (timeoutMs?: number | null) => Promise<boolean>;
     provisionRuntime: (opts?: ExecutionRunRuntimeProvisionOptions) => Promise<ExecutionRunRuntimeProvisionResult>;

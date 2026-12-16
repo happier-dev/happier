@@ -19,7 +19,9 @@ import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registr
 import type { ExternalSessionHostOperationPortFactory } from '@/agent/runtime/registry/engineRegistry/types';
 
 /** Controllable external Agent SDK boundary; host admission and lifecycle stay real. */
-export function createNativeSessionBoundary() {
+export function createNativeSessionBoundary(
+    providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
+) {
     type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string };
     const opens: AgentSessionOpenRequest[] = [];
     const inputs: AgentSessionSendRequest[] = [];
@@ -75,7 +77,7 @@ export function createNativeSessionBoundary() {
                 functionToolsDelivered: Boolean(request.functionTools),
                 watch(next) {
                     listener = next;
-                    next({ ...base(), kind: 'provider-session-id', providerSessionId: 'registry-native-session' });
+                    next({ ...base(), kind: 'provider-session-id', providerSessionId: providerSessionId(request) });
                     return { dispose() { if (listener === next) listener = undefined; } };
                 },
                 async send(input) {

@@ -178,8 +178,10 @@ export async function finishExecutionRun(args: Readonly<{
     return existing.resumeHandle ?? null;
   })();
 
+  const ownedVendorSessionId = controller?.kind === 'backend' ? controller.backend.readOwnedVendorSessionId?.() : null;
   let updated: ExecutionRunState = {
     ...existing,
+    ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}),
     terminalOccurrenceId: terminalEventId,
     ...(inputTurns ? { inputTurns } : {}),
     status: materialization && materialization.status !== 'materialized' ? 'failed' : next.status,

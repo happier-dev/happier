@@ -44,6 +44,7 @@ export function withExecutionRunRuntimeIdentityPublication(params: Readonly<{
     readPrepareInputBudget: () => params.runtime.prepareInputBudget?.bind(params.runtime),
     readModelContextWindowTokens: () => () => params.modelContextWindowTokens,
     readProviderSessionId: () => params.runtime.readProviderSessionId?.bind(params.runtime),
+    readOwnedVendorSessionId: () => params.runtime.readOwnedVendorSessionId?.bind(params.runtime),
     readCanContinueAfterCancellation: () => params.runtime.canContinueAfterCancellation?.bind(params.runtime),
     async provisionRuntime(opts) {
       hub.ensureUpstreamRegistered();

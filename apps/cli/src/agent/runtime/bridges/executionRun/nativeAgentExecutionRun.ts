@@ -1620,6 +1620,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         return await nativeContextPromise;
     }
 
+    let ownedVendorSessionId: string | null = null;
+    const observeVendorSessionId = (request: AgentExecutionRunOpenRequest, id: string): void => {
+        ownedVendorSessionId ??= readNewRunTranscriptVendorId(request, id);
+    };
+
     async function openNative(request: AgentExecutionRunOpenRequest): Promise<NativeRun> {
         assertUsable();
         if (nativeRuntimePromise) return await nativeRuntimePromise;
@@ -1685,7 +1690,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     : { kind: 'finite', runtime: await createExecutionRunHostBackendFromConversationRuntime({
                         request: admittedRequest,
                         openConversation,
-                        readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
+                        readCheckpointId: event => {
+                            if (event.kind !== 'provider-session-id') return null;
+                            observeVendorSessionId(request, event.providerSessionId);
+                            return event.providerSessionId;
+                        },
                     }) };
             } else if (context) {
                 opened = { kind: 'finite', runtime: await directExecutionRuns!.open(admittedRequest, context) };
@@ -1710,7 +1719,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 };
                 watchDisposable = opened.kind === 'finite'
                     ? opened.runtime.watch(event => { if (nativeRuntime === opened) handleEvent(event); })
-                    : opened.runtime.watch(event => { if (nativeRuntime === opened) handleConversationEvent(event); });
+                    : opened.runtime.watch(event => {
+                        if (nativeRuntime !== opened) return;
+                        if (event.kind === 'provider-session-id') observeVendorSessionId(request, event.providerSessionId);
+                        handleConversationEvent(event);
+                    });
                 if (opened.kind === 'conversation' && request.kind === 'create') {
                     const result = await sendNative(opened, withRunSkillIndex(request.input, executionRunContextLease?.skillIndex), { ...admittedInputMeta, signal });
                     if (result.status !== 'admitted') {
@@ -1763,6 +1776,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         async readResumeSupport() {
             return params.supportsResume;
         },
+        readOwnedVendorSessionId: () => ownedVendorSessionId,
         async prepareInputBudget() {
             assertUsable();
             if (savedReviewDocument !== undefined) return undefined;
@@ -1994,6 +2008,18 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     });
 }
 
+function readNewRunTranscriptVendorId(
+    request: AgentExecutionRunOpenRequest | AgentSessionOpenRequest | undefined,
+    vendorSessionId: string | null | undefined,
+): string | null {
+    if (!request || !vendorSessionId || request.kind === 'resume') return null;
+    if (request.kind === 'fork') {
+        const parentVendorSessionId = 'source' in request ? request.source.providerSessionId : request.checkpointId;
+        if (!parentVendorSessionId || parentVendorSessionId === vendorSessionId) return null;
+    }
+    return vendorSessionId;
+}
+
 async function openNativeSessionWithForkFallback(params: Readonly<{
     request: AgentSessionOpenRequest;
     fork?: ExecutionRunBackendStartContext['sideQuestionNativeFork'];
@@ -2043,6 +2069,7 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
         executionRunContext: AgentExecutionRunRuntimeContextV1;
     }> | null = null;
     let sourceSession: AgentSessionRuntime | null = null;
+    let ownedVendorSessionId: string | null = null;
     const executionRuns: AgentExecutionRunRuntimeFactory = Object.freeze({
         async open(
             request: AgentExecutionRunOpenRequest,
@@ -2119,6 +2146,7 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
                         }
                         return opened;
                     };
+                    let openedSessionRequest: AgentSessionOpenRequest | undefined;
                     execution = await createExecutionRunHostBackendFromSessionRuntime({
                         request: {
                             ...request,
@@ -2138,6 +2166,7 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
                                     if (boundaryError) throw boundaryError;
                                 },
                             });
+                            openedSessionRequest = sessionRequest;
                             const opened = params.supportsResume && params.options.prepareRuntimeFailureRecovery
                                 ? createRecoveringAgentSessionRuntime({
                                     session: native,
@@ -2169,9 +2198,11 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
                                 },
                             }) : opened;
                         },
-                        readCheckpointId: (event) => event.kind === 'provider-session-id'
-                            ? event.providerSessionId
-                            : null,
+                        readCheckpointId: (event) => {
+                            if (event.kind !== 'provider-session-id') return null;
+                            ownedVendorSessionId ??= readNewRunTranscriptVendorId(openedSessionRequest, event.providerSessionId);
+                            return event.providerSessionId;
+                        },
                         ...(observeUsage || sessionContext.observeSkillUse ? {
                             observeSessionUsage: (event: Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' | 'skill-usage' }>) => {
                                 if (event.kind === 'skill-usage') {
@@ -2228,7 +2259,7 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
     const derivedRuntime: AgentRuntime = Object.freeze({
         executionRuns,
     });
-    return createNativeAgentExecutionRunHostRuntime({
+    const host = createNativeAgentExecutionRunHostRuntime({
         runtime: derivedRuntime,
         sessionTurnRecoveryOwned: true,
         sessionFork: params.options.start?.sideQuestionNativeFork,
@@ -2275,6 +2306,7 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
             ? { resolveStructuredInputForDispatch: params.createSessionContext.resolveStructuredInputForDispatch }
             : {}),
     });
+    return Object.freeze({ ...host, readOwnedVendorSessionId: () => ownedVendorSessionId });
 }
 
 /**
@@ -2337,6 +2369,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     let pendingTurnInputId: string | null = null;
     let pendingTurnAdmissionFailure: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> | null = null;
     const readPendingTurnAdmissionFailure = () => pendingTurnAdmissionFailure;
+    let transcriptOpenRequest: AgentSessionOpenRequest | undefined;
     let resumedProviderSessionId: string | null = null;
     let skillIndex: string | undefined;
     let sessionContextPromise: Promise<NativeAgentSessionContextLease> | null = null;
@@ -2428,6 +2461,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 });
                 opened = session;
                 sourceSession = opened;
+                transcriptOpenRequest = request;
                 if (request.functionTools?.length && opened.functionToolsDelivered !== true) {
                     throw createExecutionRunCodedError('VOICE_AGENT_UNSUPPORTED',
                         'This Agent conversation cannot receive native Voice Action functions. Start a fresh Voice conversation with a supported Agent.');
@@ -2714,6 +2748,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         readProviderSessionId() {
             if (!supportsResume) return null;
             return operations?.readSessionIdentity?.().sessionId ?? resumedProviderSessionId;
+        },
+        readOwnedVendorSessionId() {
+            return readNewRunTranscriptVendorId(transcriptOpenRequest, operations?.readSessionIdentity?.().sessionId);
         },
         async canContinueAfterCancellation(timeoutMs) {
             if (!params.sessionCapabilities.cancel || !params.sessionCapabilities.delivery.includes('newTurn')) return false;

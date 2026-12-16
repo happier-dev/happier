@@ -304,6 +304,8 @@ export type ExecutionRunState = Readonly<{
   status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timeout';
   /** Private checkpoint binding recorded by the finite Review Run owner after preparation. */
   reviewWorkPreparedCwd?: string;
+  /** Host-observed native transcript identity; private and independent of a resume handle. */
+  ownedVendorSessionId?: string;
   /** Original terminal fact, retained independently of optional parent-report ACK. */
   terminalOccurrenceId?: string;
   startedAtMs: number;

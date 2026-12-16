@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor, type ApprovalRequest } from '@happier-dev/protocol';
@@ -7,16 +7,21 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1 } from '@happier-dev/protocol/reviews/comments/actions';
 
-import { reloadConfiguration } from '@/configuration';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
+import { gcExecutionRunMarkers, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
 import { finishExecutionRun } from './finishExecutionRun';
 import { projectExecutionRunPublicState } from './publicState';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 import { settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunState } from './executionRunTypes';
 import { createTestExecutionRunHostRuntime } from './testkit';
+import type { AgentExecutionRunConversationEventV1, AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
+import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 
 let directory: string;
 let priorHome: string | undefined;
@@ -149,5 +154,139 @@ describe('terminal Run approval occurrence custody', () => {
     expect(effects).toBe(1);
     await decide();
     expect(effects).toBe(1);
+  });
+});
+
+describe('terminal Run transcript mapping', () => {
+  it('keeps only Run-owned terminal identity after visibility state expires', async () => {
+    const runDirectory = join(directory, 'tmp', resolveReleaseRingScopedBasename('daemon-execution-runs', configuration.publicReleaseRing));
+    const mappingDirectory = join(runDirectory, 'transcript-map-v1');
+    const readMappings = () => existsSync(mappingDirectory)
+      ? readdirSync(mappingDirectory).map(name => JSON.parse(readFileSync(join(mappingDirectory, name), 'utf8')))
+      : [];
+
+    const run: ExecutionRunState = {
+      runId: 'independent-run', callId: 'call', sidechainId: 'sidechain', sessionId: 'parent-happier-id', depth: 0,
+      intent: 'delegate', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Fixture input must stay in the sealed record', permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+    };
+    const controller = controllerFixture('run-occurrence', 'backend');
+    if (controller.kind !== 'backend') throw new Error('Expected the backend fixture');
+    const finish = async (state: ExecutionRunState, vendorSessionId: string, borrowed = false) => {
+      const backend = createTestExecutionRunHostRuntime({ providerSessionId: vendorSessionId });
+      const runtime = borrowed ? borrowExecutionRunRuntimeTurn(backend, 'another-live-runtime', () => true, async () => {}) : backend;
+      await retainExecutionRunState(state);
+      const runs = new Map([[state.runId, state]]);
+      const controllers = new Map([[state.runId, { ...controller, backend: runtime, backendSupportsResume: true }]]);
+      const pendingWrites = new Map<string, Promise<void>>();
+      await finishExecutionRun({ runId: state.runId, next: { status: 'succeeded', finishedAtMs: 2 },
+        toolResult: { output: 'Fixture output must stay in the sealed record' }, runs, controllers, budgetRegistry: null,
+        parentProvider: 'codex', sendAcp: async () => {}, enqueueMarkerWrite: async (_id, write) => { await write(); },
+        terminalMarkerWritePromises: pendingWrites });
+    };
+
+    await retainExecutionRunState(run);
+    expect(readMappings()).toEqual([]);
+    await finish(run, 'independent-vendor-id');
+    await finish({ ...run, runId: 'retained-run', retentionPolicy: 'resumable' }, 'retained-vendor-id');
+    await finish({ ...run, runId: 'borrowed-run' }, 'borrowed-vendor-id', true);
+    await finish({ ...run, runId: 'detached-without-parent', sessionId: null }, 'unparented-vendor-id');
+
+    await gcExecutionRunMarkers({ nowMs: 25_200_001, terminalTtlMs: 21_600_000, expiredEphemeralRunsOnly: true,
+      isPidAlive: () => true, isPidSafeHappyProcess: () => true });
+    expect(await readRetainedExecutionRunRecord(run.runId)).toBeNull();
+    expect(readMappings()).toEqual(expect.arrayContaining([
+      { parentSessionId: 'parent-happier-id', runId: 'independent-run', backend: 'codex',
+        vendorSessionId: 'independent-vendor-id', completedAt: 2, retained: false },
+      { parentSessionId: 'parent-happier-id', runId: 'retained-run', backend: 'codex',
+        vendorSessionId: 'retained-vendor-id', completedAt: 2, retained: true },
+    ]));
+    expect(readMappings()).toHaveLength(2);
+  });
+});
+
+describe('native Run transcript custody', () => {
+  it.each(['finite', 'interaction', 'conversation'] as const)('maps only independently created vendor ids from the %s Run open', async (adapter) => {
+    const parentVendor = 'main-vendor';
+    const mappingDirectory = join(directory, 'tmp',
+      resolveReleaseRingScopedBasename('daemon-execution-runs', configuration.publicReleaseRing), 'transcript-map-v1');
+    const readMappings = (): { runId: string; vendorSessionId: string }[] => existsSync(mappingDirectory)
+      ? readdirSync(mappingDirectory).map(name => JSON.parse(readFileSync(join(mappingDirectory, name), 'utf8')))
+      : [];
+    const createHost = adapter === 'finite' ? createNativeAgentSessionExecutionRunHostRuntime : createNativeAgentSessionInteractionHostRuntime;
+    for (const [kind, vendorId, expectMapping] of [
+      ['create', 'created-vendor', true], ['resume', parentVendor, false],
+      ['fork', 'child-vendor', true], ['fork', parentVendor, false],
+    ] as const) {
+      const runId = adapter + '-' + kind + '-' + vendorId;
+      const boundary = createNativeSessionBoundary(() => vendorId);
+      const controller = controllerFixture('occurrence-' + runId, 'backend');
+      if (controller.kind !== 'backend') throw new Error('Expected the backend fixture');
+      const fork = kind === 'fork' ? {
+        source: { sessionId: 'parent-happier', cwd: directory, providerSessionId: parentVendor },
+        onOpened() {}, async prepareReplay() { throw new Error('Unexpected fork fallback'); },
+      } : undefined;
+      const opens: AgentExecutionRunOpenRequest[] = [];
+      const conversation = {
+        async openConversation(request: AgentExecutionRunOpenRequest) {
+          opens.push(request);
+          let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+          return {
+            watch(next: (event: AgentExecutionRunConversationEventV1) => void) {
+              listener = next;
+              next({ kind: 'provider-session-id', providerSessionId: vendorId });
+              return { dispose() { listener = undefined; } };
+            },
+            async send(input: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionSendRequest) {
+              listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+              listener?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+              return { status: 'admitted' as const };
+            },
+            async dispose() {},
+          };
+        },
+      };
+      const lease = { pluginId: 'acme.agent', pluginVersion: '1.0.0', agentId: 'acme.agent/default',
+        localAgentId: 'default', occurrenceId: runId, isCurrent: () => true };
+      const backend = adapter === 'conversation' ? createNativeAgentExecutionRunHostRuntime({
+        runtime: { sessions: { executionRunContextV1: conversation, async open() { throw new Error('Unexpected Session open'); } } },
+        executionRunContextV1: conversation, retainedConversation: true, ...(fork ? { sessionFork: fork } : {}),
+        lease, supportsResume: true,
+        options: { cwd: directory, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'read_only',
+          start: { intent: 'side_question', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+      }) : createHost({
+        runtime: { sessions: { open: boundary.open } },
+        lease,
+        options: { cwd: directory, runId, scope: 'session_owned', backendId: lease.agentId, permissionMode: 'read_only',
+          start: { intent: 'side_question', ...(fork ? { sideQuestionNativeFork: fork } : {}) } },
+        supportsResume: true,
+        sessionCapabilities: { open: ['create', 'resume', 'fork'], delivery: ['newTurn'], cancel: false },
+        createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+      });
+      const state: ExecutionRunState = { runId, callId: 'call', sidechainId: 'side', sessionId: 'parent-happier', depth: 0,
+        intent: 'delegate', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        instructions: 'Fixture input', permissionMode: 'read_only', retentionPolicy: kind === 'resume' ? 'resumable' : 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1 };
+      try {
+        const { runtimeId } = await backend.provisionRuntime(kind === 'resume' ? { resumeRuntimeId: parentVendor }
+          : kind === 'fork' && adapter === 'finite' ? undefined : { initialPrompt: 'Open the owned fixture' });
+        if (kind === 'fork' && adapter === 'finite') {
+          await backend.deliverInput(runtimeId, { text: 'Open the fork input' });
+        }
+        if (kind !== 'resume' && adapter !== 'conversation') {
+          boundary.complete('Completed input');
+          await backend.waitForTurnCompletion?.();
+        }
+        expect((adapter === 'conversation' ? opens : boundary.opens).map(request => request.kind)).toEqual([kind]);
+        await finishExecutionRun({ runId, next: { status: 'succeeded', finishedAtMs: 2 }, toolResult: { output: 'Finished' },
+          runs: new Map([[runId, state]]), controllers: new Map([[runId, { ...controller, backend, runtimeId, backendSupportsResume: true }]]),
+          budgetRegistry: null, parentProvider: 'codex', sendAcp: async () => {},
+          enqueueMarkerWrite: async (_id, write) => { await write(); }, terminalMarkerWritePromises: new Map() });
+      } finally { await backend.dispose(); }
+      expect(readMappings().find(row => row.runId === runId)?.vendorSessionId).toBe(expectMapping ? vendorId : undefined);
+    }
+    expect(readMappings().map(row => row.vendorSessionId).sort()).toEqual(['child-vendor', 'created-vendor']);
   });
 });

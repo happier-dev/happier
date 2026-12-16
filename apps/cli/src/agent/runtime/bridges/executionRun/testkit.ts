@@ -53,6 +53,7 @@ export function createTestExecutionRunHostRuntime(
             return opts.resumeSupported ?? opts.replayResumeSupported ?? false;
         },
         readProviderSessionId: () => opts.providerSessionId ?? null,
+        readOwnedVendorSessionId: () => opts.providerSessionId ?? null,
         async provisionRuntime(provisionOpts) {
             await opts.onProvisionRuntime?.(provisionOpts);
             return { runtimeId: provisionOpts?.resumeRuntimeId ?? opts.resumeRuntimeId ?? runtimeId };

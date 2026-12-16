@@ -198,6 +198,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
       return await runtime.prepareInputBudget?.();
     },
     readProviderSessionId: () => resolvedRuntime?.readProviderSessionId?.bind(resolvedRuntime),
+    readOwnedVendorSessionId: () => resolvedRuntime?.readOwnedVendorSessionId?.bind(resolvedRuntime),
     readModelContextWindowTokens: () => resolvedRuntime?.readModelContextWindowTokens?.bind(resolvedRuntime),
     readCanContinueAfterCancellation: () => resolvedRuntime?.canContinueAfterCancellation?.bind(resolvedRuntime),
     async provisionRuntime(opts) {

@@ -5484,6 +5484,17 @@ Action request identity. An uncertain Send is never replayed automatically.
 
 ## Execution Run recovery and observation
 
+The Run persistence owner publishes a local terminal transcript mapping in
+`transcript-map-v1` under the profile's release-ring Run directory. The protected
+JSON contains `parentSessionId`, `runId`, `backend`, `vendorSessionId`,
+`completedAt` (epoch milliseconds), and `retained`. It outlives the short-lived
+Run state and markers. The writer uses the native Run's own vendor identity and
+omits rows for borrowed or unproven conversations. Resumable Runs and promotable
+Side Questions are protected. Cleanup requires positive ownership, a terminal
+non-retained Run past the retention window, and the independent main Session
+exclusion.
+
+
 Execution Run capability preflight in 0.3 development treats
 `RPC_METHOD_NOT_AVAILABLE` as target unavailability, whether returned or thrown.
 It does not establish that the target lacks the Run protocol. The shared

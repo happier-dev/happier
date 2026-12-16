@@ -336,6 +336,37 @@ function retainedExecutionRunOutputRevision(state: Pick<ExecutionRunState, 'stru
   return JSON.stringify([comparison.id, output.resultId, output.revision]);
 }
 
+const TerminalRunTranscriptMappingSchema = z.strictObject({
+  parentSessionId: z.string().check(z.minLength(1)),
+  runId: z.string().check(z.minLength(1)),
+  backend: z.string().check(z.minLength(1)),
+  vendorSessionId: z.string().check(z.minLength(1)),
+  completedAt: z.number().check(z.int(), z.nonnegative()),
+  retained: z.boolean(),
+});
+
+type TerminalRunTranscriptMapping = z.infer<typeof TerminalRunTranscriptMappingSchema>;
+
+async function publishTerminalRunTranscriptMapping(mapping: TerminalRunTranscriptMapping): Promise<void> {
+  const identity = digestEntryIdentity([mapping.runId, mapping.backend, mapping.vendorSessionId]);
+  const path = join(resolveExecutionRunMarkerDir(), 'transcript-map-v1', `${identity}.json`);
+  await publishProtectedLocalStateFileIfAbsent(path, JSON.stringify(TerminalRunTranscriptMappingSchema.parse(mapping)), {
+    authority: 'owned',
+  });
+}
+
+async function retainTerminalRunTranscriptMapping(state: RetainedExecutionRunRecord['state']): Promise<void> {
+  const { sessionId: parentSessionId, runId, backendId: backend, ownedVendorSessionId: vendorSessionId, finishedAtMs: completedAt } = state;
+  if (state.status === 'running' || !parentSessionId || !vendorSessionId || completedAt === undefined) return;
+  await publishTerminalRunTranscriptMapping({
+    parentSessionId, runId, backend, vendorSessionId, completedAt,
+    // Side Questions can still be promoted after settlement.
+    retained: state.retentionPolicy !== 'ephemeral' || state.promoted === true || state.intent === 'side_question',
+  }).catch(() => {
+    logger.warn('[executionRunRegistry] Terminal Run transcript mapping unavailable', { code: 'execution_run_transcript_mapping_unavailable' });
+  });
+}
+
 async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecord, attentionChanged = false,
   outputChanged = false, terminalChanged = false): Promise<void> {
   const storage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
@@ -344,6 +375,7 @@ async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecor
   }), { authority: 'owned' });
   notifyExecutionRunLiveWorkChanged();
   const state = record.state;
+  if (terminalChanged) await retainTerminalRunTranscriptMapping(state);
   if (terminalChanged || attentionChanged || outputChanged) {
     // A hint never owns delivery or terminal state. Read-after-write routing
     // re-enters the retained original, current Follow and Pending owners.
@@ -379,7 +411,9 @@ export async function retainExecutionRunState(state: ExecutionRunState, terminal
       ...(attribution ? { requesterWorkAttributionV1: RequesterWorkAttributionV1Schema.parse(attribution) } : {}),
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
-      state: projectRetainedExecutionRunState(state), ...(pendingEventId ? { terminalEventId: pendingEventId } : {}),
+      state: projectRetainedExecutionRunState({
+        ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
+      }), ...(pendingEventId ? { terminalEventId: pendingEventId } : {}),
     };
     // Equal checkpoints neither rewrite the sealed file nor wake live-work readers.
     if (current && isDeepStrictEqual(JSON.parse(JSON.stringify(record)), current)) return;

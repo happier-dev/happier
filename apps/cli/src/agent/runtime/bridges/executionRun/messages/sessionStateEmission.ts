@@ -331,6 +331,9 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
               () => args.onPublicStateUpdated?.(args.runId),
             );
           }
+        } else if (run?.status === 'running' && args.ctrl.backend.readOwnedVendorSessionId?.() === providerSessionId) {
+          // The same checkpoint path also preserves vendor identity for ephemeral host-loss settlement.
+          args.onPublicStateUpdated?.(args.runId);
         }
       }
       return;
