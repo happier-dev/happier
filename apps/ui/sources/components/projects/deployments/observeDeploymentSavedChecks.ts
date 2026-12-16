@@ -5,7 +5,7 @@ import { isWorkflowTriggerHealthSourceMemberV1, type WorkflowTriggerHealthSource
 import { healthResultCheckpointKey, readHealthResultProjectionsForSources } from '@happier-dev/plugins-machine-services/health-results';
 import { createActivePluginAccountKvClient } from '@/sync/api/plugins/data/activePluginAccountKvClient';
 import { registerActivePluginCollectionChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
-import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -38,7 +38,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
     const signal = controller.signal;
     const reader = readPluginAccountAvailability(lifetime.scope);
     const kv = createActivePluginAccountKvClient({ accountLifetime: lifetime, pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
-        readAvailability: () => reader, signal });
+        readAvailability: () => readPluginAccountAvailability(lifetime.scope), signal });
     const targets = new Map<string, {
         environmentId: string;
         subscribers: Map<Subscriber, boolean>;
@@ -153,6 +153,12 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                 if (selected.length === 0) break;
                 let results: Awaited<ReturnType<typeof readHealthResultProjectionsForSources>>;
                 try {
+                    const kvCapability = readPluginAccountAvailability(lifetime.scope)
+                        .readCurrentAccountKvCapability?.({ pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 });
+                    if (kvCapability && kvCapability.kind !== 'available') {
+                        await ensureAddressedPluginAccountAvailability(lifetime, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
+                        if (signal.aborted) break;
+                    }
                     results = await readHealthResultProjectionsForSources(kv, selected.map(([id]) => id), signal);
                     storageUnavailable = false;
                 } catch {
