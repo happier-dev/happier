@@ -2,7 +2,7 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { readCloudEnvironmentCredentialRef, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { t } from '@/text';
@@ -42,12 +42,10 @@ describe('Cloud environment fields', () => {
             }),
         };
         const onSelection = vi.fn();
-        execute.mockImplementation(async (_id: string, input: { actionId?: string; fieldPath?: string; cursor?: string }) =>
+        execute.mockImplementation(async (_id: string, input: { actionId?: string; fieldPath?: string }) =>
             input.actionId === actionId && input.fieldPath === fieldPath
                 ? { ok: true, result: { actionId, fieldPath, optionsSourceId: null,
-                    ...(input.cursor === 'next-page'
-                        ? { options: [{ value: { id: 'env_third', name: 'Third workspace', updatedAt: '2026-12-12', pinned: false, shared: true }, label: 'Third workspace' }] }
-                        : { options: [], nextCursor: 'next-page' }) } }
+                    options: [{ value: { id: 'env_third', name: 'Third workspace', updatedAt: '2026-12-12', pinned: false, shared: true }, label: 'Third workspace' }] } }
                 : { ok: false, errorCode: 'action_not_found', error: 'Could not list environments' });
         const render = (declared?: typeof options) => (
             <AgentCloudEnvironmentFields environment={{ ...environment, ...(declared ? { options: declared } : {}) }}
@@ -65,12 +63,66 @@ describe('Cloud environment fields', () => {
                 actionId,
                 fieldPath,
                 machineId: 'machine',
-                cursor: 'next-page',
                 draftInput: {
                     credentialRef: { service: credentialService, accountId: 'selected-profile' },
                     repositoryOrigin: discovery.repositoryOrigin,
                 },
             }, expect.objectContaining({ expectedAccountId: 'requester', serverId: 'home' }));
+        } finally {
+            execute.mockReset();
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
+    it('keeps the first page selectable during a later refusal and retries only the refused cursor', async () => {
+        const actionId = 'acme.third-agent/actions/saved-workspaces';
+        const fieldPath = 'workspaceChoice';
+        const environment = {
+            requiredKey: 'required',
+            fields: [{ key: 'id', labelKey: 'environment', kind: 'text' as const, testId: 'third-agent-environment-id' }],
+            selection: { kind: 'savedId' as const },
+            options: { actionId, fieldPath },
+        };
+        const discovery = { serverId: 'home', accountId: 'requester', machineId: 'machine' };
+        const onSelection = vi.fn();
+        const actionPage = (id: string, name: string, nextCursor?: string) => ({
+            ok: true,
+            result: { actionId, fieldPath, optionsSourceId: null, options: [{ value: { id, name }, label: name }], nextCursor },
+        });
+        const refusal = { ok: false, errorCode: 'plugin_action_unavailable', error: 'The service refused the next page.' };
+        const pageTwo = createDeferred<typeof refusal>();
+        execute.mockResolvedValueOnce(actionPage('env_first', 'First workspace', 'next-page'))
+            .mockReturnValueOnce(pageTwo.promise)
+            .mockResolvedValueOnce(actionPage('env_second', 'Second workspace'));
+        const cursors = () => execute.mock.calls.map(([, input]) => input.cursor);
+        const screen = await renderScreen(<AgentCloudEnvironmentFields environment={environment}
+            discovery={discovery} savedId="env_first" onSelection={onSelection} translate={key => key} />);
+        try {
+            expect(cursors()).toEqual([undefined]);
+            expect(screen.getTextContent()).toContain('First workspace');
+
+            await screen.pressByTestIdAsync('new-session-cloud-environment-load-more');
+            expect(cursors()).toEqual([undefined, 'next-page']);
+            expect(screen.getTextContent()).toContain('First workspace');
+            await React.act(async () => pageTwo.resolve(refusal));
+            expect(screen.getTextContent()).toContain(refusal.error);
+            await screen.pressByTestIdAsync('new-session-cloud-environment.trigger');
+            await screen.pressByTestIdAsync('new-session-cloud-environment:saved:env_first');
+            expect(onSelection).toHaveBeenLastCalledWith({ savedEnvironmentId: 'env_first' });
+
+            await screen.pressByTestIdAsync('new-session-cloud-environment.trigger');
+            await screen.pressByTestIdAsync('new-session-cloud-environment.footer');
+            await React.act(async () => screen.changeTextByTestId('third-agent-environment-id', 'env_manual'));
+            expect(onSelection).toHaveBeenLastCalledWith({ savedEnvironmentId: 'env_manual' });
+
+            await screen.pressByTestIdAsync('new-session-cloud-environment-retry');
+            expect(cursors()).toEqual([undefined, 'next-page', 'next-page']);
+            expect(screen.getTextContent()).not.toContain(refusal.error);
+            await screen.pressByTestIdAsync('new-session-cloud-environment.trigger');
+            await screen.pressByTestIdAsync('new-session-cloud-environment:saved:env_second');
+            expect(onSelection).toHaveBeenLastCalledWith({ savedEnvironmentId: 'env_second' });
+            expect(onSelection.mock.calls).toHaveLength(3);
         } finally {
             execute.mockReset();
             await screen.unmount();

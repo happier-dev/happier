@@ -6,9 +6,22 @@ import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/co
 
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-import type { CloudSavedEnvironments } from './AgentCloudEnvironmentFields';
-
 const execute = createFrontDoorActionExecute();
+
+export type CloudSavedEnvironments =
+  | Readonly<{ status: 'loading' }>
+  | Readonly<{
+      status: 'loaded';
+      items: readonly CloudSavedEnvironmentV1[];
+      more?: Readonly<{ load: () => void; pending: boolean }>;
+    }>
+  | Readonly<{
+      status: 'unavailable';
+      /** Present when the refusal followed a usable response from this scope. */
+      items?: readonly CloudSavedEnvironmentV1[];
+      message?: string;
+      retry?: () => void;
+    }>;
 
 /** Where an Agent's saved cloud environments are read: its plugin's option Action, on the Machine that starts the cloud. */
 export type CloudEnvironmentDiscovery = Readonly<{
@@ -21,14 +34,12 @@ export type CloudEnvironmentDiscovery = Readonly<{
 }>;
 
 /**
- * The saved environments the Agent's option resolver lists, read once while the Environment field is mounted (the
- * Cloud step is open). A typed refusal keeps the resolver's message and offers a retry; the field then takes an ID.
+ * Read the first page when the Environment field opens. Continuations and retries use the same discovery scope.
  */
 export function useCloudSavedEnvironments(
   discovery: CloudEnvironmentDiscovery | undefined,
   options: AgentUiCloudDeclarationV1['environment']['options'],
 ): CloudSavedEnvironments | undefined {
-  const [attempt, setAttempt] = React.useState(0);
   const key = discovery && options
     ? JSON.stringify([
         discovery.serverId,
@@ -38,17 +49,12 @@ export function useCloudSavedEnvironments(
         options.fieldPath,
         discovery.credentialRef ?? null,
         discovery.repositoryOrigin ?? null,
-        attempt,
       ])
     : null;
   const [settled, setSettled] = React.useState<Readonly<{
     key: string;
     value: CloudSavedEnvironments;
   }> | null>(null);
-  const retry = React.useCallback(
-    () => setAttempt((current) => current + 1),
-    [],
-  );
   const discoveryRef = React.useRef(discovery);
   discoveryRef.current = discovery;
   React.useEffect(() => {
@@ -74,27 +80,35 @@ export function useCloudSavedEnvironments(
       expectedAccountId: discovery.accountId,
       signal: lifetime.signal,
     } as const;
-    const load = async () => {
-      const items: CloudSavedEnvironmentV1[] = [];
-      const visitedCursors = new Set<string>();
-      let cursor: string | undefined;
-      do {
+    let items: readonly CloudSavedEnvironmentV1[] = [];
+    const visitedCursors = new Set<string>();
+    let pending = false;
+    const loadPage = async (cursor?: string) => {
+      if (pending || lifetime.signal.aborted) return;
+      pending = true;
+      const requestPage = () => { void loadPage(cursor); };
+      const refuse = (message?: string) => settle({
+        status: 'unavailable',
+        ...(cursor === undefined ? {} : { items }),
+        ...(message ? { message } : {}),
+        retry: requestPage,
+      });
+      settle(cursor === undefined
+        ? { status: 'loading' }
+        : { status: 'loaded', items, more: { load: requestPage, pending: true } });
+      try {
         const result = await execute('action.options.resolve', { ...input, ...(cursor ? { cursor } : {}) }, context);
         if (lifetime.signal.aborted) return;
         if (!result.ok) {
-          settle({
-            status: 'unavailable',
-            // A typed refusal's own sentence; a bare code never reaches the person.
-            ...(result.error && result.error !== result.errorCode ? { message: result.error } : {}),
-            retry,
-          });
+          // A typed refusal's own sentence; a bare code never reaches the person.
+          refuse(result.error !== result.errorCode ? result.error : undefined);
           return;
         }
         const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS[
           'action.options.resolve'
         ].safeParse(result.result);
         if (!parsed.success) {
-          settle({ status: 'unavailable', retry });
+          refuse();
           return;
         }
         const page = CloudSavedEnvironmentListV1Schema.safeParse({
@@ -102,26 +116,32 @@ export function useCloudSavedEnvironments(
           ...(parsed.data.nextCursor ? { nextCursor: parsed.data.nextCursor } : {}),
         });
         if (!page.success) {
-          settle({ status: 'unavailable', retry });
+          refuse();
           return;
         }
-        items.push(...page.data.items);
-        cursor = page.data.nextCursor;
-        if (cursor) {
-          if (visitedCursors.has(cursor)) {
-            settle({ status: 'unavailable', retry });
-            return;
-          }
-          visitedCursors.add(cursor);
+        const nextCursor = page.data.nextCursor;
+        if (nextCursor && (nextCursor === cursor || visitedCursors.has(nextCursor))) {
+          refuse();
+          return;
         }
-      } while (cursor);
-      settle({ status: 'loaded', items });
+        if (cursor) visitedCursors.add(cursor);
+        items = [...items, ...page.data.items];
+        settle({
+          status: 'loaded',
+          items,
+          ...(nextCursor ? { more: { load: () => { void loadPage(nextCursor); }, pending: false } } : {}),
+        });
+      } catch {
+        refuse();
+      } finally {
+        pending = false;
+      }
     };
-    void load().catch(() => settle({ status: 'unavailable', retry }));
+    void loadPage();
     return () => lifetime.abort();
     // The routing reference and discovery inputs are captured by the same key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, retry]);
+  }, [key]);
   if (!discovery || key === null) return undefined;
   return settled?.key === key ? settled.value : { status: 'loading' };
 }

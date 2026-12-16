@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierChoiceField, HappierField } from '@happier-dev/plugin-ui/presentation';
-import type { CloudSavedEnvironmentV1 } from '@happier-dev/plugin-sdk/protocol';
 
 import { readAgentCloudOriginRepository, type AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import type { ScmRemoteInfo } from '@happier-dev/protocol/scm/workingSnapshot';
@@ -19,16 +18,10 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useCloudSavedEnvironments, type CloudEnvironmentDiscovery } from './useCloudSavedEnvironments';
+import { useCloudSavedEnvironments, type CloudEnvironmentDiscovery, type CloudSavedEnvironments } from './useCloudSavedEnvironments';
 import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-
-/** The saved environments the Agent's option resolver returned, or why there are none to list. */
-export type CloudSavedEnvironments =
-    | Readonly<{ status: 'loading' }>
-    | Readonly<{ status: 'loaded'; items: readonly CloudSavedEnvironmentV1[] }>
-    | Readonly<{ status: 'unavailable'; message?: string; retry?: () => void }>;
 
 /** What the composer's folder gives an Agent's default environment: its GitHub repository, or why it can't. */
 export type CloudDefaultRepository =
@@ -94,10 +87,11 @@ function SavedEnvironmentChoice({ environment, savedId, onSelection, translate, 
     const fieldTheme = usePluginUiTheme(theme);
     const agent = agentName ?? '';
     const hasDefault = environment.supportsDefault === true;
-    const saved = savedEnvironments?.status === 'loaded' ? savedEnvironments.items : [];
+    const saved = savedEnvironments?.status !== 'loading' ? savedEnvironments?.items ?? [] : [];
+    const more = savedEnvironments?.status === 'loaded' ? savedEnvironments.more : undefined;
     const listUnavailable = savedEnvironments?.status === 'unavailable';
     const [idDraft, setIdDraft] = React.useState<string | null>(null);
-    const editingId = idDraft !== null || (savedId === '' && listUnavailable && !hasDefault);
+    const editingId = idDraft !== null || (savedId === '' && listUnavailable && saved.length === 0 && !hasDefault);
     const usingDefault = !editingId && savedId === '' && hasDefault;
     const selection = editingId ? undefined : usingDefault ? DEFAULT_ENVIRONMENT : savedId ? `saved:${savedId}` : undefined;
     const choose = (next: string) => {
@@ -123,7 +117,7 @@ function SavedEnvironmentChoice({ environment, savedId, onSelection, translate, 
                 ...(facts ? { description: facts } : {}) };
         }),
     ];
-    const listIssue = listUnavailable
+    const listIssue = listUnavailable && (!usingDefault || savedEnvironments.items !== undefined)
         ? savedEnvironments.message ?? t('newSession.cloudWhere.savedEnvironmentsUnavailable', { agent }) : undefined;
     return (
         <View style={styles.stack}>
@@ -140,7 +134,13 @@ function SavedEnvironmentChoice({ environment, savedId, onSelection, translate, 
                         footerAction={{ label: t('newSession.cloudWhere.useEnvironmentId'), onPress: () => setIdDraft(savedId) }} />
                 </HappierField>
             ) : null}
-            {listIssue && !usingDefault ? (
+            {more ? (
+                <View style={styles.link}>
+                    <TextLinkButton testID="new-session-cloud-environment-load-more" size="meta"
+                        label={t(more.pending ? 'common.loading' : 'common.loadMore')} disabled={more.pending} onPress={more.load} />
+                </View>
+            ) : null}
+            {listIssue ? (
                 <View style={styles.repoLine} accessibilityRole="alert" testID="new-session-cloud-environment-unavailable">
                     <Icon name="info" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                     <Text variant="meta" style={styles.issue}>{listIssue}</Text>
