@@ -60,6 +60,10 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
         minWidth: 0,
         gap: theme.space.s6,
     },
+    /** At the accessibility text sizes the line takes the strip's first row whole and wraps its words there. */
+    connectionGroupStacked: {
+        flexBasis: '100%',
+    },
     connectionDot: {
         marginRight: 0,
     },

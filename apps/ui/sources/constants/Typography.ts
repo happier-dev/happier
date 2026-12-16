@@ -174,6 +174,13 @@ export const EYEBROW_TYPOGRAPHY: Readonly<Pick<TextStyle, 'fontFamily' | 'fontSi
  */
 export const BAR_CHROME_MAX_FONT_SCALE = 1.353;
 
+/**
+ * Above this growth the text is at one of the accessibility sizes (iOS `isAccessibilityCategory`, the same 1.353 step).
+ * There a row that sets words side by side stacks them on their own lines instead of shrinking them (Apple HIG,
+ * Typography: Dynamic Type).
+ */
+export const ACCESSIBILITY_TEXT_GROWTH_FROM = BAR_CHROME_MAX_FONT_SCALE;
+
 export const Typography = {
     variant: variantTypography,
     // Default font styles (Inter on every platform)

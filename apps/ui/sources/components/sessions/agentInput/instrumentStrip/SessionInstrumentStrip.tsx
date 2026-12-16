@@ -8,6 +8,8 @@ import { INSTRUMENT_DURATIONS, staggerDelayForIndex, useMotionPreferences } from
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { ACCESSIBILITY_TEXT_GROWTH_FROM } from '@/constants/Typography';
+import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { CurrentSessionRunnerProcessIdentity } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
@@ -32,7 +34,7 @@ import { instrumentStripStyles } from './instrumentStripStyles';
 import { useInstrumentStripModel } from './useInstrumentStripModel';
 import { InstrumentFrame } from './InstrumentFrame';
 import { shouldCompactStatusRowActions, StatusRowCompactActionsContext } from './statusRowTrailingActions';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, resolveHappierRowTextGrowth, useHappierHostFontScale } from '@happier-dev/plugin-ui/presentation';
 
 /** Below this available width, instruments drop their labels/icons to icon-only. */
 const COMPACT_WIDTH = 360;
@@ -142,6 +144,10 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const motion = useMotionPreferences();
     const alwaysShowContextSize = useSetting('alwaysShowContextSize') === true;
     const showUsageLabels = useSetting('sessionUsageGaugeLabels') === true;
+    // The in-app size times the system size a native host adds. At the accessibility sizes the status line stacks
+    // above the instruments and wraps, rather than giving way to them letter by letter ("Ready" read "F…").
+    const uiFontScale = useLocalSetting('uiFontScale');
+    const lineStacks = resolveHappierRowTextGrowth(uiFontScale, useHappierHostFontScale(uiFontScale)) > ACCESSIBILITY_TEXT_GROWTH_FROM;
     const accountScopeResolution = useServerCredentialAccountScopeResolution(props.serverId);
     const accountScope = props.serverId === undefined ? undefined
         : accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
@@ -368,7 +374,8 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     return (
         <View ref={stripRowRef} style={[instrumentStripStyles.root, contentInsetStyle]} onLayout={onLayout}>
             {props.connectionStatus ? (
-                <Animated.View key={lineKey} testID="agent-input-connection-line" style={instrumentStripStyles.connectionGroup}
+                <Animated.View key={lineKey} testID="agent-input-connection-line"
+                    style={[instrumentStripStyles.connectionGroup, lineStacks ? instrumentStripStyles.connectionGroupStacked : null]}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
                     <StatusDot
                         color={props.connectionStatus.dotColor}
@@ -386,7 +393,8 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             ]}
                             // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
                             // its action and the instruments keep their width; its full words stay its accessible text.
-                            numberOfLines={1}
+                            // Stacked at the accessibility sizes, it has the row to itself and wraps instead.
+                            numberOfLines={lineStacks ? undefined : 1}
                         >
                             {props.connectionStatus.text}
                             {props.connectionStatus.countdownTo !== undefined ? (
