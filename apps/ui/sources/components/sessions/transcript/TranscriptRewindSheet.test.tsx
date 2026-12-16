@@ -4,9 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { resolveRewindScopePlan } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 
-vi.mock('@/text', () => ({
-  t: (key: string) => key,
-}));
+vi.mock('@/text', async () => {
+  const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+  return createTextModuleMock({ translate: (key: string) => key });
+});
+
+// The runner's cold graph belongs to collection, not to one test's timer.
+const { runTranscriptRewind } = await import('./transcriptRollbackActionRunner');
 
 function choicesFor(input: Parameters<typeof resolveRewindScopePlan>[0]) {
   const plan = resolveRewindScopePlan(input);
@@ -122,6 +126,151 @@ describe('TranscriptRewindSheet', () => {
     expect(screen.getTextContent()).toContain('errors.actionTargetUnavailable');
     expect(onFinish).not.toHaveBeenCalled();
     await screen.unmount();
+  });
+
+  describe('when the rewind ran but its range was not recorded', () => {
+    // What the Session's runtime returns: the receipt and the code, never a message.
+    const notRecorded = (effects?: Record<string, unknown>) => ({
+      ok: true,
+      result: {
+        ok: true,
+        target: { type: 'before_user_message', userMessageSeq: 7 },
+        threadId: 'thread-1',
+        ...(effects ? { effects } : {}),
+        rangePublicationFailure: {
+          code: 'session_rollback_range_not_recorded',
+        },
+      },
+    });
+    const checkpoint = {
+      conversationRollbackSupported: true,
+      turnId: 'turn-1',
+      cwd: '/repo',
+      expectedStartRef: 'refs/happier/start',
+      expectedFinalRef: 'refs/happier/final',
+    };
+    const native = {
+      rollbackModes: [
+        'conversation_only',
+        'conversation_and_workspace',
+      ] as const,
+    };
+    const unreachable = {
+      ok: false as const,
+      errorCode: 'target_unavailable',
+      error: 'target_unavailable',
+    };
+
+    it.each([
+      {
+        name: 'the conversation alone went back',
+        offer: native,
+        pick: 'conversation_only',
+        results: [notRecorded({ restoredScopes: ['conversation'] })],
+        filesRestored: false,
+        files: null,
+      },
+      {
+        name: 'the Agent put the files back',
+        offer: native,
+        pick: 'conversation_and_workspace',
+        results: [
+          notRecorded({ restoredScopes: ['conversation', 'workspace'] }),
+        ],
+        filesRestored: true,
+        files: null,
+      },
+      {
+        name: 'the Agent could not put the files back',
+        offer: native,
+        pick: 'conversation_and_workspace',
+        results: [
+          notRecorded({
+            restoredScopes: ['conversation'],
+            failedScopes: [
+              { scope: 'workspace', code: 'provider_workspace_restore_failed' },
+            ],
+          }),
+        ],
+        filesRestored: false,
+        files: 'session.rollback.rewind.partialFallback',
+      },
+      {
+        name: 'the Git checkpoint put the files back',
+        offer: { checkpoint },
+        pick: 'conversation_and_code_with_stash',
+        results: [notRecorded(), { ok: true, result: { status: 'applied' } }],
+        filesRestored: true,
+        files: null,
+      },
+      {
+        name: 'the Git checkpoint conflicted',
+        offer: { checkpoint },
+        pick: 'conversation_and_code_with_stash',
+        results: [
+          notRecorded(),
+          {
+            ok: true,
+            result: {
+              status: 'conflict',
+              diagnostics: ['reverse patch did not apply cleanly'],
+            },
+          },
+        ],
+        filesRestored: false,
+        files: 'reverse patch did not apply cleanly',
+      },
+      {
+        name: 'the Git checkpoint Action failed',
+        offer: { checkpoint },
+        pick: 'conversation_and_code_with_stash',
+        results: [notRecorded(), unreachable],
+        filesRestored: false,
+        files: 'errors.actionTargetUnavailable',
+      },
+    ])(
+      'says so, and what happened to the files, when $name',
+      async ({ offer, pick, results, filesRestored, files }) => {
+        const execute = vi.fn();
+        for (const result of results) execute.mockResolvedValueOnce(result);
+        const { screen, onFinish } = await renderSheet({
+          choices: choicesFor(offer),
+          run: (selection) =>
+            runTranscriptRewind({
+              sessionId: 'session-1',
+              serverId: undefined,
+              selection,
+              executor: { execute },
+              ...('checkpoint' in offer
+                ? { checkpointCodeRollback: offer.checkpoint }
+                : {}),
+            }),
+        });
+        await screen.pressByTestIdAsync(`rewind-scope-choice:${pick}`);
+        await screen.pressByTestIdAsync('rewind-scope-confirm');
+
+        expect(
+          screen.findByTestId('rewind-scope-range-outcome'),
+        ).not.toBeNull();
+        const text = screen.getTextContent();
+        expect(text).toContain('session.rollback.rewind.notRecordedTitle');
+        expect(text.includes('notRecordedFilesRestored')).toBe(filesRestored);
+        if (files) {
+          expect(screen.findByTestId('rewind-scope-outcome')).not.toBeNull();
+          expect(text).toContain('session.rollback.rewind.partialTitle');
+          expect(text).toContain(files);
+        } else {
+          expect(screen.findByTestId('rewind-scope-outcome')).toBeNull();
+        }
+
+        // The rewind already ran: leaving the sheet must not run it again.
+        expect(onFinish).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('rewind-scope-confirm');
+        expect(onFinish).toHaveBeenCalledTimes(1);
+        expect(execute).toHaveBeenCalledTimes(results.length);
+        await screen.unmount();
+      },
+    );
   });
 
   it('holds a code-only checkpoint rewind until the person confirms the transcript stays', async () => {

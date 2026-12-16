@@ -1,4 +1,5 @@
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -8428,6 +8429,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             rollback: {
                 latestTurnA11y: '回退最新一輪',
                 beforeUserMessageA11y: '回退到這則訊息之前',
+                rewind: sessionRewindTranslations['zh-Hant'],
             },
             resuming: '正在恢復...',
             resumeFailed: '無法恢復工作階段',

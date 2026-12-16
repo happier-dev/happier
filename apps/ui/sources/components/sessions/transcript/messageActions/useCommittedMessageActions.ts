@@ -204,7 +204,7 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
             onPress: async () => {
                 if (!input.rollbackAction || !rollbackExecutor) return;
                 try {
-                    await executeTranscriptRollbackAction({ executor: rollbackExecutor, sessionId: input.sessionId,
+                    await executeTranscriptRollbackAction({ executor: rollbackExecutor, sessionId: input.sessionId, serverId: rollbackServerId,
                         ...input.rollbackAction });
                 } catch (error) { Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.unknownError')); }
             } },

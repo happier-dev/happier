@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { SessionRollbackRpcResultSchema } from '@happier-dev/protocol/sessions/rollback';
 import { createScmCapabilities } from '@happier-dev/protocol/scm';
 import { ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -277,6 +278,40 @@ describe('withDefaultActionExecuteContext', () => {
         expect(result, JSON.stringify({ result, routes: harness.requests.map(({ path }) => path) }))
             .toMatchObject({ ok: true, result: receipt });
     });
+
+    it('tells the person when the Machine rewound the Session but could not record its range', async () => {
+        const serverId = await addHome({ currentAccount: true, collaboration: true });
+        const sessionId = 'rollback-session';
+        harness.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: {
+            id: sessionId, createdAt: 1, updatedAt: 2, seq: 3, active: false, activeAt: 2,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
+            metadata: JSON.stringify({ machineId: 'publisher', path: '/workspace', host: 'publisher-host' }),
+            agentStateVersion: 1, agentState: null, share: null,
+            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+                capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner' }) },
+            responsibleAccountId: null, responsibleAccount: null,
+        } } });
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const target = { type: 'before_user_message', userMessageSeq: 3 } as const;
+        // The receipt the Session's runtime returns when publication fails: a code and no message.
+        const receipt = SessionRollbackRpcResultSchema.parse({ ok: true, target, threadId: 'thread-1',
+            effects: { restoredScopes: ['conversation', 'workspace'] },
+            rangePublicationFailure: { code: 'session_rollback_range_not_recorded' } });
+        let rewinds = 0;
+        await answerExternalActionAccountForHome(harness, serverId, {
+            actionId: 'session.rollback', sessionId, machineId: 'publisher', tokenEpoch: 0, requesterInvocation: 'required',
+            execute() { rewinds += 1; return receipt; },
+        });
+        const { createDefaultActionExecutor } = await loadExecutor();
+        const { runTranscriptRewind } = await import('@/components/sessions/transcript/transcriptRollbackActionRunner');
+        expect(await runTranscriptRewind({
+            executor: createDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId }),
+            sessionId, serverId, target, selection: { kind: 'native', mode: 'conversation_and_workspace' },
+        })).toEqual({ kind: 'partial', filesRestored: true,
+            rangePublicationFailure: { code: 'session_rollback_range_not_recorded' } });
+        expect(rewinds).toBe(1);
+        // The runner's graph reaches the rewind sheet and loads cold here.
+    }, 120_000);
 
     it.each([
         ['session.goal.set', { objective: 'Finish the release notes' }, { ok: true }],

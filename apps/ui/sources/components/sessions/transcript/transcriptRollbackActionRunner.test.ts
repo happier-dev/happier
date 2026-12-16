@@ -280,6 +280,43 @@ describe('executeTranscriptRollbackAction', () => {
     expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
   });
 
+  it('says a rewind that ran without the sheet was not recorded, once, and still hands the prompt back', async () => {
+    executeSpy.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: true,
+        target: { type: 'before_user_message', userMessageSeq: 7 },
+        threadId: 'thread-1',
+        rangePublicationFailure: {
+          code: 'session_rollback_range_not_recorded',
+        },
+      },
+    });
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 7 },
+      restoredDraftText: 'tidy the parser',
+    });
+    expect(modal().alert).toHaveBeenCalledTimes(1);
+    const [title, reason, buttons] = modal().alert.mock.calls[0]!;
+    expect([title, reason]).toEqual([
+      'session.rollback.rewind.notRecordedTitle',
+      'session.rollback.rewind.notRecorded',
+    ]);
+    expect(writeExistingSessionDraftSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        patch: expect.objectContaining({ text: 'tidy the parser' }),
+      }),
+    );
+
+    // The typed reason stays one press away, and no press runs the rewind again.
+    for (const button of buttons) button.onPress?.();
+    expect(modal().alert).toHaveBeenLastCalledWith(
+      'approvals.technicalDetails',
+      expect.stringContaining('session_rollback_range_not_recorded'),
+    );
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('does not prefill the draft when rollback is only routed to an approval request', async () => {
     executeSpy.mockResolvedValueOnce({
       ok: true,

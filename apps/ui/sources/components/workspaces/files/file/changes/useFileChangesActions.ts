@@ -23,7 +23,7 @@ export function useFileChangesRollback(address: SessionAddress | null, rootPath:
             turnChangeSets: derived.turnChangeSets, conversationRollbackSupported: false });
         if (!evidence || evidence.cwd !== rootPath) return;
         const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => address.serverId });
-        void executeTranscriptRollbackAction({ executor, sessionId: address.sessionId, checkpointCodeRollback: evidence })
+        void executeTranscriptRollbackAction({ executor, sessionId: address.sessionId, serverId: address.serverId, checkpointCodeRollback: evidence })
             .catch((error: unknown) => Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.unknownError')));
     }, [address?.serverId, address?.sessionId, derived.turnChangeSets, rootPath]);
 }

@@ -16,6 +16,11 @@ const en = {
   refusedTitle: 'Couldn’t rewind',
   partialTitle: 'The conversation went back, but the files didn’t',
   partialFallback: 'Happier couldn’t put the files back.',
+  notRecordedTitle: 'Happier couldn’t record this rewind',
+  notRecorded:
+    'The conversation went back, so there’s no need to rewind again. The transcript may still show the messages it removed.',
+  notRecordedFilesRestored:
+    'The conversation and the files went back, so there’s no need to rewind again. The transcript may still show the messages it removed.',
   choices: {
     conversation_and_workspace: {
       title: 'Conversation and files',
@@ -52,6 +57,11 @@ export const sessionRewindTranslations = {
     refusedTitle: 'No s’ha pogut rebobinar',
     partialTitle: 'La conversa ha tornat enrere, però els fitxers no',
     partialFallback: 'Happier no ha pogut restaurar els fitxers.',
+    notRecordedTitle: 'Happier no ha pogut registrar aquest rebobinat',
+    notRecorded:
+      'La conversa ha tornat enrere i no cal rebobinar-la una altra vegada. És possible que la transcripció encara mostri els missatges eliminats.',
+    notRecordedFilesRestored:
+      'La conversa i els fitxers han tornat enrere i no cal rebobinar una altra vegada. És possible que la transcripció encara mostri els missatges eliminats.',
     choices: {
       conversation_and_workspace: {
         title: 'Conversa i fitxers',
@@ -84,6 +94,11 @@ export const sessionRewindTranslations = {
     refusedTitle: 'Zurückspulen nicht möglich',
     partialTitle: 'Die Unterhaltung wurde zurückgesetzt, die Dateien nicht',
     partialFallback: 'Happier konnte die Dateien nicht zurücksetzen.',
+    notRecordedTitle: 'Happier konnte das Zurückspulen nicht erfassen',
+    notRecorded:
+      'Die Unterhaltung wurde zurückgesetzt, du musst also nicht noch einmal zurückspulen. Im Transkript sind die entfernten Nachrichten möglicherweise noch zu sehen.',
+    notRecordedFilesRestored:
+      'Die Unterhaltung und die Dateien wurden zurückgesetzt, du musst also nicht noch einmal zurückspulen. Im Transkript sind die entfernten Nachrichten möglicherweise noch zu sehen.',
     choices: {
       conversation_and_workspace: {
         title: 'Unterhaltung und Dateien',
@@ -116,6 +131,11 @@ export const sessionRewindTranslations = {
     refusedTitle: 'No se pudo rebobinar',
     partialTitle: 'La conversación volvió atrás, pero los archivos no',
     partialFallback: 'Happier no pudo restaurar los archivos.',
+    notRecordedTitle: 'Happier no pudo registrar este rebobinado',
+    notRecorded:
+      'La conversación volvió atrás, así que no hace falta rebobinar otra vez. Es posible que la transcripción aún muestre los mensajes eliminados.',
+    notRecordedFilesRestored:
+      'La conversación y los archivos volvieron atrás, así que no hace falta rebobinar otra vez. Es posible que la transcripción aún muestre los mensajes eliminados.',
     choices: {
       conversation_and_workspace: {
         title: 'Conversación y archivos',
@@ -149,6 +169,11 @@ export const sessionRewindTranslations = {
     partialTitle:
       'La conversation est revenue en arrière, mais pas les fichiers',
     partialFallback: 'Happier n’a pas pu restaurer les fichiers.',
+    notRecordedTitle: 'Happier n’a pas pu enregistrer ce retour en arrière',
+    notRecorded:
+      'La conversation est revenue en arrière, inutile de recommencer. La transcription peut encore afficher les messages supprimés.',
+    notRecordedFilesRestored:
+      'La conversation et les fichiers sont revenus en arrière, inutile de recommencer. La transcription peut encore afficher les messages supprimés.',
     choices: {
       conversation_and_workspace: {
         title: 'Conversation et fichiers',
@@ -181,6 +206,12 @@ export const sessionRewindTranslations = {
     refusedTitle: 'Impossibile riavvolgere',
     partialTitle: 'La conversazione è tornata indietro, ma i file no',
     partialFallback: 'Happier non è riuscito a ripristinare i file.',
+    notRecordedTitle:
+      'Happier non è riuscito a registrare questo riavvolgimento',
+    notRecorded:
+      'La conversazione è tornata indietro, quindi non serve riavvolgere di nuovo. La trascrizione potrebbe mostrare ancora i messaggi rimossi.',
+    notRecordedFilesRestored:
+      'La conversazione e i file sono tornati indietro, quindi non serve riavvolgere di nuovo. La trascrizione potrebbe mostrare ancora i messaggi rimossi.',
     choices: {
       conversation_and_workspace: {
         title: 'Conversazione e file',
@@ -213,6 +244,10 @@ export const sessionRewindTranslations = {
     refusedTitle: '巻き戻せませんでした',
     partialTitle: '会話は戻りましたが、ファイルは戻りませんでした',
     partialFallback: 'Happier はファイルを元に戻せませんでした。',
+    notRecordedTitle: 'Happier はこの巻き戻しを記録できませんでした',
+    notRecorded: '会話は戻っているため、もう一度巻き戻す必要はありません。削除されたメッセージが会話ログにまだ表示されることがあります。',
+    notRecordedFilesRestored:
+      '会話とファイルは戻っているため、もう一度巻き戻す必要はありません。削除されたメッセージが会話ログにまだ表示されることがあります。',
     choices: {
       conversation_and_workspace: {
         title: '会話とファイル',
@@ -243,6 +278,11 @@ export const sessionRewindTranslations = {
     refusedTitle: 'Nie udało się cofnąć',
     partialTitle: 'Rozmowa została cofnięta, ale pliki nie',
     partialFallback: 'Happier nie mógł przywrócić plików.',
+    notRecordedTitle: 'Happier nie mógł zapisać tego cofnięcia',
+    notRecorded:
+      'Rozmowa została cofnięta, więc nie trzeba cofać jej ponownie. Transkrypcja może nadal pokazywać usunięte wiadomości.',
+    notRecordedFilesRestored:
+      'Rozmowa i pliki zostały cofnięte, więc nie trzeba cofać ich ponownie. Transkrypcja może nadal pokazywać usunięte wiadomości.',
     choices: {
       conversation_and_workspace: {
         title: 'Rozmowa i pliki',
@@ -274,6 +314,11 @@ export const sessionRewindTranslations = {
     refusedTitle: 'Não foi possível retroceder',
     partialTitle: 'A conversa voltou atrás, mas os arquivos não',
     partialFallback: 'O Happier não conseguiu restaurar os arquivos.',
+    notRecordedTitle: 'O Happier não conseguiu registrar este retrocesso',
+    notRecorded:
+      'A conversa voltou atrás, então não é preciso retroceder de novo. A transcrição ainda pode mostrar as mensagens removidas.',
+    notRecordedFilesRestored:
+      'A conversa e os arquivos voltaram atrás, então não é preciso retroceder de novo. A transcrição ainda pode mostrar as mensagens removidas.',
     choices: {
       conversation_and_workspace: {
         title: 'Conversa e arquivos',
@@ -306,6 +351,11 @@ export const sessionRewindTranslations = {
     refusedTitle: 'Не удалось отмотать',
     partialTitle: 'Разговор вернулся назад, а файлы — нет',
     partialFallback: 'Happier не удалось вернуть файлы.',
+    notRecordedTitle: 'Happier не удалось записать эту отмотку',
+    notRecorded:
+      'Разговор вернулся назад, отматывать ещё раз не нужно. В истории разговора могут по-прежнему отображаться удалённые сообщения.',
+    notRecordedFilesRestored:
+      'Разговор и файлы вернулись назад, отматывать ещё раз не нужно. В истории разговора могут по-прежнему отображаться удалённые сообщения.',
     choices: {
       conversation_and_workspace: {
         title: 'Разговор и файлы',
@@ -337,6 +387,9 @@ export const sessionRewindTranslations = {
     refusedTitle: '无法回退',
     partialTitle: '对话已回退，但文件没有恢复',
     partialFallback: 'Happier 无法恢复文件。',
+    notRecordedTitle: 'Happier 无法记录这次回退',
+    notRecorded: '对话已回退，无需再次回退。对话记录中可能仍会显示已删除的消息。',
+    notRecordedFilesRestored: '对话和文件都已回退，无需再次回退。对话记录中可能仍会显示已删除的消息。',
     choices: {
       conversation_and_workspace: {
         title: '对话和文件',
@@ -349,6 +402,40 @@ export const sessionRewindTranslations = {
       workspace_only: {
         title: '仅文件',
         description: '恢复更改过的文件。对话保持不变。',
+      },
+    },
+  },
+  'zh-Hant': {
+    chooseTitle: '要回退哪些內容？',
+    subtitleBeforeMessage: '回到這則訊息之前的狀態。',
+    subtitleLatestTurn: '回到最近一輪之前的狀態。',
+    filesOnlyTitle: '還原檔案？',
+    filesOnlySubtitleBeforeMessage:
+      '代理在這則訊息之後變更的檔案會被還原。對話保持不變。',
+    filesOnlySubtitleLatestTurn:
+      '代理在最近一輪中變更的檔案會被還原。對話保持不變。',
+    primary: '回退',
+    filesOnlyPrimary: '還原檔案',
+    refusedTitle: '無法回退',
+    partialTitle: '對話已回退，但檔案沒有還原',
+    partialFallback: 'Happier 無法還原檔案。',
+    notRecordedTitle: 'Happier 無法記錄這次回退',
+    notRecorded:
+      '對話已回退，不需要再次回退。對話記錄中可能仍會顯示已刪除的訊息。',
+    notRecordedFilesRestored:
+      '對話和檔案都已回退，不需要再次回退。對話記錄中可能仍會顯示已刪除的訊息。',
+    choices: {
+      conversation_and_workspace: {
+        title: '對話和檔案',
+        description: '刪除這則訊息及之後的所有內容，並還原變更過的檔案。',
+      },
+      conversation_only: {
+        title: '僅對話',
+        description: '刪除這則訊息及之後的所有內容。檔案保持不變。',
+      },
+      workspace_only: {
+        title: '僅檔案',
+        description: '還原變更過的檔案。對話保持不變。',
       },
     },
   },

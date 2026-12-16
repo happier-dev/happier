@@ -2,10 +2,14 @@ import { Modal } from '@/modal';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { alertActionExecutionFailure, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
-import type { SessionRollbackMode, SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import {
+    SessionRollbackRangePublicationFailureSchema,
+    type SessionRollbackMode,
+    type SessionRollbackTarget,
+} from '@happier-dev/protocol/sessions/rollback';
 import { storage } from '@/sync/domains/state/storage';
 import { hydrateComposerDraftReferencesFromMessage } from '@/components/sessions/composer/composerScopeAdapters';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -15,6 +19,7 @@ import {
     type RewindScopeSelection,
 } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 import { showTranscriptRewindSheet } from './TranscriptRewindSheet';
+import { presentUnsettledTranscriptRewind, type TranscriptRewindOutcome } from './transcriptRewindOutcome';
 
 type TranscriptRollbackExecutor = Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
 
@@ -26,21 +31,13 @@ export type CheckpointCodeRollbackEvidence = Readonly<{
     expectedFinalRef: string;
 }>;
 
-/** How one rewind ended. A refusal carries the owner's message unchanged; a failure is the Action's typed failure. */
-export type TranscriptRewindOutcome =
-    | Readonly<{ kind: 'done' }>
-    | Readonly<{ kind: 'approval' }>
-    | Readonly<{ kind: 'refused'; message: string }>
-    | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure }>
-    /** The conversation went back; the files did not, for the owner's reason. */
-    | Readonly<{ kind: 'partial'; message: string | null }>
-    | Readonly<{ kind: 'partial'; failure: ActionExecuteFailure }>;
-
 type TranscriptRewindRequest = Readonly<{
     checkpointCodeRollback?: CheckpointCodeRollbackEvidence;
     executor: TranscriptRollbackExecutor;
     restoredDraftText?: string | null;
     sessionId: string;
+    /** The Session's own Home. The executor runs a call without one on the active Home. */
+    serverId: string | null | undefined;
     target?: SessionRollbackTarget;
 }>;
 
@@ -50,6 +47,11 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 
 function isApprovalRequestCreated(value: unknown): boolean {
     return asRecord(value)?.kind === 'approval_request_created';
+}
+
+function restoredWorkspace(result: Readonly<Record<string, unknown>>): boolean {
+    const restoredScopes = asRecord(result.effects)?.restoredScopes;
+    return Array.isArray(restoredScopes) && restoredScopes.includes('workspace');
 }
 
 /** The owner's message for a workspace scope it could not restore, when it reported one. */
@@ -110,6 +112,7 @@ async function rewindThroughSession(
         ...(mode ? { mode } : {}),
     }, {
         defaultSessionId: request.sessionId,
+        ...(request.serverId ? { serverId: request.serverId } : {}),
         surface: 'ui',
     });
     if (result.ok !== true) return { kind: 'failed', failure: result };
@@ -120,6 +123,14 @@ async function rewindThroughSession(
         return { kind: 'refused', message: typeof inner.errorMessage === 'string' ? inner.errorMessage : t('errors.unknownError') };
     }
     const workspaceFailure = readFailedWorkspaceMessage(inner);
+    // The rewind ran, but its range never reached the transcript: said beside what happened to the files.
+    const rangeFailure = SessionRollbackRangePublicationFailureSchema.safeParse(inner.rangePublicationFailure);
+    if (rangeFailure.success) {
+        const rangePublicationFailure = rangeFailure.data;
+        return workspaceFailure === undefined
+            ? { kind: 'partial', rangePublicationFailure, filesRestored: restoredWorkspace(inner) }
+            : { kind: 'partial', message: workspaceFailure, rangePublicationFailure };
+    }
     return workspaceFailure === undefined ? { kind: 'done' } : { kind: 'partial', message: workspaceFailure };
 }
 
@@ -152,6 +163,7 @@ export async function runTranscriptRewind(
             codeOnlyTranscriptDivergenceConfirmed: true,
         } as const, {
             defaultSessionId: request.sessionId,
+            ...(request.serverId ? { serverId: request.serverId } : {}),
             surface: 'ui',
         });
         const failure = result.ok !== true ? null : readCheckpointRollbackFailure(result.result);
@@ -160,8 +172,12 @@ export async function runTranscriptRewind(
                 : { kind: 'done' };
         if (!rewindsConversation) return codeOutcome;
         // The conversation already went back: a code failure leaves it there and says the files did not follow.
-        if (codeOutcome.kind === 'failed') outcome = { kind: 'partial', failure: codeOutcome.failure };
-        else if (codeOutcome.kind === 'partial') outcome = codeOutcome;
+        const range = outcome.kind === 'partial' && outcome.rangePublicationFailure
+            ? { rangePublicationFailure: outcome.rangePublicationFailure }
+            : null;
+        if (codeOutcome.kind === 'failed') outcome = { kind: 'partial', failure: codeOutcome.failure, ...range };
+        else if (codeOutcome.kind === 'partial') outcome = { ...codeOutcome, ...range };
+        else if (range) outcome = { kind: 'partial', ...range, filesRestored: true };
     }
     if (rewindsConversation) restoreDraft(request);
     return outcome;
@@ -172,9 +188,10 @@ function presentDirectRewindOutcome(outcome: TranscriptRewindOutcome): void {
     if (outcome.kind === 'failed') alertActionExecutionFailure(outcome.failure);
     else if (outcome.kind === 'refused') Modal.alert(t('common.error'), outcome.message);
     else if (outcome.kind === 'partial') {
-        Modal.alert(t('session.rollback.rewind.partialTitle'), 'failure' in outcome
-            ? presentActionExecutionFailure(outcome.failure).reason
-            : outcome.message ?? t('session.rollback.rewind.partialFallback'));
+        // Only a conversation rewind runs without the sheet, so it has one notice.
+        const [notice] = presentUnsettledTranscriptRewind(outcome);
+        if (notice?.code) alertActionFailure(notice);
+        else if (notice) Modal.alert(notice.title, notice.reason);
     }
 }
 

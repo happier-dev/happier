@@ -20,13 +20,15 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type {
   RewindScopeChoice,
   RewindScopeSelection,
 } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 import { t } from '@/text';
-import type { TranscriptRewindOutcome } from './transcriptRollbackActionRunner';
+import {
+  presentUnsettledTranscriptRewind,
+  type TranscriptRewindOutcome,
+} from './transcriptRewindOutcome';
 
 type ChoiceId = RewindScopeChoice['id'];
 type Unsettled = Extract<
@@ -62,32 +64,6 @@ function choiceCopy(
           `session.rollback.checkpointCode.choices.${selection.mode}.description`,
         )
       : t('session.rollback.checkpointCode.conversationUnavailable'),
-  };
-}
-
-/** What a settled rewind that did not fully succeed says, in the sheet, with the owner's own reason. */
-function readUnsettledPresentation(
-  outcome: Unsettled,
-): Readonly<{ title: string; reason: string; code: string | null }> {
-  if (outcome.kind === 'partial') {
-    return {
-      title: t('session.rollback.rewind.partialTitle'),
-      reason: 'failure' in outcome
-        ? presentActionExecutionFailure(outcome.failure).reason
-        : outcome.message ?? t('session.rollback.rewind.partialFallback'),
-      code: 'failure' in outcome ? outcome.failure.errorCode : null,
-    };
-  }
-  if (outcome.kind === 'refused')
-    return {
-      title: t('session.rollback.rewind.refusedTitle'),
-      reason: outcome.message,
-      code: null,
-    };
-  return {
-    title: t('session.rollback.rewind.refusedTitle'),
-    reason: presentActionExecutionFailure(outcome.failure).reason,
-    code: outcome.failure.errorCode,
   };
 }
 
@@ -248,7 +224,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
       };
     },
   );
-  const presentation = unsettled ? readUnsettledPresentation(unsettled) : null;
+  const notices = unsettled ? presentUnsettledTranscriptRewind(unsettled) : [];
 
   return (
     <CorePluginUiPresentationScope>
@@ -279,19 +255,22 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
             />
           </View>
         ) : null}
-        {presentation ? (
+        {notices.map((notice) => (
           <SurfaceStateCard
-            testID="rewind-scope-outcome"
+            key={notice.id}
+            testID={
+              notice.id === 'range'
+                ? 'rewind-scope-range-outcome'
+                : 'rewind-scope-outcome'
+            }
             accessibilitySemantics="alert"
             size="line"
             kind={partial ? 'warning' : 'error'}
-            title={presentation.title}
-            reason={presentation.reason}
-            {...(presentation.code
-              ? { diagnosticCode: presentation.code }
-              : {})}
+            title={notice.title}
+            reason={notice.reason}
+            {...(notice.code ? { diagnosticCode: notice.code } : {})}
           />
-        ) : null}
+        ))}
         {/* Without card chrome (an embedding host), the footer ends the body. */}
         {props.setChrome ? null : footer}
       </View>

@@ -293,7 +293,7 @@ describe('MessageView (rollback button)', () => {
                         expectedFinalRef: 'refs/happier/checkpoints/c2Vzc2lvbi0x/turn-final/turn-1',
                     },
                 }}
-            /></InjectedAuthProvider>, createTestSessionTranscriptSource({ sessionId: 'session-1' }),
+            /></InjectedAuthProvider>, createTestSessionTranscriptSource({ sessionId: 'session-1', serverId: 'session-home' }),
         );
 
         const holds = screen.findAllByType('GestureDetector').map((node) =>
@@ -313,7 +313,7 @@ describe('MessageView (rollback button)', () => {
         });
 
         expect(messageViewRollbackTestState.modalMock?.spies.show).toHaveBeenCalled();
-        expect(executeSpy).toHaveBeenNthCalledWith(1, 'session.rollback', expect.any(Object), expect.any(Object));
+        expect(executeSpy).toHaveBeenNthCalledWith(1, 'session.rollback', expect.any(Object), expect.objectContaining({ serverId: 'session-home' }));
         expect(executeSpy).toHaveBeenNthCalledWith(
             2,
             'session.checkpoint_code_rollback',
@@ -321,7 +321,7 @@ describe('MessageView (rollback button)', () => {
                 codeMode: 'code_only_without_stash',
                 codeOnlyTranscriptDivergenceConfirmed: true,
             }),
-            expect.any(Object),
+            expect.objectContaining({ serverId: 'session-home' }),
         );
 
         await screen.unmount();

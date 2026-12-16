@@ -4,7 +4,7 @@ import { useLocalSearchParams } from 'expo-router';
 import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 
 import { showTranscriptRewindSheet } from '@/components/sessions/transcript/TranscriptRewindSheet';
-import type { TranscriptRewindOutcome } from '@/components/sessions/transcript/transcriptRollbackActionRunner';
+import type { TranscriptRewindOutcome } from '@/components/sessions/transcript/transcriptRewindOutcome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { resolveRewindScopePlan } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 
@@ -15,6 +15,9 @@ type SpecimenState =
   | 'inflight'
   | 'refused'
   | 'partial'
+  | 'unrecorded'
+  | 'unrecorded-files-restored'
+  | 'unrecorded-files-failed'
   | 'unreachable';
 
 // What each Agent family publishes today: OpenCode and Qwen offer both scopes, the Claude SDK files only.
@@ -24,6 +27,9 @@ const MODES: Readonly<
   both: ['conversation_only', 'conversation_and_workspace'],
   files: ['workspace_only'],
 };
+
+// What the daemon reports when the rewind ran but its range was not recorded: a code, never a message.
+const NOT_RECORDED = { code: 'session_rollback_range_not_recorded' } as const;
 
 /** What pressing the primary returns in each state; `inflight` never settles. */
 function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
@@ -38,6 +44,19 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
     case 'partial':
       return Promise.resolve({
         kind: 'partial',
+        message: 'OpenCode kept no file snapshot for that turn.',
+      });
+    case 'unrecorded':
+    case 'unrecorded-files-restored':
+      return Promise.resolve({
+        kind: 'partial',
+        rangePublicationFailure: NOT_RECORDED,
+        filesRestored: state === 'unrecorded-files-restored',
+      });
+    case 'unrecorded-files-failed':
+      return Promise.resolve({
+        kind: 'partial',
+        rangePublicationFailure: NOT_RECORDED,
         message: 'OpenCode kept no file snapshot for that turn.',
       });
     case 'unreachable':
@@ -55,7 +74,8 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
 }
 
 /**
- * The transcript rewind sheet with fixture scopes (`?state=choose|files|checkpoint|inflight|refused|partial|unreachable`):
+ * The transcript rewind sheet with fixture scopes (`?state=choose|files|checkpoint|inflight|refused|partial|unrecorded|
+ * unrecorded-files-restored|unrecorded-files-failed|unreachable`):
  * the real sheet and chrome; the primary settles the way the state names, without a Session.
  */
 export default function RewindSheetSpecimen() {
@@ -66,6 +86,9 @@ export default function RewindSheetSpecimen() {
     state === 'inflight' ||
     state === 'refused' ||
     state === 'partial' ||
+    state === 'unrecorded' ||
+    state === 'unrecorded-files-restored' ||
+    state === 'unrecorded-files-failed' ||
     state === 'unreachable'
       ? state
       : 'choose';
