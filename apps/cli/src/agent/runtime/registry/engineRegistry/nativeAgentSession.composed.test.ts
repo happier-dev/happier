@@ -5590,6 +5590,7 @@ describe('native Agent session host adapter', () => {
         ['resume', 'publicationFailure', false],
         ['live', 'missingRange', false],
         ['live', 'enqueueFailure', false],
+        ['live', 'noOwnerMetadataAuthority', true],
         // Blocker 23: an encrypted Session's runner holds only the Session key, so its daemon records the ranges,
         // for the live rewind and for the range a reopen rebuilds after that publication failed.
         ['live', 'revert', true],
@@ -5649,6 +5650,7 @@ describe('native Agent session host adapter', () => {
                     mutations.push(mutation);
                 },
                 ...(sessionKeyOnly ? { canWriteOwnerMetadata: () => false } : {}),
+                ...(outcome === 'noOwnerMetadataAuthority' ? { hasOwnerMetadataAuthority: () => false } : {}),
             });
             const openHost = async (resume: boolean) => {
                 const plan = await createNativeAgentRuntimeSessionPlan({
@@ -5777,10 +5779,16 @@ describe('native Agent session host adapter', () => {
                     ? { method: 'thread/rollback', params: { threadId: 'fresh-thread', numTurns: 2 } }
                     : { method: 'thread/revert', params: { threadId: 'fresh-thread', beforeTurnId: outcome === 'missingRange' ? 'provider-turn-2' : 'provider-turn-1' } });
                 if (outcome === 'applied') expect(fixture.requests.some((request) => request.method === 'thread/turns/list')).toBe(true);
-                if (outcome === 'publicationFailure' || outcome === 'missingRange' || outcome === 'enqueueFailure') {
+                if (outcome === 'publicationFailure' || outcome === 'missingRange'
+                    || outcome === 'enqueueFailure' || outcome === 'noOwnerMetadataAuthority') {
                     expect(result).toMatchObject({ rangePublicationFailure: { code: 'session_rollback_range_not_recorded' } });
                 } else {
                     expect(result).not.toHaveProperty('rangePublicationFailure');
+                }
+                if (outcome === 'noOwnerMetadataAuthority') {
+                    expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
+                    expect(rangeWrites).toBe(0);
+                    return;
                 }
                 if (outcome === 'missingRange') {
                     expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');

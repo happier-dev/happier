@@ -1781,7 +1781,7 @@ type NativeAgentSessionInteractionLifecycle = Readonly<{
     getLastObservedMessageSeq?(): number;
     updateMetadata?(updater: (metadata: Metadata) => Metadata): Promise<void> | void;
     /** Records the ranges a rollback removed, through the daemon when this runner can't write owner metadata. */
-    publishRollbackRanges?(ranges: readonly SessionRollbackRangeV1[]): Promise<void>;
+    publishRollbackRanges?(ranges: readonly SessionRollbackRangeV1[]): ReturnType<typeof writeSessionOwnerRuntimeFacts>;
     onRollbackBoundary?(input: RuntimeRollbackBoundaryObservation): void | Promise<void>;
     onRollbackApplied?(input: Readonly<{
         turnId: string;
@@ -3438,11 +3438,12 @@ export function createNativeAgentSessionOperations(
                             || !interactionLifecycle?.onRollbackApplied;
                         if (rollbackRange && interactionLifecycle?.publishRollbackRanges) {
                             try {
-                                await interactionLifecycle.publishRollbackRanges([{
+                                const retention = await interactionLifecycle.publishRollbackRanges([{
                                     target: request.target,
                                     ...rollbackRange,
                                     rolledBackAt: observedAtMs,
                                 }]);
+                                if (retention === 'not_kept') publicationFailed = true;
                             } catch (error) {
                                 publicationFailed = true;
                                 logger.debug('[NativeAgentSession] failed to publish conversation rollback range metadata', error);
