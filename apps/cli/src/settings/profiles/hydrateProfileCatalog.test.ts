@@ -152,7 +152,7 @@ describe('CLI Profile catalog hydration', () => {
       const path = new URL(String(input)).pathname;
       if (path === '/v1/account/encryption/currentness') {
         currentnessReads += 1;
-        if (currentnessReads === 3) await admission;
+        if (currentnessReads === 2) await admission;
         return { status: 200, data: { mode: 'plain', version: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       }
@@ -169,7 +169,7 @@ describe('CLI Profile catalog hydration', () => {
     });
     const pending = refreshActiveProfileCatalog({ credentials });
     try {
-      await vi.waitFor(() => expect(currentnessReads).toBe(3));
+      await vi.waitFor(() => expect(currentnessReads).toBe(2));
       revision = 2;
       const wake = refreshDemandedActiveProfileCatalog({ token: credentials.token });
       releaseAdmission();

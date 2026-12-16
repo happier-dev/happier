@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -17,8 +17,11 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareActiveMcpServerCatalog, projectMcpServerCatalogRefreshFailure, refreshActiveMcpServerCatalog, refreshActiveMcpServerCatalogAfterChange, refreshDemandedActiveMcpServerCatalog } from './hydrateMcpServerCatalog';
 import { createCliMcpServerStore, createCliMcpServerStoreForOperation } from './mcpServerStore';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
-import { prepareRequesterSessionBootstrap } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { McpRulesSetOutputV1Schema } from '@happier-dev/protocol/actions/specs/capabilityRules';
@@ -156,56 +159,58 @@ describe('CLI MCP catalog Account publication', () => {
     await expect(createCliMcpServerStore({ credentials }).writeCatalog({ expectedRevision: 4,
       catalog: { v: 1, servers: [], bindings: [] } })).rejects.toMatchObject({ code });
   });
-  it.each([false, true])('keeps legacy activation behind fresh requester authority within a preparation checkpoint (revoked=%s)', async revoked => {
+  it.each(['machine-withdrawn', 'account-mode-changed'] as const)('uses the admitted requester Account for legacy activation (%s)', async change => {
     const catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] };
     const raw = { mcpServersStrictMode: true, mcpServersSettingsV1: { ...catalog, strictMode: true } };
-    const f = await createProjectSessionRuntimeFixture({ accountSettings: raw });
-    // Legacy activation needs a real Account identity, not an opaque fixture
-    // bearer: keep its actual source read, strict mutation and row writer live.
-    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', fixture: f.directory })).toString('base64url')}.signature`, encryption: null };
-    const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution: f.bootstrap.attribution,
-      boundary: { serverId: 'session-home', serverHttpBaseUrl: 'https://session-home.test', happyHomeDir: f.directory },
-      verifyMachineAdmissionCurrent: async () => f.isHomeCurrent() });
-    if (!prepared) throw new Error('Missing admitted requester');
-    onTestFinished(prepared.cleanupOnFailure);
+    const accountId = `mcp-requester-${change}`;
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+    const changedCurrentness = { mode: 'e2ee', version: 2, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 2 };
+    let modeChanged = false;
+    const f = await createProjectSessionRuntimeFixture({ accountId, credentials, accountSettings: raw,
+      machineAccess: { custodianAccountId: 'mcp-machine-owner', role: 'use', admitted: true },
+      readAdditionalHttpResponse: async url => modeChanged && new URL(url).pathname === '/v1/account/encryption/currentness'
+        ? { status: 200, data: changedCurrentness } : undefined,
+    });
     const get = vi.mocked(axios.get).getMockImplementation()!;
     let sourceRead = false;
     let catalogRowObserved = false;
     let row: unknown = { status: 'absent' };
-    let writes = 0;
+    const writeAuthorizations: unknown[] = [];
     vi.mocked(axios.get).mockImplementation(async (url, options) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/entity-rows/mcp') {
         catalogRowObserved = true;
         return { status: 200, data: row };
       }
-      if (path === '/v2/account/settings' && catalogRowObserved) {
+      if (path === '/v2/account/settings' && catalogRowObserved && !sourceRead) {
         sourceRead = true;
-        if (revoked) f.retire();
+        if (change === 'machine-withdrawn') f.retire();
+        else {
+          modeChanged = true;
+          await f.channel.push(accountId, changedCurrentness);
+        }
       }
       return get(url, options);
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
       if (new URL(String(url)).pathname !== '/v1/account/entity-rows/mcp') throw new Error('Unexpected MCP effect');
       const mutation = McpServerCatalogRowMutationV1Schema.parse(body);
-      writes++;
+      writeAuthorizations.push(options?.headers?.Authorization);
       row = { status: 'present', revision: 1, content: mutation.content };
       return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
     });
-    const operationContext = prepared.admitted.savedSecretOperationContext;
-    const result = await (async () => {
-      expect(await prepared.admitted.isCurrent()).toBe(true);
-      try { return await createCliMcpServerStoreForOperation({ operationContext }).readCatalogForOperation(); }
-      catch { return null; }
-    })();
-    expect(sourceRead).toBe(true);
-    if (revoked) {
-      expect(writes).toBe(0);
-      expect(result).not.toMatchObject({ status: 'ready' });
+    const operationContext = f.bootstrap.savedSecretOperationContext;
+    const read = createCliMcpServerStoreForOperation({ operationContext }).readCatalogForOperation();
+    if (change === 'machine-withdrawn') {
+      await expect(read).resolves.toMatchObject({ status: 'ready', catalog, revision: 1 });
+      // A single requester bearer leaves no write attributed to the distinct Machine custodian.
+      expect(writeAuthorizations).toEqual([`Bearer ${credentials.token}`]);
+      await expect(f.createBootstrap()).rejects.toThrow('Session admission failed');
     } else {
-      expect(result).toMatchObject({ status: 'ready', catalog });
-      expect(writes).toBe(1);
+      await expect(read).rejects.toMatchObject({ code: 'scope-retired' });
+      expect(writeAuthorizations).toEqual([]);
     }
+    expect(sourceRead).toBe(true);
   });
 
   it('classifies a Mini schema failure as invalid stored content', () => {
@@ -231,7 +236,7 @@ describe('CLI MCP catalog Account publication', () => {
         createdAt: 1, updatedAt: 1 }], bindings: [] } };
     let version = 7;
     let row: unknown = { status: 'absent' };
-    const resources: unknown[] = [];
+    const resources: Readonly<{ resourceId: string; entry: unknown }>[] = [];
     const effects: string[] = [];
     let promotedRef: string | undefined;
     let promotedResourceId: string | undefined;
@@ -241,7 +246,8 @@ describe('CLI MCP catalog Account publication', () => {
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
       createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
     const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true,
-      credentialResources: { enabled: true } } }, capabilities: {} });
+      credentialResources: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: 'srv_mcp_home' } } });
+    const { recipientEd25519Pk, signedXWingRecipient } = await createAccountSealCurrentnessFixture(credentials, 'srv_mcp_home');
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(features)));
     // This is the same real Home promotion/material wire used by the Secret
     // importer suite; all source capture, rewrites and reference proofs are real.
@@ -258,6 +264,7 @@ describe('CLI MCP catalog Account publication', () => {
         nextCursor: null, complete: true, referenceGuardRevision: 3, transferControl: { status: 'absent' }, diagnostics: [] } };
       if (path === '/v1/account/entity-rows/profiles/reference-guard') return { status: 200, data: { status: 'ready', revision: 3 } };
       if (path.startsWith('/v1/account/entity-rows/')) return { status: 200, data: { status: 'absent' } };
+      if (path === '/v1/account/saved-secrets/resources') return { status: 200, data: { resources: resources.map(resource => resource.entry) } };
       if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources } };
       if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
       if (path === '/v1/artifacts') return { status: 200, data: [] };
@@ -265,6 +272,13 @@ describe('CLI MCP catalog Account publication', () => {
     });
     vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
       const path = new URL(String(input)).pathname;
+      // Promotion seals to the Account's enrolled key and inventories its Machine Presets first; this Home has none.
+      if (path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH) return { status: 200, data: { contentEncryptionMode: 'e2ee', recipients: [{
+        account: { kind: 'account', accountId: 'mcp-import-account', firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+        envelopeStatus: 'missing', recipientEd25519Pk, signedXWingRecipient }] } };
+      if (path === machinePresetActionEndpointPathV1('machines.presets.list')) return { status: 200, data: { kind: 'listed', presets: [] } };
+      if (path === managedMachineActionEndpointPathV1('machines.managed.list')) return { status: 200, data: { machines: [] } };
       if (path === '/v1/account/saved-secrets/resources/promote') {
         const mutation = SharedSavedSecretPromoteInputV1Schema.parse(body);
         expect(mutation.expectedSettingsVersion).toBe(version);
