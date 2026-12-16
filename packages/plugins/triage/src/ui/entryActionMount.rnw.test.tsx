@@ -1651,15 +1651,21 @@ describe('the entry action controls on the mounted detail header', () => {
         }
     }, 60_000);
 
-    it('repeats an uncertain mounted Fix through its original Action contribution', async () => {
+    it('keeps an uncertain mounted Fix tied to the accepted input after reconnect and enabling Address', async () => {
         const session = { serverId: 'server-a', sessionId: 'session-picked' };
         const actions: unknown[] = [];
+        let watchMode: 'off' | 'address' = 'off';
         let recovery: TriageHandoffStartRecoveryV1 | undefined;
         const harness = oneClickHarness({ executeConfigured: (action, input) => {
             actions.push(action);
-            if (recovery !== undefined) return { v: 1, handoff: {
-                kind: 'sendResult', session, result: { status: 'accepted', localId: 'original-fix-input' },
-            } };
+            if (recovery !== undefined) {
+                expect(watchMode).toBe('address');
+                expect(input.resumeStart).toEqual(recovery);
+                return { v: 1, handoff: {
+                    kind: 'sendResult', session, result: { status: 'accepted', localId: 'original-fix-input' },
+                } };
+            }
+            expect(watchMode).toBe('off');
             recovery = {
                 entries: [{ entryRef: ENTRY_REF, sourceInstanceId: INSTANCE }],
                 state: { kind: 'handoff', handoff: input.handoff, serverId: session.serverId,
@@ -1669,7 +1675,8 @@ describe('the entry action controls on the mounted detail header', () => {
                     uncertainPhase: 'send', configuredFixWatchBindingId: null,
                 },
             };
-            return { v: 1, handoff: { kind: 'uncertain', phase: 'send', session }, recovery };
+            return { v: 1, handoff: { kind: 'uncertain', phase: 'send', session }, recovery,
+                failure: { codes: ['outcome_unknown'] } };
         } });
         pickedSession = session;
         const shell = await mountShell(harness);
@@ -1684,13 +1691,36 @@ describe('the entry action controls on the mounted detail header', () => {
         };
 
         await pressFix();
-        await vi.waitFor(() => expect(harness.configuredRequests).toHaveLength(1));
+        const resumeNotice = 'Press again to resume the same request';
+        expect(document.body.textContent).toContain(resumeNotice);
+        expect(harness.configuredRequests).toHaveLength(1);
+
+        const readySurface = shell.context.surface;
+        const { targetedContributions: _targeted, ...readingSurface } = readySurface;
+        await act(async () => { await shell.updateSurface({ ...readingSurface, machineConnectionPending: true }); });
+        await act(async () => { await refreshMountedShell.get(shell)!(); });
+        await act(async () => { await shell.updateSurface(readySurface); });
+        await expect(shell.getByRole('button', { name: 'Direct fix options' })).resolves.toBeDefined();
+        expect(document.body.textContent).toContain(resumeNotice);
+
+        watchMode = 'address';
+        await act(async () => { await refreshMountedShell.get(shell)!('manual'); });
+        expect(document.body.textContent).toContain(resumeNotice);
+        expect(harness.configuredRequests).toHaveLength(1);
+
+        pickedSession = { ...session, sessionId: 'session-other' };
+        await pressFix();
+        expect(document.body.textContent).toContain(resumeNotice);
+        expect(harness.configuredRequests).toHaveLength(1);
+
+        pickedSession = session;
         await pressFix();
         await vi.waitFor(() => expect(harness.configuredRequests).toHaveLength(2));
 
         expect(actions[0]).toEqual({ pluginId: 'happier.triage', localId: TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 });
         expect(actions[1]).toEqual(actions[0]);
         expect(harness.configuredRequests[1]?.resumeStart).toEqual(recovery);
+        await expect(shell.getByText('Sent to Checkout fix.')).resolves.toBeDefined();
     }, 60_000);
 
     it('opens Send while the configured action read is held, without executing after the chooser closes', async () => {

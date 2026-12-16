@@ -546,7 +546,7 @@ export function createTriageEntrySessionStartController(
     const notify = () => {
         snapshot = readSnapshot();
         for (const listener of listeners) listener();
-        if (deliverDetachedSettlement !== undefined && !hasPendingReview()) {
+        if (deliverDetachedSettlement !== undefined && !hasPendingWork()) {
             const deliver = deliverDetachedSettlement;
             deliverDetachedSettlement = undefined;
             deliver(phase);
@@ -565,7 +565,8 @@ export function createTriageEntrySessionStartController(
     // fact here: a Session the user navigates back to is reached through its
     // link, not through a remembered start.
     const custody = ({ current: null } as { current: TriageEntrySessionStartCustodyV1 | null });
-    const hasPendingReview = () => admittedReview && (inFlight.current || custody.current !== null || review !== null);
+    const hasPendingWork = () => configuredOutcomeUnknown
+        || (admittedReview && (inFlight.current || custody.current !== null || review !== null));
     // Absent options resolve to the one module-level default, so the ordinary
     // caller keeps a referentially stable `start`.
     const mintCreationKey = options?.mintCreationKey ?? mintRandomCreationKey;
@@ -757,7 +758,7 @@ export function createTriageEntrySessionStartController(
 
     const start = (initialRequest: TriageEntrySessionStartRequestV1) => {
         let request = initialRequest;
-        if (inFlight.current || retired.current) return;
+        if (inFlight.current || retired.current || configuredOutcomeUnknown) return;
         releasePreparation?.();
         releasePreparation = undefined;
         preparedAction = null;
@@ -1215,6 +1216,9 @@ export function createTriageEntrySessionStartController(
     let preparedComparison: ScmComparisonSource | undefined;
     let configuredResult: TriageRunConfiguredActionResultV1 | null = null;
     let configuredOutcomeUnknown = false;
+    const configuredUnknownPhase = (): TriageEntrySessionStartPhaseV1 => configuredResult?.handoff.kind === 'uncertain'
+        ? { kind: 'handoffSettled', result: configuredResult }
+        : unavailable('handoffOutcomeUnknown');
     let releasePreparation: (() => void) | undefined;
     const prepareAction: TriageEntrySessionStartControllerV1['prepareAction'] = async (request, options, selectedSession) => {
         if (inFlight.current || retired.current || options.signal.aborted || configuredOutcomeUnknown && configuredResult?.recovery === undefined) return null;
@@ -1228,7 +1232,7 @@ export function createTriageEntrySessionStartController(
         const cancel = () => {
             inFlight.current = false;
             if (prepared) configuredOutcomeUnknown = true;
-            if (!retired.current) setPhase(prepared ? unavailable('handoffOutcomeUnknown') : IDLE);
+            if (!retired.current) setPhase(configuredOutcomeUnknown ? configuredUnknownPhase() : IDLE);
         };
         options.signal.addEventListener('abort', cancel, { once: true });
         releasePreparation = () => options.signal.removeEventListener('abort', cancel);
@@ -1259,7 +1263,7 @@ export function createTriageEntrySessionStartController(
                 && JSON.stringify(preparedAction.singleIntent) === JSON.stringify(singleIntent);
             if (configuredOutcomeUnknown && !sameRequest) {
                 inFlight.current = false;
-                setPhase(unavailable('handoffOutcomeUnknown'));
+                setPhase(configuredUnknownPhase());
                 return null;
             }
             // Read only the mounted recipient's presentation. Send owns admission and Stop behavior.
@@ -1295,7 +1299,7 @@ export function createTriageEntrySessionStartController(
         inFlight.current = false;
         if (retired.current) return;
         if (execution.status === 'pending') return;
-        if (execution.status === 'idle') { setPhase(IDLE); return; }
+        if (execution.status === 'idle') { setPhase(configuredOutcomeUnknown ? configuredUnknownPhase() : IDLE); return; }
         if (execution.status === 'error') {
             setPhase(unavailable('dispatch', projectTriageNewSessionFailureV1(new PluginError({ code: execution.code,
                 message: execution.message, ...(execution.diagnostics === undefined ? {} : { diagnostics: [...execution.diagnostics] }),
@@ -1307,7 +1311,11 @@ export function createTriageEntrySessionStartController(
         if (!parsed.success) { configuredOutcomeUnknown = true; setPhase(unavailable('handoffOutcomeUnknown')); return; }
         const result = parsed.data;
         configuredResult = result;
-        configuredOutcomeUnknown = false;
+        // A settled transport can still carry an uncertain effect. A refusal on
+        // a later attempt can also return the original unresolved recovery.
+        const recovery = result.recovery?.state;
+        configuredOutcomeUnknown = result.handoff.kind === 'uncertain'
+            || (recovery?.kind === 'handoff' && recovery.uncertainPhase !== undefined);
         if (result.status === 'seeded' || result.status === 'cancelled') authoringResult = result.status;
         if (result.status === 'awaitingReview' && result.result?.type === 'linked' && result.result.review && result.reviewInstructions && preparedAction) {
             review = { actionId: preparedAction.handoff.configuredActionId, sessionId: result.result.sessionId,
@@ -1349,7 +1357,7 @@ export function createTriageEntrySessionStartController(
         },
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         dispose: (onDetachedSettlement?: (phase: TriageEntrySessionStartPhaseV1) => void) => {
-            const retain = onDetachedSettlement !== undefined && hasPendingReview();
+            const retain = onDetachedSettlement !== undefined && hasPendingWork();
             deliverDetachedSettlement = retain ? onDetachedSettlement : undefined;
             if (!retain) admittedReview = false;
             retired.current = true;
