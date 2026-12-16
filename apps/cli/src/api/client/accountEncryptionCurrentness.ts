@@ -20,6 +20,7 @@ import { SignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { classifyServerEndpointError } from './classifyServerEndpointError';
 import { admitCliReportedAccountMode } from './accountModeAdmission';
+import { invalidateAccountEncryptionCurrentnessAttempt, observeFreshAccountEncryptionCurrentnessInAttempt } from './accountEncryptionCurrentnessAttempt';
 import { requestOriginHeaders } from './requestOrigin';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -188,33 +189,45 @@ export async function fetchAccountEncryptionCurrentnessFromServer(params: Accoun
   const serverBaseUrl = (params.serverBaseUrl ?? resolveServerHttpBaseUrl())
     .replace(/\/+$/, '');
   const canCoalesce = !params.request && !params.authorizationHeaders && params.timeoutMs === undefined;
+  const attemptKey = {
+    token: params.token,
+    authorizationHeaders: params.authorizationHeaders,
+    serverBaseUrl,
+    allowCredentialRecovery: params.allowCredentialRecovery,
+  };
   const admit = async (parsed: AccountEncryptionCurrentnessResponse) => {
     await admitCliReportedAccountMode(parsed.mode, params.credentials ?? { token: params.token });
+    observeFreshAccountEncryptionCurrentnessInAttempt(attemptKey, parsed);
     return parsed;
   };
-  if (canCoalesce) {
-    params.signal?.throwIfAborted();
-    const key = `${serverBaseUrl}\0${hashCurrentnessToken(params.token)}\0${params.allowCredentialRecovery === false ? '0' : '1'}`;
-    let entry = inFlightCurrentnessReads.get(key);
-    if (!entry) {
-      const controller = new AbortController();
-      const promise = fetchAccountEncryptionCurrentnessFromServerUncoalesced({
-        token: params.token,
-        allowCredentialRecovery: params.allowCredentialRecovery,
-        requestOrigin: params.requestOrigin,
-        serverBaseUrl,
-        signal: controller.signal,
-      }).finally(() => {
-        if (inFlightCurrentnessReads.get(key) === entry) {
-          inFlightCurrentnessReads.delete(key);
-        }
-      });
-      entry = { promise, controller, waiters: 0 };
-      inFlightCurrentnessReads.set(key, entry);
+  try {
+    if (canCoalesce) {
+      params.signal?.throwIfAborted();
+      const key = `${serverBaseUrl}\0${hashCurrentnessToken(params.token)}\0${params.allowCredentialRecovery === false ? '0' : '1'}`;
+      let entry = inFlightCurrentnessReads.get(key);
+      if (!entry) {
+        const controller = new AbortController();
+        const promise = fetchAccountEncryptionCurrentnessFromServerUncoalesced({
+          token: params.token,
+          allowCredentialRecovery: params.allowCredentialRecovery,
+          requestOrigin: params.requestOrigin,
+          serverBaseUrl,
+          signal: controller.signal,
+        }).finally(() => {
+          if (inFlightCurrentnessReads.get(key) === entry) {
+            inFlightCurrentnessReads.delete(key);
+          }
+        });
+        entry = { promise, controller, waiters: 0 };
+        inFlightCurrentnessReads.set(key, entry);
+      }
+      return await admit(structuredClone(await awaitWithAbortSignal(entry, params.signal)));
     }
-    return await admit(structuredClone(await awaitWithAbortSignal(entry, params.signal)));
+    return await admit(await fetchAccountEncryptionCurrentnessFromServerUncoalesced({ ...params, serverBaseUrl }));
+  } catch (error) {
+    invalidateAccountEncryptionCurrentnessAttempt(attemptKey);
+    throw error;
   }
-  return await admit(await fetchAccountEncryptionCurrentnessFromServerUncoalesced({ ...params, serverBaseUrl }));
 }
 
 type ConditionalCurrentnessRequestResult =

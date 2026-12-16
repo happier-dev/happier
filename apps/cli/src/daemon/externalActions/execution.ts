@@ -92,6 +92,7 @@ import { type CliServerFeaturesSnapshot } from "@/features/serverFeaturesClient"
 import type { LocalServicesRuntimeActionRoutes } from "@/daemon/local/services/actions/runtimeActionExecutor";
 import { SPAWN_SESSION_ERROR_CODES } from "@/session/shared/spawnSessionContract";
 import { fetchAccountEncryptionCurrentness } from "@/api/client/connectedServiceCredentialApi";
+import { readAccountEncryptionCurrentnessForRead } from "@/api/client/accountEncryptionCurrentnessObservation";
 import type { executeSpawnSessionRequest } from "@/daemon/startup/executeSpawnSessionRequest";
 import { type ConnectedAccountRequestAuthSubjectRegistry } from "@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry";
 import { createProviderRedactionLease } from "@/providers/spawn/redaction";
@@ -903,8 +904,13 @@ resolveServerFeaturesSnapshot?: () =>
             serverId: params.serverId, operationContext: account.operationContext,
             accountId: account.accountId, machineId: params.machineId,
             reloadController: pluginRuntimeController, isCurrent,
-            getAccountEncryptionMode: async options => (await fetchAccountEncryptionCurrentness({ credentials: account.operationContext.credentials, token: account.operationContext.credentials.token,
-              serverBaseUrl: account.operationContext.serverHttpBaseUrl, ...(options?.signal ? { signal: options.signal } : {}) })).mode,
+            getAccountEncryptionMode: async options => (await (
+              options?.refresh || options?.usage === 'fresh-authority'
+                ? fetchAccountEncryptionCurrentness({ credentials: account.operationContext.credentials, token: account.operationContext.credentials.token,
+                  serverBaseUrl: account.operationContext.serverHttpBaseUrl, ...(options?.signal ? { signal: options.signal } : {}) })
+                : readAccountEncryptionCurrentnessForRead({ credentials: account.operationContext.credentials, token: account.operationContext.credentials.token,
+                  serverBaseUrl: account.operationContext.serverHttpBaseUrl, ...(options?.signal ? { signal: options.signal } : {}) })
+            )).mode,
             allowNativeAccountCredentials: account.operationContext.machineAdmission?.actorAccountId
               === account.accountId
               && isCustodianMachineAdmission(account.operationContext.machineAdmission),

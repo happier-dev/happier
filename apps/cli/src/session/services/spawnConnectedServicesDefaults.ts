@@ -12,6 +12,7 @@ import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBin
 
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { runWithAccountEncryptionCurrentnessAttempt } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { readConnectedAccountCatalogUnavailableReason, refreshConnectedAccountCatalogForAdmission } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -213,7 +214,7 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
         readConnectedAccountCatalogUnavailableReason(error, params.signal));
     }
   };
-  return admittedHome ? runWithServerHttpBaseUrl(admittedHome, resolve) : resolve();
+  return runWithAccountEncryptionCurrentnessAttempt(() => (admittedHome ? runWithServerHttpBaseUrl(admittedHome, resolve) : resolve()));
 }
 
 type SessionSpawnConnectedServicesDefaultTarget = Readonly<{

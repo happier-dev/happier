@@ -83,6 +83,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>) {
   const target = await resolveSessionTransportContext({ reason: 'session-control',
+    usage: 'read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
     ...(params.signal ? { signal: params.signal } : {}),
   });

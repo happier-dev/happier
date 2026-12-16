@@ -9,6 +9,7 @@ import { admitCliReportedAccountMode } from './accountModeAdmission';
 import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionState, type ManagedConnectionSupervisor, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { fetchAccountEncryptionCurrentnessFromServer, AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
+import { readAccountEncryptionCurrentnessFromAttempt, recordAccountEncryptionCurrentnessInAttempt, runWithAccountEncryptionCurrentnessAttempt } from './accountEncryptionCurrentnessAttempt';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -268,24 +269,52 @@ function canBorrowAccountCurrentness(token: string, headers?: Readonly<Record<st
  *   witness must carry the Account-wide cursor, which an observation cannot
  *   supply (a claim advances that cursor before its socket wake).
  */
+export { runWithAccountEncryptionCurrentnessAttempt };
+
 export async function readAccountEncryptionCurrentnessForRead(
     params: Parameters<typeof fetchAccountEncryptionCurrentnessFromServer>[0] & Readonly<{
         /** The caller's own connected Account update transport state for this exact credential. */
         held?: CredentialAccountEncryptionCurrentness | null;
+        /** Optional pinned currentness revision; a mismatch forces a fresh read. */
+        expectedRevision?: number;
     }>,
 ): Promise<AccountEncryptionCurrentnessResponse> {
-    const { held, ...read } = params;
+    const { held, expectedRevision, ...read } = params;
     const serverBaseUrl = read.serverBaseUrl ?? resolveServerHttpBaseUrl();
     if (!read.request && canBorrowAccountCurrentness(read.token, read.authorizationHeaders)) {
         const observed = readObservedAccountEncryptionCurrentnessWitness({ token: read.token, serverBaseUrl, signal: read.signal });
         const borrowed = observed ?? (held?.getDiagnosticState().connected ? held.readWitness(read.signal) : null);
         if (borrowed) {
             const witness = await borrowed;
-            if (read.credentials) await admitCliReportedAccountMode(witness.mode, read.credentials);
-            return witness;
+            if (expectedRevision === undefined || witness.version === expectedRevision) {
+                if (read.credentials) await admitCliReportedAccountMode(witness.mode, read.credentials);
+                return witness;
+            }
         }
     }
-    return await fetchAccountEncryptionCurrentnessFromServer({ ...read, serverBaseUrl });
+    if (!read.request) {
+        const attemptCached = readAccountEncryptionCurrentnessFromAttempt({
+            token: read.token,
+            authorizationHeaders: read.authorizationHeaders,
+            serverBaseUrl,
+            allowCredentialRecovery: read.allowCredentialRecovery,
+            expectedRevision,
+        });
+        if (attemptCached) {
+            if (read.credentials) await admitCliReportedAccountMode(attemptCached.mode, read.credentials);
+            return attemptCached;
+        }
+    }
+    const fresh = await fetchAccountEncryptionCurrentnessFromServer({ ...read, serverBaseUrl });
+    if (!read.request) {
+        recordAccountEncryptionCurrentnessInAttempt({
+            token: read.token,
+            authorizationHeaders: read.authorizationHeaders,
+            serverBaseUrl,
+            allowCredentialRecovery: read.allowCredentialRecovery,
+        }, fresh);
+    }
+    return fresh;
 }
 
 export function sameRequesterAccountEncryptionCurrentness(a: AccountEncryptionIdentity, b: AccountEncryptionIdentity): boolean {
