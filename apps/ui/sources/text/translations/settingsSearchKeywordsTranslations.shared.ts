@@ -12,7 +12,7 @@ export const english = {
         groupProfileAndAccount: 'account, profile, billing, plan, usage',
         account: 'account, profile, billing',
         accountSecurity: 'security, password, recovery, encryption, sign out',
-        apiTokens: 'api token, personal access token, pat, automation, cli, sdk',
+        apiTokens: 'api token, personal access token, pat, automation, cli, sdk, mcp, claude, chatgpt, cursor',
         teams: 'teams, members, groups, invitations',
         homeAdministration: 'home, administration, governance, people, policies',
         secrets: 'secrets, keys, env, tokens',

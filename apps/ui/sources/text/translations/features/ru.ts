@@ -18166,7 +18166,7 @@ const settingsSearchKeywordsTranslations = { ru: translated({
             groupToolsAndModels: 'инструменты, модели, провайдеры, подключённые сервисы, mcp, плагины, промпты, навыки, поиск, память',
             account: 'аккаунт, профиль, оплата',
             accountSecurity: 'безопасность, пароль, восстановление, шифрование, выйти',
-            apiTokens: 'api-токен, персональный токен доступа, pat, автоматизация, cli, sdk',
+            apiTokens: 'api-токен, персональный токен доступа, pat, автоматизация, cli, sdk, mcp, claude, chatgpt, cursor',
             teams: 'команды, участники, группы, приглашения',
             homeAdministration: 'home, администрирование, управление, люди, политики',
             secrets: 'секреты, ключи, env, токены',

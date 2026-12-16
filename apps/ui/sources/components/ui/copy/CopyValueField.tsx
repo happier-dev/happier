@@ -1,13 +1,17 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 const READ_ONLY = () => {};
+/** About a short address: long enough to read as a value, short enough for a phone. */
+const PENDING_VALUE_WIDTH_PX = 180;
 
 export type CopyValueFieldProps = Readonly<{
   /** What is handed over: a link, an address, a redirect URL. Shown whole in the mono face, selectable. */
@@ -19,6 +23,8 @@ export type CopyValueFieldProps = Readonly<{
   copyTestID?: string;
   /** A mark before the value inside the field (a result's connected dot). */
   leading?: React.ReactNode;
+  /** The value is still being read: a quiet bar holds its place and Copy waits, so nothing moves when it lands. */
+  pending?: boolean;
   /** Where the platform can share text, the caller's share action beside Copy. */
   share?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
 }>;
@@ -32,21 +38,31 @@ export const CopyValueField = React.memo(function CopyValueField(
   props: CopyValueFieldProps,
 ) {
   const { theme } = useUnistyles();
+  const reducedMotion = useReducedMotionPreference();
   const copyTestID =
     props.copyTestID ?? (props.testID ? `${props.testID}:copy` : undefined);
+  const leading = props.pending ? (
+    <HappierSkeletonBlock
+      color={theme.colors.surface.skeleton}
+      reducedMotion={reducedMotion}
+      width={PENDING_VALUE_WIDTH_PX}
+      height={theme.space.s10}
+      radius={theme.space.s4}
+    />
+  ) : props.leading;
   return (
     <FieldTextInput
-      value={props.value}
+      value={props.pending ? '' : props.value}
       onChangeText={READ_ONLY}
       editable={false}
       monospace
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
       // The mark stands a word space before the value.
-      leading={props.leading ? <View style={styles.leading}>{props.leading}</View> : undefined}
+      leading={leading ? <View style={styles.leading}>{leading}</View> : undefined}
       trailing={
         <View style={styles.actions}>
-          <CopyIconButton text={props.value} testID={copyTestID} />
+          <CopyIconButton text={props.value} testID={copyTestID} disabled={props.pending} />
           {props.share ? (
             <RoundButton
               testID={props.share.testID}

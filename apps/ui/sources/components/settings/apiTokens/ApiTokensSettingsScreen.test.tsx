@@ -338,6 +338,11 @@ describe('ApiTokensSettingsScreen', () => {
 
         expect(screen.findByTestId('settings-api-tokens-empty-create')).toBeTruthy();
         expect(screen.findByTestId('settings-api-tokens-create')).toBeNull();
+        // Connect an assistant is offered once, beside Create.
+        expect(screen.findByTestId('settings-api-tokens-connect')).toBeNull();
+        expect(screen.findByTestId('settings-api-tokens-empty-connect')).toBeTruthy();
+        await screen.pressByTestIdAsync('settings-api-tokens-empty-connect');
+        expect(runtime.push).toHaveBeenCalledWith('/settings/account/api-tokens/connect');
     });
 
     it('refreshes again when the authenticated Account scope becomes available after mount', async () => {

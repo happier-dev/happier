@@ -18023,7 +18023,7 @@ const settingsSearchKeywordsTranslations = { 'zh-Hant': translated({
             groupToolsAndModels: '工具, 模型, 供應商, 已連接服務, mcp, 外掛, 提示詞, 技能, 搜尋, 記憶',
             account: '帳戶, 個人資料, 帳單',
             accountSecurity: '安全性, 密碼, 復原, 加密, 登出',
-            apiTokens: 'api 權杖, 個人存取權杖, pat, 自動化, cli, sdk',
+            apiTokens: 'api 權杖, 個人存取權杖, pat, 自動化, cli, sdk, mcp, claude, chatgpt, cursor',
             teams: '團隊, 成員, 群組, 邀請',
             homeAdministration: 'home, 管理, 治理, 人員, 政策',
             secrets: '密鑰, 秘密, env, 權杖',

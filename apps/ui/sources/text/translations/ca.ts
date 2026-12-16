@@ -29,6 +29,7 @@ import { managedMachines } from './features/managedMachines.ca';
 import { projectWorkers } from './features/projectWorkers.ca';
 import { actionPicker } from './features/actionPicker.ca';
 import { publicIdentity } from './features/publicIdentity.ca';
+import { connectAssistant } from './features/connectAssistant.ca';
 import { themeSurfaces } from './features/themeSurfaces.ca';
 
 import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTranslations.shared';
@@ -21227,6 +21228,7 @@ La meva pregunta: `,
    ...projectWorkers,
    ...actionPicker,
    ...publicIdentity,
+   ...connectAssistant,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: 'Lloc web estàtic', summary: 'Un petit lloc HTML i CSS per a allotjament estàtic. El teu propi servidor necessita preparació per al desplegament.' } },
    ...sessionPageTranslations.ca,

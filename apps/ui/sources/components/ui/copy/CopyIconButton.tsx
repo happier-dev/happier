@@ -24,10 +24,12 @@ export type CopyIconButtonProps = Readonly<{
      * toward the content the button sits beside.
      */
     interactiveTargetEdgesPx?: Readonly<{ leading: number; trailing: number; top?: number; bottom?: number }>;
+    /** There is nothing to copy yet. */
+    disabled?: boolean;
     testID?: string;
 }>;
 
-export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, testID, variant = 'plain', interactiveTargetEdgesPx }) => {
+export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, testID, variant = 'plain', interactiveTargetEdgesPx, disabled }) => {
     const { theme } = useUnistyles();
     const { copy, isCopied } = useHappierCopyFeedback();
     const copied = isCopied();
@@ -45,6 +47,7 @@ export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, te
                 iconSize={ICON_SIZE}
                 variant={variant}
                 interactiveTargetEdgesPx={interactiveTargetEdgesPx}
+                disabled={disabled}
                 onPress={onCopy}
                 accessibilityLabel={t('common.copy')}
                 icon={(

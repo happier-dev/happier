@@ -72,6 +72,7 @@ import { managedMachines } from './features/managedMachines.en';
 import { projectWorkers } from './features/projectWorkers.en';
 import { actionPicker } from './features/actionPicker.en';
 import { publicIdentity } from './features/publicIdentity.en';
+import { connectAssistant } from './features/connectAssistant.en';
 import { themeSurfaces } from './features/themeSurfaces.en';
 
 import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTranslations.shared';
@@ -26978,6 +26979,7 @@ export const en: TranslationStructure = {
   ...projectWorkers,
   ...actionPicker,
   ...publicIdentity,
+  ...connectAssistant,
   ...themeSurfaces,
   projectStarters: { staticWebsite: { title: 'Static website', summary: 'A small HTML and CSS site for static hosting. Your own server needs deployment preparation.' } },
   homeDeviceApproval: enHomeDeviceApproval,
@@ -28080,7 +28082,7 @@ type EnglishNamespaces29 = TranslationOverlay<
 
 type EnglishNamespaces30 = TranslationOverlay<
   EnglishNamespaces29,
-  typeof publicIdentity
+  typeof publicIdentity & typeof connectAssistant
 >;
 
 type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeSurfaces>;

@@ -9,7 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -32,7 +32,7 @@ import {
     resolveApiTokenOperationErrorMessageKey,
 } from './apiTokenSettingsPresentation';
 import { ApiTokenRow } from './ApiTokenRow';
-import { apiTokenRowHref } from './collection/apiTokensCollection';
+import { API_TOKENS_CONNECT_PATH, apiTokenRowHref } from './collection/apiTokensCollection';
 import { ApiTokenSettingsScope, useOptionalApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { useApiTokenGrantNames } from './grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from './useApiTokenOperations';
@@ -192,6 +192,10 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
         const result = runGuardedNavigation(() => router.push(apiTokenRowHref(token)));
         if (result !== true) fireAndForget(result, { tag: 'ApiTokensSettingsScreen.openToken' });
     }, [router]);
+    const openConnect = React.useCallback(() => {
+        const result = runGuardedNavigation(() => router.push(API_TOKENS_CONNECT_PATH));
+        if (result !== true) fireAndForget(result, { tag: 'ApiTokensSettingsScreen.openConnect' });
+    }, [router]);
 
     return (
         <CollectionRowSelectionScope store={selection}>
@@ -221,6 +225,19 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                     onPress: openCreate,
                 } : undefined}
             />
+
+            {/* Not under the empty state, which offers the same page beside Create. */}
+            {showsEmptyState ? null : (
+                <ItemGroup>
+                    <Item
+                        testID="settings-api-tokens-connect"
+                        icon={<Icon name="link" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+                        title={t('connectAssistant.title')}
+                        subtitle={t('connectAssistant.entry')}
+                        onPress={openConnect}
+                    />
+                </ItemGroup>
+            )}
 
             {presentation === 'skeleton' ? <SkeletonRows /> : null}
             {presentation === 'error' ? (
@@ -253,6 +270,11 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                                     testID: 'settings-api-tokens-empty-create', shortcutCommandId: 'session.new',
                                     disabled: actionsPending,
                                     onPress: openCreate,
+                                }}
+                                secondaryAction={{
+                                    label: t('connectAssistant.title'),
+                                    testID: 'settings-api-tokens-empty-connect',
+                                    onPress: openConnect,
                                 }}
                             />
                         </ItemGroup>

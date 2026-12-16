@@ -496,6 +496,7 @@
     "sources/app/(app)/settings/account.tsx",
     "sources/app/(app)/settings/account/api-tokens/[tokenId].tsx",
     "sources/app/(app)/settings/account/api-tokens/_layout.tsx",
+    "sources/app/(app)/settings/account/api-tokens/connect.tsx",
     "sources/app/(app)/settings/account/api-tokens/index.tsx",
     "sources/app/(app)/settings/account/public-profile/edit.tsx",
     "sources/app/(app)/settings/account/public-profile/index.tsx",

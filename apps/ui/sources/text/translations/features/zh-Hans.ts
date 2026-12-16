@@ -18003,7 +18003,7 @@ const settingsSearchKeywordsTranslations = { 'zh-Hans': translated({
             groupToolsAndModels: '工具, 模型, 提供商, 已连接服务, mcp, 插件, 提示词, 技能, 搜索, 记忆',
             account: '账户, 个人资料, 账单',
             accountSecurity: '安全, 密码, 恢复, 加密, 退出登录',
-            apiTokens: 'api 令牌, 个人访问令牌, pat, 自动化, cli, sdk',
+            apiTokens: 'api 令牌, 个人访问令牌, pat, 自动化, cli, sdk, mcp, claude, chatgpt, cursor',
             teams: '团队, 成员, 群组, 邀请',
             homeAdministration: 'home, 管理, 治理, 人员, 策略',
             secrets: '密钥, 秘密, env, 令牌',

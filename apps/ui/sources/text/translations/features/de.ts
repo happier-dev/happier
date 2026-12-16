@@ -17937,7 +17937,7 @@ const settingsSearchKeywordsTranslations = { de: translated({
             groupToolsAndModels: 'werkzeuge, modelle, anbieter, verbundene dienste, mcp, plugins, prompts, skills, suche, speicher',
             account: 'konto, profil, abrechnung',
             accountSecurity: 'sicherheit, passwort, wiederherstellung, verschlüsselung, abmelden',
-            apiTokens: 'api-token, persönliches zugriffstoken, pat, automatisierung, cli, sdk',
+            apiTokens: 'api-token, persönliches zugriffstoken, pat, automatisierung, cli, sdk, mcp, claude, chatgpt, cursor',
             teams: 'teams, mitglieder, gruppen, einladungen',
             homeAdministration: 'home, verwaltung, governance, personen, richtlinien',
             secrets: 'geheimnisse, schlüssel, env, tokens',

@@ -29,6 +29,7 @@ import { managedMachines } from './features/managedMachines.ja';
 import { projectWorkers } from './features/projectWorkers.ja';
 import { actionPicker } from './features/actionPicker.ja';
 import { publicIdentity } from './features/publicIdentity.ja';
+import { connectAssistant } from './features/connectAssistant.ja';
 import { themeSurfaces } from './features/themeSurfaces.ja';
 
 import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTranslations.shared';
@@ -22319,6 +22320,7 @@ settingsSession: {
    ...projectWorkers,
    ...actionPicker,
    ...publicIdentity,
+   ...connectAssistant,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: '静的ウェブサイト', summary: '静的ホスティング向けの小さなHTML・CSSサイトです。自分のサーバーでのデプロイには準備が必要です。' } },
    ...sessionPageTranslations.ja,

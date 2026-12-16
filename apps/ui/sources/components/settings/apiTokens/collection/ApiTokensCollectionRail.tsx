@@ -1,12 +1,14 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { CollectionList, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionList, CollectionListGroupLabel, CollectionNavigationRow, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { t } from '@/text';
@@ -20,11 +22,11 @@ import { useApiTokenGrantNames } from '../grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from '../useApiTokenOperations';
 import { useApiTokenSettingsClock } from '../useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from '../useApiTokenSettingsControllerState';
-import { apiTokenRowHref, resolveSelectedApiTokenId } from './apiTokensCollection';
+import { API_TOKENS_CONNECT_PATH, apiTokenRowHref, resolveSelectedApiTokenId } from './apiTokensCollection';
 import { useApiTokenSettingsScopeController } from './ApiTokenSettingsScope';
 
 /**
- * The API tokens rail beside a token's detail: every root token with its access line, "+" to create
+ * The API tokens rail beside a token's detail: Connect an assistant, then every root token with its access line, "+" to create
  * one, and the collection's one rare operation (revoke all) at its foot. Embed-backed rows open
  * Settings → Embeds instead of a detail here.
  */
@@ -33,6 +35,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     const state = useApiTokenSettingsControllerState(controller);
     const selection = useApiTokenListSelection(state.tokens);
     const router = useRouter();
+    const { theme } = useUnistyles();
     const pathname = usePathname().replace(/\/+$/, '');
     const selectedId = resolveSelectedApiTokenId(pathname);
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
@@ -46,6 +49,10 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
         // Switching tokens replaces the open detail; an embed opens in its own collection.
         const result = runGuardedNavigation(() => (token.embedConfig !== null ? router.push(href) : router.replace(href)));
         if (result !== true) fireAndForget(result, { tag: 'ApiTokensCollectionRail.open' });
+    }, [router]);
+    const openConnect = React.useCallback(() => {
+        const result = runGuardedNavigation(() => router.replace(API_TOKENS_CONNECT_PATH));
+        if (result !== true) fireAndForget(result, { tag: 'ApiTokensCollectionRail.openConnect' });
     }, [router]);
 
     return (
@@ -80,6 +87,15 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
                 />
             ) : undefined}
         >
+            <CollectionNavigationRow
+                testID="settings-api-tokens-rail-connect"
+                surface="page"
+                title={t('connectAssistant.title')}
+                icon={<Icon name="link" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+                selected={pathname === API_TOKENS_CONNECT_PATH}
+                onPress={openConnect}
+            />
+            <CollectionListGroupLabel title={t('settingsApiTokens.tokens')} />
             {state.tokens.length === 0 && (state.phase === 'idle' || state.phase === 'loading') ? (
                 <ItemLoadStateRows
                     testID="settings-api-tokens-rail-loading"

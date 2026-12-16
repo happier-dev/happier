@@ -18063,7 +18063,7 @@ const settingsSearchKeywordsTranslations = { ja: translated({
             groupToolsAndModels: 'ツール, モデル, プロバイダー, 接続済みサービス, mcp, プラグイン, プロンプト, スキル, 検索, メモリ',
             account: 'アカウント, プロフィール, 請求',
             accountSecurity: 'セキュリティ, パスワード, 復元, 暗号化, サインアウト',
-            apiTokens: 'api トークン, 個人アクセストークン, pat, 自動化, cli, sdk',
+            apiTokens: 'api トークン, 個人アクセストークン, pat, 自動化, cli, sdk, mcp, claude, chatgpt, cursor',
             teams: 'チーム, メンバー, グループ, 招待',
             homeAdministration: 'home, 管理, ガバナンス, ユーザー, ポリシー',
             secrets: 'シークレット, キー, env, トークン',

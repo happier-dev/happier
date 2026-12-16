@@ -6,6 +6,9 @@ import { embedDetailPath } from '@/components/settings/embeds/embedsCollection';
 
 export const API_TOKENS_COLLECTION_ROOT = SETTINGS_ROUTES.apiTokens;
 
+/** Connect an assistant: the collection's one page that is not a token. */
+export const API_TOKENS_CONNECT_PATH = `${API_TOKENS_COLLECTION_ROOT}/connect` as const;
+
 /** Settings → Embeds' detail for an embed-backed token (plan 04 §4.10): the one place it is managed. */
 export const apiTokenEmbedDetailPath = embedDetailPath;
 
@@ -21,7 +24,7 @@ export function apiTokenRowHref(token: Pick<AccountApiTokenSummaryV1, 'tokenId' 
 /** The token a collection pathname is about (`/settings/account/api-tokens/<tokenId>`), else null. */
 export function resolveSelectedApiTokenId(pathname: string): string | null {
     const prefix = `${API_TOKENS_COLLECTION_ROOT}/`;
-    if (!pathname.startsWith(prefix)) return null;
+    if (!pathname.startsWith(prefix) || pathname === API_TOKENS_CONNECT_PATH) return null;
     const rest = pathname.slice(prefix.length);
     if (!rest || rest.includes('/')) return null;
     try {

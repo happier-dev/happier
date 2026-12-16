@@ -18203,7 +18203,7 @@ const settingsSearchKeywordsTranslations = { fr: translated({
             groupToolsAndModels: 'outils, modèles, providers, services connectés, mcp, plugins, prompts, skills, recherche, mémoire',
             account: 'compte, profil, facturation',
             accountSecurity: 'sécurité, mot de passe, récupération, chiffrement, déconnexion',
-            apiTokens: 'jeton api, jeton d’accès personnel, pat, automatisation, cli, sdk',
+            apiTokens: 'jeton api, jeton d’accès personnel, pat, automatisation, cli, sdk, mcp, claude, chatgpt, cursor',
             teams: 'équipes, membres, groupes, invitations',
             homeAdministration: 'home, administration, gouvernance, personnes, règles',
             secrets: 'secrets, clés, env, jetons',

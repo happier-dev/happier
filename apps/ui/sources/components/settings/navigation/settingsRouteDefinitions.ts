@@ -25,6 +25,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     // API tokens are one collection (the rail + a token's detail) under its own nested stack.
     { name: 'account/api-tokens', titleKey: 'settingsApiTokens.title' },
     { name: 'index', navigator: 'account/api-tokens', titleKey: 'settingsApiTokens.title' },
+    { name: 'connect', navigator: 'account/api-tokens', titleKey: 'connectAssistant.title' },
     { name: '[tokenId]', navigator: 'account/api-tokens', titleKey: 'settingsApiTokens.title' },
     { name: 'acp-backend', titleKey: 'settings.acpCatalogBackendEditorTitle' },
     { name: 'acp', titleKey: 'settings.acpCatalog' },
