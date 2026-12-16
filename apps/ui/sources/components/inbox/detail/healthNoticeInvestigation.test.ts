@@ -262,7 +262,8 @@ describe('useHealthNoticeInvestigate', () => {
       if (!recoverable) {
         expect(requests).toHaveLength(2);
         expect(choiceReads).toBe(2);
-        expect(hook.getCurrent().outcome).toEqual({ kind: 'unavailable', code: 'action_outcome_unknown' });
+        // Triage reserves an unknown launch outcome as `uncertain` (1e09d433586); it is not an unavailable code.
+        expect(hook.getCurrent().outcome).toEqual({ kind: 'uncertain' });
         return;
       }
       expect(requests).toHaveLength(3);
