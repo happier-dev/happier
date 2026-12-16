@@ -415,10 +415,9 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         'plugin-rn-mount',
         mountOwnerId,
         props.surfaceId,
-        watchdogCacheKey,
+        props.cacheKey ?? artifactDigest ?? props.surfaceId,
         props.mountInstanceKey ?? '',
         props.boundaryResetKey ?? '',
-        artifactDigest ?? '',
         retryGeneration,
     ].join('\u0000'), [
         artifactDigest,
@@ -426,8 +425,8 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         props.boundaryResetKey,
         props.mountInstanceKey,
         props.surfaceId,
+        props.cacheKey,
         retryGeneration,
-        watchdogCacheKey,
     ]);
     const resetMountAttemptIdRef = React.useRef(mountAttemptId);
     const resetMountSignalRef = React.useRef(props.renderContext.signal);
