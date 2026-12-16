@@ -5,19 +5,18 @@ import {
   parseMaxParallel as parseMaxParallelImpl,
   resolveProviderPresetIds as resolveProviderPresetIdsImpl,
   resolveProviderRunPreset as resolveProviderRunPresetImpl,
+  type ProviderAcpPresetId,
+  type ProviderConcretePresetId,
+  type ProviderRunPreset,
 } from './presets.mjs';
 
-export type ProviderPresetId = 'opencode' | 'opencode_server' | 'claude' | 'codex' | 'kilo' | 'gemini' | 'qwen' | 'kimi' | 'auggie' | 'pi' | 'cursor' | 'copilot' | 'grok' | 'all';
-export type ProviderScenarioTier = 'smoke' | 'extended';
-export type ProviderConcretePresetId = Exclude<ProviderPresetId, 'all'>;
-export type ProviderAcpPresetId = Exclude<ProviderConcretePresetId, 'claude'>;
-
-export type ProviderRunPreset = {
-  id: ProviderPresetId;
-  tier: ProviderScenarioTier;
-  title: string;
-  env: Record<string, string>;
-};
+export type {
+  ProviderAcpPresetId,
+  ProviderConcretePresetId,
+  ProviderPresetId,
+  ProviderRunPreset,
+  ProviderScenarioTier,
+} from './presets.mjs';
 
 export const PROVIDER_PRESET_IDS = PROVIDER_PRESET_IDS_IMPL as readonly ProviderConcretePresetId[];
 export const ACP_PROVIDER_PRESET_IDS = ACP_PROVIDER_PRESET_IDS_IMPL as readonly ProviderAcpPresetId[];
