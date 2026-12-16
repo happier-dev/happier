@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { encodeArtifactKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import {
     buildProjectAccountRowPhysicalKeyV1,
     type ProjectAccountRowKeyV1,
@@ -205,7 +206,7 @@ describe("W69-SERVER-P9 Scale-to-500k SQL N+1, Set-Wise CASE Updates, P2029 Clif
                 id,
                 accountId: owner.id,
                 sharedFolderId: folder.id,
-                kind: "workflow",
+                kind: encodeArtifactKindV1({ kind: "other", kindHint: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 }),
                 header: new Uint8Array([1]),
                 headerVersion: 1,
                 body: new Uint8Array([2]),
@@ -244,6 +245,7 @@ describe("W69-SERVER-P9 Scale-to-500k SQL N+1, Set-Wise CASE Updates, P2029 Clif
             data: {
                 id: randomUUID(),
                 createdByAccountId: owner.id,
+                owner: { kind: "account", accountId: owner.id },
                 name: "W69 Source",
                 audience: [],
                 attachments: [],

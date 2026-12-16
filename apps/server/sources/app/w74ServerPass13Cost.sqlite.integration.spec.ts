@@ -7,6 +7,7 @@ import {
     NATIVE_AUTH_PASSWORD_RESET_PREVIEW_PATH_V1,
 } from "@happier-dev/protocol/auth/nativeAuthEmailRoutes";
 import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from "@happier-dev/protocol";
+import { measuredArtifactBytes, measuredStorageCost, measuredVoice } from "@happier-dev/protocol/home/economics";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -342,7 +343,7 @@ describe("W74-SERVER-P13 Single-Query inReadSnapshot, N+1 Batching & Portable Bi
             expect(row.vaultBytes).toBe(0n);
             expect(row.storageCents).toBe(0);
             expect(row.totalCents).toBe(100);
-            expect(row.measuredMask).toBe(1 | 2);
+            expect(row.measuredMask).toBe(measuredVoice | measuredArtifactBytes | measuredStorageCost);
         }
         for (const a of existingActiveAccounts) {
             const row = await db.accountDailyCostRollup.findUniqueOrThrow({
@@ -372,6 +373,7 @@ describe("W74-SERVER-P13 Single-Query inReadSnapshot, N+1 Batching & Portable Bi
             data: {
                 id: `ps-${randomUUID()}`,
                 createdByAccountId: account.id,
+                owner: { kind: "account", accountId: account.id },
                 name: "Prod Source",
                 audience: { kind: "owner" },
                 attachments: [],

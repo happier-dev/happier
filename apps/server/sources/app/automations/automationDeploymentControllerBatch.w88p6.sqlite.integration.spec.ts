@@ -60,6 +60,7 @@ describe("reassignDeploymentEnvironmentAutomationsInTx O(1) SQL batching cost co
             data: {
                 id: `ps-${randomUUID()}`,
                 createdByAccountId: account.id,
+                owner: { kind: "account", accountId: account.id },
                 name: "Prod Source",
                 audience: { kind: "owner" },
                 attachments: [],

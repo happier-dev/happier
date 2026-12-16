@@ -638,7 +638,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         issuedAt, expiresAt: issuedAt + proofLifetimeMs, automationId: id, triggerId: trigger.id,
                         triggerRevision: trigger.revision, dataViewId, dataViewRevision: 1,
                         schedule, startsAt, series,
-                        source: { kind: 'analytics_view', ownerAccountId: accountId, definition } };
+                        source: { kind: 'analytics_view', definition } };
                     const signature = encodeBase64(await signAccountMlDsa65(
                         createPrivateBrokerDataViewArmSigningInputV1(request), signingSeed, randomBytes), 'base64url');
                     const reply = await broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
@@ -701,7 +701,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 try {
                     const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
                     await registerPrivateBrokerCredential(brokerStorage.url, { binding: brokerBinding, proofLifetimeMs,
-                        target: { kind: 'analytics_view', ownerAccountId: accountId, environmentId: environment.id },
+                        target: { kind: 'analytics_view', environmentId: environment.id },
                         dataViewSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url') });
                     broker = await createPrivateDeploymentBroker({ databaseUrl: brokerStorage.url, brokerId: brokerBinding.brokerId,
                         submissionTokens: [{ homeId, token: submissionToken }], key: { keyId: 'test-view-key', publicKey, privateKey },

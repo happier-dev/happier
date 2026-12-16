@@ -98,7 +98,7 @@ describe('W24-E Deployments Strictly Dialect-Neutral SQL Diet (SQLite)', () => {
         };
     }
 
-    async function seedEnvironment(options?: Readonly<{ legacyNullOwner?: boolean; deployerAccountId?: string }>) {
+    async function seedEnvironment(options?: Readonly<{ storedPersonalOwner?: boolean; deployerAccountId?: string }>) {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const keys = tweetnacl.sign.keyPair();
         const installationId = randomUUID();
@@ -263,12 +263,12 @@ describe('W24-E Deployments Strictly Dialect-Neutral SQL Diet (SQLite)', () => {
         expect(busyRefusal).toMatchObject({ ok: false, error: 'deployment_in_progress' });
     });
 
-    it('preserves legacy personal Source (owner IS NULL) deployer receipt and standalone Link View grant parity', async () => {
+    it('preserves stored personal Source deployer receipt and standalone Link View grant parity', async () => {
         const deployer = await db.account.create({ data: { encryptionMode: 'plain' } });
         const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const f = await seedEnvironment({ legacyNullOwner: true, deployerAccountId: deployer.id });
+        const f = await seedEnvironment({ storedPersonalOwner: true, deployerAccountId: deployer.id });
 
-        // Link runtime target on legacy personal Source (owner IS NULL)
+        // Link runtime target on stored personal Source
         const linkContent1 = await createContentArtifact(f.owner.id, 'deployment-target-link.v1', {});
         const linked1 = await inTx(tx => linkDeploymentTargetInTx(tx, f.owner.id, {
             serverId,
@@ -333,7 +333,7 @@ describe('W24-E Deployments Strictly Dialect-Neutral SQL Diet (SQLite)', () => {
         }));
         expect(guestEnvAfter.ok).toBe(true);
 
-        // Deployer-authored receipt on legacy personal Source (owner IS NULL) with owner admin grant
+        // Deployer-authored receipt on stored personal Source with owner admin grant
         const deployerReceipt = await createContentArtifact(deployer.id, 'deployment-receipt.v1', { v: 1, operation: 'deploy' });
         await db.artifactGrant.create({
             data: {
@@ -358,7 +358,7 @@ describe('W24-E Deployments Strictly Dialect-Neutral SQL Diet (SQLite)', () => {
         expect(deployed.ok).toBe(true);
         if (!deployed.ok || !('deploymentId' in deployed)) throw new Error(deployed.ok ? 'Expected receipt result' : deployed.error);
 
-        // Read back receipt as owner on legacy personal Source (owner IS NULL)
+        // Read back receipt as owner on stored personal Source
         const receiptRead = await inTx(tx => readDeploymentReceiptInTx(tx, f.owner.id, {
             serverId,
             environmentId: f.environment.id,

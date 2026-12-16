@@ -110,7 +110,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             };
         }
 
-        async function seedDeploymentFixture(options?: Readonly<{ legacyNullOwner?: boolean; deployerAccountId?: string }>) {
+        async function seedDeploymentFixture(options?: Readonly<{ storedPersonalOwner?: boolean; deployerAccountId?: string }>) {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const keys = tweetnacl.sign.keyPair();
             const installationId = randomUUID();
@@ -167,7 +167,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             return { owner, machine, installationId, keys, sourceId, environment };
         }
 
-        it('Deployments DEP-10 & DEP-11 cut redundant SQL on PG17 and preserve legacy owner=NULL + standalone Link View grant parity', async () => {
+        it('Deployments DEP-10 & DEP-11 cut redundant SQL on PG17 and preserve explicit personal ownership + standalone Link View grant parity', async () => {
             const f = await seedDeploymentFixture();
             const linkContent = await createContentArtifact(f.owner.id, 'deployment-target-link.v1', {});
 
@@ -203,51 +203,51 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             expect(countStatements(dep11.summary, 'SELECT', 'Deployment')).toBe(1);
             expect(countStatements(dep11.summary, 'SELECT', 'Account')).toBeLessThanOrEqual(4);
 
-            // Legacy personal Source (owner IS NULL) + standalone Link View grant parity on PG17
+            // Stored personal Source + standalone Link View grant parity on PG17
             const deployer = await db.account.create({ data: { encryptionMode: 'plain' } });
             const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const legacy = await seedDeploymentFixture({ legacyNullOwner: true, deployerAccountId: deployer.id });
+            const personal = await seedDeploymentFixture({ storedPersonalOwner: true, deployerAccountId: deployer.id });
 
-            const legacyLink1 = await createContentArtifact(legacy.owner.id, 'deployment-target-link.v1', {});
-            const linked1 = await inTx(tx => linkDeploymentTargetInTx(tx, legacy.owner.id, {
+            const personalLink1 = await createContentArtifact(personal.owner.id, 'deployment-target-link.v1', {});
+            const linked1 = await inTx(tx => linkDeploymentTargetInTx(tx, personal.owner.id, {
                 serverId,
-                environmentId: legacy.environment.id,
-                expectedRevision: legacy.environment.revision,
+                environmentId: personal.environment.id,
+                expectedRevision: personal.environment.revision,
                 requestKey: randomUUID(),
                 targetId: 'own-server',
                 role: 'runtime',
-                machines: [{ machineId: legacy.machine.id, installationId: legacy.installationId }],
-                ...legacyLink1,
+                machines: [{ machineId: personal.machine.id, installationId: personal.installationId }],
+                ...personalLink1,
             }));
             expect(linked1.ok).toBe(true);
             if (!linked1.ok) throw new Error(linked1.error);
 
             await db.artifactGrant.create({
                 data: {
-                    artifactId: legacyLink1.contentArtifactId,
+                    artifactId: personalLink1.contentArtifactId,
                     principalKind: 'account',
                     accountId: guest.id,
                     accessLevel: 'view',
-                    createdByAccountId: legacy.owner.id,
+                    createdByAccountId: personal.owner.id,
                 },
             });
             expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, {
                 serverId,
-                environmentId: legacy.environment.id,
+                environmentId: personal.environment.id,
             }))).ok).toBe(true);
 
-            const legacyLink2 = await createContentArtifact(legacy.owner.id, 'deployment-target-link.v1', {});
-            const replace = await captureSqlTelemetry(() => inTx(tx => linkDeploymentTargetInTx(tx, legacy.owner.id, {
+            const personalLink2 = await createContentArtifact(personal.owner.id, 'deployment-target-link.v1', {});
+            const replace = await captureSqlTelemetry(() => inTx(tx => linkDeploymentTargetInTx(tx, personal.owner.id, {
                 serverId,
-                environmentId: legacy.environment.id,
+                environmentId: personal.environment.id,
                 expectedRevision: linked1.revision,
                 replacesLinkId: linked1.targetLinkId,
                 expectedTargetLinkRevision: linked1.targetLinkRevision,
                 requestKey: randomUUID(),
                 targetId: 'own-server',
                 role: 'runtime',
-                machines: [{ machineId: legacy.machine.id, installationId: legacy.installationId }],
-                ...legacyLink2,
+                machines: [{ machineId: personal.machine.id, installationId: personal.installationId }],
+                ...personalLink2,
             })));
             const replaceResult = replace.result;
             expect(replaceResult.ok).toBe(true);
@@ -257,16 +257,16 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             expect(countStatements(replace.summary, 'SELECT', 'Artifact')).toBeLessThanOrEqual(10);
             expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, {
                 serverId,
-                environmentId: legacy.environment.id,
+                environmentId: personal.environment.id,
             }))).ok).toBe(true);
 
-            // Deployer-authored receipt on legacy owner=NULL personal Source
+            // Deployer-authored receipt on stored personal Source
             const deployerReceipt = await createContentArtifact(deployer.id, 'deployment-receipt.v1', { v: 1, operation: 'deploy' });
             await db.artifactGrant.create({
                 data: {
                     artifactId: deployerReceipt.contentArtifactId,
                     principalKind: 'account',
-                    accountId: legacy.owner.id,
+                    accountId: personal.owner.id,
                     accessLevel: 'admin',
                     createdByAccountId: deployer.id,
                 },
@@ -274,7 +274,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             const actionOperationId = randomUUID();
             const deployed = await inTx(tx => createDeploymentInTx(tx, deployer.id, {
                 serverId,
-                environmentId: legacy.environment.id,
+                environmentId: personal.environment.id,
                 targetLinkId: replaceResult.targetLinkId,
                 expectedRevision: replaceResult.revision,
                 expectedTargetLinkRevision: replaceResult.targetLinkRevision,
@@ -284,9 +284,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             }, 'deploy'));
             expect(deployed.ok).toBe(true);
             if (!deployed.ok || !('deploymentId' in deployed)) throw new Error(deployed.ok ? 'Expected receipt result' : deployed.error);
-            expect((await inTx(tx => readDeploymentReceiptInTx(tx, legacy.owner.id, {
+            expect((await inTx(tx => readDeploymentReceiptInTx(tx, personal.owner.id, {
                 serverId,
-                environmentId: legacy.environment.id,
+                environmentId: personal.environment.id,
                 deploymentId: deployed.deploymentId,
             }))).ok).toBe(true);
 
@@ -294,19 +294,19 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             await db.deployment.update({
                 where: { id: deployed.deploymentId },
                 data: {
-                    acceptedControllerMachineId: legacy.machine.id,
-                    acceptedControllerInstallationId: legacy.installationId,
-                    acceptedBuildMachineId: legacy.machine.id,
-                    acceptedBuildInstallationId: legacy.installationId,
+                    acceptedControllerMachineId: personal.machine.id,
+                    acceptedControllerInstallationId: personal.installationId,
+                    acceptedBuildMachineId: personal.machine.id,
+                    acceptedBuildInstallationId: personal.installationId,
                 },
             });
             const runningBody = {
                 serverId,
-                environmentId: legacy.environment.id,
+                environmentId: personal.environment.id,
                 deploymentId: deployed.deploymentId,
                 actionOperationId,
-                machineId: legacy.machine.id,
-                installationId: legacy.installationId,
+                machineId: personal.machine.id,
+                installationId: personal.installationId,
                 expectedRevision: deployed.deploymentRevision,
                 kind: 'stage' as const,
                 state: 'running' as const,
@@ -314,21 +314,21 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             const proof = signMachineInstallationProof({
                 payload: {
                     version: 1,
-                    machineId: legacy.machine.id,
-                    installationId: legacy.installationId,
-                    accountId: legacy.owner.id,
+                    machineId: personal.machine.id,
+                    installationId: personal.installationId,
+                    accountId: personal.owner.id,
                     deploymentTransition: {
                         serverId,
-                        environmentId: legacy.environment.id,
+                        environmentId: personal.environment.id,
                         deploymentId: deployed.deploymentId,
                         actionOperationId,
                         expectedRevision: deployed.deploymentRevision,
                         requestBodyDigest: computeDeploymentTransitionRequestDigestV1(runningBody),
                     },
                 },
-                privateKey: legacy.keys.secretKey,
+                privateKey: personal.keys.secretKey,
             });
-            expect((await inTx(tx => transitionDeploymentInTx(tx, legacy.owner.id, { ...runningBody, proof }))).ok).toBe(true);
+            expect((await inTx(tx => transitionDeploymentInTx(tx, personal.owner.id, { ...runningBody, proof }))).ok).toBe(true);
 
             console.log('[W24-E PG17 DEPLOYMENTS OBSERVED]', JSON.stringify({
                 dep10Sql: dep10.summary.sqlCount,
