@@ -3,7 +3,7 @@ import {
     type ExternalActionExecutionAuthorizationBindingV1,
     type ReviewedActionChildHttpProofV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, PLATFORM_FAILURE_SETUP_ROLE } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CREATE_CHILD_ROLE_V1, PLATFORM_FAILURE_SETUP_ROLE } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_PREVIEW_SETUP_CHILD_ROLE_V1, DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1,
     readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import type { Tx } from '@/storage/inTx';
@@ -32,6 +32,19 @@ export async function readDeploymentReviewedSetupHttpPurpose(
         // Receipt enrollment reads the template selected by this Update. The
         // existing preparation owner retains native admission and operand scope.
         return await readDeploymentEnvironmentContentPreparationHttpPurpose(tx, binding,
+            DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, proof, isHttpOperation) === true;
+    }
+    if (child.entry.role === DEPLOYMENT_TARGET_CREATE_CHILD_ROLE_V1) {
+        const admission = binding.deploymentLinkAdmission;
+        if (!admission) return false;
+        const artifactId = readArtifactId();
+        if (artifactId !== null) {
+            return await tx.deploymentEnvironment.findFirst({
+                where: { id: admission.environmentId, contentArtifactId: artifactId, deletedAt: null },
+                select: { id: true },
+            }) !== null;
+        }
+        return await readDeploymentLinkPreparationHttpPurpose(tx, binding,
             DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, proof, isHttpOperation) === true;
     }
     if (child.entry.role !== PLATFORM_FAILURE_SETUP_ROLE) {

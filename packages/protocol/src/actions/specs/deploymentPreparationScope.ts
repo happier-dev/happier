@@ -136,6 +136,7 @@ export function readDeploymentReviewedChildPlanV1(): readonly DeploymentReviewed
         && deploymentNativeAdmission.workerBuilds !== undefined,
       action: 'plugin', access: 'read' },
     { root: ids.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, role: ids.PLATFORM_FAILURE_SETUP_ROLE, action: 'plugin', access: 'read' },
+    { root: ids.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, role: ids.DEPLOYMENT_TARGET_CREATE_CHILD_ROLE_V1, action: 'plugin', access: 'read' },
     // The teardown preview also opens the root Environment's content and its own Links' content (Home reader).
     { root: ids.DEPLOYMENT_TEARDOWN_ACTION_ID_V1, role: DEPLOYMENT_TEARDOWN_PREVIEW_CHILD_ROLE_V1, action: 'plugin', access: 'read' },
     { root: ids.DEPLOYMENT_TEARDOWN_ACTION_ID_V1, role: DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1, action: 'plugin', access: 'read' },

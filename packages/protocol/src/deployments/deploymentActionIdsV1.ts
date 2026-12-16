@@ -15,6 +15,8 @@ export const RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 = 'deployments.publish' as 
 
 /** The reviewed observer setup consumes only its Link's admitted read scope. */
 export const PLATFORM_FAILURE_SETUP_ROLE = 'platform-failure.setup';
+/** The reviewed runtime target create child consumes only its Link's admitted Environment read scope. */
+export const DEPLOYMENT_TARGET_CREATE_CHILD_ROLE_V1 = 'create';
 
 export const DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1 = 'deployments.backups.test';
 export const DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 = 'deployments.backups.configure';
