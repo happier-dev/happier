@@ -791,8 +791,9 @@ describe('Environment binding pending-input hold', () => {
       artifactId: 'binding-choice', decision: 'approve', narrowedInput: chosen,
     }, phone)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
     expect(writes).toEqual([{ ...chosen, serverId: 'stable-home' }]);
-    expect(request).toMatchObject({ status: 'executed', actionArgs: pending,
-      decision: { kind: 'approve', narrowedInput: chosen } });
+    // A finished request keeps no inputs; its digest still names the original ones.
+    expect(request).toMatchObject({ status: 'executed', actionArgs: null, decision: { kind: 'approve' },
+      requestInputDigest: computeActionInputApprovalDigestV1('deployments.bindings.set', pending) });
     await executor.execute('approval.request.decide', { artifactId: 'binding-choice', decision: 'approve' }, phone);
     expect(writes).toHaveLength(1);
   });
@@ -2191,8 +2192,8 @@ describe('createActionExecutor (approvals)', () => {
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       ...(decidingHome ? { runtimeAccountId: 'account', serverId: 'profile', serverIdentityId: 'home' } : {}),
     });
-    expect(request.actionArgs).toEqual(actionArgs);
     if (addsItem) {
+      expect(request.actionArgs).toEqual(actionArgs);
       expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
       expect(request.status).toBe('open');
       expect(effects).toEqual([]);
@@ -2207,7 +2208,9 @@ describe('createActionExecutor (approvals)', () => {
         expect(request).toMatchObject({ status: 'executed', execution: { ok: true } });
       }
       expect(effects).toEqual([narrowedInput]);
-      expect(request.decision).toMatchObject({ narrowedInput });
+      // A finished request keeps no inputs; its digest still names the original ones.
+      expect(request).toMatchObject({ actionArgs: null, decision: { kind: 'approve' },
+        requestInputDigest: computeActionInputApprovalDigestV1(actionId, actionArgs) });
       expect(verifiedInputs.length).toBeGreaterThan(0);
       expect(verifiedInputs.every(input => isDeepStrictEqual(input, actionArgs))).toBe(true);
     }
@@ -2733,12 +2736,19 @@ describe('createActionExecutor (approvals)', () => {
         ? { kind: 'plugin' as const, pluginId: 'acme.author', contributionLocalId: 'surface',
             sourceCustody: { kind: 'development' as const, registeredRootId: 'plugin-root' } }
         : { kind: 'host' as const };
-      // No present-user floor: the user's waiver on this surface runs it directly.
       settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
-      expect(await executor.execute(actionId, input, {
+      const waived = await executor.execute(actionId, input, {
         surface, authority: 'account_automation', actionCaller,
-      })).toMatchObject({ ok: true });
-      expect(effects).toEqual([actionId]);
+      });
+      if (actionId === 'account.apiTokens.update' && surface === 'agent') {
+        // Update can widen what a token may do, so an Agent waiver doesn't answer it.
+        expect(waived).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(request).toMatchObject({ status: 'open', deciderRequirement: 'person' });
+        expect(effects).toEqual([]);
+      } else {
+        expect(waived).toMatchObject({ ok: true });
+        expect(effects).toEqual([actionId]);
+      }
       effects.length = 0;
       settings = ActionsSettingsV1Schema.parse({ v: 1 });
       expect(await executor.execute(actionId, input, {
