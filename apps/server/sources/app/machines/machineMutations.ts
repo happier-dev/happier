@@ -152,6 +152,8 @@ export type MachineRegistrationCredential = Readonly<{
     managedEnrollment?: MachineEnrollmentCorrelationV1;
     signInId?: string;
     rePairInstallation?: VerifiedMachineInstallationIdentity;
+    /** From `readKeyReplacementRePairFingerprint`: this re-pair follows the Account's key replacement. */
+    keyReplacementRePairFingerprint?: string;
     restrictedMachine?: RestrictedMachineCredentialScopeV1;
 }>;
 
@@ -234,11 +236,13 @@ export async function bindMachineRegistrationCredentialInTx(
         return;
     }
     if (previousSignInId) {
-        // A retained terminal binding has no row to delete. Leave it available to Remove.
-        if (!await revokeAccountSignInInTx(tx, machine.accountId, previousSignInId)) {
+        // A retained terminal binding has no row to delete. Leave it available to Remove. The Account's key
+        // replacement already deleted every sign-in, so approving the same Machine again has none to revoke.
+        if (await revokeAccountSignInInTx(tx, machine.accountId, previousSignInId)) {
+            afterTx(tx, () => eventRouter.disconnectSignInSockets(machine.accountId, previousSignInId));
+        } else if (!explicitlyRePairing || !credential.keyReplacementRePairFingerprint) {
             throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
         }
-        afterTx(tx, () => eventRouter.disconnectSignInSockets(machine.accountId, previousSignInId));
     }
     await tx.machine.update({
         where: { accountId_id: { accountId: machine.accountId, id: machine.id } },

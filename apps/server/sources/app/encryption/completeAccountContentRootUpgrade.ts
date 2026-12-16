@@ -12,9 +12,9 @@ async function* findBlockingMachineReadersInTx(
     legacySignInsRevoked: boolean,
     { binding }: AccountPqEnrollmentV1,
 ): AsyncGenerator<string> {
-    const { ownPersistentMachineContentReaderWhere } = await import("@/app/machines/machinePredecessorInstallations");
+    const { ownPersistentMachinePredecessorWhere } = await import("@/app/machines/machinePredecessorInstallations");
     const readers = await tx.machine.findMany({
-        where: { accountId, ...ownPersistentMachineContentReaderWhere },
+        where: { accountId, ...ownPersistentMachinePredecessorWhere },
         select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
             dataEncryptionKey: true, contentRootUpgradeV1: true, installationXWingPublicKey: true },
         orderBy: { id: "asc" },

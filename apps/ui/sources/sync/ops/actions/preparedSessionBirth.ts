@@ -6,7 +6,6 @@ import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { buildSessionCreationCorrespondence, buildSessionHostOnboardingInputV1, commitPreparedSessionBirthV1,
     normalizeSessionCreationOrganizationPlacementV1, sessionCreationCorrespondenceMatchesV1,
     SessionInitialAccessEnvelopeHostError, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, SessionCreationHostContinuationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -126,9 +125,12 @@ export async function createUiPreparedSessionBirthV1(
     const installationId = machine?.installationId;
     const installationPublicKey = readMachineInstallationPublicKey(machine?.installationPublicKey);
     if (!machine || !installationId || !installationPublicKey) return { type: 'error', code: 'target_unavailable', retryable: true };
-    const ownsMachine = machine.access?.custodian.accountId === account.accountId;
-    const ownCloudMachine = ownsMachine && Boolean(machine.managedMachineRef || machine.deploymentApp);
-    const ownContentRootTarget = ownsMachine && machine.access?.resourceMode === 'e2ee' && machine.kind === 'persistent' && !ownCloudMachine;
+    // The person's own Full Cloud Machine takes the current format once the recovery key was replaced: nothing else
+    // opens a new Session key then. Before that its starts keep the format every supported Home accepts for it.
+    const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
+        && machine.access?.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.deploymentApp
+        && (!machine.managedMachineRef || (machine.accessClass === 'full'
+            && Boolean(accountEncryption.identity?.rotatedContentKeyFingerprint)));
     const writesSessionSelf = accountMode === 'e2ee'
         && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
     if (!writesSessionSelf) requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
@@ -180,14 +182,6 @@ export async function createUiPreparedSessionBirthV1(
         materializationIdentity: generateConnectedServiceMaterializationIdentityV1({ randomBytes }) });
     const accountOwnerContent = await resolveSessionOwnerContentForWrite({ credentials: account.credentials,
         identity: accountEncryption.identity ?? { mode: accountMode }, encryption, serverId: account.serverId });
-    // Stopgap until the installation-sealed Cloud Machine start, led by FIXER-2-1215: after a recovery-key
-    // replacement only the current root opens a new Session key, and a Cloud Machine is not admitted to read with it.
-    if (accountOwnerContent.recoveryRotated && ownCloudMachine) {
-        accountOwnerContent.release?.();
-        return { type: 'error', code: 'target_unavailable', retryable: false, effectAttempted: false,
-            failureCause: projectActionFailureCauseV1({ code: 'session_input_target_unavailable' }, 'session.create',
-                { allowUnknownErrorCode: true }) };
-    }
     const result = await commitPreparedSessionBirthV1({
         commit: async () => {
             const created = await createSessionCreateOrLoad({ credentials: account.credentials, accountMode, encryption,

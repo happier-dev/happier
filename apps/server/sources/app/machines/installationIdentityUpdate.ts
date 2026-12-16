@@ -50,9 +50,14 @@ export type InstallationIdentityUpdateResolution =
     }>
     | Readonly<{ ok: false; reason: string }>;
 
+/**
+ * `keyReplacementRePairFingerprint` comes only from `readKeyReplacementRePairFingerprint`: the same installation,
+ * approved again after the Account's key replacement, may store the Account's current content-key fingerprint.
+ */
 export function resolveInstallationIdentityUpdate(
     machine: ExistingMachineInstallationIdentity,
     identity: VerifiedMachineInstallationIdentity | null,
+    keyReplacementRePairFingerprint: string | null = null,
 ): InstallationIdentityUpdateResolution {
     if (!identity) {
         return { ok: true, data: {} };
@@ -66,17 +71,20 @@ export function resolveInstallationIdentityUpdate(
         dataEncryptionKey: machine.dataEncryptionKey,
         contentPublicKeyFingerprint: identity.contentPublicKeyFingerprint,
     });
+    const changesInstallationId = machine.installationId !== identity.installationId;
+    const changesSigningKey = !machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey);
+    const replacingInstallation = changesInstallationId || changesSigningKey;
+    const adoptsCurrentFingerprint = !replacingInstallation && keyReplacementRePairFingerprint !== null
+        && incomingFingerprint === keyReplacementRePairFingerprint;
     if (
         currentFingerprint
         && incomingFingerprint
         && currentFingerprint !== incomingFingerprint
+        && !adoptsCurrentFingerprint
     ) {
         return { ok: false, reason: "content_public_key_fingerprint_mismatch" };
     }
-
-    const changesInstallationId = machine.installationId !== identity.installationId;
-    const changesSigningKey = !machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey);
-    const replacingInstallation = changesInstallationId || changesSigningKey;
+    const storedFingerprint = adoptsCurrentFingerprint ? incomingFingerprint : currentFingerprint ?? incomingFingerprint;
     if (!replacingInstallation && machine.installationXWingPublicKey && identity.installationXWingPublicKey
         && !machineInstallationPublicKeysEqual(machine.installationXWingPublicKey, identity.installationXWingPublicKey)) {
         return { ok: false, reason: "installation_xwing_recipient_conflict" };
@@ -105,8 +113,8 @@ export function resolveInstallationIdentityUpdate(
             ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
             ...(writesBinding ? { installationBinding: nextBinding as MachineInstallationBindingV1 | null } : {}),
             ...(writesSelfBinding ? { installationKeySelfBindingV1: incomingSelfBinding } : {}),
-            ...((machine.contentPublicKeyFingerprint ?? null) !== (currentFingerprint ?? incomingFingerprint)
-                ? { contentPublicKeyFingerprint: currentFingerprint ?? incomingFingerprint }
+            ...((machine.contentPublicKeyFingerprint ?? null) !== storedFingerprint
+                ? { contentPublicKeyFingerprint: storedFingerprint }
                 : {}),
         },
     };

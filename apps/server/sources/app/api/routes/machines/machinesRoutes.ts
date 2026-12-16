@@ -4,6 +4,7 @@ import { isPersistentMachine } from "@happier-dev/protocol/machines/machineKind"
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { changesMachineInstallationKey, resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
+import { readKeyReplacementRePairFingerprint } from "@/app/machines/keyReplacementRePair";
 import { Fastify } from "../../types";
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { z } from "zod/mini";
@@ -512,6 +513,9 @@ export function machinesRoutes(app: Fastify) {
                     contentPublicKey: true,
                     contentPublicKeySig: true,
                     pqSigningPublicKey: true,
+                    pqRecoveryRotationProofV1: true,
+                    legacySignInsRevoked: true,
+                    xWingContentPublicKey: true,
                 },
             }),
             db.machine.findFirst({
@@ -833,6 +837,9 @@ export function machinesRoutes(app: Fastify) {
                 throw error;
             }
         };
+        const keyReplacementRePairFingerprint = rePairSignIn && machine ? readKeyReplacementRePairFingerprint({
+            account: accountStorageState, machine, rePairInstallation: verifiedInstallationIdentity ?? undefined,
+        }) : null;
         const registrationCredential = {
             managedEnrollment,
             ...(restricted ? { restrictedMachine: restricted, installationDataEncryptionKey } : {}),
@@ -843,6 +850,7 @@ export function machinesRoutes(app: Fastify) {
                 : request.authLegacySignIn || (terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment)
                     ? undefined : request.authSignInId ?? terminalCredential?.signInId,
             ...(rePairSignIn && verifiedInstallationIdentity ? { rePairInstallation: verifiedInstallationIdentity } : {}),
+            ...(keyReplacementRePairFingerprint ? { keyReplacementRePairFingerprint } : {}),
         };
 
         try {
@@ -860,7 +868,8 @@ export function machinesRoutes(app: Fastify) {
                 return reply.code(410).send({ error: 'machine_revoked' });
             }
 
-            const installationIdentityUpdate = resolveInstallationIdentityUpdate(machine, verifiedInstallationIdentity);
+            const installationIdentityUpdate = resolveInstallationIdentityUpdate(machine, verifiedInstallationIdentity,
+                keyReplacementRePairFingerprint);
             if (!installationIdentityUpdate.ok) {
                 return reply.code(400).send({ error: "invalid-params", reason: installationIdentityUpdate.reason });
             }
@@ -943,7 +952,8 @@ export function machinesRoutes(app: Fastify) {
                     }
 
                     assertLegacyMachineRegistrationAllowed(current, verifiedInstallationIdentity, registrationCredential);
-                    const currentInstallationIdentityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity);
+                    const currentInstallationIdentityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity,
+                        keyReplacementRePairFingerprint);
                     if (!currentInstallationIdentityUpdate.ok) {
                         return { error: 'invalid_installation_identity' as const, reason: currentInstallationIdentityUpdate.reason };
                     }
@@ -1141,7 +1151,8 @@ export function machinesRoutes(app: Fastify) {
                                     if (!current || current.revokedAt) throw new ManagedMachineError("enrollment_retired");
                                     let winningMachine: Omit<typeof current, 'managedResource'> = current;
                                     assertLegacyMachineRegistrationAllowed(current, verifiedInstallationIdentity, registrationCredential);
-                                    const identityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity);
+                                    const identityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity,
+                                        keyReplacementRePairFingerprint);
                                     if (!identityUpdate.ok) throw new MachineRegistrationReplacementError(400, identityUpdate.reason);
                                     const requiredSignInId = changesMachineInstallationKey(identityUpdate.data)
                                         ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)

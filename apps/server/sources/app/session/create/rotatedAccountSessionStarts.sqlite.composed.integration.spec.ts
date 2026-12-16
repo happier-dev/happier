@@ -16,6 +16,7 @@ import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
 import { kvRoutes } from "@/app/api/routes/kv/kvRoutes";
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
@@ -262,6 +263,57 @@ describe("Session starts after the Account's recovery key was rotated", () => {
             });
             // Booleans only: a failing matcher must never print key bytes.
             expect(opened !== null && Buffer.compare(opened, dataKey) === 0).toBe(true);
+        });
+    });
+
+    it("starts and reopens a current-format Session on the owner's ready Cloud Machine, and not on a Restricted or deployment App one", async () => {
+        const seed = ++accountSeed;
+        const account = await createRotatedE2eeAccount({ seed });
+        const homeId = await getOrCreateServerIdentityId();
+        const cloudMachine = async (name: string, row: Readonly<{ accessClass?: "restricted"; deploymentAppDeploymentId?: string }> = {}) => {
+            const installation = tweetnacl.sign.keyPair();
+            const machineId = randomUUID();
+            const installationId = `${name}-installation`;
+            await db.machine.create({ data: { id: machineId, accountId: account.accountId, metadata: "{}", installationId,
+                installationPublicKey: Buffer.from(installation.publicKey), ...row } });
+            await db.managedMachine.create({ data: { homeId, custodianAccountId: account.accountId, enrolledMachineId: machineId,
+                admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: "bound", wakeOnAcceptedMessage: false,
+                launch: { provider: { pluginId: "fixture.compute", localId: "compute" }, schemaVersion: 1, name, choices: {} },
+                retention: { kind: "until-delete" } } });
+            await db.machine.update({ where: { id: machineId }, data: { contentRootUpgradeV1: await createReadyMachineContentRootSlot({
+                accountId: account.accountId, machineId, installationId, installation, currentRecipient: account.currentRecipient,
+            }) } });
+            return { machineId, installationId };
+        };
+        const recoveryLocator = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seed)).publicKey;
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const dataKey = new Uint8Array(randomBytes(32));
+            const birth = (launch: Readonly<{ machineId: string; installationId: string }>, tag = randomUUID()) => postCurrentFormatBirth(app, {
+                accountId: account.accountId, contentRoot: account.rotatedRoot, dataKey, tag, launch });
+            const cloud = await cloudMachine("cloud");
+            const created = await birth(cloud, "cloud-session");
+            expect(created.statusCode, created.body).toBe(200);
+            expect(created.json()).toMatchObject({ created: true });
+            const reopened = await birth(cloud, "cloud-session");
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json()).toMatchObject({ created: false, session: { id: created.json().session.id } });
+            const opened = openSessionDataEncryptionKey({
+                credential: { token: "other-device", encryption: { type: "rotatedContent", contentRoot: account.rotatedRoot, recoveryLocator } },
+                encryptedDataEncryptionKeyBase64: reopened.json().session.dataEncryptionKey,
+            });
+            // Booleans only: a failing matcher must never print key bytes.
+            expect(opened !== null && Buffer.compare(opened, dataKey) === 0).toBe(true);
+
+            const replacedInstallation = await birth({ machineId: cloud.machineId, installationId: "replaced-installation" });
+            expect(replacedInstallation.statusCode).toBe(409);
+            expect(replacedInstallation.json()).toEqual({ error: "session-content-root-upgrade-pending" });
+            for (const excluded of [await cloudMachine("restricted", { accessClass: "restricted" }),
+                await cloudMachine("deployment-app", { deploymentAppDeploymentId: `deployment-${account.accountId}` })]) {
+                const refused = await birth(excluded);
+                expect(refused.statusCode).toBe(400);
+                expect(refused.json()).toEqual({ error: "invalid-params" });
+            }
+            expect(await db.session.count({ where: { accountId: account.accountId } })).toBe(1);
         });
     });
 

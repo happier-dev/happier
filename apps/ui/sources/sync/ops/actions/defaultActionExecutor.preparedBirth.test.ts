@@ -19,7 +19,6 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@hap
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -53,8 +52,6 @@ const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFix
 const { readUiOwnedSessionForAction } = await import('./botTemplateActionDeps');
 const { buildResumeSessionBaseOptionsFromSession } = await import('@/sync/domains/session/resume/resumeSessionBase');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
-const { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } = await import('./sessionSpawnFailurePresentation');
-const { t } = await import('@/text');
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
 const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
@@ -131,7 +128,7 @@ it.each([
 });
 
 it.each([
-    { recoveryKey: 'replaced', target: 'cloud', accessClass: 'full', expected: 'refused' },
+    { recoveryKey: 'replaced', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
     { recoveryKey: 'replaced', target: 'cloud', accessClass: 'restricted', expected: 'access_denied' },
     { recoveryKey: 'replaced', target: 'persistent', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
     { recoveryKey: 'original', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_LEGACY_TAG },
@@ -183,18 +180,6 @@ it.each([
         }, { beforeLaunch: async () => {}, hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' } });
         if (expected === 'access_denied') {
             await expect(started).rejects.toMatchObject({ code: 'access_denied' });
-        } else if (expected === 'refused') {
-            const result = await started;
-            expect(result).toMatchObject({ type: 'error', code: 'target_unavailable', retryable: false, effectAttempted: false,
-                failureCause: { phase: 'session.create', errorCode: 'session_input_target_unavailable' } });
-            if (result.type !== 'error') throw new Error('Expected a refusal');
-            const copy = t('errors.recoveryKeyReplacedCloudMachine');
-            expect(copy).not.toBe('errors.recoveryKeyReplacedCloudMachine');
-            expect(copy).not.toContain('session_input_target_unavailable');
-            // New Session reads the spawn result out of the template Action's failure details.
-            expect(resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details')).toBe(copy);
-            expect(resolveSessionSpawnNewResultFailureMessage(result)).toBe(copy);
-            expect(resolveSessionSpawnNewActionFailureMessage(projectSessionSpawnNewRefusalFailureV1(result))).toBe(copy);
         } else {
             await expect(started).rejects.toBeDefined();
         }

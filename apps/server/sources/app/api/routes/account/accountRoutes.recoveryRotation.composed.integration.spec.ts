@@ -44,15 +44,18 @@ import { createAccountPqCurrentBindingSigningInput } from '@happier-dev/protocol
 import { signMachineInstallationBindingV1, tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import * as terminalProvisioning from '@happier-dev/protocol/crypto/terminalProvisioningV2';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineInstallationDataKeyEnvelopeV1, sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { auth } from '@/app/auth/auth';
 import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachineContentKeyInTx';
+import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
+import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerTerminalAuthRequestRoutes } from '../auth/registerTerminalAuthRequestRoutes';
 import { resolveTerminalAuthRequestPolicyFromEnv } from '../auth/terminalAuthRequestPolicy';
@@ -405,6 +408,143 @@ describe('Account recovery key rotation', () => {
                 method: 'POST', url: rotationPath, headers: headers(token), payload,
             });
 
+            const readAccountRecipient = async (token: string, machineId: string): Promise<unknown> => {
+                const response = await app.inject({ method: 'GET', url: `/v1/machines/${machineId}/content-key/transition`, headers: headers(token) });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().accountRecipient?.signedXWingRecipient;
+            };
+            // A Machine key conversion sealed as clients seal it: to the signed recipient the Home returned, which
+            // must name the key derived from the root this client holds.
+            const convertMachineKey = async (input: Readonly<{ token: string; machineId: string; root: Uint8Array;
+                signedXWingRecipient?: unknown; unnamedRecipient?: true }>) => {
+                const sealed = await sealAccountRecipientDataKey({ purpose: 'machine', randomBytes, dataKey: new Uint8Array(randomBytes(32)),
+                    recipient: await requireOwnAccountSealRecipientV1({ homeId,
+                        signedXWingRecipient: input.signedXWingRecipient ?? await readAccountRecipient(input.token, input.machineId),
+                        own: { accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(input.root) } }) });
+                const row = await db.machine.findUniqueOrThrow({ where: { id: input.machineId } });
+                const response = await app.inject({ method: 'POST', url: `/v1/machines/${input.machineId}/content-key/transition`,
+                    headers: headers(input.token), payload: { machineId: input.machineId,
+                        expected: { dataEncryptionKey: Buffer.from(row.dataEncryptionKey!).toString('base64'),
+                            metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion },
+                        next: { dataEncryptionKey: sealed.encryptedDataKey, metadata: 'encrypted-metadata-next', daemonState: null },
+                        ...(input.unnamedRecipient ? {} : {
+                            recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint }) } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().kind;
+            };
+
+            // The person's own Cloud Machine: a pairing approved by a device holding `root`, its registration, and the
+            // daemon's own read and readiness report signed by its installation. Managed creation is outside this
+            // route harness, so the Cloud Machine link and its access are the row facts under test.
+            type CloudPairing = Readonly<{ approverToken: string; root: Uint8Array; recoveryLocator: Uint8Array; accountXWingPk: string;
+                recoverySecret: Uint8Array; accountMlDsa65Pk: string }>;
+            const claimCloudSignIn = async ({ approverToken, root, recoveryLocator }: CloudPairing) => {
+                const terminal = tweetnacl.box.keyPair();
+                const claim = randomBytes(32);
+                const publicKey = encodeBase64(terminal.publicKey);
+                const started = await app.inject({ method: 'POST', url: '/v1/auth/request', payload: {
+                    publicKey, supportsV2: true, claimSecretHash: createHash('sha256').update(claim).digest('base64url') } });
+                expect(started.statusCode, started.body).toBe(200);
+                const keys = { terminalEphemeralPublicKey: terminal.publicKey, pairingSecret: new Uint8Array(randomBytes(32)),
+                    createdAtMs: 1, expiresAtMs: 100, randomBytes };
+                const approved = await app.inject({ method: 'POST', url: '/v1/auth/response', headers: headers(approverToken), payload: {
+                    publicKey, responseKind: 'rotatedContent', response: encodeBase64(terminalProvisioning.sealTerminalProvisioningV3Response(
+                        keys, { type: 'rotatedContent', contentRoot: root, recoveryLocator })) } });
+                expect(approved.statusCode, approved.body).toBe(200);
+                const claimed = await app.inject({ method: 'POST', url: '/v1/auth/request/claim', payload: {
+                    publicKey, claimSecret: toWire(claim) } });
+                expect(claimed.statusCode, claimed.body).toBe(200);
+                const token = claimed.json<{ token: string }>().token;
+                const signInId = (await auth.verifyToken(token))?.signIn?.id;
+                if (!signInId) throw new Error('Expected claimed terminal sign-in provenance');
+                return { token, signInId };
+            };
+            const pairCloudMachine = async (input: CloudPairing & Readonly<{ name: string; computer?: true;
+                row?: Readonly<{ accessClass?: 'restricted'; deploymentAppDeploymentId?: string }> }>) => {
+                let pairing: CloudPairing = input;
+                let signIn = await claimCloudSignIn(pairing);
+                const machineId = `${input.name}-${accountId}`;
+                const installationId = `${input.name}-installation-${accountId}`;
+                const installation = tweetnacl.sign.keyPair();
+                const recipient = await createXWingDraft11Recipient(randomBytes(32));
+                const xwingPk = toWire(recipient.publicKey);
+                recipient.secretKey.fill(0);
+                const register = async (rePair?: Readonly<{ metadata: string; dataEncryptionKey: string | null;
+                    installation?: tweetnacl.SignKeyPair; accountXWingPk?: string }>) => {
+                    const key = rePair?.installation ?? installation;
+                    const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(
+                        decodeBase64(rePair?.accountXWingPk ?? pairing.accountXWingPk, 'base64url'));
+                    // The approving device signs the installation binding under the Account's current key.
+                    const installationBinding = rePair ? await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId, machineId,
+                        installationId, installationEd25519Pk: toWire(key.publicKey), installationXWingPk: xwingPk },
+                        recoverySecret: pairing.recoverySecret, accountMlDsa65Pk: pairing.accountMlDsa65Pk,
+                        randomBytes: length => new Uint8Array(randomBytes(length)) }) : undefined;
+                    return await app.inject({ method: 'POST', url: '/v1/machines', headers: headers(signIn.token), payload: {
+                        id: machineId, installationId, installationPublicKey: toWire(key.publicKey),
+                        installationXWingPublicKey: xwingPk, contentPublicKeyFingerprint,
+                        metadata: rePair?.metadata ?? 'encrypted-metadata',
+                        dataEncryptionKey: rePair ? rePair.dataEncryptionKey : encodeBase64(
+                            createMachineDataEncryptionKeyV1({ contentRoot: pairing.root, randomBytes }).dataEncryptionKey),
+                        installationProof: signMachineInstallationProof({ privateKey: toWire(key.secretKey), payload: {
+                            version: 1, accountId, machineId, installationId, installationXWingPublicKey: xwingPk, contentPublicKeyFingerprint,
+                            ...(rePair ? { rePairSignInId: signIn.signInId } : {}) } }),
+                        ...(rePair ? { rePairSignIn: true, installationBinding } : {}),
+                    } });
+                };
+                const registered = await register();
+                expect(registered.statusCode, registered.body).toBe(200);
+                if (!input.computer) await db.managedMachine.create({ data: { homeId, custodianAccountId: accountId, enrolledMachineId: machineId,
+                    admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', wakeOnAcceptedMessage: false,
+                    launch: { provider: { pluginId: 'fixture.compute', localId: 'compute' }, schemaVersion: 1, name: input.name, choices: {} },
+                    retention: { kind: 'until-delete' } } });
+                if (input.row) await db.machine.update({ where: { id: machineId }, data: input.row });
+                const path = buildMachineContentRootUpgradePathV1(machineId);
+                const readiness = () => {
+                    const request: MachineContentRootUpgradeRequestV1 = { v: 1, homeId, accountId, machineId, installationId,
+                        signInId: signIn.signInId, installationEd25519Pk: toWire(installation.publicKey), xwingPk };
+                    const ack: MachineContentRootUpgradeDirectAckV1 = { v: 1, requestId: computeMachineContentRootRequestIdV1(request),
+                        accountXWingPk: pairing.accountXWingPk, source: 'paired' };
+                    return { request, ack };
+                };
+                return {
+                    machineId,
+                    // The daemon's first step: read the upgrade state with its installation proof.
+                    read: () => {
+                        const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const, machineId, installationId,
+                            issuedAt: Date.now(), nonce: randomUUID(), method: 'GET' as const, path,
+                            bodySha256Base64Url: createHash('sha256').update(stringifyPluginInstallationManifestCanonicalJsonV1(null)).digest('base64url') };
+                        const signatureBase64Url = toWire(tweetnacl.sign.detached(
+                            createPluginInstallationManifestPublisherSigningInputV1({ proof }), installation.secretKey));
+                        return app.inject({ method: 'GET', url: path, headers: { ...headers(signIn.token),
+                            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: Buffer.from(JSON.stringify({ proof: {
+                                ...proof, signatureBase64Url } })).toString('base64url') } });
+                    },
+                    acknowledge: () => {
+                        const { request, ack } = readiness();
+                        return app.inject({ method: 'POST', url: path, headers: headers(signIn.token), payload: {
+                            op: 'acknowledge', request: { op: 'request', request,
+                                installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) },
+                            ack, installationSignature: toWire(tweetnacl.sign.detached(
+                                createMachineContentRootDirectAcknowledgementInputV1(ack), installation.secretKey)) } });
+                    },
+                    target: (target: Readonly<{ installationId?: string }> = {}) => inTx(tx => readOwnSessionContentRootTargetInTx(tx, {
+                        accountId, machineId, installationId: target.installationId ?? installationId })),
+                    convertKey: () => convertMachineKey({ token: signIn.token, machineId, root: pairing.root }),
+                    // Approve again: a device holding the current root approves a new pairing, and the same Machine re-pairs.
+                    approveAgain: async (next: CloudPairing, change: Readonly<{ installation?: tweetnacl.SignKeyPair;
+                        accountXWingPk?: string }> = {}) => {
+                        pairing = next;
+                        signIn = await claimCloudSignIn(next);
+                        const current = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+                        return await register({ metadata: current.metadata, ...change,
+                            dataEncryptionKey: current.dataEncryptionKey ? encodeBase64(current.dataEncryptionKey) : null });
+                    },
+                    stored: () => db.machine.findUniqueOrThrow({ where: { id: machineId },
+                        select: { signInId: true, installationBinding: true, contentPublicKeyFingerprint: true } }),
+                    signInId: () => signIn.signInId,
+                };
+            };
+
             const rotate = async (args: {
                 token: string; currentSecret: Uint8Array; newSecret: Uint8Array;
                 roots: Uint8Array[]; expectedRevision: number; beforeCommit?: () => Promise<void>;
@@ -500,7 +640,7 @@ describe('Account recovery key rotation', () => {
             const apiTokenId = randomUUID();
             const apiToken = await auth.createApiToken({
                 accountId, tokenId: apiTokenId,
-                label: await prepareE2eeAccountApiTokenLabel(accountId, apiTokenId, 'Automated deployment'),
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, apiTokenId, 'Automated deployment'),
             });
             expect((await auth.verifyPat(apiToken.token)).ok).toBe(true);
             const pendingBeforeRotation = await issue();
@@ -588,7 +728,17 @@ describe('Account recovery key rotation', () => {
                 expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toEqual(machine);
             }
             expect((await prepare(activeAfterFirst)).historyCapsule).toBe(toWire(first.history));
+            // A Cloud Machine set up and ready before the next replacement; it must be approved again after it.
+            const afterFirst = { approverToken: activeAfterFirst, root: first.newRoot, accountXWingPk: first.xWingDraft11Pk,
+                recoveryLocator: locator, recoverySecret: nextSecret, accountMlDsa65Pk: first.mlDsa65Pk };
+            const earlierMachines = [await pairCloudMachine({ ...afterFirst, name: 'cloud-earlier' }),
+                await pairCloudMachine({ ...afterFirst, name: 'computer-earlier', computer: true })];
+            for (const earlier of earlierMachines) {
+                expect((await earlier.acknowledge()).statusCode).toBe(200);
+                expect(await earlier.target()).toBe('ready');
+            }
 
+            const firstRecipient = await readAccountRecipient(activeAfterFirst, earlierMachines[0].machineId);
             const newestSecret = new Uint8Array(32).fill(59);
             const second = await rotate({ token: activeAfterFirst, currentSecret: nextSecret,
                 newSecret: newestSecret, roots: [contentRoot, first.newRoot], expectedRevision: 3 });
@@ -750,20 +900,8 @@ describe('Account recovery key rotation', () => {
             expect(pairedRegistration.statusCode, pairedRegistration.body).toBe(200);
             // A wrap under the current root is admitted only once this installation acknowledged the current binding,
             // and only from a proposal that names that binding: a root of an earlier generation is refused.
-            const convertPairedMachineKey = async (proposal: Readonly<{ root: Uint8Array; accountXWingPk?: string }> = {
-                root: second.newRoot, accountXWingPk: second.xWingDraft11Pk }) => {
-                const row = await db.machine.findUniqueOrThrow({ where: { id: pairedMachineId } });
-                const response = await app.inject({ method: 'POST', url: `/v1/machines/${pairedMachineId}/content-key/transition`,
-                    headers: headers(pairedWire.token), payload: { machineId: pairedMachineId,
-                        expected: { dataEncryptionKey: wire(row.dataEncryptionKey!),
-                            metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion },
-                        next: { dataEncryptionKey: wire(createMachineDataEncryptionKeyV1({ contentRoot: proposal.root, randomBytes }).dataEncryptionKey),
-                            metadata: 'encrypted-metadata-next', daemonState: null },
-                        ...(proposal.accountXWingPk ? { accountXWingPk: proposal.accountXWingPk } : {}) } });
-                expect(response.statusCode, response.body).toBe(200);
-                return response.json().kind;
-            };
-            expect(await convertPairedMachineKey()).toBe('refused');
+            const paired = { token: pairedWire.token, machineId: pairedMachineId };
+            expect(await convertMachineKey({ ...paired, root: second.newRoot })).toBe('refused');
             const pairedRequest = { ...request, machineId: pairedMachineId, installationId: pairedInstallationId,
                 installationEd25519Pk, signInId: pairedSignInId, xwingPk: installationXWingPublicKey };
             const pairedAck = { ...ack, requestId: computeMachineContentRootRequestIdV1(pairedRequest), source: 'paired' as const };
@@ -779,10 +917,56 @@ describe('Account recovery key rotation', () => {
             expect(pairedAcknowledgement.statusCode, pairedAcknowledgement.body).toBe(200);
             expect(pairedAcknowledgement.json()).toEqual({ phase: 'ready' });
             // A proposal from the previous generation waits out rotation and re-acknowledgement: it is still refused.
-            expect(await convertPairedMachineKey({ root: first.newRoot })).toBe('refused');
-            expect(await convertPairedMachineKey({ root: first.newRoot, accountXWingPk: first.xWingDraft11Pk })).toBe('refused');
-            expect(await convertPairedMachineKey({ root: second.newRoot })).toBe('refused');
-            expect(await convertPairedMachineKey()).toBe('committed');
+            expect(await convertMachineKey({ ...paired, root: first.newRoot, signedXWingRecipient: firstRecipient, unnamedRecipient: true })).toBe('refused');
+            expect(await convertMachineKey({ ...paired, root: first.newRoot, signedXWingRecipient: firstRecipient })).toBe('refused');
+            expect(await convertMachineKey({ ...paired, root: second.newRoot, unnamedRecipient: true })).toBe('refused');
+            expect(await convertMachineKey({ ...paired, root: second.newRoot })).toBe('committed');
+
+            const current = { approverToken: currentToken, root: second.newRoot, recoveryLocator: locator,
+                accountXWingPk: second.xWingDraft11Pk, recoverySecret: newestSecret, accountMlDsa65Pk: second.mlDsa65Pk };
+            const cloud = await pairCloudMachine({ ...current, name: 'cloud-full' });
+            expect(await cloud.target()).toBe('upgrade-pending');
+            expect(await cloud.convertKey()).toBe('refused');
+            expect((await cloud.read()).statusCode).toBe(200);
+            const cloudAcknowledgement = await cloud.acknowledge();
+            expect(cloudAcknowledgement.statusCode, cloudAcknowledgement.body).toBe(200);
+            expect(cloudAcknowledgement.json()).toEqual({ phase: 'ready' });
+            expect(await cloud.target()).toBe('ready');
+            expect(await cloud.target({ installationId: `replaced-installation-${accountId}` })).toBe('upgrade-pending');
+            expect(await cloud.convertKey()).toBe('committed');
+            for (const excluded of [await pairCloudMachine({ ...current, name: 'cloud-restricted', row: { accessClass: 'restricted' } }),
+                await pairCloudMachine({ ...current, name: 'cloud-deployment-app', row: { deploymentAppDeploymentId: `deployment-${accountId}` } })]) {
+                expect((await excluded.read()).statusCode).toBe(403);
+                expect((await excluded.acknowledge()).statusCode).toBe(403);
+                expect(await excluded.target()).toBe('unavailable');
+            }
+            // Approving again stays as strict as ordinary registration for a different installation key, a content key
+            // that isn't the Account's current one, and an Account whose older sign-ins were never revoked.
+            const [refusedEarlier] = earlierMachines;
+            const beforeRefusals = await refusedEarlier.stored();
+            const otherInstallation = await refusedEarlier.approveAgain(current, { installation: tweetnacl.sign.keyPair() });
+            expect(otherInstallation.statusCode, otherInstallation.body).not.toBe(200);
+            const previousContentKey = await refusedEarlier.approveAgain(current, { accountXWingPk: first.xWingDraft11Pk });
+            expect(previousContentKey.statusCode, previousContentKey.body).toBe(409);
+            expect(previousContentKey.json()).toMatchObject({ reason: 'machine_sign_in_re_pair_unavailable' });
+            await db.account.update({ where: { id: accountId }, data: { legacySignInsRevoked: false } });
+            const liveOlderSignIns = await refusedEarlier.approveAgain(current);
+            expect(liveOlderSignIns.statusCode, liveOlderSignIns.body).not.toBe(200);
+            await db.account.update({ where: { id: accountId }, data: { legacySignInsRevoked: true } });
+            expect(await refusedEarlier.stored()).toEqual(beforeRefusals);
+            // Approved before this replacement: not ready until the person approves the same Machine again.
+            for (const earlier of earlierMachines) {
+                expect(await earlier.target()).toBe('upgrade-pending');
+                const approvedAgain = await earlier.approveAgain(current);
+                expect(approvedAgain.statusCode, approvedAgain.body).toBe(200);
+                expect(approvedAgain.json()).toMatchObject({ machine: { id: earlier.machineId }, machineSignInRePair: true });
+                expect(await earlier.stored()).toEqual({ signInId: earlier.signInId(), installationBinding: expect.anything(),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(decodeBase64(second.xWingDraft11Pk, 'base64url')) });
+                expect((await earlier.read()).statusCode).toBe(200);
+                expect((await earlier.acknowledge()).statusCode).toBe(200);
+                expect(await earlier.target()).toBe('ready');
+                expect(await earlier.convertKey()).toBe('committed');
+            }
 
 
             const unlocked = await app.inject({ method: 'POST', url: '/v1/auth/email/unlock', payload: {

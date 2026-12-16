@@ -998,11 +998,6 @@ export function resolveRequesterAccountMaterialCauseCopy(
     if (code === PQ_ACCOUNT_FOREIGN_MACHINE || cause?.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE) {
         return t('errors.pqAccountForeignMachine');
     }
-    // The prepared Session birth refuses the person's own Cloud Machine after a recovery-key replacement.
-    if (code === 'target_unavailable' && cause?.phase === 'session.create'
-        && cause.errorCode === 'session_input_target_unavailable') {
-        return t('errors.recoveryKeyReplacedCloudMachine');
-    }
     if (code !== 'requester_account_material_unavailable' || !cause || 'kind' in cause
         || cause.phase !== 'execution_authorization') return null;
     if (cause.nativeErrorReason === 'requester_settings_changed') return t('errors.requesterSettingsChanged');

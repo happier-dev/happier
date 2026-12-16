@@ -46,10 +46,10 @@ export async function requiresLegacyMachineRegistrationRePairInTx(
     machineId: string,
 ): Promise<boolean> {
     // Defer this import. The predecessor cohort depends on authentication, which reads Machine admission.
-    const { ownPersistentMachineContentReaderWhere } = await import("./machinePredecessorInstallations");
+    const { ownPersistentMachinePredecessorWhere } = await import("./machinePredecessorInstallations");
     const row = await tx.machine.findFirst({
         where: {
-            id: machineId, accountId, ...ownPersistentMachineContentReaderWhere,
+            id: machineId, accountId, ...ownPersistentMachinePredecessorWhere,
             account: { encryptionMode: "e2ee", accountScopedWriteV2At: { not: null } },
         },
         select: {

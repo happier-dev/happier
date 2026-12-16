@@ -458,7 +458,7 @@ describe("accountRoutes (encryption mode integration)", () => {
         });
     });
 
-    it.each(["empty", "unbound-offline-reader"] as const)(
+    it.each(["empty", "unbound-offline-reader", "stopped-cloud-machine"] as const)(
         "admits the Account binding once and returns the retained Plain proof for reader set %s",
         async readerSet => {
             const incumbent = tweetnacl.sign.keyPair();
@@ -476,6 +476,18 @@ describe("accountRoutes (encryption mode integration)", () => {
                     active: false,
                     installationKeyIsPredecessor: true,
                 } });
+            }
+            if (readerSet === "stopped-cloud-machine") {
+                // A stopped Cloud Machine is never a predecessor and never holds up the Account's switch.
+                await db.machine.create({ data: {
+                    id: `cloud-${account.id}`, accountId: account.id, metadata: "opaque-predecessor-metadata", active: false,
+                    installationKeyIsPredecessor: true, installationId: `cloud-installation-${account.id}`,
+                    installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                } });
+                await db.managedMachine.create({ data: { homeId: await getOrCreateServerIdentityId(), custodianAccountId: account.id,
+                    enrolledMachineId: `cloud-${account.id}`, admittedActionRequestId: `cloud-request-${account.id}`, admittedInput: {},
+                    allocation: "bound", desired: "stop", wakeOnAcceptedMessage: false, retention: { kind: "until-delete" },
+                    launch: { provider: { pluginId: "fixture.compute", localId: "compute" }, schemaVersion: 1, name: "Stopped", choices: {} } } });
             }
             const seed = new Uint8Array(32).fill(91);
             const mlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), "base64url");
@@ -523,7 +535,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                     where: { id: account.id }, select: { accountScopedWriteV2At: true },
                 })).accountScopedWriteV2At;
                 const switched = await readSwitch();
-                expect(switched).toEqual(readerSet === "empty" ? expect.any(Date) : null);
+                expect(switched).toEqual(readerSet === "unbound-offline-reader" ? null : expect.any(Date));
                 const replayed = await inTx(async tx => {
                     await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, "exclusive");
                     return completeAccountContentRootUpgradeInTx(tx, account.id);
