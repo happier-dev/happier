@@ -77,8 +77,7 @@ export async function prepareAccountRoleArtifactDeletionV1(params: Readonly<{
   readTargetArtifactRevision?: () => WorkflowArtifactRevisionV1 | undefined | Promise<WorkflowArtifactRevisionV1 | undefined>;
   signal?: AbortSignal;
 }>): Promise<void> {
-  if (params.admittedArtifactKind !== undefined && params.admittedArtifactKind !== 'role.v1'
-    && !canBeLegacyRoleArtifactIdV1(params.artifactId)) return;
+  if (params.admittedArtifactKind !== undefined && !canBeLegacyRoleArtifactIdV1(params.artifactId)) return;
   const { accountId } = params;
   if (!accountId) refuse('account_settings_content_unavailable');
   const rawSettings = typeof params.rawSettings === 'function' ? await params.rawSettings() : params.rawSettings;

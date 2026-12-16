@@ -18,7 +18,7 @@ import { configuration } from '@/configuration';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -1033,6 +1033,127 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       .toMatchObject({ ok: false });
     expect(rows).toHaveLength(1);
   });
+  it('deletes a foreign requester’s ordinary Role without reading the installed Account’s guidance', async () => {
+    const accountId = 'role-requester';
+    const custodianAccountId = 'role-custodian';
+    const serverIdentityId = 'srv_role-delete-home';
+    const home = 'https://requester-role-delete.test';
+    const installationId = 'installation';
+    const machineId = 'local-machine';
+    const target = { kind: 'machine' as const, machineId };
+    const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
+    const credentials = { token: tokenFor(accountId), encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
+    const recipient = await createArtifactOwnerRecipientFixture({
+      homeId: serverIdentityId, accountId, accountSecret: credentials.encryption.secret,
+    });
+    const daemonToken = tokenFor(custodianAccountId);
+    const requesterGuidance = { executionRunsGuidanceEntries: [{ id: 'migrated', description: 'Requester guidance' }] };
+    const installedGuidance = { executionRunsGuidanceEntries: [{ id: 'another', description: 'Installed guidance' }] };
+    const [retained] = readLegacyRolesV1(requesterGuidance, accountId);
+    if (!retained) throw new Error('Expected predecessor guidance identity');
+    const ordinary = 'ac77a94b-f433-44ec-82e5-b4321975f85d';
+    const rootFor = (requester: string): ExternalActionExecutionAuthorizationV1 => ({ v: 1, token: `${requester}-role-delete`, binding: {
+      accountId: requester, authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId,
+      serverIdentityId, machineId, installationId, actionId: 'artifact.delete', requestId: `${requester}-delete`,
+      requestEnvelopeDigest: 'd'.repeat(43), accountEncryptionMode: 'e2ee', target,
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: 'default', causalPermissionAuthority: null, requestId: `${requester}-delete` },
+      sessionActionSource: { machineId, installationId },
+    } });
+    const rows = new Map<string, ReturnType<typeof readCarrierMutation>>();
+    const guidanceReads: string[] = [];
+    const deletes: string[] = [];
+    const status = (config?: { headers?: Record<string, string> }) => config?.headers?.Authorization === `Bearer ${daemonToken}`
+      ? 'installed' : config?.headers?.Authorization === `Bearer ${credentials.token}`
+        || config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === rootFor(accountId).token
+        && config.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ? 'requester' : 'unknown';
+    const readStoredRow = (id: string) => {
+      const row = rows.get(id);
+      return row ? { ...row, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } : null;
+    };
+    http.get.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      const path = new URL(url).pathname;
+      const actor = status(config);
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: actor === 'installed' ? 'plain' : 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture(actor === 'requester' ? { mode: 'e2ee', ...recipient } : { mode: 'plain' }) };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: actor === 'installed' ? custodianAccountId : accountId } };
+      if (path === '/v2/account/settings') {
+        guidanceReads.push(actor);
+        return { status: 200, data: { version: 1, content: { t: 'plain', v: installedGuidance } } };
+      }
+      const id = path.split('/')[3] ?? '';
+      const row = rows.get(id);
+      if (!row || actor !== 'requester') return { status: 404, data: {} };
+      if (path.endsWith('/access/recipients')) return { status: 200, data: {
+        artifactId: id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+        dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: row.dataEncryptionKey,
+        provenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null,
+        callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null, recipients: [] } };
+      return { status: 200, data: readStoredRow(id) };
+    });
+    http.post.mockImplementation(async (url: string, body, config) => {
+      const path = new URL(url).pathname;
+      expect(status(config), path).toBe('requester');
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body, readStoredRow);
+      expect(path).toBe('/v1/artifacts');
+      const row = readCarrierMutation(body);
+      rows.set(row.id, row);
+      return { status: 200, data: { id: row.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    http.delete.mockImplementation(async (url: string, config) => {
+      expect(status(config)).toBe('requester');
+      const path = new URL(url).pathname;
+      const match = /^\/v1\/artifacts\/([^/]+)\/revision\/1\/1$/.exec(path);
+      expect(match).not.toBeNull();
+      deletes.push(match![1]!);
+      if (!rows.delete(match![1]!)) return { status: 404, data: { error: 'not_found' } };
+      return { status: 200, data: { success: true } };
+    });
+    const authorization = await projectRequesterAccountActionAuthorization({ authorization: rootFor(accountId), serverIdentityId,
+      bootstrap: { credentials, serverHttpBaseUrl: home, isCurrent: async () => true, getBoundSessionId: () => 'requester-session',
+        attribution: { serverId: 'home', accountId, machineId, installationId } } });
+    expect(authorization).not.toBeNull();
+    const store = readRequesterDeploymentArtifactStore(authorization!)!;
+    for (const artifactId of [retained.artifactId, ordinary]) {
+      await runWithServerHttpBaseUrl(home, () => store.create({ artifactId, header: { kind: 'role.v1', name: retained.role.name },
+        body: JSON.stringify(retained.role) }));
+    }
+    const host = createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
+      sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl: home,
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: installationId });
+    const artifactAction = host.artifactAction;
+    if (!artifactAction || !authorization) throw new Error('Expected the requester Artifact host and custody');
+    const context = { surface: 'agent', authority: 'account_automation', approvedActionReplay: {},
+      externalActionExecutionAuthorization: authorization, externalActionTarget: target } satisfies ActionExecutorContext;
+    // The front door admits the current Artifact kind before calling the delete effect.
+    // Use the real host GET so the effect sees the kind opened from these stored bytes.
+    const remove = async (artifactId: string) => {
+      const opened = await artifactAction({ actionId: 'artifact.get', input: { artifactId }, context });
+      expect(opened).toMatchObject({ artifact: { artifactId, header: { kind: 'role.v1' } } });
+      const { artifact } = ArtifactActionOutputSchemasV1['artifact.get'].parse(opened);
+      if (!artifact || typeof artifact.header.kind !== 'string') throw new Error('Expected admitted Role kind');
+      return artifactAction({ actionId: 'artifact.delete', input: { artifactId, expectedRevision: artifact.revision },
+        admittedDeleteKind: artifact.header.kind, context });
+    };
+    const removed = await remove(ordinary);
+    expect.soft(guidanceReads, 'Settings reads per ordinary foreign Role delete').toEqual([]);
+    expect.soft(removed).toMatchObject({ artifactId: ordinary, deleted: true });
+    const before = guidanceReads.length;
+    const retainedRemoval = await remove(retained.artifactId);
+    expect.soft(retainedRemoval).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
+      details: { requirement: 'requester_account_settings' }, effectAttempted: false,
+      failureCause: { nativeErrorReason: 'requester_settings_withheld' } });
+    expect.soft(guidanceReads.slice(before), 'Settings reads per retained foreign Role refusal').toEqual([]);
+    await expect(artifactAction({ actionId: 'artifact.delete',
+      input: { artifactId: retained.artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
+      context: { ...context, externalActionExecutionAuthorization: rootFor('other-requester') } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
+    expect(deletes).toEqual([ordinary]);
+    expect([...rows.keys()]).toEqual([retained.artifactId]);
+  });
+
   it('deletes owned HTML without a Role settings lifetime while retaining Role deletion policy', async () => {
     const accountId = 'ordinary-artifact-delete-owner';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -1138,7 +1259,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       { id: 'retained-role', description: 'Retained guidance' },
     ] }, accountId);
     if (!retainedRole) throw new Error('Expected retained Role identity');
-    const unrelatedRoleId = '22222222-2222-4222-8222-222222222222';
+    const unrelatedRoleId = '22222222-2222-8222-8222-222222222222';
     const unclassifiedId = '33333333-3333-4333-8333-333333333333';
     const corruptedDocumentId = '44444444-4444-4444-8444-444444444444';
     let rawSettings: Readonly<Record<string, unknown>> = {

@@ -331,6 +331,27 @@ describe('Account Role Action refusal projection', () => {
     expect(h.state()).toEqual(before);
   });
 
+  it('only reads predecessor guidance for a known Role if its ID can be retained guidance', async () => {
+    const accountId = 'account';
+    const settings = { executionRunsGuidanceEntries: [{ id: 'retained', description: 'Keep guidance' }] };
+    const [retained] = readLegacyRoleInventoryV1(settings, accountId).entries;
+    if (!retained) throw new Error('Expected retained guidance identity');
+    let settingsReads = 0;
+    const prepareDelete = (artifactId: string) => prepareAccountRoleArtifactDeletionV1({
+      artifactId, accountId, admittedArtifactKind: 'role.v1', readTargetArtifactKind: () => undefined,
+      rawSettings: async () => {
+        settingsReads += 1;
+        return settings;
+      },
+    });
+
+    await expect(prepareDelete('ordinary-role')).resolves.toBeUndefined();
+    expect.soft(settingsReads, 'Settings reads per ordinary Role Artifact deletion').toBe(0);
+    const beforeRetained = settingsReads;
+    await expect(prepareDelete(retained.artifactId)).rejects.toThrow('role_source_incomplete');
+    expect(settingsReads - beforeRetained, 'Settings reads per retained Role Artifact deletion').toBe(1);
+  });
+
   it.each(['known-target-amid-unknown', 'unclassified-target'] as const)('preserves generic deletion refusal for %s', async (scenario) => {
     const [retained] = readLegacyRoleInventoryV1({ executionRunsGuidanceEntries: [{ id: 'retained', description: 'Keep guidance' }] }, 'account').entries;
     if (!retained) throw new Error('Expected current source target');

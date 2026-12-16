@@ -490,45 +490,51 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const homeHubArtifactPort = roleArtifactStore && homeAccountId ? createHomeHubArtifactPortV1(createAcknowledgedAccountArtifactTransport(roleArtifactStore), {
     accountId: homeAccountId, readWidgets: (signal, layout) => readHomeWidgets(signal, layout),
   }) : null;
-  const readRawRoleSettings = params.credentials ? async (options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => {
-    if (params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent(options?.signal)) {
-      throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
-    }
-    if (params.savedSecretOperationContext && !options?.requireCurrentNetwork) {
-      const captured = params.savedSecretOperationContext.readSnapshot();
-      if (!captured?.rawSettings || captured.source === 'none') {
+  const createRoleSettingsCustody = (operation: CliActionDepsParams['savedSecretOperationContext']) => {
+    const credentials = operation?.credentials ?? params.credentials;
+    const serverHttpBaseUrl = operation?.serverHttpBaseUrl ?? params.serverHttpBaseUrl;
+    const readRawRoleSettings = credentials ? async (options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => {
+      if (operation && !await operation.isCurrent(options?.signal)) {
+        throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+      }
+      if (operation && !options?.requireCurrentNetwork) {
+        const captured = operation.readSnapshot();
+        if (!captured?.rawSettings || captured.source === 'none') {
+          throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
+        }
+        return captured.rawSettings;
+      }
+      const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
+      const load = () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', signal: options?.signal,
+        ...(options?.requireCurrentNetwork ? { refresh: 'force', publication: 'invocation', honorAccountSettingsModeEnv: false } as const : {}) });
+      const current = await (options?.requireCurrentNetwork && serverHttpBaseUrl ? runWithServerHttpBaseUrl(serverHttpBaseUrl, load) : load());
+      if (!current.rawSettings || (options?.requireCurrentNetwork && current.source !== 'network')) {
         throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
       }
-      return captured.rawSettings;
-    }
-    const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-    const load = () => bootstrapAccountSettingsContext({ credentials: params.credentials!, mode: 'blocking', signal: options?.signal,
-      ...(options?.requireCurrentNetwork ? { refresh: 'force', publication: 'invocation', honorAccountSettingsModeEnv: false } as const : {}) });
-    const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl;
-    const current = await (options?.requireCurrentNetwork && home ? runWithServerHttpBaseUrl(home, load) : load());
-    if (!current.rawSettings || (options?.requireCurrentNetwork && current.source !== 'network')) {
-      throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
-    }
-    return current.rawSettings;
-  } : undefined;
-  const mutateRawAccountSettings: RawRoleSettingsMutationV1 | undefined = params.credentials ? async (mutate, signal) => {
-    if (params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent(signal)) {
-      throw new RoleActionRefusalV1('scope-retired');
-    }
-    const { updateAccountSettingsV2OnceAgainstLatest } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
-    const shouldSubmit = () => params.savedSecretOperationContext
-      ? params.savedSecretOperationContext.readSnapshot() !== null
-      : isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken });
-    const update = () => updateAccountSettingsV2OnceAgainstLatest({ credentials: params.credentials!, mutate, signal, shouldSubmit });
-    const result = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, update) : update());
-    if (result.status === 'applied' || result.status === 'unchanged' || result.status === 'satisfied') return;
-    const code = result.status === 'conflict' ? 'currentness_conflict'
-      : result.status === 'outcomeUnknown' ? 'outcome_unknown'
-      : result.status === 'cancelled' ? 'cancelled'
-      : result.status === 'unavailable' ? result.reason ?? 'account_settings_content_unavailable'
-      : 'account_settings_content_unavailable';
-    throw new RoleActionRefusalV1(code);
-  } : undefined;
+      return current.rawSettings;
+    } : undefined;
+    const mutateRawAccountSettings: RawRoleSettingsMutationV1 | undefined = credentials ? async (mutate, signal) => {
+      const shouldSubmit = () => operation
+        ? operation.readSnapshot() !== null
+        : isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken });
+      if (!(operation ? await operation.isCurrent(signal) : shouldSubmit())) {
+        throw new RoleActionRefusalV1('scope-retired');
+      }
+      const { updateAccountSettingsV2OnceAgainstLatest } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
+      const update = () => updateAccountSettingsV2OnceAgainstLatest({ credentials, mutate, signal, shouldSubmit });
+      const result = await (serverHttpBaseUrl ? runWithServerHttpBaseUrl(serverHttpBaseUrl, update) : update());
+      if (result.status === 'applied' || result.status === 'unchanged' || result.status === 'satisfied') return;
+      const code = result.status === 'conflict' ? 'currentness_conflict'
+        : result.status === 'outcomeUnknown' ? 'outcome_unknown'
+        : result.status === 'cancelled' ? 'cancelled'
+        : result.status === 'unavailable' ? result.reason ?? 'account_settings_content_unavailable'
+        : 'account_settings_content_unavailable';
+      throw new RoleActionRefusalV1(code);
+    } : undefined;
+    return { readRawRoleSettings, mutateRawAccountSettings };
+  };
+  const roleSettingsCustody = createRoleSettingsCustody(params.savedSecretOperationContext);
+  const { readRawRoleSettings, mutateRawAccountSettings } = roleSettingsCustody;
   const machineReferenceServerUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const managedMachineReferences = createCliManagedMachineReferences(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, readRawRoleSettings, roleArtifactStore });
   const machineRebootReferences = createCliMachineRebootReferenceReader(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId });
@@ -1086,7 +1092,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
     .then(({ createCliSpawnActionDeps }) => createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList: inventoryDeps.spawnConnectedServicesList, workflowTriggers,
       readMachineAgentProjection: (target, context) => machineInventoryDeps.machinePluginProjectionRead({ ...target, selection: 'agents' }, context),
     }));
-  const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, readRawRoleSettings, mutateRawAccountSettings, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore,
+  const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody,
+    createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore,
     readWidgetTitles: (...args) => widgetDeps.readWidgetTitles(...args), widgetAccountScope: () => widgetDeps.widgetAccountScope?.() ?? null,
     isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent() });
   const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });

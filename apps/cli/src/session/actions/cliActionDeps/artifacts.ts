@@ -11,19 +11,25 @@ import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prom
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { createCliArtifactActions } from '../artifactActions';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+type RoleSettingsCustody = Readonly<{
+  readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
+  mutateRawAccountSettings: Parameters<typeof prepareAccountRoleArtifactDeletionV1>[0]['mutateRawAccountSettings'];
+}>;
+
 export function createCliArtifactsActionDeps(
   params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'serverHttpBaseUrl' | 'serverId'>,
-  { artifactCallerContext, callMachineAction, homeAccountId, readRawRoleSettings, mutateRawAccountSettings, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent }: Readonly<{
+  { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody, createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent }: Readonly<{
     artifactCallerContext: (context: ActionExecutorContext) => ActionExecutorContext;
     callMachineAction: CliMachineActionCall;
     homeAccountId: string | null;
-    readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
-    mutateRawAccountSettings: Parameters<typeof prepareAccountRoleArtifactDeletionV1>[0]['mutateRawAccountSettings'];
+    roleSettingsCustody: RoleSettingsCustody;
+    createRoleSettingsCustody: (operation: CliActionDepsParams['savedSecretOperationContext']) => RoleSettingsCustody;
     requireLocalPromptActionMachine: (machineId: string) => Promise<Readonly<{
     ok: true;
   }> | Readonly<{
@@ -33,8 +39,6 @@ export function createCliArtifactsActionDeps(
   }>>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     resolveWorkspacePublishCaller: (context: ActionExecutorContext, reviewedWorkspaceSessionId?: string) => Promise<import("../publishArtifactFromWorkspaceFile").ArtifactWorkspaceCaller | null>;
-    roleAccountLifetimeToken: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken>;
-    roleAccountScopeKey: ReturnType<typeof resolveAccountSettingsScopeKeyForToken>;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     readWidgetTitles: CliWidgetActionDeps['readWidgetTitles'];
     widgetAccountScope: NonNullable<ActionExecutorDeps['widgetAccountScope']>;
@@ -90,29 +94,28 @@ export function createCliArtifactsActionDeps(
         },
         beforeDelete: async ({ artifactId, expectedRevision, admittedArtifactKind, signal }) => {
           signal?.throwIfAborted();
-          const assertCurrent = () => {
-            if (!isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken })) {
-              throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
-            }
-          };
+          const requester = readRequesterAccountActionContext(authorization);
+          const settings = requester?.accountSettingsContext
+            ? createRoleSettingsCustody(requester.savedSecretOperationContext)
+            : requester || foreignRequester ? null : roleSettingsCustody;
           let targetRead: ReturnType<typeof store.read> | undefined;
           const readTarget = () => targetRead ??= store.read(artifactId, { signal, includeSharedAudience: false });
           await prepareAccountRoleArtifactDeletionV1({
-            artifactId, expectedRevision, admittedArtifactKind, signal, accountId: homeAccountId,
+            artifactId, expectedRevision, admittedArtifactKind, signal, accountId: authorization?.binding.accountId ?? homeAccountId,
             rawSettings: async () => {
-              if (!readRawRoleSettings) {
+              if (!settings) {
+                // A sealed requester may own the Artifact without making its Settings available here.
+                requester?.savedSecretOperationContext.readSnapshot();
+                throw createRequesterSettingsUnavailableError('requester_account_settings', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
+              }
+              if (!settings.readRawRoleSettings) {
                 throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
               }
-              const rawSettings = await readRawRoleSettings({ requireCurrentNetwork: true, signal });
+              const rawSettings = await settings.readRawRoleSettings({ requireCurrentNetwork: true, signal });
               signal?.throwIfAborted();
               return rawSettings;
             },
-            // The Role snapshot lifetime governs predecessor Settings cleanup;
-            // ordinary Artifact reads/deletion use the captured Artifact credentials.
-            mutateRawAccountSettings: mutateRawAccountSettings ? async (mutate, signal) => {
-              assertCurrent();
-              await mutateRawAccountSettings(mutate, signal);
-            } : undefined,
+            mutateRawAccountSettings: settings?.mutateRawAccountSettings,
             readTargetArtifactRevision: async () => {
               const artifact = await readTarget();
               signal?.throwIfAborted();
