@@ -17,7 +17,7 @@ test('a report canceled during an entry load removes its extracted tree', { time
   mkdirSync(repo);
   mkdirSync(hostTmp);
   const marker = join(scratch, 'reader.json');
-  const env = { ...process.env, TMPDIR: hostTmp, P03_TREE_TEST_MARKER: marker };
+  const env = { ...process.env, TMPDIR: hostTmp };
   delete env.GIT_INDEX_FILE;
   delete env.P03_COMMIT_TREE_WORK_DIR;
   delete env.P03_COMMIT_TREE_HOST_TMP;
@@ -36,20 +36,21 @@ test('a report canceled during an entry load removes its extracted tree', { time
     write('package.json', '{"name":"scratch","private":true}');
     write('packages/cli-common/registerSourceRuntime.mjs', '');
     write('apps/stack/scripts/build/source_revision.mjs', 'export async function deriveRevisionGeneratedInputs() {}');
-    write('apps/stack/scripts/perf/entry-graphs.mjs', "export const ENTRY_GRAPHS = [{ id: 'fixture', entry: 'input.mjs' }];");
-    write('apps/stack/scripts/perf/entry-load.mjs', `
-      import { writeFileSync } from 'node:fs';
-      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-      export async function loadEntryGraph() {
-        writeFileSync(process.env.P03_TREE_TEST_MARKER, JSON.stringify({ pid: process.pid, tree: process.cwd() }));
-        await new Promise(resolve => setTimeout(resolve, 30_000));
-      }
+    write('apps/stack/scripts/perf/entry-graphs.mjs', `
+      export const ENTRY_GRAPHS = [{ id: 'fixture', entry: 'input.mjs', cwd: '.', args: [] }];
     `);
-    write('input.mjs', 'export const value = 1;');
+    write('apps/stack/scripts/perf/entry-load.mjs', 'export {}');
+    const input = value => `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ pid: process.pid, tree: process.cwd() }));
+      await new Promise(resolve => setTimeout(resolve, 30_000));
+      export const value = ${value};
+    `;
+    write('input.mjs', input(1));
     git('add', '.');
     git('commit', '-qm', 'base');
     const base = git('rev-parse', 'HEAD');
-    write('input.mjs', 'export const value = 2;');
+    write('input.mjs', input(2));
     git('commit', '-qam', 'candidate');
     const ledger = join(scratch, 'report.jsonl');
     report = spawn(process.execPath, [resolve(owner), '--report', '--repo', repo, '--base', base, '--tree', 'HEAD', '--ledger', ledger],

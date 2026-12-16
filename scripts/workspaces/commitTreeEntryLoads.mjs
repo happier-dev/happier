@@ -1802,9 +1802,11 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
   assertCommitGateDisk(env, root);
   return await withDependencyConsumption({ installDir, env, signal, wait: waitForDependencies }, async readerEnv => {
     assertCommitGateDisk(env, root);
-    const trees = join(commitGateScratchRoot(env), 'happier-commit-tree-scratch');
-    await mkdir(trees, { recursive: true });
-    const dir = await realpath(await mkdtemp(join(trees, 'tree-')));
+    const scratchRoot = commitGateScratchRoot(env);
+    await mkdir(scratchRoot, { recursive: true });
+    const { allocateRegisteredScratch } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
+    const { removeHappierTempDirAsync } = await import('../../packages/cli-common/tempDirOwnership.mjs');
+    const dir = allocateRegisteredScratch('commit-scratch', await realpath(scratchRoot), 'happier-commit-tree-');
     let at = performance.now();
     const report = name => {
       timings[name] = Math.round(performance.now() - at);
@@ -1820,7 +1822,11 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
       report('mountMs');
       return await run({ dir, mount, report, readerEnv });
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      try {
+        await removeHappierTempDirAsync(dir);
+      } catch (error) {
+        console.error(`WARNING HSTACK_COMMIT_SCRATCH_CLEANUP_FAILED: ${error.message}`);
+      }
     }
   });
 }

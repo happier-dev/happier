@@ -1295,6 +1295,9 @@ test('SDK Action publication skips specification tests and prepares policy for a
   const output = 'packages/sdk/src/actions/generated.ts';
   const spec = 'packages/protocol/src/actions/specs/deployments.test.ts';
   const writer = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-sdk-scratch-observation-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const observed = path.join(scratch, 'mounted.json');
   const { repo, tree } = miniatureRevision(t, {
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
@@ -1304,17 +1307,30 @@ test('SDK Action publication skips specification tests and prepares policy for a
     '.github/feature-policy/production.json': '{"buildPolicy":{"allow":["candidate.feature"]}}',
     [spec]: 'export {};',
     [entry]: `
-      import { copyFileSync } from 'node:fs';
+      import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+      const root = process.cwd();
+      const marker = root + '.owner.json';
+      writeFileSync(process.env.P03_TEST_MOUNT_OBSERVATION, JSON.stringify({
+        root, owner: existsSync(marker) ? JSON.parse(readFileSync(marker, 'utf8')) : null,
+      }));
       copyFileSync('packages/protocol/src/features/embeddedFeaturePolicies.generated.ts', ${JSON.stringify(output)});
     `,
     [output]: 'stale',
   });
   const { renderRuntimeGeneratedOutputs, runtimeGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
-  const options = { repo, base: tree, tree, env: process.env };
+  const options = { repo, base: tree, tree, env: { ...process.env,
+    P03_COMMIT_TREE_WORK_DIR: scratch, P03_TEST_MOUNT_OBSERVATION: observed,
+  } };
   assert.equal(runtimeGeneratedInputsChanged({ ...options, paths: [spec] }), false);
   const result = await renderRuntimeGeneratedOutputs({ ...options, paths: [entry, spec] });
   assert.equal(result.files[0]?.[0], output);
   assert.match(result.files[0][1], /candidate\.feature/u);
+  const mounted = JSON.parse(fs.readFileSync(observed, 'utf8'));
+  if (process.platform === 'linux') {
+    assert.equal(mounted.owner?.purpose, 'commit-scratch', 'an interrupted standalone render can be reclaimed');
+  }
+  assert.equal(fs.existsSync(mounted.root), false, 'a successful render releases the extracted tree');
+  assert.equal(fs.existsSync(mounted.root + '.owner.json'), false, 'a successful render releases the scratch registration');
 });
 
 test('the Settings English projection prepares embedded feature policy on a Settings-only commit', async t => {
