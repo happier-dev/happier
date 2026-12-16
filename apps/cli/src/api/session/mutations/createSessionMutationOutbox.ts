@@ -1,5 +1,6 @@
 import { logger } from '@/ui/logger';
 import {
+    SessionTranscriptObservationProvenanceV1Schema,
     type SessionRuntimeActivityProjection,
     type SessionRuntimeActivitySnapshot,
 } from '@happier-dev/protocol';
@@ -1560,8 +1561,8 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             const liveRows = new Map<string, QueuedTranscriptMessage>();
             for (const candidate of [...inFlight, ...mutations]) {
                 if (candidate.kind !== 'transcript_message_append') continue;
-                const provenance = candidate.payload.provenance;
-                if (provenance?.kind === 'non_dependent' && (provenance.source === 'external' || provenance.source === 'sidechain')) {
+                const provenance = SessionTranscriptObservationProvenanceV1Schema.safeParse(candidate.payload.provenance);
+                if (provenance.success && (provenance.data.source === 'external' || provenance.data.source === 'sidechain')) {
                     liveRows.set(candidate.mutationId, candidate);
                 }
             }
