@@ -198,6 +198,7 @@ import {
   readSessionListRowForServerId,
   readSessionListRowsForServerId,
   resolveSessionListHomeKey,
+  resolveSessionListHomeSubscriptionKeys,
 } from '../domains/session/listing/sessionListRowStateLookup';
 import { buildSessionFolderAssignmentKey } from '../domains/session/folders';
 import {
@@ -695,11 +696,17 @@ export function useSessionListPreferredMetadata(
     resolveSessionListPreferredSessionMetadataFromState(state, normalizedTarget ?? '')));
 }
 
+const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
+
 export function useSessionListRenderable(id: string): SessionListRenderableSession | null {
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(activeServerId) }),
+    [activeServerId],
+  );
   return useStorage(useShallow((state) => (
     readSessionListRowForServerId(state.sessionListRowsByServerId, activeServerId, id)
-  )));
+  )), scope);
 }
 
 const ROW_PROGRESS_RENDERABLE_MIN_UPDATE_INTERVAL_MS = 30_000;
@@ -847,7 +854,7 @@ export function useSessionListRenderableWithServerScope(
   // Correspondence belongs to the existing profile publication lifecycle,
   // not to unrelated row-store notifications. A real profile publication
   // replaces these selectors with a fresh captured resolver.
-  useServerProfilesGeneration();
+  const profilesGeneration = useServerProfilesGeneration();
   const resolveScopeId = captureServerProfileScopeResolver();
   const normalizedSessionId = normalizeSessionId(sessionId);
   const normalizedServerId = normalizeTrimmedString(serverId);
@@ -861,6 +868,12 @@ export function useSessionListRenderableWithServerScope(
   }, [effectiveServerId, normalizedSessionId]);
   const projectSessionListRowRenderable = React.useMemo(createSessionListRowRenderableProjector, [projectionScopeKey]);
 
+  const rowScope = React.useMemo<StorageSubscriptionScope>(
+    () => (normalizedSessionId
+      ? { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(effectiveServerId, resolveScopeId) }
+      : EMPTY_STORAGE_SCOPE),
+    [effectiveServerId, normalizedSessionId, profilesGeneration],
+  );
   const row = useStorage(useShallow((state) => {
     if (!normalizedSessionId) {
       return projectSessionListRowRenderable(null);
@@ -880,10 +893,16 @@ export function useSessionListRenderableWithServerScope(
     return projectSessionListRowRenderable(
       readSessionListRowForServerId(state.sessionListRowsByServerId, activeServerId, normalizedSessionId, resolveScopeId),
     );
-  }));
+  }), rowScope);
   const targetServerId = normalizedServerId ?? activeServerId;
+  const archivePendingScope = React.useMemo<StorageSubscriptionScope>(
+    () => (targetServerId && normalizedSessionId
+      ? { sessionArchiveOperations: resolveSessionListHomeSubscriptionKeys(targetServerId, resolveScopeId) }
+      : EMPTY_STORAGE_SCOPE),
+    [normalizedSessionId, profilesGeneration, targetServerId],
+  );
   const pending = useStorage(state => Boolean(targetServerId && normalizedSessionId
-    && readSessionArchivePending(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId)));
+    && readSessionArchivePending(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId)), archivePendingScope);
   return projectSessionArchiveRow(row, pending);
 }
 
@@ -893,11 +912,17 @@ export function useSessionListRowSelector<T>(
   sessionId: string,
   select: (row: SessionListRenderableSession | null) => T,
 ): T {
-  useServerProfilesGeneration();
+  const profilesGeneration = useServerProfilesGeneration();
   const resolveScopeId = captureServerProfileScopeResolver();
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => (normalizeSessionId(sessionId)
+      ? { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(serverId, resolveScopeId) }
+      : EMPTY_STORAGE_SCOPE),
+    [profilesGeneration, serverId, sessionId],
+  );
   return useStorage((state) => select(
     readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId, resolveScopeId),
-  ));
+  ), scope);
 }
 
 const EMPTY_SESSION_LIST_RENDERABLES_BY_ID: Record<string, SessionListRenderableSession> = {};
@@ -1582,7 +1607,6 @@ export function useSessionOrganizationSnapshotVersions(serverId: string | null |
 
 const EMPTY_MACHINE_DISPLAY_BY_ID: Record<string, MachineDisplayRenderable> = {};
 const EMPTY_MACHINE_DISPLAY_NAMES: Readonly<Record<string, string>> = Object.freeze({});
-const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
 const MACHINE_DISPLAY_SCOPE: StorageSubscriptionScope = Object.freeze({ machineDisplayById: true });
 const MACHINE_INVENTORY_SCOPE: StorageSubscriptionScope = Object.freeze({
   machines: true,
@@ -1991,10 +2015,14 @@ export function useForkedTranscriptSnapshot(sessionId: string, options?: Readonl
  * Fail-closed: unknown session reads false.
  */
 export function useSessionCatchingUpNewer(sessionId: string, enabled: boolean = true): boolean {
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => (enabled ? { sessionCatchUpNewerInFlight: [sessionId] } : EMPTY_STORAGE_SCOPE),
+    [enabled, sessionId],
+  );
   return useStorage((state) => {
     if (!enabled) return false;
     return (state.sessionCatchUpNewerInFlight[sessionId] ?? 0) > 0;
-  });
+  }, scope);
 }
 
 /**
@@ -2002,7 +2030,11 @@ export function useSessionCatchingUpNewer(sessionId: string, enabled: boolean = 
  * Null when the full loaded set is contiguous with the live tail.
  */
 export function useSessionTailContiguousBoundary(sessionId: string): SessionMessagesTailBoundary | null {
-  return useStorage((state) => state.sessionTailContiguousBoundary[sessionId] ?? null);
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ sessionTailContiguousBoundary: [sessionId] }),
+    [sessionId],
+  );
+  return useStorage((state) => state.sessionTailContiguousBoundary[sessionId] ?? null, scope);
 }
 
 /** Key-scoped presentation facts; unrelated transcript arrivals retain the selected array's identity. */
@@ -2239,6 +2271,14 @@ export function useSessionReadyActivity(sessionId: string): {
 } {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const activeServerId = normalizeTrimmedString(useActiveServerSnapshot().serverId);
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({
+      sessions: [normalizedSessionId],
+      sessionMessages: [normalizedSessionId],
+      sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(activeServerId),
+    }),
+    [activeServerId, normalizedSessionId],
+  );
   return useStorage(
     useShallow((state) => {
       const session = state.sessions[normalizedSessionId];
@@ -2260,7 +2300,8 @@ export function useSessionReadyActivity(sessionId: string): {
           ?? renderable?.latestReadyEventAt
           ?? null,
       };
-    })
+    }),
+    scope,
   );
 }
 
@@ -2348,16 +2389,20 @@ export function useSessionPendingMessages(
   recipient?: PendingMessage['recipient'],
 ): { messages: PendingMessage[]; discarded: DiscardedPendingMessage[]; isLoaded: boolean; readState?: 'loading' | 'error' } {
   const normalizedSessionId = normalizeSessionId(sessionId);
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ sessionPending: [normalizedSessionId] }),
+    [normalizedSessionId],
+  );
   const messages = useStorage(useShallow((state) =>
     (state.sessionPending[normalizedSessionId]?.messages ?? emptyArray)
       .filter((message) => isPendingMessageForRecipient(message, recipient))
-  ));
+  ), scope);
   const discarded = useStorage(useShallow((state) =>
     (state.sessionPending[normalizedSessionId]?.discarded ?? emptyArray)
       .filter((message) => isPendingMessageForRecipient(message, recipient))
-  ));
-  const isLoaded = useStorage((state) => state.sessionPending[normalizedSessionId]?.isLoaded ?? false);
-  const readState = useStorage((state) => state.sessionPending[normalizedSessionId]?.readState);
+  ), scope);
+  const isLoaded = useStorage((state) => state.sessionPending[normalizedSessionId]?.isLoaded ?? false, scope);
+  const readState = useStorage((state) => state.sessionPending[normalizedSessionId]?.readState, scope);
   return React.useMemo(() => ({ messages, discarded, isLoaded, readState }), [messages, discarded, isLoaded, readState]);
 }
 
@@ -2427,8 +2472,13 @@ function selectSessionListMeaningfulActivityAt(
 }
 
 export function useSessionReviewCommentsDrafts(sessionId: string): ReviewCommentDraft[] {
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ reviewCommentsDraftsBySessionId: [sessionId] }),
+    [sessionId],
+  );
   return useStorage(
-    useShallow((state) => state.reviewCommentsDraftsBySessionId[sessionId] ?? emptyReviewCommentDrafts)
+    useShallow((state) => state.reviewCommentsDraftsBySessionId[sessionId] ?? emptyReviewCommentDrafts),
+    scope,
   );
 }
 
@@ -2441,9 +2491,14 @@ export function useWorkspaceReviewCommentsDrafts(scope: WorkspaceScopeBase | nul
       return null;
     }
   }, [scope]);
+  const storageScope = React.useMemo<StorageSubscriptionScope>(
+    () => (cacheKey ? { reviewCommentsDraftsByWorkspaceCacheKey: [cacheKey] } : EMPTY_STORAGE_SCOPE),
+    [cacheKey],
+  );
 
   return useStorage(
-    useShallow((state) => (cacheKey ? (state.reviewCommentsDraftsByWorkspaceCacheKey?.[cacheKey] ?? emptyReviewCommentDrafts) : emptyReviewCommentDrafts))
+    useShallow((state) => (cacheKey ? (state.reviewCommentsDraftsByWorkspaceCacheKey?.[cacheKey] ?? emptyReviewCommentDrafts) : emptyReviewCommentDrafts)),
+    storageScope,
   );
 }
 
@@ -3960,8 +4015,12 @@ export function useOpenApprovalArtifactBodyDemand(
 /** A mounted Session surface demands bodies only for its own open requests (the shell count reads headers). */
 function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefined): void {
   const sessionId = target?.sessionId;
+  const approvalScope = React.useMemo<StorageSubscriptionScope>(
+    () => (sessionId ? { artifactApprovalArtifactsBySessionId: [sessionId] } : EMPTY_STORAGE_SCOPE),
+    [sessionId],
+  );
   const rows = useStorage(state => sessionId
-    ? state.artifactApprovalArtifactsBySessionId[sessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
+    ? state.artifactApprovalArtifactsBySessionId[sessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS, approvalScope);
   const ready = useStorage(state => state.isDataReady);
   const serverId = target?.serverId;
   const demandedIds = React.useMemo(() => serverId && ready
@@ -4020,11 +4079,19 @@ export function useTranscriptApprovalArtifactsForSession(
   const sessionId = target?.sessionId;
   useSessionApprovalArtifactDiscovery(serverId, sessionId ? [sessionId] : []);
   const profilesGeneration = useServerProfilesGeneration();
+  const approvalScope = React.useMemo<StorageSubscriptionScope>(
+    () => (sessionId ? { artifactApprovalArtifactsBySessionId: [sessionId] } : EMPTY_STORAGE_SCOPE),
+    [sessionId],
+  );
+  const sessionScope = React.useMemo<StorageSubscriptionScope>(
+    () => (sessionId ? { sessions: [sessionId] } : EMPTY_STORAGE_SCOPE),
+    [sessionId],
+  );
   const artifacts = useStorage(state => sessionId
-    ? state.artifactApprovalArtifactsBySessionId[sessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
+    ? state.artifactApprovalArtifactsBySessionId[sessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS, approvalScope);
   const ready = useStorage(state => state.isDataReady);
   const membership = useStorage(state => state.ordinarySessionListMembershipByServerId);
-  const sessionServerId = useStorage(state => sessionId ? state.sessions[sessionId]?.serverId : undefined);
+  const sessionServerId = useStorage(state => sessionId ? state.sessions[sessionId]?.serverId : undefined, sessionScope);
   const demandedIds = React.useMemo(() => serverId && sessionId && ready
     ? listApprovalArtifactIdsNeedingHydrationForSession(Object.values(artifacts), { serverId, sessionId },
       listSessionAddressesForSessionIdFromLocalState(getStorage().getState(), sessionId), actionIds, true) : [],
@@ -4058,11 +4125,23 @@ export function useDiscussionRequesterApprovals(
   useSessionApprovalArtifactDiscovery(serverId, linkedSessions.filter(address => serverId
     && areServerProfileIdentifiersEquivalent(address.serverId, serverId)).map(address => address.sessionId));
   const profilesGeneration = useServerProfilesGeneration();
+  const linkedSessionIds = React.useMemo(
+    () => linkedSessions.map(address => address.sessionId),
+    [linkedSessionKey],
+  );
+  const linkedApprovalsScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ artifactApprovalArtifactsBySessionId: linkedSessionIds }),
+    [linkedSessionIds],
+  );
+  const linkedSessionsScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ sessions: linkedSessionIds }),
+    [linkedSessionIds],
+  );
   const ready = useStorage(state => state.isDataReady);
   const linkedArtifacts = useStorage(useShallow(state => linkedSessions.map(address =>
-    state.artifactApprovalArtifactsBySessionId[address.sessionId] ?? EMPTY_ARTIFACT_ROWS)));
+    state.artifactApprovalArtifactsBySessionId[address.sessionId] ?? EMPTY_ARTIFACT_ROWS)), linkedApprovalsScope);
   const membership = useStorage(state => state.ordinarySessionListMembershipByServerId);
-  const sessionHomes = useStorage(useShallow(state => linkedSessions.map(address => state.sessions[address.sessionId]?.serverId)));
+  const sessionHomes = useStorage(useShallow(state => linkedSessions.map(address => state.sessions[address.sessionId]?.serverId)), linkedSessionsScope);
   const { demandedIds, missingIds } = React.useMemo(() => {
     const demanded = new Set<string>();
     const missing = new Set<string>();
@@ -4087,8 +4166,12 @@ export function useDiscussionRequesterApprovals(
       log.log(`Discussion approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
     });
   }, [serverId, missingIds, profilesGeneration]);
+  const discussionApprovalsScope = React.useMemo<StorageSubscriptionScope>(
+    () => (discussionId ? { artifactApprovalArtifactsByDiscussionId: [discussionId] } : EMPTY_STORAGE_SCOPE),
+    [discussionId],
+  );
   const artifacts = useStorage(state => discussionId
-    ? state.artifactApprovalArtifactsByDiscussionId[discussionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
+    ? state.artifactApprovalArtifactsByDiscussionId[discussionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS, discussionApprovalsScope);
   return React.useMemo(() => serverId && discussionId && ready
     ? listDiscussionRequesterApprovals(Object.values(artifacts), { serverId, discussionId })
     : emptyDiscussionRequesterApprovals, [artifacts, serverId, discussionId, ready, profilesGeneration]);
@@ -4114,11 +4197,19 @@ function useSessionApprovalArtifacts(
   const targetServerId = target?.serverId ?? null;
   const targetSessionId = target?.sessionId ?? null;
   const profilesGeneration = useServerProfilesGeneration();
+  const approvalScope = React.useMemo<StorageSubscriptionScope>(
+    () => (targetSessionId ? { artifactApprovalArtifactsBySessionId: [targetSessionId] } : EMPTY_STORAGE_SCOPE),
+    [targetSessionId],
+  );
+  const sessionScope = React.useMemo<StorageSubscriptionScope>(
+    () => (targetSessionId ? { sessions: [targetSessionId] } : EMPTY_STORAGE_SCOPE),
+    [targetSessionId],
+  );
   const rows = useStorage(state => targetSessionId
-    ? state.artifactApprovalArtifactsBySessionId[targetSessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
+    ? state.artifactApprovalArtifactsBySessionId[targetSessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS, approvalScope);
   const ready = useStorage(state => state.isDataReady);
   const membership = useStorage(state => state.ordinarySessionListMembershipByServerId);
-  const sessionServerId = useStorage(state => targetSessionId ? state.sessions[targetSessionId]?.serverId : undefined);
+  const sessionServerId = useStorage(state => targetSessionId ? state.sessions[targetSessionId]?.serverId : undefined, sessionScope);
   return React.useMemo(() => {
     if (!targetServerId || !targetSessionId || !ready) return emptyOpenApprovalArtifactsForSession;
     const normalizedTarget = { serverId: targetServerId, sessionId: targetSessionId };
@@ -4233,11 +4324,15 @@ export function useAutomation(
 ): AutomationDefinition | null {
   const activeScope = useActiveServerAccountScope(options.serverId);
   useAutomationCatalogRead(Boolean(automationId), options.serverId);
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => (options.serverId === undefined || activeScope ? { automations: [automationId] } : EMPTY_STORAGE_SCOPE),
+    [activeScope, automationId, options.serverId],
+  );
   return useStorage(useShallow((state) => (
     options.serverId === undefined || activeScope
       ? state.automations[automationId] ?? null
       : null
-  )));
+  )), scope);
 }
 
 /**
@@ -4354,7 +4449,11 @@ export function useAutomationRunById(runId: string | null | undefined): Automati
 }
 
 export function useAutomationRunNextCursor(automationId: string): string | null {
-  return useStorage((state) => state.automationRunNextCursorByAutomationId[automationId] ?? null);
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ automationRunNextCursorByAutomationId: [automationId] }),
+    [automationId],
+  );
+  return useStorage((state) => state.automationRunNextCursorByAutomationId[automationId] ?? null, scope);
 }
 
 export function useDraftArtifacts(): DecryptedArtifact[] {
@@ -4379,7 +4478,11 @@ export function useArtifact(artifactId: string | null): DecryptedArtifact | null
 
 /** Exact admitted rows in caller order; unrelated publications never replace the selected input. */
 export function useArtifactRows(artifactIds: readonly string[]): readonly (DecryptedArtifact | null)[] {
-  return useStorage(useShallow((state) => artifactIds.map(id => state.artifacts[id] ?? null)));
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ artifacts: artifactIds }),
+    [artifactIds],
+  );
+  return useStorage(useShallow((state) => artifactIds.map(id => state.artifacts[id] ?? null)), scope);
 }
 
 export function useArtifactsCount(): number {
@@ -4444,7 +4547,11 @@ export function useLastSyncAt() {
 }
 
 export function useSessionScmStatus(sessionId: string): ScmStatus | null {
-  return useStorage(useShallow((state) => state.sessionScmStatus[sessionId] ?? null));
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ sessionScmStatus: [sessionId] }),
+    [sessionId],
+  );
+  return useStorage(useShallow((state) => state.sessionScmStatus[sessionId] ?? null), scope);
 }
 
 export function useIsDataReady(): boolean {

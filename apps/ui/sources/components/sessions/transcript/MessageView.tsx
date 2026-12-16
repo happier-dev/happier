@@ -116,6 +116,8 @@ import {
 } from '@/components/sessions/transcript/transcriptSessionCommon';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useStorage, useIsFollowedByUserTextMessage, useSessionDisplayNameSource, useSessionSelector } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { MarkdownInteractiveOptionsFrameContext, type MarkdownInteractiveOptionsFrame } from '@/components/markdown/MarkdownBlockView';
 import { mayHaveSuggestedReplies } from '@/components/sessions/transcript/suggestedReplies';
@@ -324,28 +326,43 @@ type WorkflowMessageProvenanceProps = Readonly<{
   inline?: boolean;
 }>;
 
+const EMPTY_WORKFLOW_PROVENANCE_SCOPE: StorageSubscriptionScope = Object.freeze({});
+
 function AppWorkflowMessageProvenanceAttribution(props: WorkflowMessageProvenanceProps) {
   const transcriptSource = useSessionTranscriptSource();
   const serverId = props.serverId ?? transcriptSource.serverId;
+  const profileScope = useStorage((state) => state.profileScope);
+  const inScope = !serverId || Boolean(profileScope
+    && areServerProfileIdentifiersEquivalent(profileScope.serverId, serverId));
+  const runKey = inScope ? workflowRunStoreKey(props.runId) : null;
+  const runScope = React.useMemo<StorageSubscriptionScope>(
+    () => (runKey
+      ? {
+          workflowRunsById: [runKey],
+          ...(props.stepOrdinal === undefined ? { workflowRunInvocationsByRunId: [runKey] } : {}),
+        }
+      : EMPTY_WORKFLOW_PROVENANCE_SCOPE),
+    [props.stepOrdinal, runKey],
+  );
   // The transcript owner batches missing facts. Each chip reads only its exact title and authored
   // ordinal; unrelated Runs/invocations never repaint the message. A host-stamped number wins.
-  const display = useStorage(useShallow((state) => {
-    const inScope = !serverId || Boolean(state.profileScope
-      && areServerProfileIdentifiersEquivalent(state.profileScope.serverId, serverId));
-    const run = inScope ? state.workflowRunsById[workflowRunStoreKey(props.runId)] : undefined;
-    return {
-      inScope,
-      title: run?.metadata?.kind === 'available' ? run.metadata.value.title : null,
-      stepOrdinal: props.stepOrdinal ?? (inScope
-        ? state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)]?.factsById[props.invocationRecordId]?.stepOrdinal : undefined),
-    };
-  }));
+  const display = useStorage(
+    useShallow(React.useCallback((state: StorageState) => {
+      const run = runKey ? state.workflowRunsById[runKey] : undefined;
+      return {
+        title: run?.metadata?.kind === 'available' ? run.metadata.value.title : null,
+        stepOrdinal: props.stepOrdinal ?? (runKey
+          ? state.workflowRunInvocationsByRunId[runKey]?.factsById[props.invocationRecordId]?.stepOrdinal : undefined),
+      };
+    }, [props.invocationRecordId, props.stepOrdinal, runKey])),
+    runScope,
+  );
   const source = display.title ?? t('message.provenanceWorkflow');
   const label = display.stepOrdinal === undefined
     ? t('message.provenanceFrom', { source })
     : t('sessionWork.scheduled.provenanceWorkflowStep', { source, step: display.stepOrdinal });
   const testID = `transcript-provenance-attribution:${props.messageId}`;
-  if (!display.inScope || transcriptSource.navigate === null) {
+  if (!inScope || transcriptSource.navigate === null) {
     return <MessageProvenanceAttributionLabel testID={testID} label={label} />;
   }
   return <WorkflowMessageProvenanceChip {...props} label={label}

@@ -10,6 +10,8 @@ import { useConnectedServiceAccountIdentityPresentation } from '@/hooks/server/c
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames, presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useMachineListForServerSelection } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
@@ -53,6 +55,10 @@ export const accountKeyOf = (
 ) => `${service.pluginId}/${service.localId}:${accountId}`;
 
 const NO_GROUPS: readonly QualifiedConnectedAccountGroupV4[] = [];
+const USAGE_PLANS_CONNECTED_GROUPS_SCOPE: StorageSubscriptionScope = Object.freeze({
+  profileScope: true,
+  profile: Object.freeze(['connectedAccountGroupsV4']),
+});
 
 const usageMinute = (nowMs: number) => Math.floor(nowMs / SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS)
   * SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS;
@@ -91,8 +97,13 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
     [quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota],
   );
   const scope = useActiveServerAccountScope();
-  const groups = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
-    ? state.profile.connectedAccountGroupsV4 : NO_GROUPS);
+  const selectConnectedAccountGroups = React.useCallback(
+    (state: StorageState) => (areServerAccountScopesEqual(state.profileScope, scope)
+      ? state.profile.connectedAccountGroupsV4
+      : NO_GROUPS),
+    [scope],
+  );
+  const groups = useStorage(selectConnectedAccountGroups, USAGE_PLANS_CONNECTED_GROUPS_SCOPE);
   const admittedPools = React.useMemo(() => baseProjection.pools.filter(pool => groups.some(group =>
     group.ref.groupId === pool.groupId && group.ref.service.pluginId === pool.service.pluginId
       && group.ref.service.localId === pool.service.localId)), [baseProjection.pools, groups]);

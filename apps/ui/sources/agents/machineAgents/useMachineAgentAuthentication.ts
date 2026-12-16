@@ -1,6 +1,8 @@
 import * as React from 'react';
-import { useShallow } from 'zustand/react/shallow';
+import { shallow } from 'zustand/shallow';
 import { useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -16,6 +18,18 @@ import { t } from '@/text';
 import type { DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { projectMachineAgentAuthentication } from './machineAgentAuthentication';
 
+const MACHINE_AGENT_AUTH_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profileScope: true,
+    profile: Object.freeze(['connectedServicesV2', 'connectedAccountsV4', 'connectedAccountGroupsV4']),
+});
+
+const selectMachineAgentAuthProfileSlice = (state: StorageState) => ({
+    scope: state.profileScope,
+    connectedServicesV2: state.profile.connectedServicesV2,
+    connectedAccountsV4: state.profile.connectedAccountsV4,
+    connectedAccountGroupsV4: state.profile.connectedAccountGroupsV4,
+});
+
 /** Scoped Account inputs for both detailed inventory and passive fleet summaries. No Machine probes. */
 export function useMachineAgentAuthentication(input: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
@@ -24,9 +38,7 @@ export function useMachineAgentAuthentication(input: Readonly<{
     sourceMachineId?: string;
 }>) {
     const { lifetime, serverId, enabled } = input;
-    const profileSlice = useStorage(useShallow(state => ({ scope: state.profileScope,
-        connectedServicesV2: state.profile.connectedServicesV2, connectedAccountsV4: state.profile.connectedAccountsV4,
-        connectedAccountGroupsV4: state.profile.connectedAccountGroupsV4 })));
+    const profileSlice = useStorage(selectMachineAgentAuthProfileSlice, MACHINE_AGENT_AUTH_PROFILE_SCOPE, shallow);
     const savedProfile = React.useMemo(() => lifetime ? loadAccountProfile(lifetime.scope) : profileDefaults, [lifetime]);
     const profile = lifetime && areServerAccountScopesEqual(profileSlice.scope, lifetime.scope) ? profileSlice : savedProfile;
     const purposeCatalog = useConnectedAccountCatalog('purposes', enabled ? lifetime?.scope ?? null : null,
