@@ -445,6 +445,24 @@ describe('useTranscriptItemRenderer identity stability', () => {
         await hook.unmount();
     });
 
+    it('hands the queued row the transcript\'s file and media permissions and workspace', async () => {
+        const props = createRendererProps({
+            interaction: { canSendMessages: true, canApprovePermissions: true, canOpenFiles: true, canPreviewMedia: true },
+            messageDisplayCommon: { ...settingsDefaults, workspacePath: '/repo', debugInformationEnabled: false },
+        });
+        const hook = await renderHook(() => useTranscriptItemRenderer({ ...createRendererDeps(props), resolveRunRowTrailingGapPx: () => null }));
+        const shell = hook.getCurrent().renderItem({ item: { kind: 'pending-queue', id: 'pending', pendingMessages: [], discardedMessages: [] }, index: 0 });
+        if (!React.isValidElement<{ children: React.ReactNode }>(shell)) throw new Error('Missing pending shell');
+        const enter = shell.props.children;
+        if (!React.isValidElement<{ children: React.ReactNode }>(enter)) throw new Error('Missing pending enter wrapper');
+        const block = enter.props.children;
+        if (!React.isValidElement<React.ComponentProps<typeof PendingMessagesTranscriptBlock>>(block)
+            || block.type !== PendingMessagesTranscriptBlock) throw new Error('Missing pending block');
+        expect(block.props.canOpenFiles).toBe(true);
+        expect(block.props.canPreviewMedia).toBe(true);
+        expect(block.props.workspacePath).toBe('/repo');
+        await hook.unmount();
+    });
     it('keeps a synthetic gap in recycler geometry without publishing a viewport-anchor shell', async () => {
         const hook = await renderHook(() => useTranscriptItemRenderer(
             createRendererDeps(createRendererProps()),

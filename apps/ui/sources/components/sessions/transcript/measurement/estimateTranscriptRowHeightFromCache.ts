@@ -2,6 +2,8 @@ import {
     resolvePendingMessageRowsForTranscript,
     resolvePendingMessageContentPresentation,
 } from '@/components/sessions/pending/pendingMessageVisualState';
+import { pendingMessageAsUserText, readPendingMessageMeta } from '@/components/sessions/pending/pendingMessageUserText';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
 import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import {
     PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX,
@@ -16,7 +18,9 @@ import {
 } from '@/components/sessions/pending/pendingQueueContentClipping';
 import { resolveTranscriptUtteranceIdentity } from '@/components/sessions/transcript/motion/transcriptFreshnessGate';
 import { resolveMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
-import { parseHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
+import { parseHappierMetaEnvelope, readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
+import { resolveSessionMediaInlineImageLayout } from '@/components/sessions/media/resolveSessionMediaInlineImageLayout';
+import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
 import { findStructuredMessageRenderer } from '@/components/sessions/transcript/structured/structuredMessageRegistry';
 import { resolveMessageComposerAttachments, resolveMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
@@ -137,8 +141,10 @@ function resolveCarriedUtteranceRowHeightPx(params: Readonly<{
  * The carry is only valid while the two chains paint the same box. `MessageView`'s user-text branch
  * can add a structured card, inline images, unavailable-media items, an attachments row and a
  * structured references row inside the same bubble — and a structured-only send paints a CARD with
- * no bubble at all. The pending block renders none of them, so its measurement would undershoot by
- * the whole media/reference block (~30-170px each).
+ * no bubble at all. The pending block renders no structured card or references row, so its
+ * measurement would undershoot by that block (~30-170px). It does paint the same media, but a picture
+ * without metadata dimensions resizes after its asynchronous load, so a bubble measured while queued
+ * is not a stable carry for the committed row either.
  *
  * Every input here is read through the module that OWNS it — the media meta parser, the references
  * resolver, the structured registry — rather than re-derived, so a row that starts painting one of
@@ -364,15 +370,32 @@ const PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX = settingsDefaults.transcriptPendingQue
 const PENDING_QUEUE_COLLAPSED_LINES = settingsDefaults.transcriptPendingMessageCollapsedLines;
 
 function estimatePendingQueueTextPx(
-    message: Pick<PendingMessage, 'text' | 'displayText'>,
+    message: Pick<PendingMessage, 'id' | 'text' | 'displayText' | 'localId' | 'createdAt' | 'rawRecord' | 'accountActor'>,
     textLineHeightPx: number,
     maxLines?: number,
 ): number {
-    // `displayText ?? text` is the string the block renders (`PendingMessagesTranscriptBlock`); a
-    // message with a distinct display form is otherwise sized from text it never paints.
-    const rendered = (message.displayText ?? message.text) ?? '';
+    // The string the block renders (`PendingMessagesTranscriptBlock`); a message with a distinct
+    // display form is otherwise sized from text it never paints.
+    const rendered = prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '';
     const lines = estimateWrappedLineCount(rendered);
     return (maxLines === undefined ? lines : Math.min(lines, maxLines)) * textLineHeightPx;
+}
+
+/**
+ * The queued bubble's picture row, sized by the owner of the thumbnail geometry. Width blind like the text
+ * model: one row, as tall as its tallest picture. Attachment pictures carry no dimensions until loaded, so
+ * they start at the placeholder size and the painted row corrects them. File chips are not sized.
+ */
+function estimatePendingQueueMediaPx(message: Pick<PendingMessage, 'rawRecord'>): number {
+    const meta = readPendingMessageMeta(message);
+    const heights = [
+        ...(readTranscriptAttachmentsMeta(meta)?.attachments ?? [])
+            .filter(attachment => resolveSessionMediaInlineRenderableImageMimeType(attachment) != null)
+            .map(() => resolveSessionMediaInlineImageLayout({ persistedDimensions: null, loadedDimensions: null }).height),
+        ...(readTranscriptSessionMediaMeta(meta)?.inlineMedia ?? [])
+            .map(media => resolveSessionMediaInlineImageLayout({ persistedDimensions: 'width' in media ? media : null, loadedDimensions: null }).height),
+    ];
+    return heights.length > 0 ? Math.max(...heights) : 0;
 }
 
 function estimatePendingQueueRowPx(
@@ -392,7 +415,8 @@ function estimatePendingQueueRowPx(
             scrollContentPx += estimatePendingFollowNoticeHeightPx(row, platformIsWeb, row.queueLength > 1)
                 + (lines - 1) * HAPPIER_TYPE_SCALE.label.lineHeight;
         } else {
-            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(pendingMessage, textLineHeightPx);
+            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(pendingMessage, textLineHeightPx)
+                + estimatePendingQueueMediaPx(pendingMessage);
         }
         // No delivery state adds height: a blocked reason reads on the row's one status line (CALM-1110),
         // and a send-failed row paints only a retry affordance inside its constant-height web action row.
@@ -407,7 +431,8 @@ function estimatePendingQueueRowPx(
             const content = resolvePendingMessageContentPresentation(discardedMessage);
             scrollContentPx += (content.isHostInput ? estimatePendingFollowNoticeBodyHeightPx(content.needsYou)
                 + (content.followInput ? 0 : (estimateWrappedLineCount((discardedMessage.displayText ?? discardedMessage.text) ?? '') - 1) * HAPPIER_TYPE_SCALE.label.lineHeight)
-                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(discardedMessage, textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES))
+                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(discardedMessage, textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES)
+                    + estimatePendingQueueMediaPx(discardedMessage))
                 + resolvePendingMessageGapPx({
                     isLastInScrollContent: discardedIndex === item.discardedMessages.length - 1,
                 })

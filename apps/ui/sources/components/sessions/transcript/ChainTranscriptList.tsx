@@ -681,6 +681,9 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     pendingMessages={item.pendingMessages}
                     pendingQueueContexts={item.pendingQueueContexts}
                     discardedMessages={item.discardedMessages}
+                    canOpenFiles={props.interaction.canOpenFiles === true}
+                    canPreviewMedia={props.interaction.canPreviewMedia === true}
+                    workspacePath={transcriptSessionCommon.messageDisplay.workspacePath}
                 />
             );
         }

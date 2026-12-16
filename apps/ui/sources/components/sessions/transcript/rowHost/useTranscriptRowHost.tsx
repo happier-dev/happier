@@ -496,6 +496,9 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         discardedMessages={item.discardedMessages}
                         onEditPendingMessage={onEditPendingMessage}
                         onPaintedUtteranceBubbleMeasured={recordPaintedUtteranceBubbleHeight}
+                        canOpenFiles={transcriptInteraction.canOpenFiles === true}
+                        canPreviewMedia={transcriptInteraction.canPreviewMedia === true}
+                        workspacePath={messageDisplayCommon.workspacePath}
                     />
                 </TranscriptEnterWrapper>
             ));

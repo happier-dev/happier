@@ -1205,6 +1205,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             recipient={executionRunRecipient}
                             pendingMessages={targetPending.messages}
                             discardedMessages={targetPending.discarded}
+                            canOpenFiles={interaction.canOpenFiles === true}
+                            canPreviewMedia={interaction.canPreviewMedia === true}
                         />
                     ) : null}
                     {canShowSendComposer ? (

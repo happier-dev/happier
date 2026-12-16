@@ -1,5 +1,8 @@
 import { transcriptMessageRowOwnsId } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
+import { pendingMessageAsUserText, readPendingMessageMeta } from '@/components/sessions/pending/pendingMessageUserText';
+import { readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
 import type { TranscriptTurn } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import type { WorkflowOriginRunFold } from '@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns';
 import type {
@@ -547,7 +550,7 @@ function buildPaintedLinePresentationKey(line: Readonly<{ text: string; maxLines
 }
 
 /**
- * Reads `displayText ?? text` — the same string `PendingMessagesTranscriptBlock` renders.
+ * Reads `prepareUserTextMessageBody` — the same string `PendingMessagesTranscriptBlock` renders.
  *
  * Keyed as UNBOUNDED. Observed 2026-08-11 and deliberately left alone: the block paints that text
  * through `numberOfLines={collapsedLines}` while the message is COLLAPSED, so this is an over-key of
@@ -556,8 +559,17 @@ function buildPaintedLinePresentationKey(line: Readonly<{ text: string; maxLines
  * this module. Fixing it needs that state threaded in, not a hardcoded clamp here, which would
  * UNDER-key the expanded message.
  */
-function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'text' | 'displayText'>): string {
-    return buildTextExtentPresentationKey((message.displayText ?? message.text) ?? '', null);
+function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'id' | 'text' | 'displayText' | 'localId' | 'createdAt' | 'rawRecord' | 'accountActor'>): string {
+    return buildTextExtentPresentationKey(prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '', null);
+}
+
+/** What the queued bubble paints besides text: its picture and file set, which size the row once painted. */
+function buildPendingMediaPresentationKey(message: Pick<PendingMessage, 'rawRecord'>): string {
+    const meta = readPendingMessageMeta(message);
+    const attachments = readTranscriptAttachmentsMeta(meta)?.attachments ?? [];
+    const sessionMedia = readTranscriptSessionMediaMeta(meta)?.inlineMedia ?? [];
+    if (attachments.length === 0 && sessionMedia.length === 0) return '';
+    return `:media:${attachments.map(attachment => `${attachment.id ?? ''}@${attachment.path}`).join(',')}|${sessionMedia.map(media => media.id).join(',')}`;
 }
 
 function buildPendingMessagePresentationKey(
@@ -569,7 +581,7 @@ function buildPendingMessagePresentationKey(
         message.localId ?? '',
         presentation.followInput ? JSON.stringify(['follow', presentation.followSourceKey, presentation.count,
             presentation.needsYou, presentation.opensSourceSession])
-            : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message)}`,
+            : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message)}${buildPendingMediaPresentationKey(message)}`,
     ].join(':');
 }
 
@@ -581,7 +593,7 @@ function buildDiscardedPendingMessagePresentationKey(message: DiscardedPendingMe
         message.localId ?? '',
         message.discardedReason ? 'reason' : '',
         presentation.followInput ? JSON.stringify(['follow', presentation.followSourceKey, presentation.needsYou])
-            : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message)}`,
+            : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message)}${buildPendingMediaPresentationKey(message)}`,
     ].join(':');
 }
 

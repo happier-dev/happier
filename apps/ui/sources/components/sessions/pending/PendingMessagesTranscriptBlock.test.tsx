@@ -945,6 +945,64 @@ describe('PendingMessagesTranscriptBlock', () => {
     // Provider-acceptance-pending, transcript-only and retry outcomes keep the row at the Action owner:
     // `sync/ops/actions/pendingSendNow.test.ts` ("keeps the row when …").
 
+    // The committed row lays a message out by its attachment ids (the daemon always sets them): numbered pictures
+    // above the bubble, files inside it. The queued row must pick the same layout, or its pictures jump at commit.
+    it.each([
+        ['with attachment ids (pictures above the bubble)', true],
+        ['without ids (a 0.2 message keeps everything in the bubble)', false],
+    ])('keeps the uploaded attachments of a queued message visible, as its committed row will paint them, %s', async (_name, withIds) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const attachmentsBlock = 'Attachments:\n[attachments]\n- .happier/uploads/u1/shot.png (image/png)\n[/attachments]';
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{
+                id: 'p1',
+                // A server-replayed image-only send: no typed text, so no display form survives.
+                text: attachmentsBlock,
+                displayText: undefined,
+                createdAt: 0,
+                updatedAt: 0,
+                localId: 'p1',
+                rawRecord: {
+                    role: 'user',
+                    content: { type: 'text', text: attachmentsBlock },
+                    meta: {
+                        happier: {
+                            kind: 'attachments.v1',
+                            payload: {
+                                attachments: [
+                                    { ...(withIds ? { id: 'a1' } : {}), name: 'shot.png', path: '.happier/uploads/u1/shot.png', mimeType: 'image/png', sizeBytes: 10 },
+                                    { ...(withIds ? { id: 'a2' } : {}), name: 'notes.pdf', path: '.happier/uploads/u1/notes.pdf', mimeType: 'application/pdf', sizeBytes: 20 },
+                                ],
+                            },
+                        },
+                    },
+                },
+            }],
+            discardedMessages: [],
+            canOpenFiles: true,
+            canPreviewMedia: true,
+            workspacePath: '/repo',
+        }));
+
+        const pictureTestID = 'message-attachments-inline-image:.happier/uploads/u1/shot.png';
+        expect(screen.findByTestId(pictureTestID)).toBeTruthy();
+        expect(screen.findByTestId('message-attachments-row')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('notes.pdf');
+        expect(screen.getTextContent()).not.toContain('[attachments]');
+        const isMedia = (node: { props?: { testID?: unknown } }) => node.props?.testID === 'message-attachments-row'
+            || node.props?.testID === pictureTestID;
+        // Buttons never nest: the media is a sibling of the message button.
+        expect(screen.findByTestId('pendingMessages.message:p1')?.findAll(isMedia)).toHaveLength(0);
+        const pictures = screen.findByTestId('pendingMessages.pictures:p1');
+        if (withIds) {
+            expect(pictures?.findAll(node => node.props?.testID === pictureTestID).length).toBeGreaterThan(0);
+            expect(pictures?.findAll(node => node.props?.testID === 'message-attachments-row')).toHaveLength(0);
+        } else {
+            expect(pictures).toBeNull();
+        }
+    });
+
     it('renders a per-message pending affordance label', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {

@@ -6,8 +6,10 @@ import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveTranscriptPaint } from '@/components/sessions/transcript/transcriptPaint';
-import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
-import { readApprovalResultReceiptText } from '@/components/sessions/transcript/references/approvalResultInput';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
+import { pendingMessageAsUserText } from './pendingMessageUserText';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { PendingMessageMedia, pendingMessageHasMedia } from './PendingMessageMedia';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -121,24 +123,21 @@ const MESSAGE_ACTION_HIT_REACH = Object.freeze({
     bottom: MESSAGE_ROW_PADDING_BOTTOM_PX / 2,
 });
 
-function getPendingText(message: PendingMessage | DiscardedPendingMessage): string {
-    const raw = (message.displayText ?? message.text) ?? '';
-    const meta = message.rawRecord?.meta;
-    return readApprovalResultReceiptText({ localId: message.localId, text: String(raw), meta })
-        ?? readableMessageText(String(raw), meta);
+function getPendingText(message: PendingMessage | DiscardedPendingMessage, viewerScope: ServerAccountScope | null): string {
+    return prepareUserTextMessageBody(pendingMessageAsUserText(message), { accountActorViewerScope: viewerScope }).text ?? '';
 }
 
 /** The opening words of a pending message, enough to name it (one line, cut at a word). */
-function excerptPendingText(message: PendingMessage): string {
-    const text = getPendingText(message).replace(/\s+/g, ' ').trim();
+function excerptPendingText(message: PendingMessage, viewerScope: ServerAccountScope | null): string {
+    const text = getPendingText(message, viewerScope).replace(/\s+/g, ' ').trim();
     if (text.length <= 48) return text;
     const cut = text.slice(0, 48);
     const atWord = cut.lastIndexOf(' ');
     return `${(atWord > 24 ? cut.slice(0, atWord) : cut).trimEnd()}…`;
 }
 
-async function copyPendingMessageText(message: PendingMessage | DiscardedPendingMessage, writeClipboard: (text: string) => Promise<boolean>): Promise<boolean> {
-    const text = getPendingText(message).trim();
+async function copyPendingMessageText(message: PendingMessage | DiscardedPendingMessage, writeClipboard: (text: string) => Promise<boolean>, viewerScope: ServerAccountScope | null): Promise<boolean> {
+    const text = getPendingText(message, viewerScope).trim();
     if (!text) return false;
     try {
         const copied = await writeClipboard(text);
@@ -223,7 +222,14 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
      * `TranscriptMeasurementReconciler.recordPaintedUtteranceBubbleHeight`.
      */
     onPaintedUtteranceBubbleMeasured?: (measurement: Readonly<{ localId: string; bubbleHeightPx: number }>) => void;
+    /** Transcript interaction capabilities, as the committed row receives them. Absent = fail closed. */
+    canOpenFiles?: boolean;
+    canPreviewMedia?: boolean;
+    /** The Session workspace attachment paths open against, as the committed row resolves them. */
+    workspacePath?: string | null;
 }>) {
+    const canOpenFiles = props.canOpenFiles === true;
+    const canPreviewMedia = props.canPreviewMedia === true;
     // One exact-Home authorship owner, shared with the committed transcript rows,
     // so a queued utterance and the committed message it becomes cannot disagree
     // about who authored it or whether this Session has another named collaborator.
@@ -376,7 +382,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         session: pendingActivationActiveAt === undefined ? null : { activeAt: pendingActivationActiveAt,
             pendingActivationAuthorization, pendingActivationFailureDetails, active: sessionActive, lastRuntimeIssue: sessionLastRuntimeIssue } }),
         [materializingLocalIds, pendingMessages, pendingActivationActiveAt, pendingActivationAuthorization, pendingActivationFailureDetails, sessionActive, sessionLastRuntimeIssue, machineAccessRemoved, visiblePendingMessageIds, queueContext]);
-    const blockedPendingExcerpt = pendingPresentation.blockedMessage ? excerptPendingText(pendingPresentation.blockedMessage) : '';
+    const blockedPendingExcerpt = pendingPresentation.blockedMessage ? excerptPendingText(pendingPresentation.blockedMessage, accountActorViewerScope) : '';
     const lastShownPendingIndex = pendingPresentation.shownRows.at(-1)?.index ?? -1;
     const notifyLayoutMutation = useTranscriptRowLayoutMutation();
     // Local materialization can unfold notices without a new queue item/signature. Reuse the row
@@ -584,7 +590,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         if (!visiblePendingMessageIds.has(message.id)) return null;
         const presentation = pendingPresentation.rowsById.get(message.id)!;
         if (presentation.folded) return null;
-        const text = getPendingText(message).trim();
+        const text = getPendingText(message, accountActorViewerScope).trim();
         // The head is the next message to be processed: it keeps the shape it will cross over in.
         const messagePresentation = resolvePendingQueueMessagePresentation(index);
         const isCollapsible = !presentation.isHostInput && clampsPendingMessageLines(messagePresentation)
@@ -829,7 +835,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 });
                 return;
             }
-            if (itemId === 'copy') await copyPendingMessageText(message, writeClipboard);
+            if (itemId === 'copy') await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
             if (itemId === 'openDraft' && launchFailedDraftId) handleOpenLaunchDraft(launchFailedDraftId);
             if (itemId === 'edit') await handleEdit(message);
             if (itemId === 'remove') {
@@ -896,6 +902,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             side, so the web never nests one <button> inside another. Full opacity, like the
                             committed bubble it becomes: a queued utterance that paints dimmer BRIGHTENS one
                             step at the crossover. The delivery state is carried by the status mark, not the ink. */}
+                        {followInput || isHostFollowInput ? null : (
+                            <PendingMessageMedia
+                                part="pictures"
+                                message={message}
+                                sessionId={props.sessionId}
+                                serverId={props.serverId}
+                                workspacePath={props.workspacePath}
+                                canOpenFiles={canOpenFiles}
+                                canPreviewMedia={canPreviewMedia}
+                            />
+                        )}
                         <PendingUtteranceSurface
                             testID={`pendingMessages.bubble:${message.id}`}
                             isHostFollowInput={isHostFollowInput}
@@ -928,7 +945,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 accessibilityLabel={followInput ? t('session.pendingMessages.title') : text || t('session.pendingMessages.title')}
                                 style={({ pressed }) => ([
                                     !isHostFollowInput ? styles.userMessageBubbleBody : null,
-                                    isCollapsible ? styles.userMessageBubbleBodyAboveToggle : null,
+                                    isCollapsible || !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
                                     { opacity: pressed ? motionTokens.press.opacitySubtle : 1 },
                                 ])}
                             >
@@ -961,6 +978,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     testID={`pendingMessages.viewMore:${message.id}`}
                                     style={({ pressed }) => ([
                                         styles.userMessageBubbleToggle,
+                                        !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleToggleAboveFiles : null,
                                         { opacity: pressed ? motionTokens.press.opacitySubtle : 1 },
                                     ])}
                                 >
@@ -969,6 +987,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     </Text>
                                 </HappierPressable>
                             ) : null}
+                            {followInput || isHostFollowInput ? null : (
+                                <PendingMessageMedia
+                                    part="files"
+                                    message={message}
+                                    sessionId={props.sessionId}
+                                    serverId={props.serverId}
+                                    workspacePath={props.workspacePath}
+                                    canOpenFiles={canOpenFiles}
+                                    canPreviewMedia={canPreviewMedia}
+                                />
+                            )}
                         </PendingUtteranceSurface>
 
                         <View style={[styles.pendingStatusRow, hostStatusInline ? styles.hostInlineStatusRow
@@ -988,6 +1017,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         actions={rowActions}
                                         message={message}
                                         writeClipboard={writeClipboard}
+                                        viewerScope={accountActorViewerScope}
                                         onAction={runRowAction}
                                         afterCopy={paintsMessageActionRow && pendingMessages.length > 1 && !hasEffectPossibleDelivery && !isLaunchOwnedPendingMessage(message) ? (
                                             renderDragHandle({
@@ -1055,6 +1085,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         accountActorViewerScope,
         writeClipboard,
         authorship.hasOtherNamedCollaborator,
+        canOpenFiles,
+        canPreviewMedia,
+        props.workspacePath,
         canSteerNow,
         discardedCount,
         pendingPresentation,
@@ -1111,7 +1144,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const outcomeLabel = message.pendingFailure
             ? resolvePendingDeliveryFailureMessage(message.pendingFailure)
             : t(admissionFailure ?? 'session.pendingMessages.discarded.label');
-        const text = getPendingText(message).trim();
+        const text = getPendingText(message, accountActorViewerScope).trim();
         const { isHostInput: isHostFollowInput, followInput } = resolvePendingMessageContentPresentation(message);
         const menuKey = `discarded:${message.id}`;
         const menuOpen = openMenuKey === menuKey;
@@ -1149,7 +1182,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 items={menuItems}
                 onSelect={async (itemId, selection) => {
                     setOpenMenuKey(null);
-                    if (itemId === 'copy') await copyPendingMessageText(message, writeClipboard);
+                    if (itemId === 'copy') await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
                     if (itemId === 'requeue') await handleRequeueDiscarded(message.id);
                     if (itemId === 'remove') await handleRemoveDiscarded(message.id, selection?.primaryModifier);
                 }}
@@ -1182,6 +1215,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             viewerScope={accountActorViewerScope}
                             hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator}
                         />}
+                        {followInput || isHostFollowInput ? null : (
+                            <PendingMessageMedia
+                                part="pictures"
+                                message={message}
+                                sessionId={props.sessionId}
+                                serverId={props.serverId}
+                                workspacePath={props.workspacePath}
+                                canOpenFiles={canOpenFiles}
+                                canPreviewMedia={canPreviewMedia}
+                            />
+                        )}
                         <PendingUtteranceSurface isHostFollowInput={isHostFollowInput} discarded>
                         <Pressable
                             onPress={(event) => {
@@ -1198,6 +1242,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             accessibilityLabel={followInput ? outcomeLabel : [text, outcomeLabel].filter(Boolean).join(' ')}
                             style={({ pressed }) => ([
                                 !isHostFollowInput ? styles.userMessageBubbleBody : null,
+                                !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
                                 { opacity: pressed ? motionTokens.press.opacity : 1 },
                             ])}
                         >
@@ -1214,6 +1259,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 {outcomeLabel}
                             </Text> : null}
                         </Pressable>
+                        {followInput || isHostFollowInput ? null : (
+                            <PendingMessageMedia
+                                part="files"
+                                message={message}
+                                sessionId={props.sessionId}
+                                serverId={props.serverId}
+                                workspacePath={props.workspacePath}
+                                canOpenFiles={canOpenFiles}
+                                canPreviewMedia={canPreviewMedia}
+                            />
+                        )}
                         </PendingUtteranceSurface>
 
                         {isWeb && (!isArchivedUncertainty || Boolean(text)) ? (
@@ -1225,6 +1281,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 {text ? (
                                     <PendingMessageCopyAction
                                         writeClipboard={writeClipboard}
+                                        viewerScope={accountActorViewerScope}
                                         testID={`pendingMessages.discarded.copy:${message.id}`}
                                         message={message}
                                     />
@@ -1255,6 +1312,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         accountActorViewerScope,
         writeClipboard,
         authorship.hasOtherNamedCollaborator,
+        canOpenFiles,
+        canPreviewMedia,
+        props.workspacePath,
         collapsedLines,
         hoveredMessageId,
         handleRequeueDiscarded,
@@ -1484,15 +1544,16 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 const PendingMessageCopyAction = React.memo(function PendingMessageCopyAction(props: {
     message: PendingMessage | DiscardedPendingMessage;
     writeClipboard: (text: string) => Promise<boolean>;
+    viewerScope: ServerAccountScope | null;
     testID: string;
 }) {
     const { markCopied, isCopied } = useHappierCopyFeedback();
     const copied = isCopied();
     const handlePress = React.useCallback(async () => {
-        if (await copyPendingMessageText(props.message, props.writeClipboard)) {
+        if (await copyPendingMessageText(props.message, props.writeClipboard, props.viewerScope)) {
             markCopied();
         }
-    }, [markCopied, props.message, props.writeClipboard]);
+    }, [markCopied, props.message, props.viewerScope, props.writeClipboard]);
 
     return (
         <IconAction
@@ -1531,6 +1592,7 @@ function PendingRowActionStrip(props: Readonly<{
     actions: readonly PendingRowAction[];
     message: PendingMessage;
     writeClipboard: (text: string) => Promise<boolean>;
+    viewerScope: ServerAccountScope | null;
     onAction: (id: string, primaryModifier?: boolean) => void | Promise<void>;
     /** Drawn right after Copy (the reorder handle), or first when there is no Copy. */
     afterCopy?: React.ReactNode;
@@ -1541,6 +1603,7 @@ function PendingRowActionStrip(props: Readonly<{
             {copyFirst ? (
                 <PendingMessageCopyAction
                     writeClipboard={props.writeClipboard}
+                    viewerScope={props.viewerScope}
                     testID={`pendingMessages.copy:${props.message.id}`}
                     message={props.message}
                 />
@@ -1796,6 +1859,9 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: userMessageBubbleContentPadding(theme).paddingHorizontal,
         paddingTop: theme.space.s6,
         paddingBottom: userMessageBubbleContentPadding(theme).paddingVertical,
+    },
+    userMessageBubbleToggleAboveFiles: {
+        paddingBottom: 0,
     },
     collapsedPlainText: {
         ...Typography.default(),

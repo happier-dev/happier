@@ -81,10 +81,9 @@ import { useDiscussionTitles } from '@/components/discussions/useDiscussionTitle
 import type { AgentEvent } from "@happier-dev/session-core/raw";
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
-import { AttachmentsMessageRow } from '@/components/sessions/attachments/messages/AttachmentsMessageRow';
-import { AttachmentsInlineImages } from '@/components/sessions/attachments/messages/AttachmentsInlineImages';
 import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMediaInlineImages';
-import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
+import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
+import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { TranscriptRollbackAction } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { CommittedMessageActions } from '@/components/sessions/transcript/messageActions/CommittedMessageActions';
@@ -1087,13 +1086,6 @@ function UserTextBlock(props: {
 
   const attachmentsMeta = React.useMemo(() => readTranscriptAttachmentsMeta(props.message.meta), [props.message.meta]);
 
-  const nonImageAttachments = React.useMemo(() => {
-    if (!attachmentsMeta) return [];
-    return attachmentsMeta.attachments.filter((a) => {
-      return resolveSessionMediaInlineRenderableImageMimeType(a) == null;
-    });
-  }, [attachmentsMeta]);
-
   const unsupportedContentMeta = React.useMemo(
     () => readUnsupportedContentMeta(props.message.meta),
     [props.message.meta],
@@ -1124,13 +1116,11 @@ function UserTextBlock(props: {
   const composerAttachments = useMessageComposerAttachments(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline);
   const composerExpressions = useMessageComposerExpressions(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline);
   // D5: a message composed with inline references shows its pictures numbered above the text and
-  // its chips in place; a legacy (0.2) message keeps today's composition.
-  const inlineComposition = (structuredReferenceProjection.hasAuthoredInline ?? structuredReferenceProjection.inline.size > 0)
-    || (attachmentsMeta?.attachments.some((attachment) => attachment.id !== undefined) ?? false);
-  const inlinePictureKeys = React.useMemo(() => [
-    ...(attachmentsMeta?.attachments ?? []).map((attachment) => ({ path: attachment.path, numberKey: attachment.id ?? attachment.path })),
-    ...(sessionMediaMeta?.inlineMedia ?? []).flatMap((media) => ('path' in media ? [{ path: media.path, numberKey: `session-media:${media.id}` }] : [])),
-  ], [attachmentsMeta, sessionMediaMeta]);
+  // its chips in place; a legacy (0.2) message keeps today's composition. The queued row decides it
+  // through the same owner.
+  const { inlineComposition, pictureKeys: inlinePictureKeys } = React.useMemo(() => resolveMessageMediaComposition({
+    attachments: attachmentsMeta, sessionMedia: sessionMediaMeta, references: structuredReferenceProjection,
+  }), [attachmentsMeta, sessionMediaMeta, structuredReferenceProjection]);
   const { inlineReferences, pictures: inlinePictures } = useMessageInlineReferences({
     projection: structuredReferenceProjection,
     pictures: inlinePictureKeys,
@@ -1261,30 +1251,14 @@ function UserTextBlock(props: {
             style={styles.structuredUserMessageContent}
           >
             {structuredNode}
-            {attachmentsMeta ? (
-              <AttachmentsInlineImages
-                sessionId={props.sessionId}
-                attachments={attachmentsMeta.attachments}
-                onOpenPath={handleOpenAttachmentPath}
-                fileOpenEnabled={props.canOpenFiles}
-                mediaPreviewEnabled={props.canPreviewMedia}
-              />
-            ) : null}
-            {sessionMediaMeta ? (
-              <SessionMediaInlineImages
-                sessionId={props.sessionId}
-                media={sessionMediaMeta.inlineMedia}
-                onOpenPath={handleOpenAttachmentPath}
-                fileOpenEnabled={props.canOpenFiles}
-                mediaPreviewEnabled={props.canPreviewMedia}
-              />
-            ) : null}
-            {nonImageAttachments.length > 0 ? (
-              <AttachmentsMessageRow
-                attachments={nonImageAttachments}
-                onOpenPath={props.canOpenFiles ? handleOpenAttachmentPath : undefined}
-              />
-            ) : null}
+            <SessionMessageMedia
+              sessionId={props.sessionId}
+              attachments={attachmentsMeta}
+              sessionMedia={sessionMediaMeta}
+              onOpenPath={handleOpenAttachmentPath}
+              canOpenFiles={props.canOpenFiles}
+              canPreviewMedia={props.canPreviewMedia}
+            />
             <ComposerAttachmentFallbackRow
               messageId={props.message.id}
               attachments={composerAttachments}
@@ -1316,29 +1290,18 @@ function UserTextBlock(props: {
     );
   }
 
-  const bubblePictures = (
-          <>
-            {attachmentsMeta ? (
-              <AttachmentsInlineImages
-                sessionId={props.sessionId}
-                attachments={attachmentsMeta.attachments}
-                onOpenPath={handleOpenAttachmentPath}
-                fileOpenEnabled={props.canOpenFiles}
-                mediaPreviewEnabled={props.canPreviewMedia}
-                {...(inlineComposition ? { numbers: inlinePictures.numbers, ringedPath: inlinePictures.ringedPath, onPreviewLoaded: inlinePictures.onPreviewLoaded } : {})}
-              />
-            ) : null}
-            {sessionMediaMeta ? (
-              <SessionMediaInlineImages
-                sessionId={props.sessionId}
-                media={sessionMediaMeta.inlineMedia}
-                onOpenPath={handleOpenAttachmentPath}
-                fileOpenEnabled={props.canOpenFiles}
-                mediaPreviewEnabled={props.canPreviewMedia}
-                {...(inlineComposition ? { numbers: inlinePictures.numbers, ringedPath: inlinePictures.ringedPath, onPreviewLoaded: inlinePictures.onPreviewLoaded } : {})}
-              />
-            ) : null}
-          </>
+  // A message composed with inline references lays its numbered pictures out above the bubble;
+  // its non-image files stay inside it. Both halves are painted by the one media owner.
+  const bubbleMedia = (
+          <SessionMessageMedia
+            sessionId={props.sessionId}
+            attachments={attachmentsMeta}
+            sessionMedia={sessionMediaMeta}
+            onOpenPath={handleOpenAttachmentPath}
+            canOpenFiles={props.canOpenFiles}
+            canPreviewMedia={props.canPreviewMedia}
+            parts={inlineComposition ? 'files' : 'all'}
+          />
   );
   const bubbleContent = (
           <>
@@ -1348,13 +1311,7 @@ function UserTextBlock(props: {
                 onOptionPress={handleOptionPress} onOptionLongPress={handleOptionLongPress} onLinkPress={handleMarkdownLinkPress}
                 workspaceFileLinks={canOpenWorkspaceFileLinks}
                 selectable profile="user" textStyle={transcriptTextStyle} inlineReferences={inlineReferences} />
-            {inlineComposition ? null : bubblePictures}
-            {nonImageAttachments.length > 0 ? (
-              <AttachmentsMessageRow
-                attachments={nonImageAttachments}
-                onOpenPath={props.canOpenFiles ? handleOpenAttachmentPath : undefined}
-              />
-            ) : null}
+            {bubbleMedia}
             <ComposerAttachmentFallbackRow
               messageId={props.message.id}
               attachments={composerAttachments}
@@ -1421,7 +1378,16 @@ function UserTextBlock(props: {
           ) : (
           <View style={styles.userMessageBubbleAligner}>
           {inlineComposition && (attachmentsMeta || sessionMediaMeta) ? (
-            <View style={styles.userMessagePictures} testID={`transcript-message-pictures:${props.message.id}`}>{bubblePictures}</View>
+            <SessionMessagePicturesRow
+              testID={`transcript-message-pictures:${props.message.id}`}
+              sessionId={props.sessionId}
+              attachments={attachmentsMeta}
+              sessionMedia={sessionMediaMeta}
+              onOpenPath={handleOpenAttachmentPath}
+              canOpenFiles={props.canOpenFiles}
+              canPreviewMedia={props.canPreviewMedia}
+              pictureNumbering={inlinePictures}
+            />
           ) : null}
           <UserMessageBubble
             {...(externalLabel === undefined ? {} : {
@@ -2349,13 +2315,6 @@ const styles = StyleSheet.create((theme) => ({
       alignSelf: 'stretch',
       position: 'relative',
       paddingBottom: theme.transcript.messageGap,
-    },
-    userMessagePictures: {
-      // D5 / lab T1: numbered pictures sit above the bubble, right-aligned with it.
-      alignSelf: 'flex-end',
-      flexDirection: 'row',
-      justifyContent: 'flex-end',
-      marginBottom: theme.space.s6,
     },
     // Hug + right-align the bubble within the full-width wrapper, capped to the shared prompt
     // silhouette (queued prompts use the same aligner, so the crossover keeps its width).

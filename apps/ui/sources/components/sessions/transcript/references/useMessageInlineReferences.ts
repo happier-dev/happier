@@ -22,6 +22,19 @@ export type MessageInlinePictures = Readonly<{
   onPreviewLoaded: (path: string, uri: string) => void;
 }>;
 
+/** "Image #N" by picture path: the one numbering of a message's pictures, for its committed and queued rows. */
+export function numberMessagePictures(
+  imageNumbers: MessageStructuredReferences['imageNumbers'],
+  pictures: ReadonlyArray<Readonly<{ path: string; numberKey: string }>>,
+): ReadonlyMap<string, number> {
+  const byPath = new Map<string, number>();
+  for (const picture of pictures) {
+    const number = imageNumbers.get(picture.numberKey);
+    if (number !== undefined) byPath.set(picture.path, number);
+  }
+  return byPath;
+}
+
 /**
  * The bubble's inline chips (D5, lab T1): each bound `happier-ref` token resolves to the shared chip,
  * in the bubble's own ink. Pressing a Session opens it, a file opens in the workspace, and an
@@ -59,14 +72,7 @@ export function useMessageInlineReferences(
     [sessionIdentities, sessionIds],
   );
 
-  const numbers = React.useMemo(() => {
-    const byPath = new Map<string, number>();
-    for (const picture of input.pictures) {
-      const number = imageNumbers.get(picture.numberKey);
-      if (number !== undefined) byPath.set(picture.path, number);
-    }
-    return byPath;
-  }, [imageNumbers, input.pictures]);
+  const numbers = React.useMemo(() => numberMessagePictures(imageNumbers, input.pictures), [imageNumbers, input.pictures]);
   const pathByNumber = React.useMemo(
     () => new Map([...numbers].map(([path, number]) => [number, path])),
     [numbers],
