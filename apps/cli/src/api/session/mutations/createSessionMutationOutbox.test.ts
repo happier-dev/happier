@@ -1,5 +1,4 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -284,7 +283,8 @@ describe('createSessionMutationOutbox', () => {
         const originalBytes = await readFile(context.paths.queuePath, 'utf8');
         const readError = Object.assign(new Error('journal read failed'), { code: 'EBUSY' });
         // Only the filesystem boundary fails; startup, persistence and delivery stay real.
-        const readSpy = vi.spyOn(fsPromises, 'readFile').mockRejectedValueOnce(readError);
+        const { readFile: readJournalFile } = await import('node:fs/promises');
+        vi.mocked(readJournalFile).mockRejectedValueOnce(readError);
         const outbox = createSessionMutationOutbox({
             token: 'tok', sessionId,
             getSocket: () => createApiSessionSocketStub({ connected: false }),
@@ -299,7 +299,6 @@ describe('createSessionMutationOutbox', () => {
             }))).rejects.toThrow();
         } finally {
             await outbox.close().catch(() => {});
-            readSpy.mockRestore();
         }
         await expect(readFile(context.paths.queuePath, 'utf8')).resolves.toBe(originalBytes);
         await expect(readFile(context.paths.deadLetterPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
@@ -2036,6 +2035,8 @@ describe('createSessionMutationOutbox', () => {
         });
 
         await outbox.awaitReady();
+        // A reconnect is the next recovery boundary after the startup scan found no dead letters.
+        const reconnect = outbox.flush('connect');
         await recoveryStarted.promise;
         const enqueue = outbox.enqueueSessionTurn(createSessionTurnMutation({
             sessionId: 's-recovery-enqueue-race',
@@ -2056,6 +2057,7 @@ describe('createSessionMutationOutbox', () => {
             releaseRecovery.resolve();
             releasePersistence.resolve();
             await enqueue;
+            await reconnect;
             await outbox.close();
         }
     });
@@ -3278,6 +3280,39 @@ describe('createSessionMutationOutbox', () => {
         const [firstResult, secondResult] = await Promise.all([first, second]);
         expect(await firstResult.whenCommitted).toEqual({ committedSequence: 1 });
         expect(await secondResult.whenCommitted).toEqual({ committedSequence: 2 });
+    });
+
+    it('skips dead-letter disk reads when draining ordinary live transcript rows', async () => {
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const context = await createRuntimePersistenceContext('s1');
+        const socket = createObservationSocket();
+        const outbox = createSessionMutationOutbox({
+            token: 'tok',
+            sessionId: 's1',
+            getSocket: () => socket,
+            requestReconnect: () => {},
+        });
+        try {
+            await outbox.flush('connect');
+            const { readFile: readRecoveryFile } = await import('node:fs/promises');
+            const countRecoveryReads = () => vi.mocked(readRecoveryFile).mock.calls
+                .filter(([path]) => path === context.paths.deadLetterPath).length;
+            const startupRecoveryReads = countRecoveryReads();
+            expect(startupRecoveryReads).toBeGreaterThan(0);
+
+            for (const localId of ['first', 'second', 'third']) {
+                await expect(outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+                    sessionId: 's1',
+                    localId,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: localId } } },
+                    provenance: { kind: 'non_dependent', source: 'external' },
+                }))).resolves.toMatchObject({ persisted: true, delivered: true });
+            }
+            expect(countRecoveryReads() - startupRecoveryReads).toBe(0);
+        } finally {
+            await outbox.close();
+        }
     });
 
     it('keeps the admitted live row when Claude recovery finds the same native identity', async () => {

@@ -20,6 +20,7 @@ import {
     loadSessionMutationOutbox,
     parseQueuedSessionMutation,
     recoverAuthoritativeSessionMutationDeadLetters,
+    SESSION_MUTATION_DEAD_LETTER_RECOVERY_BATCH_LIMIT,
     resolveSessionMutationJournalPaths,
     saveSessionMutationOutbox,
     type SessionMutationJournalAdmission,
@@ -692,7 +693,8 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
     let loadedMutationsNeedPersist = false;
     // Set only when already-observed transcript output remains resident after its admission save failed.
     let mutationsNeedPersistBeforeDelivery = false;
-    let deadLetterRecoveryTail: Promise<void> = Promise.resolve();
+    // This custody owner writes the dead-letter file while the outbox is live.
+    let deadLetterRecoveryPending = true;
     let pendingEnqueuePersistenceCount = 0;
     const pendingEnqueuePersistenceWaiters = new Set<() => void>();
     let nextTranscriptIntentOrder = 1;
@@ -810,29 +812,26 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
         inFlightBatch.nextIndex = nextIndex;
     }
     async function recoverDeadLetteredAuthoritativeMutations(): Promise<void> {
-        const recover = async () => {
-            const recovered = await recoverAuthoritativeSessionMutationDeadLetters(
-                persistenceContext,
-                async (candidateMutations) => {
-                    const previousMutations = mutations;
-                    setMutations(mergeQueuedSessionMutations(mutations, candidateMutations));
-                    try {
-                        await persist();
-                    } catch (error) {
-                        setMutations(previousMutations);
-                        throw error;
-                    }
-                },
-            );
-            if (recovered.length === 0) return;
-            logger.debug('[API] Re-queued authoritative session mutations from dead letters', {
-                sessionId: params.sessionId,
-                recoveredCount: recovered.length,
-            });
-        };
-        const recoveryPromise = deadLetterRecoveryTail.then(recover, recover);
-        deadLetterRecoveryTail = recoveryPromise.catch(() => {});
-        await recoveryPromise;
+        if (!deadLetterRecoveryPending) return;
+        const recovered = await recoverAuthoritativeSessionMutationDeadLetters(
+            persistenceContext,
+            async (candidateMutations) => {
+                const previousMutations = mutations;
+                setMutations(mergeQueuedSessionMutations(mutations, candidateMutations));
+                try {
+                    await persist();
+                } catch (error) {
+                    setMutations(previousMutations);
+                    throw error;
+                }
+            },
+        );
+        deadLetterRecoveryPending = recovered.length >= SESSION_MUTATION_DEAD_LETTER_RECOVERY_BATCH_LIMIT;
+        if (recovered.length === 0) return;
+        logger.debug('[API] Re-queued authoritative session mutations from dead letters', {
+            sessionId: params.sessionId,
+            recoveredCount: recovered.length,
+        });
     }
 
     let quarantinedLoadedMutationCount = 0;
@@ -1007,21 +1006,6 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
 
     async function flush(reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue'): Promise<void> {
         await ready;
-        // Enqueue mutates the in-memory queue before persisting it. A startup,
-        // reconnect, or timer flush can race that write, so never expose the
-        // candidate queue to delivery until every in-flight admission has
-        // either committed or restored the prior durable queue shape.
-        await waitForPendingEnqueuePersistence();
-        await recoverDeadLetteredAuthoritativeMutations().catch((error) => {
-            logger.debug('[API] Failed to recover dead-lettered authoritative session mutations', {
-                sessionId: params.sessionId,
-                error: serializeAxiosErrorForLog(error),
-            });
-        });
-        // Dead-letter inspection is asynchronous, so a new enqueue may begin
-        // after the first custody barrier. Close that window before the queue
-        // is captured for delivery.
-        await waitForPendingEnqueuePersistence();
         if (closed && reason !== 'flush') return;
         if (flushInFlight) {
             await flushInFlight;
@@ -1031,6 +1015,18 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             return;
         }
         flushInFlight = (async () => {
+            // The same flush owns recovery, preparation, delivery and dequeue. Each
+            // asynchronous custody step can overlap a new admission, so check both sides.
+            await waitForPendingEnqueuePersistence();
+            if (reason === 'connect' || reason === 'flush') deadLetterRecoveryPending = true;
+            await recoverDeadLetteredAuthoritativeMutations().catch((error) => {
+                logger.debug('[API] Failed to recover dead-lettered authoritative session mutations', {
+                    sessionId: params.sessionId,
+                    error: serializeAxiosErrorForLog(error),
+                });
+            });
+            await waitForPendingEnqueuePersistence();
+            if (closed && reason !== 'flush') return;
             clearRetryTimer();
             if (mutationsNeedPersistBeforeDelivery) {
                 await persist();
@@ -1324,6 +1320,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             if (didChange) {
                 try {
                     await appendSessionMutationDeadLetters(persistenceContext, deadLetters);
+                    if (deadLetters.length > 0) deadLetterRecoveryPending = true;
                     await persist();
                 } catch (error) {
                     // Delivery success is not a dequeue until the resulting queue has

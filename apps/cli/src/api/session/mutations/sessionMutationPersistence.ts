@@ -843,10 +843,12 @@ function readQueuedMutationFromPayloadSummary(
     return null;
 }
 
+export const SESSION_MUTATION_DEAD_LETTER_RECOVERY_BATCH_LIMIT = 100;
+
 export async function recoverAuthoritativeSessionMutationDeadLetters(
     context: SessionMutationPersistenceContext,
     persistRecovered: (mutations: readonly QueuedSessionMutation[]) => Promise<void>,
-    limit = 100,
+    limit = SESSION_MUTATION_DEAD_LETTER_RECOVERY_BATCH_LIMIT,
 ): Promise<QueuedSessionMutation[]> {
     const { sessionId } = context;
     const filePath = context.paths.deadLetterPath;
