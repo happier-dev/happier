@@ -3205,6 +3205,110 @@ describe('createSessionMutationOutbox', () => {
         await outbox.close();
     });
 
+    it('admits live transcript rows while an earlier relay acknowledgement is pending', async () => {
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const firstObservation = createDeferred<void>();
+        const releaseAcknowledgement = createDeferred<void>();
+        const commitObserver = new AbortController();
+        const deliveries: string[] = [];
+        const socket = createObservationSocket({
+            observe: async (payload) => {
+                const { localId } = payload as { localId: string };
+                deliveries.push(localId);
+                if (localId === 'first') {
+                    firstObservation.resolve();
+                    await releaseAcknowledgement.promise;
+                }
+                return {
+                    ok: true,
+                    status: 'observed',
+                    id: localId,
+                    localId,
+                    seq: deliveries.length,
+                    didWrite: true,
+                    ingestedAt: Date.now(),
+                };
+            },
+        });
+        const outbox = createSessionMutationOutbox({
+            token: 'tok',
+            sessionId: 's1',
+            getSocket: () => socket,
+            requestReconnect: () => {},
+        });
+        const enqueue = (localId: string) => outbox.enqueueTranscriptMessage(
+            createTranscriptMessageAppendMutation({
+                sessionId: 's1',
+                provenance: { kind: 'non_dependent', source: 'external' },
+                localId,
+                messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: localId } } },
+                createdAt: 1_000,
+                updatedAt: 1_000,
+            }),
+            { awaitDelivery: false, observeCommitSignal: commitObserver.signal },
+        );
+
+        const first = enqueue('first');
+        const second = firstObservation.promise.then(() => enqueue('second'));
+        let admission: Awaited<typeof second> | undefined;
+        void second.then((result) => { admission = result; }, () => {});
+        try {
+            await vi.waitFor(() => {
+                expect(admission).toMatchObject({ persisted: true, delivered: false });
+            });
+            expect(deliveries).toEqual(['first']);
+            await expect(readPersistedOutboxMutations('s1')).resolves.toEqual([
+                expect.objectContaining({ mutationId: 'transcript:s1:first' }),
+                expect.objectContaining({ mutationId: 'transcript:s1:second' }),
+            ]);
+        } finally {
+            releaseAcknowledgement.resolve();
+            firstObservation.resolve();
+            try {
+                await Promise.all([first, second]);
+                await outbox.flush('flush');
+            } finally {
+                commitObserver.abort();
+                await outbox.close();
+            }
+        }
+        expect(deliveries).toEqual(['first', 'second']);
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+        expect(await firstResult.whenCommitted).toEqual({ committedSequence: 1 });
+        expect(await secondResult.whenCommitted).toEqual({ committedSequence: 2 });
+    });
+
+    it('keeps the admitted live row when Claude recovery finds the same native identity', async () => {
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const delivered: unknown[] = [];
+        const socket = createObservationSocket({ connected: false, onObservation: (row) => delivered.push(row) });
+        const outbox = createSessionMutationOutbox({
+            token: 'tok', sessionId: 's1', getSocket: () => socket, requestReconnect: () => {},
+        });
+        const localId = 'claude-jsonl:main:assistant:row-1';
+        const build = (source: 'external' | 'history', messageRole: 'agent' | 'event' = 'agent') =>
+            createTranscriptMessageAppendMutation({
+                sessionId: 's1', localId, messageRole,
+                provenance: { kind: 'non_dependent', source },
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: source } } },
+                createdAt: 1_000, updatedAt: 1_000,
+            });
+        try {
+            const live = build('external');
+            await outbox.enqueueTranscriptMessage(live, { awaitDelivery: false });
+            await expect(outbox.enqueueRecoveredTranscriptMessages([build('history')])).resolves.toBe(true);
+            await expect(outbox.enqueueRecoveredTranscriptMessages([build('history', 'event')])).rejects.toThrow();
+            socket.connected = true;
+            await outbox.flush('connect');
+            expect(delivered).toEqual([expect.objectContaining({ localId, content: live.content, provenance: live.provenance })]);
+        } finally {
+            await outbox.close();
+        }
+    });
+
     it('sends acknowledged transcript observations with encrypted and plain content shapes', async () => {
         const deliveredObservations: unknown[] = [];
         const socket = createObservationSocket({

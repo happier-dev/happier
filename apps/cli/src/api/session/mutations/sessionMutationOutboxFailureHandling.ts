@@ -18,6 +18,7 @@ export type SessionMutationDeliveryOutcome =
     | Readonly<{
         status: 'delivered';
         path: SessionMutationDeliveredPath;
+        committedTranscriptSequence?: number;
         runtimeActivityEvidence?: Readonly<{
             disposition: 'applied' | 'unchanged';
             projection: SessionRuntimeActivityProjection;
