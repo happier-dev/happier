@@ -444,19 +444,19 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     const automationStale = automationUnavailable && model.automationAttention.phase === 'loaded'
         && model.automationAttention.runIds.length > 0;
 
-    // Incomplete is not empty: a source that could not be read (Artifacts, a followed Run) leaves this view
-    // unable to say "nothing here". The stale line or state below says so once; Retry exists where a retry does.
+    // Keep the view incomplete while a source still needs a successful read.
     const artifactsIncomplete = model.artifactSource.phase === 'failed' || model.artifactSource.phase === 'partial';
-    const sourcesIncomplete = artifactsIncomplete || model.executionRunAttention.failed;
-    // One Retry for the view: it reads again each source that is incomplete, and only those.
+    const retrySignInNotices = view === 'updates' ? model.accountSignIns?.retryNoticeClassification : undefined;
     const retryArtifacts = model.artifactSource.retry;
     const retryRuns = model.executionRunAttention.retry;
     const runsFailed = model.executionRunAttention.failed;
-    const sourcesRetry = sourcesIncomplete ? { label: t('common.retry'), onPress: () => {
+    const sourcesIncomplete = artifactsIncomplete || runsFailed || Boolean(retrySignInNotices);
+    const sourcesRetry = sourcesIncomplete ? { label: t('common.retry'), testID: 'inbox.artifacts_retry', onPress: () => {
         if (artifactsIncomplete) retryArtifacts();
         if (runsFailed) retryRuns();
+        void retrySignInNotices?.();
     } } : undefined;
-    const sourcesComplete = model.artifactSource.phase === 'current' && !model.executionRunAttention.failed;
+    const sourcesComplete = model.artifactSource.phase === 'current' && !sourcesIncomplete;
 
     const markAllReadDisabled = model.markAllPending || Boolean(model.markAllReadUnavailableReason);
     const markAllRead = React.useCallback(() => {
@@ -588,13 +588,13 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     <ItemGroup surface="none" header="none">
                         <EmptyState testID="inbox.artifacts_unavailable" layout="page" scene="homeOffline"
                             title={t('inbox.work.stale.sourcesTitle')} subtitle={t('inbox.work.stale.sources')}
-                            primaryAction={sourcesRetry && { ...sourcesRetry, testID: 'inbox.artifacts_retry' }} />
+                            primaryAction={sourcesRetry} />
                     </ItemGroup>
                 ) : (
                     <FreshnessSlot page={page}>
                         <SurfaceStateCard testID="inbox.artifacts_unavailable" kind="unavailable" size="line"
                             title={t('inbox.work.stale.sourcesTitle')} reason={t('inbox.work.stale.sources')}
-                            action={sourcesRetry && { ...sourcesRetry, testID: 'inbox.artifacts_retry' }} />
+                            action={sourcesRetry} />
                     </FreshnessSlot>
                 )
             ) : loading || !model.isLoading ? null : (

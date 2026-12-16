@@ -130,6 +130,7 @@ let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account
 let attentionConflict = false;
 let accountSignInRows: readonly AccountSignIn[] = [];
 let accountSignInLists = 0;
+let refuseAccountSignInList = false;
 function seedArtifacts(artifacts: Record<string, DecryptedArtifact>, opaqueRows: readonly Artifact[] = []) {
     artifactStore.clear();
     for (const artifact of Object.values(artifacts)) {
@@ -1251,6 +1252,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         attentionConflict = false;
         accountSignInRows = [];
         accountSignInLists = 0;
+        refuseAccountSignInList = false;
         listRuns.mockReset();
         automationBoundary.request.mockReset();
         resourceBoundary.request.mockReset();
@@ -1311,6 +1313,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
                 accountSignInLists++;
+                if (refuseAccountSignInList) return Response.json({ error: 'unavailable' }, { status: 503 });
                 return Response.json({ signIns: accountSignInRows, legacySignIns: 'none' });
             }
             if (path === ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1) {
@@ -2036,12 +2039,13 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await screen.unmount();
     });
 
-    it('hides its current device notice, loads devices once, and signs out the other device after confirmation', async () => {
+    it.each([false, true])('hides its current device notice and signs out the other device (initial read fails: %s)', async (readFails) => {
         listRuns.mockResolvedValue(page([]));
         const own = { id: 'minting-device', kind: 'account', method: 'email_password', label: 'This browser', createdAt: 1,
             lastSeenAt: null, machineId: null, current: true } as const;
         const other = { ...own, id: 'other-device', label: 'Work browser', current: false };
         accountSignInRows = [own, other];
+        refuseAccountSignInList = readFails;
         const notices = [own, other].map(device => {
             const content = { v: 1, source: { kind: 'host', topic: 'account_sign_in' } as const, type: 'update',
                 resolved: false, signInId: device.id } as const;
@@ -2050,14 +2054,21 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 header, rawHeader: header, body: JSON.stringify(content) });
         });
         seedArtifacts(Object.fromEntries(notices.map(notice => [notice.id, notice])));
-        const screen = await renderModel();
+        const screen = await renderModel(<MountedInboxContent view="updates" />);
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce({ confirmed: true, checked: false });
         try {
+            if (readFails) {
+                await vi.waitFor(() => expect(screen.findByTestId('inbox.artifacts_retry') !== null
+                    || model!.items.some(item => item.focus.id === notices[0].id)).toBe(true));
+                expect(model!.items.filter(item => item.producer === 'notice')).toEqual([]);
+                refuseAccountSignInList = false;
+                await screen.pressByTestIdAsync('inbox.artifacts_retry');
+            }
             await vi.waitFor(() => expect(model?.items.filter(item => item.producer === 'notice')).toEqual([
                 expect.objectContaining({ focus: expect.objectContaining({ id: notices[1].id }),
                     context: expect.stringContaining('Work browser') }),
             ]));
-            expect(accountSignInLists).toBe(1);
+            expect(accountSignInLists).toBe(readFails ? 2 : 1);
             expect(model?.accountSignIns?.names.has(other.id)).toBe(true);
             await act(async () => { await model?.accountSignIns?.signOut(other.id, other.label); });
             expect(executed).toContainEqual({ actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, input: { signInId: other.id } });

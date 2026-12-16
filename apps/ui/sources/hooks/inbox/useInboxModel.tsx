@@ -109,6 +109,7 @@ export type InboxModel = Readonly<{
     openAccountNotices: readonly AccountNoticeArtifact[];
     accountSignIns?: Pick<ReturnType<typeof useAccountSignIns>, 'ready' | 'signOut'> & Readonly<{
         names: ReadonlyMap<string, string>;
+        retryNoticeClassification?: () => Promise<void>;
     }>;
     dismissAccountNotice: (entry: AccountNoticeArtifact) => Promise<void>;
     setAccountNoticeReminder: (entry: AccountNoticeArtifact, remindAt: number | null) => Promise<void>;
@@ -305,10 +306,12 @@ function useCreateInboxModel(
     const { openApprovals, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
     const openNoticeSignInIds = React.useMemo(() => storedAccountNotices.flatMap(({ header }) =>
         header.signInId && isOpenAccountNotice(header) ? [header.signInId] : []), [storedAccountNotices]);
-    const { signIns, loadFailure: signInsFailure, ready: signInsReady, signOut } = useAccountSignIns(
+    const { signIns, loadFailure: signInsFailure, ready: signInsReady, refresh, signOut } = useAccountSignIns(
         openNoticeSignInIds.length > 0 ? profileScope : null, openNoticeSignInIds,
     );
-    const signInsLoading = signInsReady && signIns === null && !signInsFailure;
+    const signInNoticesPending = signIns === null && openNoticeSignInIds.length > 0;
+    const signInsLoading = signInsReady && signInNoticesPending && !signInsFailure;
+    const retryNoticeClassification = signInNoticesPending && signInsFailure ? refresh : undefined;
     const currentSignInId = signIns?.find(signIn => signIn.current)?.id;
     const signInMachineIds = React.useMemo(() => signIns?.flatMap(signIn => signIn.machineId ? [signIn.machineId] : []) ?? [], [signIns]);
     const signInMachineNames = useMachineDisplayNamesById(signInMachineIds, { serverId: profileScope?.serverId });
@@ -323,18 +326,18 @@ function useCreateInboxModel(
         }
         return { names, descriptions };
     }, [signIns, signInMachineNames]);
-    const accountSignIns = React.useMemo(() => ({ ready: signInsReady, signOut, names: signInPresentation.names }),
-        [signInsReady, signOut, signInPresentation.names]);
+    const accountSignIns = React.useMemo(() => ({ ready: signInsReady, signOut, names: signInPresentation.names, retryNoticeClassification }),
+        [signInsReady, signOut, signInPresentation.names, retryNoticeClassification]);
     const readableOperations = useActiveActionOperations();
     const previousNotices = React.useRef<readonly AccountNoticeArtifact[]>([]);
     const accountNotices = React.useMemo(() => {
         const next = storedAccountNotices
             .filter(({ header }) => !header.signInId || (header.signInId !== currentSignInId
-                && (!isOpenAccountNotice(header) || !signInsLoading)))
+                && (!isOpenAccountNotice(header) || !signInNoticesPending)))
             .map(entry => projectExpectedHealthNotice(entry, readableOperations, profileScope));
         previousNotices.current = retainKeyedRows(previousNotices.current, next, entry => entry.artifact.id);
         return previousNotices.current;
-    }, [storedAccountNotices, readableOperations, profileScope, signInsLoading, currentSignInId]);
+    }, [storedAccountNotices, readableOperations, profileScope, signInNoticesPending, currentSignInId]);
     const openAccountNotices = React.useMemo(() => accountNotices.filter(entry => isOpenAccountNotice(entry.header)), [accountNotices]);
     const reviewRequesterPrincipals = React.useMemo(() => {
         const ids = new Set<string>();
@@ -462,6 +465,7 @@ function useCreateInboxModel(
         || machineReachabilityEntries.length > 0
         || machineDeletionEntries.length > 0;
     const isComplete = !isLoading
+        && !signInNoticesPending
         && artifactSource.phase === 'current'
         && !executionRuns.failed
         && (!discussionAttention.available || discussionAttention.coverage === 'complete')
