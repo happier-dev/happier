@@ -104,7 +104,7 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
         return { sources, failed };
     }
 
-    async function prepareInternal(principal: ReviewCommentPrincipal, request: ReviewCommentPrepareMutationRequestV1, derivationRuntime: ReviewCommentOperationRuntime) {
+    async function derivePreparation(principal: ReviewCommentPrincipal, request: ReviewCommentPrepareMutationRequestV1, derivationRuntime: ReviewCommentOperationRuntime) {
         const { sources, failed } = await readCurrent(principal, request.mutation);
         let derived;
         try { derived = deriveReviewCommentStructuralMutationV1({ ...principal,
@@ -117,35 +117,90 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
                 ? request.mutation.input.parentCommentId : record.structural.id);
             return { ...record, ...(previous ? { previous } : {}) };
         });
-        if (request.mutation.actionId === "reviews.comments.create") {
-            if (!request.createRequestFingerprint) throw new ReviewCommentOperationError("review_comment_invalid_request", "Create equivalence commitment is required");
-            const existing = await store.findCreate({ ...principal,
-                createClientMutationId: request.mutation.input.clientMutationId, createRequestFingerprint: request.createRequestFingerprint,
-                structural: records[0]!.structural });
-            if (existing) {
-                assertReviewCommentOrdinarySourceAdmission(existing, principal.storageMode ?? "plain");
-                assertReviewCommentSessionScope(principal, existing.structural.sessionId);
-                return { v: 1 as const, request, records: [{ previous: existing, structural: existing.structural }], replayed: true, failed: [] };
-            }
-        }
         return { v: 1 as const, request, records, replayed: false, failed: [...failed, ...derived.failed.filter((item) => !failed.some((denied) => denied.commentId === item.commentId))], ...(derived.bulkActionId ? { bulkActionId: derived.bulkActionId } : {}) };
     }
 
-    async function prepare(principal: ReviewCommentPrincipal, input: ReviewCommentPrepareMutationRequestV1): Promise<ReviewCommentPrepareMutationResponseV1> {
+    type Prepared = ReviewCommentPreparationReceipt["prepared"];
+
+    function createLookup(principal: ReviewCommentPrincipal, prepared: Prepared) {
+        const { request, records } = prepared;
+        if (request.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1) return null;
+        if (!request.createRequestFingerprint) throw new ReviewCommentOperationError("review_comment_invalid_request", "Create equivalence commitment is required");
+        return { accountId: principal.accountId, reviewAccess: principal.reviewAccess,
+            createClientMutationId: request.mutation.input.clientMutationId,
+            createRequestFingerprint: request.createRequestFingerprint, comment: records[0]!.structural };
+    }
+
+    function useCreateReplay(principal: ReviewCommentPrincipal, prepared: Prepared, existing: ReviewCommentStoredSourceV1 | null): Prepared {
+        if (!existing) return prepared;
+        assertReviewCommentOrdinarySourceAdmission(existing, principal.storageMode ?? "plain");
+        assertReviewCommentSessionScope(principal, existing.structural.sessionId);
+        return { v: 1, request: prepared.request, records: [{ previous: existing, structural: existing.structural }], replayed: true, failed: [] };
+    }
+
+    async function lookupPreparation(principal: ReviewCommentPrincipal, prepared: Prepared): Promise<Prepared> {
+        const lookup = createLookup(principal, prepared);
+        if (!lookup) return prepared;
+        const [result] = await store.findCreates([lookup]);
+        if (result && 'error' in result) throw result.error;
+        return useCreateReplay(principal, prepared, result ?? null);
+    }
+
+    async function prepareAdmitted(principal: ReviewCommentPrincipal, request: ReviewCommentPrepareMutationRequestV1) {
         if (principal.storageMode !== "e2ee" && principal.storageMode !== "plain") throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Prepared mutations require admitted content mode");
-        const request = input;
         if (request.mutation.actionId === "reviews.comments.create" && principal.actor.kind !== "user" && (request.mutation.input.authorIntent === "open" || principal.actor.kind === "agent" || principal.actor.kind === "workflow" || principal.actor.kind === "executionRun")) {
             assertReviewCommentCurrentIntent({ ...principal, input: request.mutation.input, contentCommitment: request.contentCommitment });
         }
         const now = runtime.now();
-        const prepared = await prepareInternal(principal, request, { now: () => now, createId: (prefix) => runtime.createId(prefix) });
+        const prepared = await derivePreparation(principal, request, { now: () => now, createId: (prefix) => runtime.createId(prefix) });
+        return { mode: principal.storageMode, prepared };
+    }
+
+    function writePreparationReceipt(principal: ReviewCommentPrincipal, mode: "plain" | "e2ee", prepared: Prepared): ReviewCommentPrepareMutationResponseV1 {
+        const { request } = prepared;
         const receipt: ReviewCommentPreparationReceipt = { v: 1, accountId: principal.accountId, actor: principal.actor,
-            mode: principal.storageMode, accountVersion: principal.accountVersion,
+            mode, accountVersion: principal.accountVersion,
             ...(principal.reviewAccess ? { reviewAccess: principal.reviewAccess } : {}),
             contentPublicKeyFingerprint: principal.accountEncryptionCurrentness?.contentPublicKeyFingerprint ?? null,
             request, prepared };
         return { ...prepared,
             receipt: privacyKit.encodeBase64(encryptString(["review-comment-mutation-preparation", "v1", principal.accountId], JSON.stringify(receipt))) };
+    }
+
+    async function prepare(principal: ReviewCommentPrincipal, input: ReviewCommentPrepareMutationRequestV1) {
+        const { mode, prepared } = await prepareAdmitted(principal, input);
+        return writePreparationReceipt(principal, mode, await lookupPreparation(principal, prepared));
+    }
+
+    /** Each item keeps its own admission and receipt. Only the replay reads are shared. */
+    async function prepareCreateBatch(items: readonly Readonly<{ principal: ReviewCommentPrincipal; input: ReviewCommentPrepareMutationRequestV1 }>[]) {
+        type ItemResult = { ok: true; value: ReviewCommentPrepareMutationResponseV1 } | { ok: false; errorCode: string; error: string };
+        const results: ItemResult[] = [];
+        const admitted = await Promise.all(items.map(async ({ principal, input }, index) => {
+            try {
+                const { mode, prepared } = await prepareAdmitted(principal, input);
+                const lookup = createLookup(principal, prepared);
+                if (!lookup) throw new ReviewCommentOperationError("review_comment_invalid_request", "Create batches accept only creates");
+                return { index, principal, mode, prepared, lookup };
+            } catch (error) {
+                if (!(error instanceof ReviewCommentOperationError)) throw error;
+                results[index] = { ok: false, errorCode: error.code, error: error.message };
+                return null;
+            }
+        }));
+        const pending = admitted.filter(item => item !== null);
+        const lookups = await store.findCreates(pending.map(item => item.lookup));
+        pending.forEach(({ index, principal, mode, prepared }, ordinal) => {
+            try {
+                const lookup = lookups[ordinal]!;
+                if (lookup && 'error' in lookup) throw lookup.error;
+                results[index] = { ok: true, value: writePreparationReceipt(principal, mode, useCreateReplay(principal, prepared, lookup)) };
+            } catch (error) {
+                if (!(error instanceof ReviewCommentOperationError)) throw error;
+                results[index] = { ok: false, errorCode: error.code, error: error.message };
+            }
+        });
+        return results;
     }
 
     function readCommit(currentPrincipal: ReviewCommentPrincipal, input: ReviewCommentCommitMutationRequestV1) {
@@ -272,7 +327,8 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
 
     async function applyPlain(principal: ReviewCommentPrincipal, mutation: ReviewCommentStructuralMutationV1, input: Record<string, unknown>, createRequestFingerprint?: string) {
         if ((principal.storageMode ?? "plain") !== "plain") throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Encrypted comments require canonical prepared transport");
-        const prepared = await prepareInternal(principal, { v: 1, mutation, contentCommitment: "plain", ...(createRequestFingerprint ? { createRequestFingerprint } : {}) }, runtime);
+        const draft = await derivePreparation(principal, { v: 1, mutation, contentCommitment: "plain", ...(createRequestFingerprint ? { createRequestFingerprint } : {}) }, runtime);
+        const prepared = await lookupPreparation(principal, draft);
         const comments: Array<ReviewCommentV1 | undefined> = [];
         const failed = [...prepared.failed];
         let parent: ReviewCommentV1 | undefined;
@@ -328,5 +384,5 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
         }
         return { comments: comments.filter(comment => comment !== undefined), parent, replayed: prepared.replayed, failed, bulkActionId: prepared.bulkActionId };
     }
-    return { prepare, commit, commitCreateBatch, applyPlain };
+    return { prepare, prepareCreateBatch, commit, commitCreateBatch, applyPlain };
 }

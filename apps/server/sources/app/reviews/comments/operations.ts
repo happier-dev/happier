@@ -42,6 +42,7 @@ export type ReviewCommentMutationOperationParams<TInput> = ReviewCommentPrincipa
 
 export interface ReviewCommentOperations {
     prepareMutation(params: ReviewCommentPrincipal & Readonly<{ input: ReviewCommentPrepareMutationRequestV1 }>): Promise<ReviewCommentPrepareMutationResponseV1>;
+    prepareCreateBatch(items: readonly Readonly<{ principal: ReviewCommentPrincipal; input: ReviewCommentPrepareMutationRequestV1 }>[]): ReturnType<ReturnType<typeof createReviewCommentCanonicalMutations>['prepareCreateBatch']>;
     commitMutation(params: ReviewCommentPrincipal & Readonly<{ input: ReviewCommentCommitMutationRequestV1 }>): Promise<ReviewCommentCommitMutationResponseV1>;
     commitCreateBatch(items: readonly Readonly<{ principal: ReviewCommentPrincipal; input: ReviewCommentCommitMutationRequestV1 }>[]): ReturnType<ReturnType<typeof createReviewCommentCanonicalMutations>['commitCreateBatch']>;
     getStored(params: ReviewCommentGetOperationParams): Promise<{ comment: ReviewCommentStoredSourceV1 }>;
@@ -156,6 +157,7 @@ export function createReviewCommentOperations(
     const plain = async (params: ReviewCommentPrincipal & { input: Record<string, unknown> }, actionId: Parameters<typeof projectReviewCommentStructuralMutationV1>[0], fingerprint?: string) => canonical.applyPlain(params, projectReviewCommentStructuralMutationV1(actionId, params.input), params.input, fingerprint);
     return {
         prepareMutation: (params) => canonical.prepare(params, params.input),
+        prepareCreateBatch: (items) => canonical.prepareCreateBatch(items),
         commitMutation: (params) => canonical.commit(params, params.input),
         commitCreateBatch: (items) => canonical.commitCreateBatch(items),
         async getStored(params) {

@@ -93,6 +93,7 @@ export type ReviewCommentCanonicalCommitParams = Omit<ReviewCommentStoreCommitPa
     parentCurrentness?: Readonly<{ commentId: string; serverRevision: number }>;
 }>;
 export type ReviewCommentCanonicalCreateParams = ReviewCommentCanonicalCommitParams & Pick<ReviewCommentStoreCreateParams, "createClientMutationId" | "createRequestFingerprint" | "appearance">;
+type CreateLookup = Pick<ReviewCommentCanonicalCreateParams, "accountId" | "reviewAccess" | "createClientMutationId" | "createRequestFingerprint" | "comment">;
 export type ReviewCommentCanonicalCreateResult = Readonly<{ comment: ReviewCommentStoredSourceV1; replayed: boolean }>;
 export type ReviewCommentCanonicalBatchResult<T> = T | Readonly<{ error: ReviewCommentOperationError }>;
 
@@ -134,7 +135,7 @@ export interface ReviewCommentStore {
     getSource(params: ReviewCommentStoreCommentParams): Promise<ReviewCommentStoredSourceV1 | null>;
     getSources(params: ReviewCommentStoreCommentsParams): Promise<readonly ReviewCommentStoredSourceV1[]>;
     listSources(params: ReviewCommentStoreListParams): Promise<ReviewCommentListResult<ReviewCommentStoredSourceV1>>;
-    findCreate(params: Readonly<{ reviewAccess?: ReviewAccessCapability; accountId: string; createClientMutationId: string; createRequestFingerprint: string; structural?: ReviewCommentStructuralV1 }>): Promise<ReviewCommentStoredSourceV1 | null>;
+    findCreates(params: readonly CreateLookup[]): Promise<readonly ReviewCommentCanonicalBatchResult<ReviewCommentStoredSourceV1 | null>[]>;
     createCanonical(params: ReviewCommentCanonicalCreateParams): Promise<ReviewCommentCanonicalCreateResult>;
     commitCanonical(params: ReviewCommentCanonicalCommitParams): Promise<void>;
     createCanonicalBatch(params: readonly ReviewCommentCanonicalCreateParams[], replayAppearances?: readonly ReviewCommentAppearanceV1[]): Promise<readonly ReviewCommentCanonicalBatchResult<ReviewCommentCanonicalCreateResult>[]>;
@@ -892,7 +893,13 @@ export function createInMemoryReviewCommentStore(): ReviewCommentStore {
         async listAppearances(params) { return [...appearances.values()].filter((item) => item.reviewId === params.reviewId && (params.roundOrdinal === undefined || item.roundOrdinal === params.roundOrdinal)); },
         getSource,
         getSources,
-        findCreate: async (params) => findCreate(params),
+        findCreates: async (params) => params.map(({ comment, ...item }) => {
+            try { return findCreate({ ...item, structural: comment }); }
+            catch (error) {
+                if (!(error instanceof ReviewCommentOperationError)) throw error;
+                return { error };
+            }
+        }),
         createCanonical: persistCreate,
         commitCanonical: async (params) => persistCommit(params),
         createCanonicalBatch: async (params, replayAppearances = []) => {
@@ -1440,32 +1447,60 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         });
     }
 
-    async function readCreateBatchRowsInTx(tx: Tx, params: readonly ReviewCommentCanonicalCreateParams[]): Promise<ReviewCommentRow[]> {
-        const rows: ReviewCommentRow[] = [];
-        const mutations = new Map<string, Set<string>>();
-        const findings = new Map<string, Set<string>>();
+    async function readCreateMutationRows(client: Pick<Tx, '$queryRaw'>, params: readonly CreateLookup[]): Promise<ReviewCommentRow[]> {
+        const groups = new Map<string, Set<string>>();
         for (const item of params) {
             const accountId = item.reviewAccess?.ownerAccountId ?? item.accountId;
-            const ids = mutations.get(accountId) ?? new Set<string>();
-            ids.add(item.createClientMutationId); mutations.set(accountId, ids);
-            if (item.comment.reviewId && findingScopeKey(item.comment)) {
-                const identities = findings.get(item.comment.reviewId) ?? new Set<string>();
-                identities.add(item.comment.findingIdentity!); findings.set(item.comment.reviewId, identities);
-            }
+            const ids = groups.get(accountId) ?? new Set<string>();
+            ids.add(item.createClientMutationId);
+            groups.set(accountId, ids);
         }
-        for (const [accountId, ids] of mutations) {
+        const rows: ReviewCommentRow[] = [];
+        for (const [accountId, ids] of groups) {
             for (const chunk of portableQueryChunks({ values: [...ids], bindingsPerValue: 1, fixedBindings: 1 })) {
-                rows.push(...await tx.$queryRaw<ReviewCommentRow[]>(Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)}
+                rows.push(...await client.$queryRaw<ReviewCommentRow[]>(Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)}
                     FROM review_comments WHERE account_id = ${accountId} AND create_client_mutation_id IN (${Prisma.join(chunk)})`));
             }
         }
-        for (const [reviewId, identities] of findings) {
+        return rows;
+    }
+
+    function findingLookup(item: CreateLookup) {
+        const { comment } = item;
+        if (!comment.findingIdentity || comment.parentCommentId) return null;
+        if (comment.reviewId) return { scope: 'review' as const, id: comment.reviewId, value: comment.findingIdentity };
+        return { scope: 'account' as const, id: item.accountId, value: findingScopeKey(comment)! };
+    }
+
+    async function readCreateFindingRows(client: Pick<Tx, '$queryRaw'>, params: readonly CreateLookup[]): Promise<ReviewCommentRow[]> {
+        const groups = { review: new Map<string, Set<string>>(), account: new Map<string, Set<string>>() };
+        for (const item of params) {
+            const lookup = findingLookup(item);
+            if (!lookup) continue;
+            const group = groups[lookup.scope];
+            const values = group.get(lookup.id) ?? new Set<string>();
+            values.add(lookup.value);
+            group.set(lookup.id, values);
+        }
+        const rows: ReviewCommentRow[] = [];
+        for (const [reviewId, identities] of groups.review) {
             for (const chunk of portableQueryChunks({ values: [...identities], bindingsPerValue: 1, fixedBindings: 1 })) {
-                rows.push(...await tx.$queryRaw<ReviewCommentRow[]>(Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)}
+                rows.push(...await client.$queryRaw<ReviewCommentRow[]>(Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)}
                     FROM review_comments WHERE review_id = ${reviewId} AND finding_identity IN (${Prisma.join(chunk)}) AND parent_comment_id IS NULL`));
             }
         }
+        for (const [accountId, scopeKeys] of groups.account) {
+            for (const chunk of portableQueryChunks({ values: [...scopeKeys], bindingsPerValue: 1, fixedBindings: 1 })) {
+                rows.push(...await client.$queryRaw<ReviewCommentRow[]>(Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)}
+                    FROM review_comments WHERE account_id = ${accountId} AND finding_scope_key IN (${Prisma.join(chunk)})`));
+            }
+        }
         return rows;
+    }
+
+    async function readCreateBatchRowsInTx(tx: Tx, params: readonly ReviewCommentCanonicalCreateParams[]): Promise<ReviewCommentRow[]> {
+        const mutations = await readCreateMutationRows(tx, params);
+        return [...mutations, ...await readCreateFindingRows(tx, params)];
     }
 
     /** Every appearance writer holds its Review parent, so one set read owns replay detection. */
@@ -1664,12 +1699,31 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             const byId = new Map(sources.map((item) => [item.structural.id, item]));
             return { items: result.items.map((item) => byId.get(item.id)!), cursor: result.cursor };
         },
-        async findCreate(params) {
-            const rows = await db.$queryRaw<ReviewCommentRow[]>(createMutationLookupQuery(params.reviewAccess?.ownerAccountId ?? params.accountId, params.createClientMutationId));
-            if (rows[0]) return resolveCanonicalCreateReplay(rows[0], params.createRequestFingerprint).comment;
-            const key = params.structural ? findingScopeKey(params.structural) : null;
-            const findings = key ? await db.$queryRaw<ReviewCommentRow[]>(findingLookupQuery(params.accountId, key, params.structural)) : [];
-            return findings[0] ? rowToSource(findings[0]) : null;
+        async findCreates(params) {
+            const scopeKey = (id: string, value: string) => JSON.stringify([id, value]);
+            const mutations = new Map((await readCreateMutationRows(db, params))
+                .map(row => [scopeKey(row.account_id, row.create_client_mutation_id!), row]));
+            const byMutation = params.map(item => mutations.get(scopeKey(item.reviewAccess?.ownerAccountId ?? item.accountId, item.createClientMutationId)));
+            const findings = { review: new Map<string, ReviewCommentRow>(), account: new Map<string, ReviewCommentRow>() };
+            for (const row of await readCreateFindingRows(db, params.filter((_, index) => !byMutation[index]))) {
+                if (row.review_id && row.finding_identity && !row.parent_comment_id) {
+                    const key = scopeKey(row.review_id, row.finding_identity);
+                    if (!findings.review.has(key)) findings.review.set(key, row);
+                }
+                if (row.finding_scope_key) findings.account.set(scopeKey(row.account_id, row.finding_scope_key), row);
+            }
+            return params.map((item, index) => {
+                try {
+                    const row = byMutation[index];
+                    if (row) return resolveCanonicalCreateReplay(row, item.createRequestFingerprint).comment;
+                    const lookup = findingLookup(item);
+                    const found = lookup && findings[lookup.scope].get(scopeKey(lookup.id, lookup.value));
+                    return found ? rowToSource(found) : null;
+                } catch (error) {
+                    if (!(error instanceof ReviewCommentOperationError)) throw error;
+                    return { error };
+                }
+            });
         },
         async get(params) {
             const rows = await db.$queryRaw<ReviewCommentRow[]>(Prisma.sql`

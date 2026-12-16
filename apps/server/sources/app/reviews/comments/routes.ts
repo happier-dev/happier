@@ -545,15 +545,22 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
         try {
             const batch = parseReviewCommentRouteInput(ReviewCommentMutationBatchRequestV1Schema, request.body, "review_comment_invalid_request");
             const reads = createReviewCommentPrincipalReads();
-            const items: z.infer<typeof ReviewCommentPrepareMutationBatchResponseV1Schema>["items"] = await Promise.all(batch.items.map(async item => {
+            const items: z.infer<typeof ReviewCommentPrepareMutationBatchResponseV1Schema>["items"] = [];
+            const admissionResults = await Promise.all(batch.items.map(async (item, index) => {
                 try {
                     const input = parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, item.input, "review_comment_invalid_request");
                     if (input.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1) throw new ReviewCommentOperationError("review_comment_invalid_request", "Create batches accept only creates");
                     const itemRequest = batchItemRequest(request, item, "/v1/reviews/comments/mutations/prepare");
                     const principal = await (options.resolvePrincipal?.(itemRequest) ?? resolveDefaultPrincipal(itemRequest, reads, { prepareInput: input }));
-                    return { ok: true as const, value: await operations.prepareMutation({ ...principal, input }) };
-                } catch (error) { return batchError(error); }
+                    return { ok: true as const, index, principal, input };
+                } catch (error) { return { ...batchError(error), index }; }
             }));
+            const admitted = admissionResults.filter(result => result.ok);
+            for (const result of admissionResults) {
+                if (!result.ok) items[result.index] = { ok: false, errorCode: result.errorCode, error: result.error };
+            }
+            const results = await operations.prepareCreateBatch(admitted);
+            results.forEach((result, index) => { items[admitted[index]!.index] = result; });
             return { items };
         } catch (error) { return sendOperationError(reply, error); }
     });

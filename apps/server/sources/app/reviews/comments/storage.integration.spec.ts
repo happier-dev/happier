@@ -375,14 +375,6 @@ describe("review comment durable storage", () => {
                         machineReads += 1;
                         return Reflect.apply(target, thisArg, args);
                     } });
-                    const queryRaw = db.$queryRaw;
-                    let pendingReads = 0;
-                    let peakReads = 0;
-                    db.$queryRaw = new Proxy(queryRaw, { apply(target, thisArg, args) {
-                        pendingReads += 1;
-                        peakReads = Math.max(peakReads, pendingReads);
-                        return Promise.resolve(Reflect.apply(target, thisArg, args)).finally(() => { pendingReads -= 1; });
-                    } });
                     let response;
                     try {
                         response = await app.inject({ method: 'POST', url: request.path,
@@ -390,7 +382,6 @@ describe("review comment durable storage", () => {
                     } finally {
                         db.account.findUnique = accountFindUnique;
                         db.machine.findFirst = machineFindFirst;
-                        db.$queryRaw = queryRaw;
                     }
                     expect(response.statusCode, response.body).toBe(200);
                     expect(response.body).not.toContain('PRIVATE-batch-body');
@@ -399,7 +390,6 @@ describe("review comment durable storage", () => {
                     expect(parsed.items.splice(1, 1)).toMatchObject([{ ok: false, errorCode: 'review_comment_permission_denied' }]);
                     expect(accountReads).toBe(1);
                     expect(machineReads).toBe(1);
-                    if (request.path.endsWith('/prepareBatch')) expect(peakReads).toBeGreaterThan(1);
                     return parsed;
                 },
             });
