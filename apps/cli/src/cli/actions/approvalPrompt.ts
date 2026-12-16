@@ -5,7 +5,7 @@ import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentApprovalReviewV1Schema, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { DeploymentApprovalReviewV1Schema, deploymentRevisionShortLabelV1, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
@@ -16,12 +16,14 @@ import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { terminalText, type CliActionApprovalPresenterOptions } from './createCliActionApprovalPresenter';
 
 function versionLabel(revision: DeploymentReviewRevisionV1): string {
-  return revision.kind === 'repository' ? revision.sha.slice(0, 7) : `stored revision ${revision.contentRevision}`;
+  if (revision.kind === 'repository') return revision.sha.slice(0, 7);
+  if (revision.kind === 'folder') return `folder ${deploymentRevisionShortLabelV1(revision)}`;
+  return `stored revision ${revision.contentRevision}`;
 }
 
 function describeRollbackReview(preview: unknown): string | undefined {
   const parsed = DeploymentApprovalReviewV1Schema.safeParse(readRecord(preview).deploymentReview);
-  if (!parsed.success || 'platformCreate' in parsed.data) return;
+  if (!parsed.success || 'platformCreate' in parsed.data || 'platformPromotion' in parsed.data) return;
   const review = 'platformRollback' in parsed.data ? parsed.data.platformRollback
     : 'deployment' in parsed.data ? parsed.data.deployment : parsed.data;
   const data = 'platformName' in review ? review.data : review.rollbackData;

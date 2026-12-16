@@ -104,6 +104,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
             },
         }));
         if (!source.ok) throw new Error(source.error);
+        const createdSource = source.source;
         const bearer = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
         const { signEffect } = await createBrokerTestAccount({ homeId: serverId, accountId: account.id });
 
@@ -121,7 +122,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
             async function createHostedEnv(name: string) {
                 const envRes = await post('/v1/deployments/environments', {
                     serverId,
-                    projectSourceId: source.source.id,
+                    projectSourceId: createdSource.id,
                     requestKey: randomUUID(),
                     controllerMachineId: null,
                     name,
@@ -164,7 +165,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 expect(linked.statusCode, linked.body).toBe(200);
                 const { targetLinkId, targetLinkRevision } = linked.json<{ targetLinkId: string; targetLinkRevision: number }>();
 
-                const buildIntent = async (operationId = randomUUID(), expectedTargetLinkRevision = targetLinkRevision) => ({
+                const buildIntent = async (operationId: string = randomUUID(), expectedTargetLinkRevision = targetLinkRevision) => ({
                     serverId,
                     environmentId: env.environmentId,
                     targetLinkId,
@@ -177,8 +178,8 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                         accountId: account.id,
                         tenantId: 'tenant',
                         projectId: 'project',
-                        projectSourceId: source.source.id,
-                        sourceRevision: source.source.revision,
+                        projectSourceId: createdSource.id,
+                        sourceRevision: createdSource.revision,
                         repository: { ...gitRepository, kind: 'github' },
                         providerAccountId: 'team_exact',
                         providerProjectId: `prj_${name}`,
