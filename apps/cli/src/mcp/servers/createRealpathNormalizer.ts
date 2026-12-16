@@ -3,10 +3,27 @@ import { isAbsolute, resolve as resolvePath, win32 } from 'node:path';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ReachRuleV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 
+export type RealpathReachScope = Readonly<{
+  machineId?: string;
+  directory?: string | null;
+}>;
+
 /** Prepare both capability kinds at the machine boundary, preserving stored/display roots. */
-export function realpathReachRules<T extends ReachRuleV1>(rules: readonly T[], normalizePath = createRealpathNormalizer()): T[] {
-  return rules.map(rule => rule.target.t === 'workspace'
-    ? { ...rule, target: { ...rule.target, workspaceRoot: normalizePath(rule.target.workspaceRoot) } } : rule);
+export function realpathReachRules<T extends ReachRuleV1>(
+  rules: readonly T[],
+  normalizePath = createRealpathNormalizer(),
+  scope?: RealpathReachScope,
+): T[] {
+  if (scope?.directory === null) return [...rules];
+  const machineId = scope?.machineId;
+  return rules.map(rule => {
+    if (rule.target.t !== 'workspace') return rule;
+    if (machineId !== undefined && rule.target.machineId !== machineId) return rule;
+    const workspaceRoot = normalizePath(rule.target.workspaceRoot);
+    return workspaceRoot === rule.target.workspaceRoot
+      ? rule
+      : { ...rule, target: { ...rule.target, workspaceRoot } };
+  });
 }
 
 export function createRealpathNormalizer(): (value: string) => string {

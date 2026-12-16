@@ -130,16 +130,21 @@ export function reprojectSessionCapabilitiesWithNativeServerNames(params: Readon
 
 function resolveForContext(params: DirectoryCapabilityParams): DirectoryCapabilityResult {
   const normalizePath = createRealpathNormalizer();
+  const reachScope = { machineId: params.machineId, directory: params.directory } as const;
   const context: ReachContextV1 = { machineId: params.machineId, directory: params.directory === null ? null : normalizePath(params.directory),
     machinePlatform: params.machinePlatform ?? (process.platform === 'win32' ? 'win32' : 'posix'),
     projectKey: params.projectKey ?? null, agentId: params.agentId ?? null };
   const settings = { ...params.settings,
-    bindings: realpathReachRules(params.settings.bindings, normalizePath),
-    servers: params.settings.servers.map(server => server.configOverrides ? { ...server, configOverrides: server.configOverrides.map(override =>
-      override.target.t === 'workspace' ? { ...override, target: { ...override.target, workspaceRoot: normalizePath(override.target.workspaceRoot) } } : override) } : server),
+    bindings: realpathReachRules(params.settings.bindings, normalizePath, reachScope),
+    servers: params.directory === null
+      ? params.settings.servers
+      : params.settings.servers.map(server => server.configOverrides ? { ...server, configOverrides: server.configOverrides.map(override =>
+        override.target.t === 'workspace' && override.target.machineId === params.machineId
+          ? { ...override, target: { ...override.target, workspaceRoot: normalizePath(override.target.workspaceRoot) } }
+          : override) } : server),
   };
-  const mcpPluginItems = params.mcpPluginItems?.map(item => ({ ...item, rules: realpathReachRules(item.rules, normalizePath) }));
-  const skills = params.skills ? { ...params.skills, rules: realpathReachRules(params.skills.rules, normalizePath) } : null;
+  const mcpPluginItems = params.mcpPluginItems?.map(item => ({ ...item, rules: realpathReachRules(item.rules, normalizePath, reachScope) }));
+  const skills = params.skills ? { ...params.skills, rules: realpathReachRules(params.skills.rules, normalizePath, reachScope) } : null;
   const result = resolveSessionCapabilitiesV1({ context, mcp: settings, mcpPluginItems, skills, selection: params.selection ?? {},
     isFeatureEnabled: params.isFeatureEnabled,
     // A neutral machine projection has no Agent; named Agents supply their declared fact.
