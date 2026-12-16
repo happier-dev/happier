@@ -63,7 +63,7 @@ function Processes(props: Readonly<{ list: boolean; control: boolean }>) {
       <Collection testID="table" model={model} anatomy={anatomy} accessibilityLabel="Processes" presentation={props.list ? 'list' : 'table'}
         detail="none" scroll="page" minListWidth={320} minDetailWidth={320} preferredListRatio={1}
         useRowActions={props.control ? controlOf : noControl}
-        sort={{ key: 'memory', direction: 'desc', onChange: () => {} }}
+        sort={{ key: 'memory', direction: 'descending', onChange: () => {} }}
         summaryRows={totals} />
     </CoreCollectionScope>
   );
