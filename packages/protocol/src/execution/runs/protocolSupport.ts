@@ -2,6 +2,8 @@ import type { ExecutionRunProtocolV2Requirement } from '../../actions/executor/t
 import { parseCapabilityProtocol } from '../../capabilities/index.js';
 import { isRpcMethodNotFoundError, isRpcMethodNotFoundResult, RPC_ERROR_CODES } from '../../rpc/errors.js';
 
+export const EXECUTION_RUN_CAPABILITY_ID = 'tool.executionRuns';
+
 /** Transport adapters retain observation facts; this owner decides Run support. */
 export type ExecutionRunCapabilityObservation =
   | Readonly<{ supported: true; response: unknown }>
@@ -42,7 +44,7 @@ export function readExecutionRunProtocolV2Support(
   const missingMethod = readExecutionRunMissingMethodRefusal(response);
   if (missingMethod) return missingMethod;
   const descriptor = response.protocolVersion === 1 && Array.isArray(response.capabilities)
-    ? response.capabilities.map(record).find(capability => capability.id === 'tool.executionRuns') : undefined;
+    ? response.capabilities.map(record).find(capability => capability.id === EXECUTION_RUN_CAPABILITY_ID) : undefined;
   const protocol = parseCapabilityProtocol(descriptor?.protocol);
   if (!protocol || protocol.available !== true || protocol.version !== 2
     || Object.entries(requirement).some(([feature, required]) => required && protocol.features[feature] !== true)) {

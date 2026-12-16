@@ -1,4 +1,6 @@
-import { readExecutionRunProtocolV2Support, type ExecutionRunCapabilityObservation } from '@happier-dev/protocol/execution/runs/protocolSupport';
+import { EXECUTION_RUN_CAPABILITY_ID, readExecutionRunProtocolV2Support,
+  type ExecutionRunCapabilityObservation } from '@happier-dev/protocol/execution/runs/protocolSupport';
+import type { CapabilitiesDescribeRequest } from '@happier-dev/protocol/capabilities';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -30,7 +32,7 @@ export async function describeExecutionRunProtocolV2(
     const response = await callMachineAction({
       machineId,
       method: RPC_METHODS.CAPABILITIES_DESCRIBE,
-      request: {},
+      request: { capabilityId: EXECUTION_RUN_CAPABILITY_ID } satisfies CapabilitiesDescribeRequest,
       ...(opts?.serverId ? { serverId: opts.serverId } : {}),
       ...(opts ? { context: { ...opts, callerPermissionMode: opts.effectiveCallerPermissionMode,
         ...(opts.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),

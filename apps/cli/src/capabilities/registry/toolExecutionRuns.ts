@@ -1,4 +1,5 @@
 import type { Capability } from '../service';
+import { EXECUTION_RUN_CAPABILITY_ID } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { resolveCliFeatureDecision } from '../../features/featureDecisionService';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { listExecutionRunSupportedIntents } from '../../agent/executionRuns/profiles/intentRegistry';
@@ -41,7 +42,7 @@ const executionRunProtocol = Object.freeze({
 export const executionRunsCapability: Capability = {
   effects: { detect: ['private_read'] },
   get descriptor() {
-    return { id: 'tool.executionRuns' as const, kind: 'tool' as const, title: 'Execution runs',
+    return { id: EXECUTION_RUN_CAPABILITY_ID, kind: 'tool' as const, title: 'Execution runs',
       protocol: { ...executionRunProtocol,
         available: resolveCliFeatureDecision({ featureId: 'execution.runs' }).state === 'enabled' } };
   },

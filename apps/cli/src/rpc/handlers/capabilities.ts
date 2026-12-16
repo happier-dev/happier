@@ -1,7 +1,7 @@
 import type { CliProbeDependencies, CliProbeRequestContext } from '@/capabilities/probes/agentPreflight';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
-import type { InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
+import { parseCapabilityId, type CapabilitiesDescribeRequest, type InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
 import { createCapabilityChecklists } from '@/capabilities/checklists';
 import { buildDetectContext } from '@/capabilities/context/buildDetectContext';
 import { buildCliCapabilityData } from '@/capabilities/probes/cliBase';
@@ -670,8 +670,9 @@ export function registerCapabilitiesHandlers(
         }, options);
     });
 
-    rpcHandlerManager.registerHandler<{}, CapabilitiesDescribeResponse>(RPC_METHODS.CAPABILITIES_DESCRIBE, async () => {
-        return (await getService()).describe();
+    rpcHandlerManager.registerHandler<CapabilitiesDescribeRequest, CapabilitiesDescribeResponse>(RPC_METHODS.CAPABILITIES_DESCRIBE, async (request) => {
+        const capabilityId = request?.capabilityId;
+        return (await getService()).describe(capabilityId === undefined ? undefined : parseCapabilityId(capabilityId));
     });
 
     rpcHandlerManager.registerHandler<CapabilitiesDetectRequest, CapabilitiesDetectResponse>(RPC_METHODS.CAPABILITIES_DETECT, async (data, ingress) => {

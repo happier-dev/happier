@@ -1,5 +1,10 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { CapabilitiesDescribeResponse } from '@happier-dev/protocol/capabilities';
+import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import {
   ActionIdSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, buildBackendTargetKeyV2,
   createActionExecutor, type ActionExecutorDeps,
@@ -139,6 +144,7 @@ type Fixtures = {
   reviewerProvisioningRefusal?: 'retained' | 'first';
   reviewerStartRefusal?: 'agent_isolation_unavailable';
   detachedReviewerStartFailure?: ActionExecuteFailure;
+  readExecutionProtocol?: ActionExecutorDeps['executionRunCheckProtocolV2'];
   reviewCatalogRefusal?: boolean;
   reviewPartial?: boolean;
   reviewLaunchFailure?: boolean;
@@ -317,7 +323,7 @@ function harness(fixtures: Fixtures = {}) {
     resolveSessionReference: async ({ sessionId }) => sessionId && (fixtures.reviewSessionAccess?.(++sessionAccessObservations) ?? true)
       ? { kind: 'unique', address: { serverId: 'home', sessionId } } : { kind: 'none' },
     readActionsSettings: () => fixtures.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }),
-    executionRunCheckProtocolV2: async () => ({ ok: true }),
+    executionRunCheckProtocolV2: fixtures.readExecutionProtocol ?? (async () => ({ ok: true })),
     executionRunStart: async (sessionId, request, options) => {
       if (request.intent === 'review' && fixtures.detachedReviewerStartFailure) {
         expect(sessionId).toBeNull();
@@ -1216,6 +1222,49 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.launches[0]?.request.instructions).toContain('"reviewId":"review"');
     expect(h.aggregateReads).toEqual(['review']);
     expect(h.commentReads).toEqual([]);
+  });
+  it('returns no unrelated capabilities during native Review leaf preflight', async () => {
+    const unrelatedTotals: number[] = [];
+    for (const size of [1, 3]) {
+      const receiver = new RpcHandlerManager({ scopePrefix: workspace.machineId, encryptionMode: 'plain', logger: () => {} });
+      registerCapabilitiesHandlers(receiver);
+      const full = await receiver.invokeLocal(RPC_METHODS.CAPABILITIES_DESCRIBE, {}) as CapabilitiesDescribeResponse;
+      expect(full.capabilities.some(({ id }) => id !== 'tool.executionRuns')).toBe(true);
+      const descriptions: CapabilitiesDescribeResponse[] = [];
+      const invoke = vi.fn(async (...args: Parameters<RpcHandlerManager['invokeLocal']>) => {
+        const response = await receiver.invokeLocal(...args);
+        if (args[0] === RPC_METHODS.CAPABILITIES_DESCRIBE) descriptions.push(response as CapabilitiesDescribeResponse);
+        return response;
+      });
+      const caller = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'cli-global', mode: 'plain',
+        ctx: null, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
+        machineActionDirectTargetTransport: { machineId: workspace.machineId, invoke } });
+      const h = harness({ reviewCounts: { total: 0, needsDecision: 0 }, readExecutionProtocol: caller.executionRunCheckProtocolV2 });
+      const input = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review once',
+        reviewers: Array.from({ length: size }, () => ({ kind: 'engine', engineId: engine })) });
+      const binding = await h.admitReview(input);
+      const composed = reviewComposition.buildReviewStepsWorkflowV1(input, binding);
+      const result = await h.run(composed.definition, composed.inputs);
+      const described = invoke.mock.calls.filter(([method]) => method === RPC_METHODS.CAPABILITIES_DESCRIBE);
+      const unrelatedDescriptors = descriptions.flatMap(response => response.capabilities)
+        .filter(({ id }) => id !== 'tool.executionRuns').length;
+      unrelatedTotals.push(unrelatedDescriptors);
+      console.info('[review-machine-describe-projection-cost]', JSON.stringify({
+        reviewers: size, describes: descriptions.length, unrelatedDescriptors,
+        serializedResponseBytes: descriptions.reduce((bytes, response) => bytes + Buffer.byteLength(JSON.stringify(response)), 0),
+      }));
+      expect(result).toMatchObject({
+        state: 'succeeded', finalOutput: { reviewId: binding.reviewId, roundOrdinal: binding.roundOrdinal },
+      });
+      expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes?.map(outcome => outcome.reviewerId).sort())
+        .toEqual(reviewReviewerIdsForStartV1(input).slice().sort());
+      expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(size);
+      expect(described).toHaveLength(invoke.mock.calls.length);
+      expect(described).toHaveLength(size);
+      expect(descriptions.map(response => response.capabilities.find(({ id }) => id === 'tool.executionRuns')))
+        .toEqual(Array.from({ length: size }, () => full.capabilities.find(({ id }) => id === 'tool.executionRuns')));
+    }
+    expect(unrelatedTotals).toEqual([0, 0]);
   });
   it('retries only the selected reviewer in a new round of the same Review', async () => {
     const h = harness({ workDepthLimit: 1, reviewCounts: { total: 0, needsDecision: 0 } });

@@ -1,8 +1,7 @@
 import type { ChecklistId } from './checklistIds';
-import type { CapabilityDescriptor } from '@happier-dev/protocol/capabilities';
 
 export type { ChecklistId } from './checklistIds';
-export type { CapabilityDescriptor } from '@happier-dev/protocol/capabilities';
+export type { CapabilitiesDescribeResponse, CapabilityDescriptor } from '@happier-dev/protocol/capabilities';
 
 // Capability IDs are namespaced strings returned by the daemon.
 // Keep this flexible so new capabilities (including new `cli.<agent>` ids) do not require constant churn.
@@ -20,12 +19,6 @@ export type CapabilityKind = 'cli' | 'tool' | 'dep';
 export type CapabilityDetectRequest = {
     id: CapabilityId;
     params?: Record<string, unknown>;
-};
-
-export type CapabilitiesDescribeResponse = {
-    protocolVersion: 1;
-    capabilities: CapabilityDescriptor[];
-    checklists: Record<ChecklistId, CapabilityDetectRequest[]>;
 };
 
 export type CapabilityDetectResult =

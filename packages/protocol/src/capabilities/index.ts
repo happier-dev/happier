@@ -65,6 +65,9 @@ export type CapabilityDescriptor = {
   protocol?: CapabilityProtocol;
 };
 
+/** Optional read projection. Older receivers ignore the selector and return the full catalog. */
+export type CapabilitiesDescribeRequest = Readonly<{ capabilityId?: CapabilityId }>;
+
 export type CapabilitiesDescribeResponse = {
   protocolVersion: 1;
   capabilities: CapabilityDescriptor[];

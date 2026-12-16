@@ -91,7 +91,7 @@ export type Capability = {
 };
 
 export type CapabilitiesService = {
-    describe: () => Promise<CapabilitiesDescribeResponse>;
+    describe: (capabilityId?: CapabilityId | null) => Promise<CapabilitiesDescribeResponse>;
     detect: (data: CapabilitiesDetectRequest, custody?: Readonly<{ accountId?: string; executeEffects?: CapabilityEffectExecution }>) => Promise<CapabilitiesDetectResponse>;
     invoke: (
         data: CapabilitiesInvokeRequest,
@@ -144,16 +144,20 @@ export function createCapabilitiesService(opts: {
         capabilityMap.set(cap.descriptor.id, cap);
     }
 
-    const describe = async (): Promise<CapabilitiesDescribeResponse> => ({
-        protocolVersion: 1,
-        capabilities: await Promise.all(opts.capabilities.map(async ({ descriptor, optionalMethods }) => {
-            if (!optionalMethods) return descriptor;
-            const available = await Promise.all(Object.entries(optionalMethods).map(async ([name, method]) =>
-                await method.isAvailable() ? [[name, method.descriptor] as const] : []));
-            return { ...descriptor, methods: { ...descriptor.methods, ...Object.fromEntries(available.flat()) } };
-        })),
-        checklists: opts.checklists,
-    });
+    const describe = async (capabilityId?: CapabilityId | null): Promise<CapabilitiesDescribeResponse> => {
+        const selected = capabilityId ? capabilityMap.get(capabilityId) : undefined;
+        const capabilities = capabilityId === undefined ? opts.capabilities : selected ? [selected] : [];
+        return {
+            protocolVersion: 1,
+            capabilities: await Promise.all(capabilities.map(async ({ descriptor, optionalMethods }) => {
+                if (!optionalMethods) return descriptor;
+                const available = await Promise.all(Object.entries(optionalMethods).map(async ([name, method]) =>
+                    await method.isAvailable() ? [[name, method.descriptor] as const] : []));
+                return { ...descriptor, methods: { ...descriptor.methods, ...Object.fromEntries(available.flat()) } };
+            })),
+            checklists: capabilityId === undefined ? opts.checklists : {},
+        };
+    };
 
     const detect: CapabilitiesService['detect'] = async (data, custody) => {
         const selectedChecklistId = data?.checklistId;

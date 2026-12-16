@@ -4,6 +4,7 @@ import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse, buildBackendTargetKeyV2, createActionExecutor, readBackendTargetRefV2, ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema, ScmDiffSummaryGenerateInputSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { EXECUTION_RUN_CAPABILITY_ID } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
@@ -186,7 +187,7 @@ describe('detached exact Run output observation transport', () => {
     }, { exactMachineId: 'machine-1', authority: 'account_automation' })).resolves.toEqual({
       ok: true, exactMachineId: 'machine-1',
     });
-    expect(invoke).toHaveBeenCalledWith(RPC_METHODS.CAPABILITIES_DESCRIBE, {},
+    expect(invoke).toHaveBeenCalledWith(RPC_METHODS.CAPABILITIES_DESCRIBE, { capabilityId: EXECUTION_RUN_CAPABILITY_ID },
       expect.objectContaining({ localActionContext: expect.objectContaining({ authority: 'account_automation' }) }));
   });
 
@@ -1148,7 +1149,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
         {
           machineId: 'machine-1',
           method: RPC_METHODS.CAPABILITIES_DESCRIBE,
-          request: {},
+          request: { capabilityId: EXECUTION_RUN_CAPABILITY_ID },
         },
         {
           machineId: 'machine-1',
@@ -1404,9 +1405,20 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('preflights an attached immediate secret overlay against the exact Session machine before start dispatch', async () => {
     const credentials = {
       token: serveEmptyExecutionRunAutomationIndex(),
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
+    const readHome = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
+      if (new URL(String(url)).pathname === '/v1/machines/machine-1') {
+        return { status: 200, data: { machine: {
+          ...ExternalActionMachineBootstrapV1Schema.parse({ id: 'machine-1', kind: 'persistent',
+            managedMachineRef: null, installationId: null, active: true, revokedAt: null, replacedByMachineId: null }),
+          activeAt: Date.now(),
+        } } };
+      }
+      return readHome(url, ...args);
+    });
     callMachineRpc.mockResolvedValueOnce(runProtocolDescribeResponse({ version: 2, features: {
               detachedScope: true,
               startAndWait: true,
@@ -1466,7 +1478,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       credentials: expect.objectContaining({ token: credentials.token }),
       machineId: 'machine-1',
       method: RPC_METHODS.CAPABILITIES_DESCRIBE,
-      request: {},
+      request: { capabilityId: EXECUTION_RUN_CAPABILITY_ID },
     }));
     expect(executionRunStart).not.toHaveBeenCalled();
     expect(callSessionRpc).not.toHaveBeenCalled();
@@ -1618,7 +1630,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('uses the exact Session machine capability fact and refuses detached dispatch to a V1 daemon', async () => {
     const credentials = {
       token: serveEmptyExecutionRunAutomationIndex(),
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
     callMachineRpc.mockResolvedValue(runProtocolDescribeResponse(null));
@@ -1657,7 +1669,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       credentials: expect.objectContaining({ token: credentials.token }),
       machineId: 'machine-1',
       method: RPC_METHODS.CAPABILITIES_DESCRIBE,
-      request: {},
+      request: { capabilityId: EXECUTION_RUN_CAPABILITY_ID },
     }));
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
