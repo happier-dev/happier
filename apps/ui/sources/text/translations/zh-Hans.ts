@@ -16,6 +16,7 @@ import { deploymentOverviewTranslations } from './deploymentOverviewTranslations
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
+import { workflowPreviewTranslations } from './workflowPreviewTranslations';
 import { zhHans as actionTitlesZhHans } from './actionTitles/zh-Hans';
 import { newAppTranslations } from './newAppTranslations.shared';
 
@@ -23100,6 +23101,7 @@ settingsSession: {
         },
     },
     workflows: workflowTranslations.zhHans,
+    workflowPreview: workflowPreviewTranslations['zh-Hans'],
     homeGovernance: homeGovernanceTranslations.zhHans,
     homeFeatures: homeFeatureTranslations.zhHans,
     homeSettings: homeSettingsTranslations.zhHans,

@@ -27,6 +27,7 @@ import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentSettingsTranslations } from './deploymentSettingsTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
+import { workflowPreviewTranslations } from './workflowPreviewTranslations';
 import { DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN, DEPLOYMENT_RECEIPT_STATE_COPY_EN } from '@happier-dev/deployment-protocol/v1';
 import { pluginPublishTranslations } from './pluginPublishTranslations';
 import { botTemplateTranslations } from './botTemplateTranslations';
@@ -27376,6 +27377,7 @@ export const en: TranslationStructure = {
   pluginReactNative: enPluginReactNative,
   pluginRuntime: enPluginRuntime,
   workflows: enWorkflows,
+  workflowPreview: workflowPreviewTranslations.en,
   homeGovernance: enHomeGovernance,
   homeFeatures: enHomeFeatures,
   homeSettings: enHomeSettings,
@@ -27922,6 +27924,7 @@ type EnglishNamespaces27 = TranslationOverlay<
     readonly pluginReactNative: typeof enPluginReactNative;
     readonly pluginRuntime: typeof enPluginRuntime;
     readonly workflows: typeof enWorkflows;
+    readonly workflowPreview: typeof workflowPreviewTranslations.en;
     readonly homeGovernance: typeof enHomeGovernance;
     readonly homeFeatures: typeof enHomeFeatures;
     readonly homeSettings: typeof enHomeSettings;

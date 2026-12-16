@@ -16,6 +16,7 @@ import { deploymentOverviewTranslations } from './deploymentOverviewTranslations
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
+import { workflowPreviewTranslations } from './workflowPreviewTranslations';
 import { ca as actionTitlesCa } from './actionTitles/ca';
 import { newAppTranslations } from './newAppTranslations.shared';
 
@@ -22302,6 +22303,7 @@ La meva pregunta: `,
         },
     },
     workflows: workflowTranslations.ca,
+    workflowPreview: workflowPreviewTranslations.ca,
     homeGovernance: homeGovernanceTranslations.ca,
     homeFeatures: homeFeatureTranslations.ca,
     homeSettings: homeSettingsTranslations.ca,

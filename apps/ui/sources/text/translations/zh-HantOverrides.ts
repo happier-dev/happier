@@ -1,6 +1,7 @@
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
+import { workflowPreviewTranslations } from './workflowPreviewTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -17665,6 +17666,7 @@ settingsSession: {
         },
     },
     workflows: workflowTranslations.zhHant,
+    workflowPreview: workflowPreviewTranslations['zh-Hant'],
     homeGovernance: homeGovernanceTranslations.zhHant,
     homeFeatures: homeFeatureTranslations.zhHant,
     homeSettings: homeSettingsTranslations.zhHant,

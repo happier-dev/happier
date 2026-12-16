@@ -16,6 +16,7 @@ import { deploymentOverviewTranslations } from './deploymentOverviewTranslations
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
+import { workflowPreviewTranslations } from './workflowPreviewTranslations';
 import { pt as actionTitlesPt } from './actionTitles/pt';
 import { newAppTranslations } from './newAppTranslations.shared';
 
@@ -23591,6 +23592,7 @@ settingsSession: {
         },
     },
     workflows: workflowTranslations.pt,
+    workflowPreview: workflowPreviewTranslations.pt,
     homeGovernance: homeGovernanceTranslations.pt,
     homeFeatures: homeFeatureTranslations.pt,
     homeSettings: homeSettingsTranslations.pt,
