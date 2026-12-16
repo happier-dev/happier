@@ -4490,6 +4490,7 @@ describe('recovered requester cleanup target phase routing', () => {
           await onPrepareCreate?.();
           return {
             reused: false,
+            relationship: liveRelationship,
             status: {
               relationshipId: liveRelId,
               controllerMachineId: 'machine-a',
@@ -4803,6 +4804,7 @@ describe('recovered requester cleanup target phase routing', () => {
           await onPrepareCreate?.();
           return {
             reused: false,
+            relationship: stagedRelationship,
             status: {
               relationshipId: liveRelId,
               controllerMachineId: 'machine-a',
