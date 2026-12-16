@@ -9,6 +9,8 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { configuration } from '@/configuration';
@@ -19,6 +21,11 @@ import {
   setActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+// A CLI approval publishes its live origin to Home before anyone can decide it.
+// Only Socket.IO is replaced; the real RPC manager registers and waits for Home's receipt.
+const { io } = vi.hoisted(() => ({ io: vi.fn() }));
+vi.mock('socket.io-client', () => ({ io }));
 
 // The daemon control transport is outside the Session process. Keep the real
 // inventory, scoped policy and Action executor beneath this boundary.
@@ -150,8 +157,12 @@ describe('runtime Actions policy binding', () => {
       'action.spec.get': { approvalRequiredSurfaces: ['cli'] },
     } });
     let storedRequest: ApprovalRequest | null = null;
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'runtime-alice' })).toString('base64url')}.signature`;
+    io.mockImplementation(() => createApiSessionSocketStub({ emit: (event, args, socket) => {
+      if (event === SOCKET_RPC_EVENTS.REGISTER) socket.trigger(SOCKET_RPC_EVENTS.REGISTERED, args[0]);
+    } }));
     const harness = createCliActionExecutorHarness({
-      token: 'runtime-alice', sessionId: 'session-a', mode: 'plain', ctx: null,
+      token, credentials: { token, encryption: null }, sessionId: 'session-a', mode: 'plain', ctx: null,
       getCurrentSessionMetadata: () => ({}),
       actionsSettingsProvider: { getActionsSettings: () => settings },
     }, {
