@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
-import { actionIdFamilyTitleKey, ACTION_SETTINGS_FAMILY_TITLE_KEYS } from '@/components/settings/actions/actionSettingsFamily';
+import { ActionPicker } from '@/components/settings/actions/picker/ActionPicker';
+import type { ActionPickerSelection } from '@/components/settings/actions/picker/actionPickerSelection';
+import { resolveActionSettingsTargetControlState } from '@/components/settings/actions/resolveActionSettingsControlState';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -26,9 +29,11 @@ import { useAutomationDefinitionPagination } from '@/components/automations/list
 import { t } from '@/text';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
@@ -46,15 +51,12 @@ import {
     setApiTokenGrantAnyModel,
     setApiTokenGrantApprove,
     setApiTokenGrantDeployApproval,
-    toggleApiTokenGrantActionId,
     toggleApiTokenGrantAutomation,
-    toggleApiTokenGrantFamily,
     toggleApiTokenGrantModel,
     toggleApiTokenGrantTarget,
 } from './apiTokenGrantDraft';
-import { buildApiTokenGrantModelOptions } from './apiTokenGrantCatalog';
+import { buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog } from './apiTokenGrantCatalog';
 import {
-    useApiTokenGrantActionGroups,
     useApiTokenGrantEnvironmentName,
     useApiTokenGrantModelAgents,
     useApiTokenGrantModelMachine,
@@ -122,6 +124,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     search: {
         marginBottom: theme.space.s10,
     },
+    // The Action picker scrolls itself: it takes the height left under the Back chip and the scope choice.
+    filling: {
+        flex: 1,
+        minHeight: 0,
+    },
+    accountResult: {
+        color: theme.colors.text.secondary,
+        ...Typography.variant('meta'),
+    },
 }));
 
 /** The open grant picker of one container; its footer reads it to show the picker's Done. */
@@ -136,11 +147,17 @@ export function ApiTokenGrantPickerDone(props: Readonly<{ onPress: () => void }>
     return <RoundButton size="normal" title={t('common.done')} testID="api-token-grant-picker-done" onPress={props.onPress} />;
 }
 
+/** Whether the open picker scrolls itself: its container then gives it the body's height instead of scrolling around it. */
+export function doesApiTokenGrantPickerFill(picker: ApiTokenGrantPicker | null, grant: ApiTokenGrantV1): boolean {
+    return picker === 'actions' && grant.actions !== null;
+}
+
 export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props: ApiTokenGrantEditorProps) {
     const { picker, onPickerChange } = props;
     const styles = stylesheet;
     const close = React.useCallback(() => onPickerChange(null), [onPickerChange]);
     const testID = props.testID ?? 'api-token-grant-editor';
+    const fills = doesApiTokenGrantPickerFill(picker, props.value);
     // Every edit passes the one coherence step: an edit that widens a token past the exact
     // single-Environment deployment grant turns Automatic deploys off, and the Deploys row says so.
     const [automaticCleared, setAutomaticCleared] = React.useState(false);
@@ -153,7 +170,7 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
     }, [commit]);
 
     return (
-        <StepTransitionFrame transitionKey={picker ?? 'summary'} direction={picker ? 'forward' : 'backward'} testID={testID}>
+        <StepTransitionFrame transitionKey={picker ?? 'summary'} direction={picker ? 'forward' : 'backward'} testID={testID} style={fills ? styles.filling : undefined}>
             {picker === null ? (
                 <View style={styles.stack}>
                     <ApiTokenGrantAccessSection
@@ -167,7 +184,7 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
                     <ApiTokenGrantReview value={props.value} label={props.label} expiresAt={props.expiresAt} />
                 </View>
             ) : (
-                <View style={styles.stack}>
+                <View style={fills ? styles.filling : styles.stack}>
                     <View style={styles.pickerHead}>
                         <SelectionListBackChip label={t('settingsApiTokens.grant.back')} onPress={close} testID={`${testID}-back`} />
                     </View>
@@ -522,85 +539,54 @@ function ScopeChoice(props: Readonly<{
     );
 }
 
-export const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps) {
-    const styles = stylesheet;
-    const groups = useApiTokenGrantActionGroups();
-    const [query, setQuery] = React.useState('');
-    const actions = props.value.actions;
-    const normalized = query.trim().toLowerCase();
-    const matches = (text: string) => normalized.length === 0 || text.toLowerCase().includes(normalized);
-    const visibleGroups = groups.map((group) => ({
-        ...group,
-        families: group.families.filter((entry) => matches(t(actionIdFamilyTitleKey(entry.family)))),
-        actions: group.actions.filter((action) => matches(`${action.title} ${action.description ?? ''} ${action.id}`)),
-    })).filter((group) => group.families.length > 0 || group.actions.length > 0);
-    const chosen = actions ? actions.families.length + actions.ids.length : 0;
-
+/** Every action, or only the ones chosen in the shared picker. It fills the height its container gives it. */
+const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps) {
+    const { value, onChange } = props;
+    const { actions } = value;
+    const setActions = useEventCallback((next: ActionPickerSelection) => {
+        onChange({ ...value, actions: { families: [...next.families], ids: [...next.ids] } });
+    });
     return (
         <>
             <ScopeChoice
                 testIDPrefix="api-token-grant-actions-scope"
                 allTitle={t('settingsApiTokens.grant.actions.all')}
                 onlyTitle={t('settingsApiTokens.grant.onlyThese')}
-                onlySubtitle={actions ? t('settingsApiTokens.grant.selectedCount', { count: chosen }) : null}
+                onlySubtitle={null}
                 all={actions === null}
                 disabled={props.disabled}
-                onChange={(all) => props.onChange(setApiTokenGrantAllActions(props.value, all))}
+                onChange={(all) => onChange(setApiTokenGrantAllActions(value, all))}
             />
             {actions ? (
-                <>
-                    <CompactSearchField
-                        testID="api-token-grant-actions-search"
-                        value={query}
-                        onChangeText={setQuery}
-                        placeholder={t('settingsApiTokens.grant.actions.search')}
-                        style={styles.search}
-                    />
-                    {visibleGroups.length === 0 ? (
-                        <ItemGroup>
-                            <Item title={t('settingsApiTokens.grant.actions.noMatches', { query: query.trim() })} mode="info" showChevron={false} />
-                        </ItemGroup>
-                    ) : null}
-                    {visibleGroups.map((group) => (
-                        <ItemGroup
-                            key={group.settingsFamily}
-                            title={t(ACTION_SETTINGS_FAMILY_TITLE_KEYS[group.settingsFamily])}
-                            description={t('settingsApiTokens.grant.actions.groupDescription')}
-                        >
-                            {group.families.map((entry) => (
-                                <CheckRow
-                                    key={`family:${entry.family}`}
-                                    testID={`api-token-grant-family:${entry.family}`}
-                                    title={t(actionIdFamilyTitleKey(entry.family))}
-                                    subtitle={t('settingsApiTokens.grant.actions.familyCount', { count: entry.actionCount })}
-                                    checked={actions.families.includes(entry.family)}
-                                    disabled={props.disabled}
-                                    onToggle={() => props.onChange(toggleApiTokenGrantFamily(props.value, entry.family))}
-                                />
-                            ))}
-                            {group.actions.map((action) => {
-                                const coveredByFamily = action.family !== null && actions.families.includes(action.family);
-                                return (
-                                    <CheckRow
-                                        key={`action:${action.id}`}
-                                        testID={`api-token-grant-action:${action.id}`}
-                                        title={action.title}
-                                        subtitle={coveredByFamily
-                                            ? t('settingsApiTokens.grant.actions.includedByFamily', { family: t(actionIdFamilyTitleKey(action.family!)) })
-                                            : action.description}
-                                        checked={coveredByFamily || actions.ids.includes(action.id)}
-                                        disabled={props.disabled || coveredByFamily}
-                                        onToggle={() => props.onChange(toggleApiTokenGrantActionId(props.value, action.id))}
-                                    />
-                                );
-                            })}
-                        </ItemGroup>
-                    ))}
-                </>
+                <ActionPicker
+                    testID="api-token-grant-actions-picker"
+                    catalog={readApiTokenGrantActionCatalog()}
+                    value={actions}
+                    onChange={setActions}
+                    disabled={props.disabled}
+                    renderResult={renderAccountResult}
+                />
             ) : null}
         </>
     );
 });
+
+const renderAccountResult = (id: string) => <ApiTokenActionAccountResult actionId={id} />;
+
+/** The Account's own answer where it is tighter than the token's: a token never widens it. Allowed says nothing. */
+function ApiTokenActionAccountResult(props: Readonly<{ actionId: string }>) {
+    const settings = useSetting('actionsSettingsV1');
+    const state = resolveActionSettingsTargetControlState({ settings, actionId: props.actionId as ActionSettingsActionId, targetId: 'api' });
+    const off = settings.actions[props.actionId as ActionSettingsActionId]?.enabled === false || state.value === 'off';
+    const asks = state.kind === 'approval'
+        && (state.value === 'ask_first' || state.value === 'default' && state.approvalRequiredByPolicy);
+    if (!off && !asks) return null;
+    return (
+        <Text testID={`api-token-grant-action-result:${props.actionId}`} style={stylesheet.accountResult}>
+            {t(off ? 'actionPicker.accountOff' : 'actionPicker.accountAsks')}
+        </Text>
+    );
+}
 
 /**
  * Which Automations "Run now" may start. The Account's Automations come from the one store-owned

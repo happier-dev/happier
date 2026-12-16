@@ -34,7 +34,7 @@ import { buildApiTokenCreateRestorePath } from './apiTokenCreateResume';
 import { ApiTokenExpiryChoiceItem } from './ApiTokenExpiryChoiceItem';
 import { ApiTokenRevealBody, ApiTokenRevealDone } from './ApiTokenReveal';
 import { resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
-import { ApiTokenGrantDeployApprovalRow, ApiTokenGrantEditor, ApiTokenGrantPickerDone, useApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
+import { ApiTokenGrantDeployApprovalRow, ApiTokenGrantEditor, ApiTokenGrantPickerDone, doesApiTokenGrantPickerFill, useApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
 import { API_TOKEN_LIMITED_GRANT_START_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable } from './grant/apiTokenGrantDraft';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -48,6 +48,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s24,
     },
     stack: {},
+    // An open picker that scrolls itself takes the body's whole height; the body then doesn't scroll around it.
+    bodyFilled: {
+        flex: 1,
+        minHeight: 0,
+    },
+    filled: {
+        flex: 1,
+        minHeight: 0,
+    },
     // The one-time reveal is not a page section: it keeps its own breath under the card header.
     revealStep: {
         paddingTop: theme.space.s20,
@@ -145,9 +154,10 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
     const grant = draft.grant ?? API_TOKEN_LIMITED_GRANT_START_V1;
     const onAccessStage = limited && stage === 'access' && !reveal;
     const grantPicker = useApiTokenGrantPicker();
-    const pickerOpen = onAccessStage && grantPicker.picker !== null;
-    const labelReady = draft.label.trim().length > 0;
     const deployment = props.deploymentTitle !== undefined;
+    const pickerOpen = onAccessStage && grantPicker.picker !== null;
+    const pickerFills = pickerOpen && !deployment && doesApiTokenGrantPickerFill(grantPicker.picker, grant);
+    const labelReady = draft.label.trim().length > 0;
     // A deployment token is minted on a plain Account and, with encryption access, on an E2EE one (CI-E2EE-176).
     const deploymentReady = !deployment || canMintDeploymentCiToken(state.encryptionAvailability);
     const canSubmit = labelReady && !state.createPending && !state.recoveryTokenId
@@ -234,7 +244,8 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
             {...(Platform.OS === 'ios' ? { automaticallyAdjustKeyboardInsets: true } : {})}
-            contentContainerStyle={styles.body}
+            scrollEnabled={!pickerFills}
+            contentContainerStyle={[styles.body, pickerFills ? styles.bodyFilled : null]}
         >
             {/* The card body is a contained page: section titles and descriptions above their sheets, on the body's one edge. */}
             <ListPresentationProvider value="page" pageInsets="contained">
@@ -243,6 +254,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                 direction={reveal ? 'replace' : onAccessStage ? 'forward' : 'backward'}
                 reducedMotion={reducedMotion}
                 testID="settings-api-tokens-create-step"
+                style={pickerFills ? styles.filled : undefined}
             >
                 {reveal ? (
                     <View style={styles.revealStep}>
@@ -255,7 +267,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                         />
                     </View>
                 ) : onAccessStage ? (
-                    <View style={styles.stack}>
+                    <View style={pickerFills ? styles.filled : styles.stack}>
                         {deployment ? <ItemGroup title={props.deploymentTitle} description={t('projects.deployments.overviewStatus.ciAuthority')}>
                             <ApiTokenGrantDeployApprovalRow value={grant} onChange={(next) => setDraft({ ...draft, grant: next })} disabled={state.createPending} />
                         </ItemGroup> : <ApiTokenGrantEditor
@@ -453,6 +465,7 @@ function ApiTokenEditAccessContent(props: Readonly<{ controller: ApiTokenSetting
     const { onClose } = props;
     const grantPicker = useApiTokenGrantPicker();
     const pickerOpen = grantPicker.picker !== null;
+    const pickerFills = edit !== null && edit !== undefined && doesApiTokenGrantPickerFill(grantPicker.picker, edit.grant);
 
     const save = React.useCallback(async () => {
         if (await props.controller.saveAccessEdit()) onClose();
@@ -496,7 +509,8 @@ function ApiTokenEditAccessContent(props: Readonly<{ controller: ApiTokenSetting
 
     if (!edit || !token) return null;
     return (
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
+        <ScrollView keyboardShouldPersistTaps="handled" scrollEnabled={!pickerFills}
+            contentContainerStyle={[styles.body, pickerFills ? styles.bodyFilled : null]}>
             <ListPresentationProvider value="page" pageInsets="contained">
             <ApiTokenGrantEditor
                 testID="settings-api-tokens-edit-editor"

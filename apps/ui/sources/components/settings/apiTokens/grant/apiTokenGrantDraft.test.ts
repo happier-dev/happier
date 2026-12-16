@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import {
     apiTokenGrantOffersAutomations,
@@ -9,7 +9,6 @@ import {
     resolveApiTokenGrantDraftIssues,
     setApiTokenGrantAllActions,
     setApiTokenGrantAnyAutomation,
-    toggleApiTokenGrantActionId,
     toggleApiTokenGrantAutomation,
 } from './apiTokenGrantDraft';
 
@@ -71,18 +70,19 @@ describe('grant website input', () => {
 
 describe('grant Automation restriction (C-05)', () => {
     const limited = setApiTokenGrantAllActions(API_TOKEN_FULL_GRANT_V1, false);
+    const grantingOnly = (id: string): ApiTokenGrantV1 => ({ ...limited, actions: { families: [], ids: [id] } });
 
     it('offers the Automation choice only while Run now is granted or a restriction exists', () => {
         expect(apiTokenGrantOffersAutomations(API_TOKEN_FULL_GRANT_V1)).toBe(true);
         expect(apiTokenGrantOffersAutomations(limited)).toBe(false);
-        expect(apiTokenGrantOffersAutomations(toggleApiTokenGrantActionId(limited, 'session.message.send'))).toBe(false);
-        expect(apiTokenGrantOffersAutomations(toggleApiTokenGrantActionId(limited, 'workflow.trigger.run_now'))).toBe(true);
+        expect(apiTokenGrantOffersAutomations(grantingOnly('session.message.send'))).toBe(false);
+        expect(apiTokenGrantOffersAutomations(grantingOnly('workflow.trigger.run_now'))).toBe(true);
         // A restriction that outlived its Run now grant stays visible so it can be removed.
         expect(apiTokenGrantOffersAutomations({ ...limited, actions: { families: [], ids: ['session.message.send'] }, automationIds: ['brief'] })).toBe(true);
     });
 
     it('restricts Run now to the chosen Automations through the protocol grant', () => {
-        const runNow = toggleApiTokenGrantActionId(limited, 'workflow.trigger.run_now');
+        const runNow = grantingOnly('workflow.trigger.run_now');
         const only = setApiTokenGrantAnyAutomation(runNow, false);
         expect(resolveApiTokenGrantDraftIssues(only)).toEqual(['automations_required']);
         expect(isApiTokenGrantDraftSendable(only)).toBe(false);

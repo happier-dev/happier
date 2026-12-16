@@ -26,6 +26,7 @@ import { sideQuestion } from './features/sideQuestion.ca';
 import { sessionHooks } from './features/sessionHooks.ca';
 import { managedMachines } from './features/managedMachines.ca';
 import { projectWorkers } from './features/projectWorkers.ca';
+import { actionPicker } from './features/actionPicker.ca';
 import { publicIdentity } from './features/publicIdentity.ca';
 import { themeSurfaces } from './features/themeSurfaces.ca';
 
@@ -21222,6 +21223,7 @@ La meva pregunta: `,
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.ca.widgets },
    ...managedMachines,
    ...projectWorkers,
+   ...actionPicker,
    ...publicIdentity,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: 'Lloc web estàtic', summary: 'Un petit lloc HTML i CSS per a allotjament estàtic. El teu propi servidor necessita preparació per al desplegament.' } },

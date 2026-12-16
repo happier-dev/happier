@@ -3946,10 +3946,6 @@ const apiTokenSettingsTranslations = { pl: translated({
                     title: 'Działania',
                     all: 'Każde działanie',
                     none: 'Wybierz co najmniej jedno działanie',
-                    search: 'Szukaj działań',
-                    noMatches: ({ query }) => `Żadne działanie nie pasuje do „${query}”`,
-                    groupDescription: 'Cała grupa obejmuje też działania dodane do niej później.',
-                    familyCount: ({ count }) => (count === 1 ? 'Grupa · 1 działanie' : `Grupa · ${count} ${count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'działania' : 'działań'}`),
                     includedByFamily: ({ family }) => `Zawarte w ${family}`,
                 },
                 targets: {

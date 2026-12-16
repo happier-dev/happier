@@ -79,16 +79,6 @@ export function setApiTokenGrantAllActions(grant: ApiTokenGrantV1, all: boolean)
     return { ...grant, actions: all ? null : { families: [], ids: [] } };
 }
 
-export function toggleApiTokenGrantFamily(grant: ApiTokenGrantV1, family: ActionIdFamilyV1): ApiTokenGrantV1 {
-    const actions = grant.actions ?? { families: [], ids: [] };
-    return { ...grant, actions: { ...actions, families: toggle(actions.families, family) } };
-}
-
-export function toggleApiTokenGrantActionId(grant: ApiTokenGrantV1, actionId: string): ApiTokenGrantV1 {
-    const actions = grant.actions ?? { families: [], ids: [] };
-    return { ...grant, actions: { ...actions, ids: toggle(actions.ids, actionId) } };
-}
-
 export function setApiTokenGrantAllTargets(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {
     if (all === (grant.targets === null)) return grant;
     return { ...grant, targets: all ? null : { sessions: [], machines: [] } };

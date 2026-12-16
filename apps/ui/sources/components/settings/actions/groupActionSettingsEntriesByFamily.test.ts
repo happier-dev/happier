@@ -3,7 +3,6 @@ import { DEFAULT_ACTIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/setti
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
-import { buildApiTokenGrantActionGroups } from '../apiTokens/grant/apiTokenGrantCatalog';
 import { buildActionSettingsEntry, type ActionSettingsEntry } from './buildActionSettingsEntries';
 import { groupActionSettingsEntriesByFamily } from './groupActionSettingsEntriesByFamily';
 
@@ -77,57 +76,6 @@ describe('groupActionSettingsEntriesByFamily', () => {
 
     it('returns no sections for an empty entry list', () => {
         expect(groupActionSettingsEntriesByFamily([])).toEqual([]);
-    });
-
-    it('uses the same product categories in Settings and token grants without multiplying whole-family choices', () => {
-        const actionIds = ['projects.list', 'machines.list', 'file.editor.save', 'artifact.folders.list', 'wait'] as const;
-        const settingsEntries = actionIds.map(actionId => {
-            const built = buildActionSettingsEntry({
-                actionId,
-                settings: DEFAULT_ACTIONS_SETTINGS_V1,
-                availability: {
-                    executionRunsEnabled: true, memorySearchEnabled: true, voiceEnabled: true,
-                    sessionHandoffEnabled: true, voiceShareDeviceInventory: true,
-                },
-            });
-            if (!built) throw new Error(`Action Settings did not produce ${actionId}`);
-            return built;
-        });
-        const settingsGroups = groupActionSettingsEntriesByFamily(settingsEntries);
-        const tokenGroups = buildApiTokenGrantActionGroups();
-        const familyRows = tokenGroups.flatMap(group => group.families);
-        expect(familyRows.map(row => row.family).sort()).toEqual(
-            [...new Set(tokenGroups.flatMap(group => group.actions.flatMap(row => row.family === null ? [] : [row.family])))].sort(),
-        );
-        expect(actionIds.map(actionId => ({
-            actionId,
-            settingsCategory: settingsGroups.find(group => group.entries.some(row => row.actionId === actionId))?.family,
-            tokenCategories: tokenGroups.filter(group => group.actions.some(row => row.id === actionId)).map(group => group.settingsFamily),
-        }))).toEqual([
-            { actionId: 'projects.list', settingsCategory: 'projects', tokenCategories: ['projects'] },
-            { actionId: 'machines.list', settingsCategory: 'machines', tokenCategories: ['machines'] },
-            { actionId: 'file.editor.save', settingsCategory: 'files', tokenCategories: ['files'] },
-            { actionId: 'artifact.folders.list', settingsCategory: 'artifacts', tokenCategories: ['artifacts'] },
-            { actionId: 'wait', settingsCategory: 'general', tokenCategories: ['general'] },
-        ]);
-    });
-
-    it('uses the person-facing catalog description in token rows when it differs from tool prose', () => {
-        const spec = getActionSpec('artifact.folders.list');
-        const personDescription = 'Browse your library folders.';
-        const rows = buildApiTokenGrantActionGroups([{
-            ...spec,
-            description: 'List folders and their identifiers.',
-            inputHints: { description: personDescription, fields: [] },
-        }]).flatMap(group => group.actions);
-        expect(rows).toEqual([expect.objectContaining({ id: spec.id, description: personDescription })]);
-    });
-
-    it('shows readable text for a catalog Action without agent prose', () => {
-        const spec = getActionSpec('secrets.list');
-        const { description: _description, inputHints: _inputHints, ...withoutCopy } = spec;
-        const rows = buildApiTokenGrantActionGroups([withoutCopy]).flatMap(group => group.actions);
-        expect(rows).toEqual([expect.objectContaining({ id: spec.id, description: spec.title })]);
     });
 
     it('authors person-facing text for the Actions that previously had neither description', () => {

@@ -3829,10 +3829,6 @@ const apiTokenSettingsTranslations = { es: translated({
                     title: 'Acciones',
                     all: 'Todas las acciones',
                     none: 'Elige al menos una acción',
-                    search: 'Buscar acciones',
-                    noMatches: ({ query }) => `Ninguna acción coincide con «${query}»`,
-                    groupDescription: 'Un grupo completo también incluye las acciones que se le añadan más adelante.',
-                    familyCount: ({ count }) => (count === 1 ? 'Grupo · 1 acción' : `Grupo · ${count} acciones`),
                     includedByFamily: ({ family }) => `Incluida en ${family}`,
                 },
                 targets: {

@@ -16,20 +16,13 @@ import { t } from '@/text';
 import { useMachineAgentModels } from '@/components/sessions/actions/useMachineAgentModels';
 
 import {
-    buildApiTokenGrantActionGroups,
     buildApiTokenGrantModelOptions,
-    resolveApiTokenGrantActionTitle,
-    type ApiTokenGrantActionGroup,
+    readApiTokenGrantActionCatalog,
     type ApiTokenGrantModelOption,
     type ApiTokenGrantNativeModel,
     type ApiTokenGrantProviderModelGroup,
 } from './apiTokenGrantCatalog';
 import { apiTokenGrantModelKey } from './apiTokenGrantDraft';
-
-/** The Actions a token can be granted. Static for a build: the protocol spec catalog. */
-export function useApiTokenGrantActionGroups(): readonly ApiTokenGrantActionGroup[] {
-    return React.useMemo(() => buildApiTokenGrantActionGroups(), []);
-}
 
 export type { ApiTokenGrantModelOption } from './apiTokenGrantCatalog';
 
@@ -172,7 +165,6 @@ export type ApiTokenGrantNames = Readonly<{
 
 /** Names for access summaries: Action families and titles, model names from the catalog, and Automation names. */
 export function useApiTokenGrantNames(readAutomations = false): ApiTokenGrantNames {
-    const actionGroups = useApiTokenGrantActionGroups();
     const modelGroups = useApiTokenGrantModelGroups(null);
     const automations = useAutomations({ read: readAutomations });
     return React.useMemo(() => {
@@ -180,11 +172,11 @@ export function useApiTokenGrantNames(readAutomations = false): ApiTokenGrantNam
         const automationNames = new Map(automations.map((automation) => [automation.id, automation.name] as const));
         return {
             familyName: (family) => t(actionIdFamilyTitleKey(family)),
-            actionName: (actionId) => resolveApiTokenGrantActionTitle(actionId, actionGroups),
+            actionName: (actionId) => readApiTokenGrantActionCatalog().byId.get(actionId)?.title ?? null,
             modelName: (ref) => modelNames.get(apiTokenGrantModelKey(ref)) ?? null,
             automationName: (automationId) => automationNames.get(automationId) || null,
         };
-    }, [actionGroups, automations, modelGroups]);
+    }, [automations, modelGroups]);
 }
 
 /** The name of an Environment a grant targets, on the active server (the deployment owner's one name read). */

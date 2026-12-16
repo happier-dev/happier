@@ -21,6 +21,7 @@ import { sideQuestion } from './features/sideQuestion.zh-Hant';
 import { sessionHooks } from './features/sessionHooks.zh-Hant';
 import { managedMachines } from './features/managedMachines.zh-Hant';
 import { projectWorkers } from './features/projectWorkers.zh-Hant';
+import { actionPicker } from './features/actionPicker.zh-Hant';
 import { publicIdentity } from './features/publicIdentity.zh-Hant';
 import { themeSurfaces } from './features/themeSurfaces.zh-Hant';
 
@@ -16621,6 +16622,7 @@ settingsSession: {
   machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.zhHant.widgets },
   ...managedMachines,
   ...projectWorkers,
+  ...actionPicker,
   ...publicIdentity,
   ...themeSurfaces,
    projectStarters: { staticWebsite: { title: '靜態網站', summary: '適合靜態託管的小型 HTML 和 CSS 網站。在自己的伺服器上部署需要先做準備。' } },

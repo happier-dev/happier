@@ -30,8 +30,8 @@ import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 import { API_TOKENS_COLLECTION_ROOT, apiTokenEmbedDetailPath } from './collection/apiTokensCollection';
 import { useApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { apiTokenGrantModelKey, apiTokenGrantOffersAutomations } from './grant/apiTokenGrantDraft';
-import { useApiTokenGrantActionGroups, useApiTokenGrantModelGroups } from './grant/useApiTokenGrantCatalogs';
-import { resolveApiTokenGrantActionTitle } from './grant/apiTokenGrantCatalog';
+import { useApiTokenGrantModelGroups } from './grant/useApiTokenGrantCatalogs';
+import { readApiTokenGrantActionCatalog } from './grant/apiTokenGrantCatalog';
 import { summarizeApiTokenGrantPermissionModes, useApiTokenGrantModeAgentType } from './grant/apiTokenGrantPermissionModes';
 import { useApiTokenOperations } from './useApiTokenOperations';
 import { useApiTokenSettingsClock } from './useApiTokenSettingsClock';
@@ -215,7 +215,6 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
 });
 
 function ApiTokenActionsFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
-    const groups = useApiTokenGrantActionGroups();
     const actions = props.token.grant.actions;
     return (
         <ItemGroup title={t('settingsApiTokens.detail.whatItCanDo')} description={t('settingsApiTokens.detail.whatItCanDoDescription')}>
@@ -227,7 +226,7 @@ function ApiTokenActionsFacts(props: Readonly<{ token: ApiTokenSettingsToken }>)
                         <Item key={`family:${family}`} title={t(actionIdFamilyTitleKey(family))} subtitle={t('settingsApiTokens.detail.wholeGroup')} mode="info" showChevron={false} />
                     ))}
                     {actions.ids.map((id) => (
-                        <Item key={`action:${id}`} title={resolveApiTokenGrantActionTitle(id, groups) ?? id} mode="info" showChevron={false} />
+                        <Item key={`action:${id}`} title={readApiTokenGrantActionCatalog().byId.get(id)?.title ?? id} mode="info" showChevron={false} />
                     ))}
                 </>
             )}

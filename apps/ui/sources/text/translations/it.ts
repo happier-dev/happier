@@ -26,6 +26,7 @@ import { sideQuestion } from './features/sideQuestion.it';
 import { sessionHooks } from './features/sessionHooks.it';
 import { managedMachines } from './features/managedMachines.it';
 import { projectWorkers } from './features/projectWorkers.it';
+import { actionPicker } from './features/actionPicker.it';
 import { publicIdentity } from './features/publicIdentity.it';
 import { themeSurfaces } from './features/themeSurfaces.it';
 
@@ -22403,6 +22404,7 @@ settingsSession: {
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.it.widgets },
    ...managedMachines,
    ...projectWorkers,
+   ...actionPicker,
    ...publicIdentity,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: 'Sito web statico', summary: 'Un piccolo sito HTML e CSS per hosting statico. Il tuo server richiede una preparazione per il deployment.' } },

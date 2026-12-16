@@ -3892,10 +3892,6 @@ const apiTokenSettingsTranslations = { ja: translated({
                     title: 'アクション',
                     all: 'すべてのアクション',
                     none: 'アクションを 1 つ以上選択してください',
-                    search: 'アクションを検索',
-                    noMatches: ({ query }) => `「${query}」に一致するアクションはありません`,
-                    groupDescription: 'グループ全体を選ぶと、後から追加されるアクションも含まれます。',
-                    familyCount: ({ count }) => (count === 1 ? 'グループ · 1 件のアクション' : `グループ · ${count} 件のアクション`),
                     includedByFamily: ({ family }) => `${family} に含まれます`,
                 },
                 targets: {

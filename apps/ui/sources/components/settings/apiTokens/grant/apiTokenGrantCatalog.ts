@@ -1,4 +1,4 @@
-import { ACTION_ID_FAMILIES_V1, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
 import { listActionSpecsForSurface, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
@@ -9,36 +9,10 @@ import type {
     DaemonProviderModelProjectionRowV1,
 } from '@happier-dev/protocol/rpc';
 
-import {
-    ACTION_SETTINGS_FAMILY_ORDER,
-    resolveActionIdFamilySettingsFamily,
-    resolveActionSettingsPlacement,
-    type ActionSettingsFamily,
-} from '@/components/settings/actions/actionSettingsFamily';
-import { describeActionForSettings } from '@/components/settings/actions/describeActionForSettings';
+import { buildActionPickerCatalog, type ActionPickerCatalog } from '@/components/settings/actions/picker/actionPickerCatalog';
 import { providerModelConnectionTitle } from '@/providers/models/providerModelConnectionTitle';
 
 import { apiTokenGrantModelKey } from './apiTokenGrantDraft';
-
-/** An Action a token can be granted: exposed to External API & SDK and runnable by automation. */
-export type ApiTokenGrantableAction = Readonly<{
-    id: string;
-    title: string;
-    description: string | null;
-    family: ActionIdFamilyV1 | null;
-}>;
-
-export type ApiTokenGrantableFamily = Readonly<{
-    family: ActionIdFamilyV1;
-    actionCount: number;
-}>;
-
-/** One coarse Action settings family with the protocol families and actions a token can be granted. */
-export type ApiTokenGrantActionGroup = Readonly<{
-    settingsFamily: ActionSettingsFamily;
-    families: readonly ApiTokenGrantableFamily[];
-    actions: readonly ApiTokenGrantableAction[];
-}>;
 
 /** Decisions are the Approve switch, and discovery always passes: neither is chosen as an Action. */
 const NOT_CHOSEN_AS_ACTIONS: ReadonlySet<string> = new Set<string>([
@@ -54,60 +28,13 @@ function isGrantableSpec(spec: ActionSpec): boolean {
         || CONVERSATIONAL_INPUT_ACTION_IDS.has(spec.id);
 }
 
-function buildApiTokenGrantActionGroupsFromSpecs(specs: readonly ActionSpec[]): readonly ApiTokenGrantActionGroup[] {
-    const actionsByGroup = new Map<ActionSettingsFamily, ApiTokenGrantableAction[]>();
-    const familyCounts = new Map<ActionIdFamilyV1, number>();
-    for (const spec of specs) {
-        if (!isGrantableSpec(spec)) continue;
-        const { category, protocolFamily: family } = resolveActionSettingsPlacement(spec.id);
-        let list = actionsByGroup.get(category);
-        if (!list) {
-            list = [];
-            actionsByGroup.set(category, list);
-        }
-        list.push({ id: spec.id, title: spec.title, description: describeActionForSettings(spec), family });
-        if (family) familyCounts.set(family, (familyCounts.get(family) ?? 0) + 1);
-    }
-    const familiesByGroup = new Map<ActionSettingsFamily, ApiTokenGrantableFamily[]>();
-    for (const [family, actionCount] of familyCounts) {
-        const category = resolveActionIdFamilySettingsFamily(family);
-        const row = { family, actionCount };
-        const families = familiesByGroup.get(category);
-        if (families) families.push(row); else familiesByGroup.set(category, [row]);
-    }
-
-    return ACTION_SETTINGS_FAMILY_ORDER.flatMap<ApiTokenGrantActionGroup>(settingsFamily => {
-        const actions = actionsByGroup.get(settingsFamily) ?? [];
-        const families = familiesByGroup.get(settingsFamily) ?? [];
-        if (actions.length === 0 && families.length === 0) return [];
-        actions.sort((left, right) => left.title.localeCompare(right.title));
-        return [{ settingsFamily, families, actions }];
-    });
-}
-
-const readDefaultApiTokenGrantActionGroups = memoizeActionSpecValue(
-    () => Object.freeze(buildApiTokenGrantActionGroupsFromSpecs(listActionSpecsForSurface('api'))),
-);
-
 /**
- * The Action choices for a token grant, grouped the way Action settings groups them. Only Actions the
- * External API & SDK surface exposes are offered (the spec's own `surfaces.api`, never a UI
- * re-derivation), and a protocol family is offered only when it contains at least one of them.
+ * The Actions a token can be granted, for the shared picker: what the External API & SDK surface exposes (the spec's
+ * own `surfaces.api`) that automation may run. Static for a build, so every reader shares one catalog.
  */
-export function buildApiTokenGrantActionGroups(specs?: readonly ActionSpec[]): readonly ApiTokenGrantActionGroup[] {
-    return specs === undefined
-        ? readDefaultApiTokenGrantActionGroups()
-        : buildApiTokenGrantActionGroupsFromSpecs(specs);
-}
-
-/** The title of a granted Action id (a spec title), or null for an id this client does not know. */
-export function resolveApiTokenGrantActionTitle(actionId: string, groups: readonly ApiTokenGrantActionGroup[]): string | null {
-    for (const group of groups) {
-        const action = group.actions.find((entry) => entry.id === actionId);
-        if (action) return action.title;
-    }
-    return null;
-}
+export const readApiTokenGrantActionCatalog = memoizeActionSpecValue(
+    (): ActionPickerCatalog => buildActionPickerCatalog(listActionSpecsForSurface('api').filter(isGrantableSpec)),
+);
 
 export type ApiTokenGrantModelOption = Readonly<{
     key: string;

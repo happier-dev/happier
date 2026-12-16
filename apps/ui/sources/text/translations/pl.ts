@@ -26,6 +26,7 @@ import { sideQuestion } from './features/sideQuestion.pl';
 import { sessionHooks } from './features/sessionHooks.pl';
 import { managedMachines } from './features/managedMachines.pl';
 import { projectWorkers } from './features/projectWorkers.pl';
+import { actionPicker } from './features/actionPicker.pl';
 import { publicIdentity } from './features/publicIdentity.pl';
 import { themeSurfaces } from './features/themeSurfaces.pl';
 
@@ -22229,6 +22230,7 @@ settingsSession: {
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.pl.widgets },
    ...managedMachines,
    ...projectWorkers,
+   ...actionPicker,
    ...publicIdentity,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: 'Statyczna strona internetowa', summary: 'Mała strona HTML i CSS do hostingu statycznego. Własny serwer wymaga przygotowania do wdrożenia.' } },

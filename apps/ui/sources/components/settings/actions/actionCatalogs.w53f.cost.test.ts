@@ -2,8 +2,7 @@ import { performance } from "node:perf_hooks";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeActionsSettingsV1 } from "@happier-dev/protocol/actions/actionSettings";
 import { buildActionSettingsEntries } from "./buildActionSettingsEntries";
-import { buildApiTokenGrantActionGroups } from "../apiTokens/grant/apiTokenGrantCatalog";
-import { listActionSpecsForSurface } from "@happier-dev/protocol/actions/actionSpecs";
+import { readApiTokenGrantActionCatalog } from "../apiTokens/grant/apiTokenGrantCatalog";
 
 const DEFAULT_AVAILABILITY = {
     executionRunsEnabled: true,
@@ -74,30 +73,12 @@ describe("W53-F UI Action Settings & API Token Grant catalog cost contracts", ()
         }
     });
 
-    it("buildApiTokenGrantActionGroups memoizes default-surface catalog with 0 repeated sorts on warm calls", () => {
-        const first = buildApiTokenGrantActionGroups();
-        expect(first.length).toBeGreaterThan(0);
-
+    it("reads one token-grant catalog across openings without sorting it again", () => {
+        const first = readApiTokenGrantActionCatalog();
+        expect(first.byId.size).toBeGreaterThan(1_500);
         const localeCompareSpy = vi.spyOn(String.prototype, "localeCompare");
-        const t0 = performance.now();
-        let last = first;
-        for (let i = 0; i < 200; i += 1) {
-            last = buildApiTokenGrantActionGroups();
-        }
-        const elapsedMs = performance.now() - t0;
-        const localeCompareCalls = localeCompareSpy.mock.calls.length;
+        expect(readApiTokenGrantActionCatalog()).toBe(first);
+        expect(localeCompareSpy).not.toHaveBeenCalled();
         localeCompareSpy.mockRestore();
-
-        console.log(
-            `[W53-F] buildApiTokenGrantActionGroups x200 warm: ${elapsedMs.toFixed(2)} ms, localeCompareCalls=${localeCompareCalls}`,
-        );
-        expect(last).toBe(first);
-        expect(localeCompareCalls).toBe(0);
-
-        // Parity: explicit custom specs subset still computes dynamically and never mutates default cache.
-        const customSpecs = listActionSpecsForSurface("api").slice(0, 5);
-        const custom = buildApiTokenGrantActionGroups(customSpecs);
-        expect(custom).not.toBe(first);
-        expect(buildApiTokenGrantActionGroups()).toBe(first);
     });
 });

@@ -146,10 +146,6 @@ export const english = {
                 title: 'Actions',
                 all: 'Every action',
                 none: 'Choose at least one action',
-                search: 'Search actions',
-                noMatches: ({ query }: { query: string }) => `No actions match “${query}”`,
-                groupDescription: 'A whole group also covers actions added to it later.',
-                familyCount: ({ count }: { count: number }) => (count === 1 ? 'Group · 1 action' : `Group · ${count} actions`),
                 includedByFamily: ({ family }: { family: string }) => `Included with ${family}`,
             },
             targets: {

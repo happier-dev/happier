@@ -69,6 +69,7 @@ import { sideQuestion } from './features/sideQuestion.en';
 import { sessionHooks } from './features/sessionHooks.en';
 import { managedMachines } from './features/managedMachines.en';
 import { projectWorkers } from './features/projectWorkers.en';
+import { actionPicker } from './features/actionPicker.en';
 import { publicIdentity } from './features/publicIdentity.en';
 import { themeSurfaces } from './features/themeSurfaces.en';
 
@@ -26972,6 +26973,7 @@ export const en: TranslationStructure = {
   machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.en.widgets },
   ...managedMachines,
   ...projectWorkers,
+  ...actionPicker,
   ...publicIdentity,
   ...themeSurfaces,
   projectStarters: { staticWebsite: { title: 'Static website', summary: 'A small HTML and CSS site for static hosting. Your own server needs deployment preparation.' } },
@@ -28068,7 +28070,7 @@ type EnglishNamespaces28 = TranslationOverlay<
 
 type EnglishNamespaces29 = TranslationOverlay<
   EnglishNamespaces28,
-  typeof projectWorkers
+  typeof projectWorkers & typeof actionPicker
 >;
 
 type EnglishNamespaces30 = TranslationOverlay<

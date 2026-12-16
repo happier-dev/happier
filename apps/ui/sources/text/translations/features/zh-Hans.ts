@@ -3837,10 +3837,6 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
                     title: '操作',
                     all: '所有操作',
                     none: '请至少选择一个操作',
-                    search: '搜索操作',
-                    noMatches: ({ query }) => `没有与“${query}”匹配的操作`,
-                    groupDescription: '选择整个分组也会包含之后添加到该分组的操作。',
-                    familyCount: ({ count }) => (count === 1 ? '分组 · 1 个操作' : `分组 · ${count} 个操作`),
                     includedByFamily: ({ family }) => `包含在 ${family} 中`,
                 },
                 targets: {

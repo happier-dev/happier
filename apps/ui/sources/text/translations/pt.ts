@@ -26,6 +26,7 @@ import { sideQuestion } from './features/sideQuestion.pt';
 import { sessionHooks } from './features/sessionHooks.pt';
 import { managedMachines } from './features/managedMachines.pt';
 import { projectWorkers } from './features/projectWorkers.pt';
+import { actionPicker } from './features/actionPicker.pt';
 import { publicIdentity } from './features/publicIdentity.pt';
 import { themeSurfaces } from './features/themeSurfaces.pt';
 
@@ -22507,6 +22508,7 @@ settingsSession: {
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.pt.widgets },
    ...managedMachines,
    ...projectWorkers,
+   ...actionPicker,
    ...publicIdentity,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: 'Site estático', summary: 'Um pequeno site HTML e CSS para hospedagem estática. Seu próprio servidor precisa de preparação para a implantação.' } },

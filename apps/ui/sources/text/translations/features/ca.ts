@@ -3934,10 +3934,6 @@ const apiTokenSettingsTranslations = { ca: translated({
                     title: 'Accions',
                     all: 'Totes les accions',
                     none: 'Tria almenys una acció',
-                    search: 'Cerca accions',
-                    noMatches: ({ query }) => `Cap acció coincideix amb «${query}»`,
-                    groupDescription: 'Un grup sencer també inclou les accions que s’hi afegeixin més endavant.',
-                    familyCount: ({ count }) => (count === 1 ? 'Grup · 1 acció' : `Grup · ${count} accions`),
                     includedByFamily: ({ family }) => `Inclosa a ${family}`,
                 },
                 targets: {

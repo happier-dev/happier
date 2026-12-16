@@ -26,6 +26,7 @@ import { sideQuestion } from './features/sideQuestion.ja';
 import { sessionHooks } from './features/sessionHooks.ja';
 import { managedMachines } from './features/managedMachines.ja';
 import { projectWorkers } from './features/projectWorkers.ja';
+import { actionPicker } from './features/actionPicker.ja';
 import { publicIdentity } from './features/publicIdentity.ja';
 import { themeSurfaces } from './features/themeSurfaces.ja';
 
@@ -22314,6 +22315,7 @@ settingsSession: {
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.ja.widgets },
    ...managedMachines,
    ...projectWorkers,
+   ...actionPicker,
    ...publicIdentity,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: '静的ウェブサイト', summary: '静的ホスティング向けの小さなHTML・CSSサイトです。自分のサーバーでのデプロイには準備が必要です。' } },

@@ -26,6 +26,7 @@ import { sideQuestion } from './features/sideQuestion.ru';
 import { sessionHooks } from './features/sessionHooks.ru';
 import { managedMachines } from './features/managedMachines.ru';
 import { projectWorkers } from './features/projectWorkers.ru';
+import { actionPicker } from './features/actionPicker.ru';
 import { publicIdentity } from './features/publicIdentity.ru';
 import { themeSurfaces } from './features/themeSurfaces.ru';
 
@@ -22359,6 +22360,7 @@ settingsSession: {
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.ru.widgets },
    ...managedMachines,
    ...projectWorkers,
+   ...actionPicker,
    ...publicIdentity,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: 'Статический сайт', summary: 'Небольшой сайт на HTML и CSS для статического хостинга. Для развёртывания на своём сервере нужна подготовка.' } },

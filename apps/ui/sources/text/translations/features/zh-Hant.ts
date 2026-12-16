@@ -3858,10 +3858,6 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
                     title: '動作',
                     all: '所有動作',
                     none: '請至少選擇一個動作',
-                    search: '搜尋動作',
-                    noMatches: ({ query }) => `沒有符合「${query}」的動作`,
-                    groupDescription: '選擇整個群組也會涵蓋之後新增到該群組的動作。',
-                    familyCount: ({ count }) => (count === 1 ? '群組 · 1 個動作' : `群組 · ${count} 個動作`),
                     includedByFamily: ({ family }) => `包含在 ${family} 中`,
                 },
                 targets: {

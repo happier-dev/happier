@@ -26,6 +26,7 @@ import { sideQuestion } from './features/sideQuestion.de';
 import { sessionHooks } from './features/sessionHooks.de';
 import { managedMachines } from './features/managedMachines.de';
 import { projectWorkers } from './features/projectWorkers.de';
+import { actionPicker } from './features/actionPicker.de';
 import { publicIdentity } from './features/publicIdentity.de';
 import { themeSurfaces } from './features/themeSurfaces.de';
 
@@ -22501,6 +22502,7 @@ settingsSession: {
    machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.de.widgets },
    ...managedMachines,
    ...projectWorkers,
+   ...actionPicker,
    ...publicIdentity,
    ...themeSurfaces,
    projectStarters: { staticWebsite: { title: 'Statische Website', summary: 'Eine kleine HTML- und CSS-Website für statisches Hosting. Für deinen eigenen Server muss die Bereitstellung vorbereitet werden.' } },
