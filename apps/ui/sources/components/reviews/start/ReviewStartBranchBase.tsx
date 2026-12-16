@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ScmBranchListEntry } from '@happier-dev/protocol/scm/branches';
 
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
@@ -14,6 +15,8 @@ import {
 } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
+import type { ReviewStartSubjectChanges } from './ReviewStartSubject';
+
 /** Where the reviewed changes live: a Session's checkout, or the Machine folder a global start chose. */
 export type ReviewStartBranchSource = Readonly<{
   sessionId: string | null;
@@ -22,12 +25,15 @@ export type ReviewStartBranchSource = Readonly<{
 }>;
 
 /**
- * The checkout's branch facts for "A branch" (lab `start-branch`): the branch under review and the base the
- * repository names by default. Read from the same SCM summary the start's scope line already observes.
+ * Branch and change area facts from the checkout summary this Start already observes.
  */
 export function useReviewStartBranchFacts(
   source: ReviewStartBranchSource,
-): Readonly<{ head: string | null; defaultBase: string | null }> {
+): Readonly<{
+  head: string | null;
+  defaultBase: string | null;
+  changes: Readonly<Record<ReviewChangeType, ReviewStartSubjectChanges>> | null;
+}> {
   const sessionSnapshot = useSessionProjectScmSummarySnapshot(
     source.sessionId,
     source.serverId,
@@ -44,9 +50,20 @@ export function useReviewStartBranchFacts(
   const snapshot = sessionSnapshot ?? workspaceSnapshot;
   const head = snapshot?.branch.head ?? null;
   const defaultBranch = snapshot?.repo.defaultBranch ?? null;
+  const changes = React.useMemo(() => {
+    if (!snapshot?.repo.isRepo || snapshot.detail === 'facts' || !snapshot.summary) return null;
+    const { summary, totals } = snapshot;
+    return {
+      committed: { files: totals.includedFiles, added: summary.includedAdded, removed: summary.includedRemoved },
+      uncommitted: { files: totals.pendingFiles, added: summary.pendingAdded, removed: summary.pendingRemoved },
+      all: { files: summary.changedFiles, added: summary.includedAdded + summary.pendingAdded,
+        removed: summary.includedRemoved + summary.pendingRemoved },
+    };
+  }, [snapshot]);
   return {
     head,
     defaultBase: defaultBranch && defaultBranch !== head ? defaultBranch : null,
+    changes,
   };
 }
 

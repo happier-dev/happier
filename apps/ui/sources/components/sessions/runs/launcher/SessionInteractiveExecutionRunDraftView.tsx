@@ -1355,9 +1355,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             const parsed = ReviewChangeTypeSchema.safeParse(option.value);
             return parsed.success ? [parsed.data] : [];
         });
-        return { options: subjects as readonly ReviewChangeType[],
+        return { options: subjects as readonly ReviewChangeType[], changes: branchFacts.changes,
             branch: props.sessionId !== null || workspace ? { head: branchFacts.head, defaultBase: branchFacts.defaultBase, renderBase: renderBranchBase } : null };
-    }, [branchFacts.defaultBase, branchFacts.head, props.sessionId, renderBranchBase, reviewScopeField, sheetHosted, workspace]);
+    }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, props.sessionId, renderBranchBase, reviewScopeField, sheetHosted, workspace]);
     // The sheet draws no composer input: step Focus is its one focus input. The composer stays the submission owner,
     // and a step without its own Focus gets the start's default instructions (U8 R2 E1).
     const startFromFooter = useEventCallback(() => {

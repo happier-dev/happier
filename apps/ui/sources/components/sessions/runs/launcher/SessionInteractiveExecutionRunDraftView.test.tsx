@@ -50,6 +50,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUT
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1436,6 +1437,64 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.pressByTestIdAsync('review-start-advanced:header');
         expect(screen.findByTestId('review-start-save-as-workflow')).not.toBeNull();
         await footerScreen.unmount();
+    });
+
+    it.each(['session', 'workspace'] as const)('shows areas of the captured checkout summary in a %s Review Start', async source => {
+        const scope = { serverId, machineId: 'machine_1', rootPath: '/repo' };
+        const work: ScmWorkingSnapshot = {
+            projectKey: `${serverId}:machine_1:/repo`, fetchedAt: 1,
+            repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' },
+            capabilities: EMPTY_SCM_CAPABILITIES,
+            branch: { head: 'facts-head', upstream: null, ahead: 0, behind: 0, detached: false },
+            stashCount: 0, hasConflicts: false, entries: [], detail: 'facts',
+            // Facts can contain stale-looking totals. Sizes require the admitted summary.
+            totals: { includedFiles: 7, pendingFiles: 9, untrackedFiles: 1,
+                includedAdded: 61, includedRemoved: 12, pendingAdded: 83, pendingRemoved: 17 },
+        };
+        projectManager.updateWorkspaceScmSnapshot(scope, work);
+        await mount({ intent: 'review', initialActionInput: { changeType: 'uncommitted' },
+            sheet: { onFooterChange: vi.fn(), onCancel: vi.fn() },
+            ...(source === 'workspace' ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
+        const field = 'review-start-subject-field';
+        const size = (files: number, lines: string) => `${t('files.sourceControlStatus.changedFilesLabel', { count: files })} · ${lines}`;
+        const pending = size(3, '+27 \u22125');
+        const included = size(2, '+13 \u22122');
+        const both = size(4, '+40 \u22127');
+        expect(screen.findHostByTestId(`${field}.trigger`)).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain(size(9, '+83 \u221217'));
+
+        const readSnapshot = () => source === 'workspace'
+            ? getStorage().getState().getWorkspaceScmSnapshot(scope)
+            : getStorage().getState().getSessionProjectScmSnapshot('session_1', serverId);
+        expect(readSnapshot()).toMatchObject({ detail: 'facts', branch: { head: 'facts-head' } });
+        const captureRequests = () => transport.call.mock.calls.filter(([request]) =>
+            request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT || request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE);
+        const requestsBeforeSummary = captureRequests().length;
+        // Two included paths, three pending (one untracked), and one path in both areas.
+        await act(async () => projectManager.updateWorkspaceScmSnapshot(scope, {
+            ...work, fetchedAt: 2, branch: { ...work.branch, head: 'summary-head' }, detail: 'summary',
+            totals: { includedFiles: 2, pendingFiles: 3, untrackedFiles: 1,
+                includedAdded: 13, includedRemoved: 2, pendingAdded: 27, pendingRemoved: 5 },
+            summary: { changedFiles: 4, includedAdded: 13, includedRemoved: 2, pendingAdded: 27, pendingRemoved: 5 },
+        }));
+        expect(readSnapshot()).toMatchObject({ detail: 'summary', branch: { head: 'summary-head' } });
+        expect(screen.getTextContent()).toContain(pending);
+
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${field}.menu`)!;
+        async function openAreas() {
+            await screen.pressByTestIdAsync(`${field}.trigger`);
+            await vi.waitFor(() => expect(menu().props.open).toBe(true));
+        }
+        await openAreas();
+        const items = menu().props.items as ReadonlyArray<{ id: string; rightElement?: React.ReactElement<{ children: string }> }>;
+        expect(Object.fromEntries(items.map(item => [item.id, item.rightElement?.props.children ?? null])))
+            .toEqual({ committed: included, uncommitted: pending, all: both, branch: null });
+        await act(async () => menu().props.onSelect('all'));
+        expect(screen.getTextContent()).toContain(both);
+        await openAreas();
+        await act(async () => menu().props.onSelect('committed'));
+        expect(screen.getTextContent()).toContain(included);
+        expect(captureRequests()).toHaveLength(requestsBeforeSummary);
     });
 
     it('A2: retains comparison-bound placement on a detached Start', async () => {
