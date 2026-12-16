@@ -201,6 +201,30 @@ describe('ActionListSection', () => {
         expect(plain?.props.accessibilityState).toBeUndefined();
     });
 
+    it('marks the current option of a one-of choice with the menu check and announces the options as radios', async () => {
+        const { ActionListSection } = await import('./ActionListSection');
+        const { Icon } = await import('@/components/ui/icons/Icon');
+
+        const screen = await renderScreen(
+            <ActionListSection
+                title="Group by"
+                actions={[
+                    { id: 'none', testID: 'group-none', label: 'None', selected: false, singleChoice: true, onPress: () => {} },
+                    { id: 'sections', testID: 'group-sections', label: 'Sections and folders', selected: true, singleChoice: true, onPress: () => {} },
+                ]}
+            />,
+        );
+
+        const sections = screen.findByTestId('group-sections');
+        const none = screen.findByTestId('group-none');
+        expect(sections?.props.role ?? sections?.props.accessibilityRole).toBe('radio');
+        expect(sections?.props['aria-checked'] ?? sections?.props.accessibilityState?.checked).toBe(true);
+        expect(none?.props.role ?? none?.props.accessibilityRole).toBe('radio');
+        expect(none?.props['aria-checked'] ?? none?.props.accessibilityState?.checked).toBe(false);
+        // One check, on the current option, as a checked column draws it.
+        expect(screen.findAllByType(Icon).filter(node => node.props.name === 'check')).toHaveLength(1);
+    });
+
     it('preserves hook order when an initially empty section gains and loses actions', async () => {
         const { ActionListSection } = await import('./ActionListSection');
         const action: ActionListItem = {

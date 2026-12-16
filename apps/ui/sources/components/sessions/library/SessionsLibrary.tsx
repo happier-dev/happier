@@ -339,7 +339,7 @@ export function SessionsLibrary() {
                 actions={<>{chrome.filterMenu}<CollectionColumnsMenuButton testID="sessions-library:view" trigger="labelled" phoneSheet
                     label={t('workflows.destination.columns.view')} collectionId={COLLECTION_ID} columns={menuColumns} fittedIds={fittedColumns}
                     beforeColumns={<ActionListSection title={t('workflows.destination.display.groupBy')} actions={CollectionSessionsGroupingSchema.options.map(groupBy => ({
-                        id: groupBy, testID: `sessions-library:group:${groupBy}`, selected: groupBy === display.groupBy,
+                        id: groupBy, testID: `sessions-library:group:${groupBy}`, selected: groupBy === display.groupBy, singleChoice: true,
                         label: groupBy === 'none' ? t('sessionsList.library.groupNone') : t('sessionsList.library.sectionsAndFolders'),
                         onPress: () => { void display.setGroupBy(groupBy); },
                     }))} />} /></>}

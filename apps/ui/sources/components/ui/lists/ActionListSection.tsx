@@ -31,6 +31,11 @@ export type ActionListItemContent = Readonly<{
      * checked `DropdownMenu` row does) and the row is announced as a checkbox. Leave it off for one-shot operations.
      */
     checked?: boolean;
+    /**
+     * The row is one option of a one-of choice (a View menu's Group by): its `selected` also draws the menu's check, so
+     * the current option reads the same way as a checked column beside it, and the row is announced as a radio.
+     */
+    singleChoice?: boolean;
     /** A disclosure row exposes its current state and the ID of the region it controls. */
     expanded?: boolean;
     controls?: string;
@@ -115,7 +120,7 @@ export function ActionListSection(props: {
             onKeyDown={action.onKeyDown}
             left={action.icon ? <View>{renderActionIcon(action.icon)}</View> : null}
             value={action.value}
-            right={action.right ?? (action.checked === true ? <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} /> : null)}
+            right={action.right ?? (action.checked === true || (action.singleChoice === true && action.selected === true) ? <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} /> : null)}
             rightElementOutsidePressable={action.rightElementOutsidePressable}
             title={action.label}
             accessibilityLabel={action.accessibilityLabel}
@@ -127,6 +132,7 @@ export function ActionListSection(props: {
             expanded={action.expanded}
             controls={action.controls}
             {...(action.checked === undefined ? {} : { accessibilityRole: 'checkbox' as const, accessibilityChecked: action.checked })}
+            {...(action.singleChoice === true ? { accessibilityRole: 'radio' as const, accessibilityChecked: action.selected === true } : {})}
             variant="slim"
             presentation="menu"
         />

@@ -128,7 +128,7 @@ export function WorkflowRunsViewGroupBy(props: Readonly<{
 }>): React.ReactElement {
     return <ActionListSection title={t('workflows.destination.display.groupBy')} actions={RUN_GROUPINGS.map(groupBy => ({
         id: groupBy, testID: `${props.testID}:group:${groupBy}`,
-        label: t(`workflows.destination.display.${groupBy}`), selected: props.groupBy === groupBy,
+        label: t(`workflows.destination.display.${groupBy}`), selected: props.groupBy === groupBy, singleChoice: true,
         onPress: () => props.onGroupBy(groupBy),
     }))} />;
 }
@@ -175,7 +175,7 @@ export function WorkflowsViewGroupBy(props: Readonly<{
 }>): React.ReactElement {
     return <ActionListSection title={t('workflows.destination.display.groupBy')} actions={(['source', 'project'] as const).map(groupBy => ({
         id: groupBy, testID: `${props.testIDPrefix}:${groupBy}`,
-        label: t(`workflows.destination.display.${groupBy}`), selected: props.groupBy === groupBy,
+        label: t(`workflows.destination.display.${groupBy}`), selected: props.groupBy === groupBy, singleChoice: true,
         onPress: () => props.onChange(groupBy),
     }))} />;
 }
