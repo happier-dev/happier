@@ -92,14 +92,41 @@ export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
     return { context, provisioner, invoke };
 }
 
-export async function openHostedProvider(input: Readonly<{
+type HostedMachineProvisioner = NonNullable<Provider['manifest']['contributes']['machineProvisioners']>[number];
+type HostedProviderTarget = (typeof hostedMachineProvisionerTargets)[string];
+
+export type HostedProviderOpenInput = Readonly<{
     managedId: string; requesterAccountId: string; requestId: string;
     pluginId: string; localId: string; resourceId: string; resourceRevision: number;
     orphanCleanup?: true;
-}>) {
+}>;
+
+export type OpenedHostedProvider = Readonly<{
+    target: HostedProviderTarget;
+    provider: Awaited<ReturnType<HostedProviderTarget['load']>>;
+    policy: ReturnType<typeof readHostedMachineNetworkPolicy>;
+    credential: string;
+    savedSecret: Readonly<{ resourceId: string; resourceRevision: number }>;
+}>;
+
+export async function openHostedProvider(
+    input: HostedProviderOpenInput & Readonly<{ ifSupported: (provisioner: HostedMachineProvisioner) => unknown }>,
+): Promise<OpenedHostedProvider | null>;
+export async function openHostedProvider(
+    input: HostedProviderOpenInput,
+): Promise<OpenedHostedProvider>;
+export async function openHostedProvider(
+    input: HostedProviderOpenInput & Readonly<{ ifSupported?: (provisioner: HostedMachineProvisioner) => unknown }>,
+): Promise<OpenedHostedProvider | null> {
     const targetKey = readHostedMachineProvisionerTargetKey(input.pluginId, input.localId);
     if (!targetKey) throw new ManagedMachineError('provider_unavailable');
     const target = hostedMachineProvisionerTargets[targetKey];
+    const provider = await target.load();
+    const provisioner = provider.PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === target.localId);
+    if (input.ifSupported && (!provisioner || !input.ifSupported(provisioner))) {
+        return null;
+    }
+    const policy = readHostedMachineNetworkPolicy(target, provider.PLUGIN);
     const credential = await inTx(async tx => {
         const minted = await mintManagedMachineSecretUseInTx(tx, {
             managedMachineId: input.managedId, requesterAccountId: input.requesterAccountId,
@@ -122,8 +149,6 @@ export async function openHostedProvider(input: Readonly<{
             : secretValue;
     });
     if (credential === null) throw new ManagedMachineError('provider_unavailable');
-    const provider = await target.load();
-    const policy = readHostedMachineNetworkPolicy(target, provider.PLUGIN);
     return { target, provider, policy, credential,
         savedSecret: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } };
 }

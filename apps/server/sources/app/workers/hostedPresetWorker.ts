@@ -236,12 +236,15 @@ async function runHostedLifecycleNativeReleaseArchivedVm(input: Readonly<{
         || typeof ref.resourceRevision !== 'number') {
         throw new ManagedMachineError('provider_unavailable');
     }
-    const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
+    const openedProvider = await openHostedProvider({
         managedId: input.row.id, requesterAccountId: input.row.custodianAccountId,
         requestId: input.row.admittedActionRequestId,
         pluginId: content.launch.provider.pluginId, localId: content.launch.provider.localId,
         resourceId: ref.resourceId, resourceRevision: ref.resourceRevision,
+        ifSupported: provisioner => provisioner.actions?.destroy,
     });
+    if (!openedProvider) throw new ManagedMachineError('provider_unavailable');
+    const { target, provider, policy, credential, savedSecret } = openedProvider;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
         plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
         signal: input.signal, fetch: input.fetch, ...policy,
@@ -272,12 +275,18 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         if (input.effect === 'renew') return undefined;
         throw new ManagedMachineError('provider_unavailable');
     }
-    const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
+    const openedProvider = await openHostedProvider({
         managedId: input.row.id, requesterAccountId: input.row.custodianAccountId,
         requestId: input.row.admittedActionRequestId,
         pluginId: content.launch.provider.pluginId, localId: content.launch.provider.localId,
         resourceId: ref.resourceId, resourceRevision: ref.resourceRevision,
+        ifSupported: provisioner => input.effect === 'renew' ? provisioner.actions?.renew : provisioner.actions?.power,
     });
+    if (!openedProvider) {
+        if (input.effect === 'renew') return undefined;
+        throw new ManagedMachineError('provider_unavailable');
+    }
+    const { target, provider, policy, credential, savedSecret } = openedProvider;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
         plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
         signal: input.signal, fetch: input.fetch, ...policy,
@@ -312,12 +321,15 @@ export async function reconcileMayExistHostedPresetOrphan(
     const { parsed, recipients, opened } = snapshot;
     const launch = opened.launch;
     if (!launch || !isJsonObject(launch.choices)) return false;
-    const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
+    const openedProvider = await openHostedProvider({
         managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
         pluginId: launch.provider.pluginId, localId: launch.provider.localId,
         resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
         ...(row.creationState === 'canceled' ? { orphanCleanup: true } : {}),
+        ifSupported: provisioner => provisioner.reconciliation?.action,
     });
+    if (!openedProvider) return false;
+    const { target, provider, policy, credential, savedSecret } = openedProvider;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
         plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
         signal: io.signal, fetch: io.fetch, ...policy,
