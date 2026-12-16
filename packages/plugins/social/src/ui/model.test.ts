@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   ACCOUNTS,
   NOW,
@@ -317,7 +317,17 @@ describe('a draft adapted per network', () => {
       .map((target) => target.state)).toEqual(['ok']);
   });
 
-  it('clears Instagram’s image requirement once an image is attached, and names the Meta networks that need a public link for it', () => {
+  it.each(['with static URL.parse', 'without static URL.parse'])(
+    'clears Instagram’s image requirement once an image is attached, and names the Meta networks that need a public link for it (%s)', (runtime) => {
+    if (runtime === 'without static URL.parse') {
+      // macOS 13 WKWebView has the URL constructor but predates static URL.parse.
+      const descriptor = Object.getOwnPropertyDescriptor(URL, 'parse');
+      onTestFinished(() => {
+        if (descriptor) Object.defineProperty(URL, 'parse', descriptor);
+        else Reflect.deleteProperty(URL, 'parse');
+      });
+      Object.defineProperty(URL, 'parse', { configurable: true, writable: true, value: undefined });
+    }
     const meta = (network: string) => ({
       id: network, network, handle: '@lumen.studio', displayName: 'Lumen', profileUrl: 'https://example.com/lumen', reconnectRequired: false,
     });

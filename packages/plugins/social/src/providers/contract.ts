@@ -24,8 +24,13 @@ export type Media = {
 
 /** Graph media ingestion requires a credential-free HTTPS link without a fragment. */
 export function normalizePublicMediaDeliveryUrl(value: string | undefined): string | null {
-    const url = value && URL.parse(value);
-    return url && url.protocol === 'https:' && !url.username && !url.password && !url.hash ? url.href : null;
+    if (!value) return null;
+    try {
+        const url = new URL(value);
+        return url.protocol === 'https:' && !url.username && !url.password && !url.hash ? url.href : null;
+    } catch {
+        return null;
+    }
 }
 
 export type Article = { title: string; canonicalUrl?: string; tags?: readonly string[] };
