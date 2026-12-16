@@ -496,7 +496,7 @@ describe('signed Account Action transport purpose', () => {
       machineSignature: signExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId, target,
         installationId: signer.installationId, requestId: root.binding.requestId, method, path, body: undefined,
         privateKey: signer.keys.secretKey }),
-      method, path,
+      method, path, body: undefined,
     });
 
     // Account-wide writes of a Machine-scoped token, with the reason passed through unchanged.
