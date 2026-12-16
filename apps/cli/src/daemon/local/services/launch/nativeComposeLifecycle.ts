@@ -506,6 +506,21 @@ type NativeComposeServiceInput = Readonly<{
     environment?: Readonly<{ composeService: string; containerIds: readonly string[]; facts?: NativeComposeActivatedServiceFacts }>;
 }>;
 
+/** The host path a mount exposes: a bind source, or the path behind a `local` volume. Plain and network volumes have none. */
+function readNativeMountHostSource(mount: unknown, volumes: unknown): string | undefined {
+    if (!record(mount) || typeof mount.source !== 'string') return undefined;
+    if (mount.type === 'bind') return mount.source;
+    const volume = mount.type === 'volume' && record(volumes) ? volumes[mount.source] : undefined;
+    if (!record(volume) || volume.driver !== undefined && volume.driver !== 'local' || !record(volume.driver_opts)) return undefined;
+    const { type, device, o: options } = volume.driver_opts;
+    // An overlay names its host directories inside the option string. Stored execution does not support it.
+    if (type === 'overlay') return sep;
+    if (typeof device !== 'string') return undefined;
+    const bind = typeof options === 'string' && options.split(',').some(option => option === 'bind' || option === 'rbind');
+    // A CIFS share (`//server/share`) is a network address, not a host path.
+    return bind || isAbsolute(device) && !device.startsWith('//') ? device : undefined;
+}
+
 /** Project activation and service observation share the same native codec. */
 export function createNativeComposeLifecycle(input: Omit<NativeComposeEnvironmentProjectInput, 'kind' | 'envPort' | 'images'>
     & Readonly<{ kind: 'environmentDefinition' }>): Pick<NativeComposeEnvironmentProject, 'reviewDefinition' | 'dispose'>;
@@ -1358,9 +1373,10 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             for (const service of input.sourceKind === 'stored' ? Object.values(model.services) : []) {
                 if (!record(service) || !Array.isArray(service.volumes)) continue;
                 for (const mount of service.volumes) {
-                    if (!record(mount) || mount.type !== 'bind' || typeof mount.source !== 'string') continue;
+                    const hostSource = readNativeMountHostSource(mount, model.volumes);
+                    if (hostSource === undefined) continue;
                     storedReleaseRoot ??= await realpath(input.source.rootPath);
-                    let source = resolve(storedReleaseRoot, mount.source);
+                    let source = resolve(storedReleaseRoot, hostSource);
                     try { source = await realpath(source); } catch (error) { if (!record(error) || error.code !== 'ENOENT') throw error; }
                     const withinRelease = relative(storedReleaseRoot, source);
                     if (isAbsolute(withinRelease) || withinRelease === '..' || withinRelease.startsWith(`..${sep}`)) {

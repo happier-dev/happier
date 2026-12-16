@@ -334,6 +334,46 @@ describe('Environment project native activation', () => {
         } finally { await project.dispose(); await rm(root, { recursive: true, force: true }); }
     });
 
+    it.each([
+        ['a bind volume outside the release', { driver: 'local', driver_opts: { type: 'none', o: 'bind', device: '/host/data' } }, false],
+        ['a bind volume without a type, using the default driver', { driver_opts: { o: 'ro,rbind', device: '/host/data' } }, false],
+        ['a host block device', { driver: 'local', driver_opts: { type: 'ext4', device: '/dev/sdz1' } }, false],
+        ['an overlay over host directories', { driver: 'local', driver_opts: { type: 'overlay', device: 'overlay',
+            o: 'lowerdir=/etc,upperdir=/host/upper,workdir=/host/work' } }, false],
+        ['a read-only overlay without a device', { driver_opts: { type: 'overlay', o: 'lowerdir=/etc:/srv' } }, false],
+        ['a bind volume inside the release', { driver_opts: { type: 'none', o: 'bind', device: './data' } }, true],
+        ['a Docker-managed volume', { name: 'project_data' }, true],
+        ['an NFS volume', { driver: 'local', driver_opts: { type: 'nfs', o: 'addr=10.0.0.2', device: ':/exports/data' } }, true],
+        ['a CIFS volume', { driver: 'local', driver_opts: { type: 'cifs', o: 'username=app', device: '//server/share' } }, true],
+    ] as const)('confines stored named volumes to the captured release: %s', async (_name, data, admitted) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-stored-volume-'));
+        const model = { services: { web: { image: 'app:latest', volumes: [{ type: 'volume', source: 'data', target: '/data' }] } },
+            volumes: { data } };
+        const source = { environmentId: 'env', environmentInstanceId: 'instance', deploymentId: 'deploy', machineId: 'machine',
+            installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest', async assertCurrent() {}, async commit() {}, async abort() {} };
+        const signal = new AbortController().signal;
+        const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true, environment: { HOME: root },
+            resolveExecutable: async () => ({ command: '/docker' }), resolvePath: async () => root,
+            systemTools: { async resolve(request) { return { grantId: 'docker-fixture', toolId: request.toolId, displayName: 'Docker fixture',
+                source: 'system', executablePath: '/docker', launch: { kind: 'binary', executablePath: '/docker' } }; } } });
+        const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal, isCurrent: () => true,
+            async prepare() { return { env: {}, secretValues: [], refs: [], async recheck() {}, dispose() {} }; } });
+        const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort, source, sourceKind: 'stored',
+            files: ['compose.yaml'], services: ['web'], images: [], async settleNative() {},
+            io: { async resolveTool() { return { executablePath: '/docker', version: 'fixture' }; }, async run(request) {
+                if (request.args.includes('version')) return { exitCode: 0, stdout: request.args.includes('compose') ? '2.39.4' : 'linux/amd64' };
+                if (request.args.includes('info')) return { exitCode: 0, stdout: JSON.stringify({ ID: 'stored-volume-engine' }) };
+                if (request.args.includes('config')) return { exitCode: 0, stdout: JSON.stringify(model) };
+                throw new Error('Unexpected native effect');
+            } } });
+        try {
+            await writeFile(join(root, 'compose.yaml'), JSON.stringify(model));
+            const refusal = await project.render().then(() => null, (error: unknown) => error);
+            if (admitted) expect(refusal).toBeNull();
+            else expect(refusal).toMatchObject({ code: 'needs_repository' });
+        } finally { await project.dispose(); await rm(root, { recursive: true, force: true }); }
+    });
+
     it('admits stored inline configs only on a capable Compose version before rendering their content', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-stored-inline-config-'));
         let version = '2.23.0';
