@@ -462,6 +462,7 @@ writes only its public verdict. Resume reads the checkpoint when available.
 
 - On the same Mac, use `release --run local --resume <operation-id>` with
   the original request bindings. Use `--nodes` to target nodes in a saved operation.
+  To pick up a control fix, check out the corrected dev commit first. The source stays the same.
 - On GitHub with unchanged workflow control, rerun failed jobs. The coordinator
   can reuse its checkpoint even when the previous attempt was cancelled.
 - For a control correction, use `hmaint release resume` with the original

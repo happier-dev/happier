@@ -1290,6 +1290,11 @@ esac
       await serveCi(sourceSha);
       assert.equal((await resume()).terminal, 'complete');
       await assert.rejects(readFile(built), { code: 'ENOENT' }, 'resume rebuilt its completed unsigned candidate');
+      const statusPath = join(operationDir, 'release-status.json');
+      const saved = JSON.parse(await readFile(statusPath, 'utf8'));
+      const currentControl = saved.run.controlSha;
+      await writeFile(statusPath, JSON.stringify({ ...saved, run: { ...saved.run, controlSha: sourceSha } }));
+      assert.equal((await resume()).run.controlSha, currentControl, 'a corrected control resumes the same operation');
     } finally {
       Object.defineProperty(process, 'platform', platform);
     }

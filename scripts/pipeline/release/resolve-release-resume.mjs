@@ -337,7 +337,6 @@ function resolveOperationResume({ status: value, expected }) {
   const { controlSha, ciRunId } = normalizeReleaseExecution(run);
   if ((run.origin === 'local' ? run.name !== operationId : typeof run.id !== 'number') || operationId !== expected.operationId
       || status.channel !== expected.channel || (expected.sourceSha && sourceSha !== expected.sourceSha)
-      || (expected.controlSha && controlSha !== expected.controlSha)
       || (expected.ciRunId && ciRunId !== expected.ciRunId)) {
     throw new Error('[release] local resume origin does not match the admitted release operation');
   }

@@ -416,7 +416,7 @@ export async function runReleaseOperation(input, {
   if (status === null && existsSync(statusPath)) throw new Error(`[release] operation ${operationId} already exists; use --resume`);
   const resume = status && resolveReleaseResume({ operationOrigin: true, status, expected: {
     operationId, repository: input.repository, channel: input.environment,
-    sourceSha: input.sourceSha, controlSha: hostedStatus?.run.controlSha ?? input.controlSha, ciRunId: input.ciRunId || undefined,
+    sourceSha: input.sourceSha, ciRunId: input.ciRunId || undefined,
   } });
   const resumedVersions = Object.fromEntries((status?.surfaces ?? [])
     .filter(({ id, identity }) => id.includes(':') && Object.hasOwn(RELEASE_PRODUCT_MANIFESTS, id.split(':')[0]) && identity?.version)
@@ -501,7 +501,8 @@ export async function runReleaseOperation(input, {
         resumeDockerProducts: resume?.observed['docker:publish']?.identity.products, resumeNodeIds: resume?.nodeIds, entry: mode, repoRoot, operationId, dryRun,
         ciRunId: input.ciRunId || resume?.ciRunId,
         sourceSha: input.sourceSha || resume?.sourceSha,
-        controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
+        // A local release always runs the checked-out control, so a resume can carry its correction.
+        controlSha: input.controlSha || (mode === 'hosted' && resume?.controlSha) || git(repoRoot, 'rev-parse', 'HEAD'),
       }, { dispatchSourceValidation, deferSourceEvidence: true, devPlanningRefs });
       if (mode === 'hosted') {
         const identity = hostedRunIdentity(input, process.env);
