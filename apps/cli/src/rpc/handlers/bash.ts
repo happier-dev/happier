@@ -17,6 +17,7 @@ import { authorizeResolvedProjectExecLaunchForHost, type HostAuthorizedPluginExe
 import { spawnPlacedSessionWorkspaceProcess } from '@/subprocess/supervision/sessionHolder';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { resolveSessionHostCwd } from '@/subprocess/supervision/sessionTargetRelay';
+import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 
 interface BashRequest {
     command?: string;
@@ -46,7 +47,8 @@ interface BashResponse {
 
 function captureEvidence(output: { stdoutTruncated?: boolean; stderrTruncated?: boolean; code?: string | number }) {
     return { ...(output.stdoutTruncated ? { stdoutTruncated: true } : {}),
-        ...(output.code === 'agent_cli_target_unavailable' ? { errorCode: output.code } : {}),
+        ...(output.code === 'agent_cli_target_unavailable' || output.code === 'daemon_draining' || output.code === 'daemon_shutting_down'
+            ? { errorCode: output.code } : {}),
         ...(output.stderrTruncated ? { stderrTruncated: true } : {}) };
 }
 
@@ -239,7 +241,7 @@ export function registerBashHandler(
                     success: false,
                     stdout: '',
                     stderr: 'Command failed',
-                    exitCode: 1,
+                    exitCode: -1,
                     error: 'Command failed',
                 };
             }
@@ -317,7 +319,7 @@ export function registerBashHandler(
                 success: false,
                 stdout: execError.stdout ? execError.stdout.toString() : '',
                 stderr: execError.stderr ? execError.stderr.toString() : execError.message || 'Command failed',
-                exitCode: typeof execError.code === 'number' ? execError.code : 1,
+                exitCode: typeof execError.code === 'number' ? execError.code : -1,
                 error: execError.message || 'Command failed',
                 ...captureEvidence(execError),
             };
@@ -333,8 +335,13 @@ export function registerBashHandler(
             // The capture owner has observed physical close before releasing
             // native input custody, including nonzero exit and cancellation.
             nativeLaunch?.stdinPreamble?.fill(0);
-            try { await nativeLaunch?.release(); }
-            finally { await nativeOperation?.dispose(); }
+            try {
+                try { await nativeLaunch?.release(); }
+                finally { await nativeOperation?.dispose(); }
+            } catch {
+                reportRequesterMaterialCleanupFailure(context?.transportRequestId ?? context?.localActionContext?.actionRequestId
+                    ?? context?.callerInputAuthorization?.binding.requestId);
+            }
         }
     });
 }

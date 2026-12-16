@@ -21,6 +21,7 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
     boundSessionId?: string;
     directTransferExport?: Parameters<ApiMachineClient['setRPCHandlers']>[0]['directTransferExport'];
     agentIsolation?: ApiMachineClientLifecycleDependencies['agentIsolation'];
+    managedActivity?: ApiMachineClientLifecycleDependencies['managedActivity'];
     readWorkspaceSync?: () => ApiMachineClientLifecycleDependencies['workspaceSync'];
     createProjectFiniteRuntime?: ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime'];
 }> = {}) {
@@ -54,7 +55,8 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
         { resolveCurrentServerIdentityId: () => heldHome,
             get workspaceSync() { return options.readWorkspaceSync?.(); },
             ...(options.createProjectFiniteRuntime ? { createProjectFiniteRuntime: options.createProjectFiniteRuntime } : {}),
-            ...(options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}) });
+            ...(options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}),
+            ...(options.managedActivity ? { managedActivity: options.managedActivity } : {}) });
     (options.registerCleanup ?? onTestFinished)(() => machine.shutdown());
     const registration = machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
         stopSession: async () => true, requestShutdown() {},

@@ -7145,7 +7145,10 @@ in every block dialect; dynamic bindings are permitted in `env`, not shell
 syntax. The CLI host routes commands through the existing Machine BASH RPC in
 the resolved step workspace, inheriting the Machine environment and passing
 the containing cancellation signal. Explicit zero disables BASH's incumbent
-legacy caller deadline; the new Action adds none. Workflow callers opt into
+legacy caller deadline; the new Action adds none. Only an observed process exit
+can satisfy the Action's accepted exit codes. A launch or admission failure
+returns a failure without a process exit, and isolated cleanup errors are
+reported separately from an already observed command result. Workflow callers opt into
 suffix capture at the same process owner, using the existing complete stored
 envelope ceiling rather than a new output quota. Durable fact admission fits
 command tails to the actual plain/E2EE envelope, including input, metadata and

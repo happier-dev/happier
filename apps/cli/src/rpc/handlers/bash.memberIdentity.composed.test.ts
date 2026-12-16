@@ -16,9 +16,10 @@ import { writeAgentIsolationMemberBinding } from '@/daemon/agentIsolation/member
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { logger } from '@/ui/logger';
 import { registerBashHandler } from './bash';
 
-const nativeOs: { home?: { path: string; backing: string; workspaceRoot: string; uid: number }; launches: Array<{
+const nativeOs: { failRetirement?: boolean; home?: { path: string; backing: string; workspaceRoot: string; uid: number }; launches: Array<{
     command: string; args: readonly string[]; frame: AgentLaunchPayload;
 }> } = vi.hoisted(() => ({ launches: [] }));
 
@@ -49,6 +50,7 @@ vi.mock('@happier-dev/cli-common/process', async original => {
         const input = Readable.from([options.inputBytes], { objectMode: false });
         const frame = await readAgentLaunchFrame(input, undefined, true);
         if ('action' in frame) {
+            if (frame.action === 'retire_operation' && nativeOs.failRetirement) throw new Error('OS retirement failed');
             return (await runAgentIsolationMemberReadinessBoundary({ request: args,
                 ...(nativeOs.home ? { nativeHome: { path: nativeOs.home.path, uid: nativeOs.home.uid } } : {}),
             }))!;
@@ -63,7 +65,7 @@ vi.mock('@happier-dev/cli-common/process', async original => {
         });
     } };
 });
-afterEach(() => { nativeOs.home = undefined; nativeOs.launches.length = 0; vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+afterEach(() => { nativeOs.home = undefined; nativeOs.failRetirement = false; nativeOs.launches.length = 0; vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 async function fixture() {
     let preparation: ReturnType<typeof createAgentIsolationMemberPreparationBoundary> | undefined;
@@ -123,6 +125,20 @@ describe.skipIf(process.platform !== 'linux')('Manage raw Bash host execution', 
         expect(nativeOs.launches).toHaveLength(1);
         expect(nativeOs.launches[0].frame.cwd).toBe(f.member.workspaceRoot);
         expect(f.registry.getLiveWorkProducer().read()).toEqual({ coverage: 'complete', items: [] });
+    });
+
+    it('preserves the physically completed result when isolated operation retirement fails', async () => {
+        const f = await fixture();
+        nativeOs.failRetirement = true;
+        const warn = vi.spyOn(logger, 'warnLocalFile');
+        const result = await f.capture({ command: 'printf completed; exit 1', timeout: 0 }, {
+            ...f.context, machineAdmission: { ...f.context.machineAdmission!, role: 'use' },
+        });
+        expect(result).toMatchObject({ success: false, exitCode: 1, stdout: 'completed' });
+        expect(nativeOs.launches).toHaveLength(1);
+        expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+            code: 'requester_material_cleanup_failed',
+        }));
     });
 
     it.each(['argv', 'shell'] as const)('captures useful %s effects without requiring a member RunAs frame', async mode => {

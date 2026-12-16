@@ -1,8 +1,11 @@
-import { realpath } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { createCoordinatorWorkspaceResolver } from '@/daemon/workflows/resolveWorkflowWorkspace';
 import { createGitWorkflowWorkspaceTestDependencies } from '@/daemon/workflows/workflowWorkspace.testkit';
@@ -17,10 +20,10 @@ import { createCliActionDeps } from './createCliActionDeps';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-async function createLocalCommandDeps() {
+async function createLocalCommandDeps(managedActivity?: NonNullable<Parameters<typeof createInstalledFilesystemMachineFixture>[0]>['managedActivity']) {
     // The canonical installed fixture substitutes only Home HTTP. Keep the
     // actual local transport, receiver admission, identity selector and process.
-    const f = await createInstalledFilesystemMachineFixture();
+    const f = await createInstalledFilesystemMachineFixture({ managedActivity });
     const deps = createCliActionDeps({
         token: 'unused-local-token', sessionId: 'cli-global', serverId: f.serverId, serverHttpBaseUrl: f.serverHttpBaseUrl, mode: 'plain', ctx: null,
         machineActionDirectTargetTransport: {
@@ -67,6 +70,32 @@ describe('CLI command Action host', () => {
         // transport must not send an already-admitted child through Home again.
         expect(admissionChecks() - admittedBefore).toBe(1);
     });
+
+    it.each(['draining', 'shutting_down', 'missing cwd', 'exited'] as const)(
+        'classifies an installed command that is %s with exit 1 accepted', async outcome => {
+            const admissionDrain = createDaemonAdmissionDrain();
+            const { deps, context, machineId } = await createLocalCommandDeps({
+                activity: createManagedActivityInventory({ producers: [] }), admissionDrain,
+            });
+            if (outcome === 'draining') admissionDrain.beginRetainedDrain();
+            if (outcome === 'shutting_down') admissionDrain.beginShutdown();
+            const directory = await mkdtemp(join(tmpdir(), 'happier-shell-outcome-'));
+            try {
+                const result = await createActionExecutor(deps).execute('machines.command.run', {
+                    command: 'exit 1', successExitCodes: [0, 1],
+                }, { ...context, bypassApprovals: true,
+                    externalActionTarget: { kind: 'machine', machineId,
+                        project: { machineId, directory: outcome === 'missing cwd' ? join(directory, 'missing') : directory } },
+                });
+                if (outcome === 'exited') {
+                    expect(result).toMatchObject({ ok: true, result: { exitCode: 1 } });
+                } else {
+                    expect(result).toMatchObject({ ok: false,
+                        errorCode: outcome === 'missing cwd' ? 'command_failed' : `daemon_${outcome}` });
+                }
+            } finally { await rm(directory, { recursive: true, force: true }); }
+        },
+    );
 
     it.each(['machineId', 'installationId'] as const)('refuses a mismatched admitted %s at the installed receiver', async field => {
         const { context, invokeLocalMachineAction } = await createLocalCommandDeps();

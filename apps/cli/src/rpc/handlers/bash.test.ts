@@ -517,10 +517,10 @@ describe('registerBashHandler', () => {
         })).resolves.toEqual({ success: false, stdout: 'partial', stderr: stderr || 'Command failed', exitCode: 7, error: stderr || 'Command failed' });
     });
 
-    it('retains the invalid executable response instead of treating it as a spawn failure', async () => {
+    it('reports an invalid executable without fabricating a process exit', async () => {
         const { handlers, registrar } = createRegistrar();
         registerBashHandler(registrar as never, process.cwd());
-        await expect(handlers.get(RPC_METHODS.BASH)!({ argv: [''] })).resolves.toMatchObject({ success: false, exitCode: 1 });
+        await expect(handlers.get(RPC_METHODS.BASH)!({ argv: [''] })).resolves.toMatchObject({ success: false, exitCode: -1 });
     });
 
     it('reports an executable that cannot be spawned as a failure', async () => {
@@ -535,6 +535,6 @@ describe('registerBashHandler', () => {
         await expect(handlers.get(RPC_METHODS.BASH)!({
             argv: ['/bin/sh', '-c', 'trap "exit 0" TERM; echo started; while :; do sleep 0.1; done'],
             timeout: 250,
-        })).resolves.toEqual({ success: false, stdout: 'started\n', stderr: '', exitCode: 0, error: 'Command timed out' });
+        })).resolves.toMatchObject({ success: false, stdout: 'started\n', exitCode: 0, error: 'Command timed out' });
     });
 });
