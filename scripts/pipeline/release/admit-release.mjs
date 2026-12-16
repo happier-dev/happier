@@ -2,6 +2,7 @@
 // @ts-check
 
 import { execFileSync } from 'node:child_process';
+import { awaitHostedRun } from '../deploy/dispatch-and-await-run.mjs';
 import { assertCleanWorktree } from '../git/ensure-clean-worktree.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { assertApprovedReleaseIntent } from './approved-release-intent.mjs';
@@ -15,7 +16,7 @@ import { selectsMobileNative } from './lib/ui-release-selection.mjs';
 import { resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { resolvePublishedCandidate, validateCandidateVersions } from './verify-release-candidate-identity.mjs';
 import { admitPreparedHotfix, assertCliCiWaiver, resolveReleaseCiWaiver, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs, validateReleaseOverrideReason } from './validate-release-dispatch.mjs';
-import { requiredReleaseCiLanes, verifyCanonicalCiEvidence } from './verify-existing-ci.mjs';
+import { isCiRunPending, readPendingOrSuccessfulCanonicalCiRun, requiredReleaseCiLanes, verifyCanonicalCiEvidence } from './verify-existing-ci.mjs';
 import { classifyReleaseValidationRisks } from '../release-validation/release-risk.mjs';
 import { resolveNormalReleaseProfile } from '../release-validation/resolve-profile.mjs';
 import { defaultDistTagForChannel } from '../npm/dist-tag.mjs';
@@ -110,7 +111,9 @@ function assertNoHostedCoordinator(repository, environment) {
   if (overlap) throw new Error(`[release] a hosted coordinator is already running for ${environment}`);
 }
 
-async function admitExactRelease(input, { validateSource, devPlanningRefs } = {}) {
+async function admitExactRelease(input, {
+  dispatchSourceValidation, deferSourceEvidence = false, unsignedBuildOnly = false, devPlanningRefs,
+} = {}) {
   const { entry, repository, environment, sourceSha, repoRoot, controlSha } = input;
   const ciRunId = String(input.ciRunId ?? '');
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repository) || !SHA.test(sourceSha)) {
@@ -189,12 +192,19 @@ async function admitExactRelease(input, { validateSource, devPlanningRefs } = {}
       releaseMessage: 'Automated nightly dev release.', expoReleaseMessage: 'Automated nightly dev release.',
     });
   }
-  const ci = ciWaiver ? null : await verifyCanonicalCiEvidence({
+  const ciExpected = {
     repoRoot, repository, sourceSha: source.sha, sourceBranch, runId: ciRunId,
     releaseKind: hotfix ? 'hotfix' : environment,
     sourceProfile, requiredLanes: requiredReleaseCiLanes(input.profile), requiredGates: input.requiredGates,
-  });
-  const hotfixBranch = hotfix && ci?.head_branch?.startsWith('hotfix/') ? ci.head_branch : undefined;
+  };
+  const pinnedDev = dev && (!input.inputs || input.inputs.source_ref || input.resumeNodeIds);
+  const allowPendingCi = (hotfix || pinnedDev) && (nodeIngress ? unsignedBuildOnly : deferSourceEvidence);
+  const ciRun = !ciWaiver && allowPendingCi
+    ? readPendingOrSuccessfulCanonicalCiRun(ciExpected) : undefined;
+  const ciPending = ciRun && isCiRunPending(ciRun);
+  const ci = ciWaiver || ciPending ? null : await verifyCanonicalCiEvidence(ciExpected, ciRun);
+  const ciBranch = (ciRun ?? ci)?.head_branch;
+  const hotfixBranch = hotfix && typeof ciBranch === 'string' && ciBranch.startsWith('hotfix/') ? ciBranch : undefined;
   if (entry === 'local') {
     if (hotfix) {
       assertLocalReleaseControl({ repoRoot, controlSha, hotfixBranch });
@@ -224,8 +234,8 @@ async function admitExactRelease(input, { validateSource, devPlanningRefs } = {}
     if (execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim() !== controlSha) {
       assertPushedReleaseControl({ repoRoot, controlSha, hotfixBranch });
     }
-    if (!ciWaiver) return {
-      ...input, sourceSha: source.sha, promotionSourceRef, ci,
+    if (!ciWaiver || unsignedBuildOnly) return {
+      ...input, sourceSha: source.sha, promotionSourceRef, ci, ciWaiver, ciRunId: ciWaiver ? undefined : ciRunId,
       sourceContractsResult: input.context.sourceContractsResult, trustRootsResult: input.context.trustRootsResult,
     };
   }
@@ -239,38 +249,6 @@ async function admitExactRelease(input, { validateSource, devPlanningRefs } = {}
   }
   if (!nodeIngress) selection ??= resolveReleaseGraphProducts(planned);
   const products = selection?.products ?? {};
-  const reuse = ci?.sourceSuiteReuse ?? {};
-  const needs = {
-    contracts: reuse.source_contracts_production !== 'success',
-    mysql: !ciWaiver && risks.mysqlContract && products.server && reuse.mysql_result !== 'success',
-    platform: !ciWaiver && risks.platformServices && (products.cli || products.stack || products.server) && reuse.platform_result !== 'success',
-    trustRoots: risks.trustRoots && reuse.trust_roots_result !== 'success',
-  };
-  const evidence = input.sourceValidation ?? (validateSource && !nodeIngress
-    && Object.values(needs).some(Boolean) ? await validateSource({
-      sourceSha: source.sha, sourceBranch, profile: sourceProfile, needs, reuse,
-    }) : undefined);
-  if (ciWaiver && !nodeIngress && evidence && evidence.validatedSourceSha !== source.sha) {
-    throw new Error('shared source validation must match the exact planned source SHA');
-  }
-  const shared = evidence?.validatedSourceSha === source.sha ? evidence : undefined;
-  const checkedContracts = shared?.sourceContractsResult === 'success' ? 'success' : reuse.source_contracts_production;
-  const sourceContractsResult = nodeIngress ? input.context.sourceContractsResult : checkedContracts;
-  // A waived node inherits the coordinator's hosted source-validation result.
-  if (sourceContractsResult !== 'success' && !(ciWaiver && nodeIngress)) {
-    throw new Error(`[release] exact-source release contract evidence is required`);
-  }
-  const trustRootsResult = nodeIngress ? input.context.trustRootsResult : shared?.gates?.trustRoots ?? reuse.trust_roots_result;
-  admitSourceEvidence({
-    ...input, risks, checksProfile,
-    publishCliBinariesNeeded: products.cli, publishStack: products.stack, publishServerRuntimeNeeded: products.server,
-    validatedSourceSha: source.sha, sourceChecksWaived: Boolean(ciWaiver), ciGateResult: ci ? 'success' : 'WAIVED',
-    gates: {
-      mysql: shared?.gates?.mysql ?? reuse.mysql_result,
-      platform: shared?.gates?.platform ?? reuse.platform_result,
-      trustRoots: trustRootsResult,
-    },
-  });
   if (dispatch && input.releaseNotesId && !input.dryRun) {
     const readSource = (path) => execFileSync('git', ['show', `${source.sha}:${path}`], {
       cwd: repoRoot, encoding: 'utf8', maxBuffer: Infinity,
@@ -284,10 +262,66 @@ async function admitExactRelease(input, { validateSource, devPlanningRefs } = {}
     planned.releaseMessage = notes.projections.github.markdown;
     planned.expoReleaseMessage = notes.projections.expo.message;
   }
-  return { ...planned, sourceBranch, sourceSha: source.sha, promotionSourceRef, sourceContractsResult,
-    trustRootsResult, risks,
-    sourceBinarySmokeValidated: !ciWaiver && (input.sourceBinarySmokeValidated ?? reuse.binary_smoke_production === 'success'),
-    ci, ciWaiver, ciRunId: ciWaiver ? undefined : ciRunId };
+  const request = { ...planned, sourceBranch, sourceSha: source.sha, promotionSourceRef,
+    risks, ciWaiver, ciRunId: ciWaiver ? undefined : ciRunId };
+  const bindSourceEvidence = (evidence) => {
+    if (evidence && evidence.validatedSourceSha !== source.sha) {
+      throw new Error('shared source validation must match the exact planned source SHA');
+    }
+    return evidence;
+  };
+  const suppliedEvidence = bindSourceEvidence(input.sourceValidation);
+
+  async function startSourceValidation(verifiedCi) {
+    const reuse = verifiedCi?.sourceSuiteReuse ?? {};
+    const needs = {
+      contracts: reuse.source_contracts_production !== 'success',
+      mysql: !ciWaiver && risks.mysqlContract && products.server && reuse.mysql_result !== 'success',
+      platform: !ciWaiver && risks.platformServices && (products.cli || products.stack || products.server) && reuse.platform_result !== 'success',
+      trustRoots: risks.trustRoots && reuse.trust_roots_result !== 'success',
+    };
+    const accept = (evidence) => {
+      const checkedContracts = evidence?.sourceContractsResult === 'success' ? 'success' : reuse.source_contracts_production;
+      const sourceContractsResult = nodeIngress ? input.context.sourceContractsResult : checkedContracts;
+      // A waived node inherits the coordinator's hosted source-validation result.
+      if (sourceContractsResult !== 'success' && !(ciWaiver && nodeIngress)) {
+        throw new Error('[release] exact-source release contract evidence is required');
+      }
+      const trustRootsResult = nodeIngress ? input.context.trustRootsResult : evidence?.gates?.trustRoots ?? reuse.trust_roots_result;
+      admitSourceEvidence({
+        ...input, risks, checksProfile,
+        publishCliBinariesNeeded: products.cli, publishStack: products.stack, publishServerRuntimeNeeded: products.server,
+        validatedSourceSha: source.sha, sourceChecksWaived: Boolean(ciWaiver), ciGateResult: verifiedCi ? 'success' : 'WAIVED',
+        gates: {
+          mysql: evidence?.gates?.mysql ?? reuse.mysql_result,
+          platform: evidence?.gates?.platform ?? reuse.platform_result,
+          trustRoots: trustRootsResult,
+        },
+      });
+      return { ci: verifiedCi, sourceContractsResult, trustRootsResult,
+        sourceBinarySmokeValidated: !ciWaiver && (input.sourceBinarySmokeValidated ?? reuse.binary_smoke_production === 'success') };
+    };
+    if (!suppliedEvidence && dispatchSourceValidation && !nodeIngress && Object.values(needs).some(Boolean)) {
+      const awaitEvidence = await dispatchSourceValidation({
+        sourceSha: source.sha, sourceBranch, profile: sourceProfile, needs, reuse,
+      });
+      return { verifySource: async () => accept(bindSourceEvidence(await awaitEvidence())) };
+    }
+    return accept(suppliedEvidence);
+  }
+
+  if (ciPending) {
+    const run = { id: Number(ciRunId), url: `https://github.com/${repository}/actions/runs/${ciRunId}` };
+    return { ...request, verifySource: async () => {
+      console.log(`[release] Canonical CI ${run.url}`);
+      await awaitHostedRun(run, { repository });
+      // Re-read the completed run and its artifact through the strict verifier.
+      const evidence = await startSourceValidation(await verifyCanonicalCiEvidence(ciExpected));
+      return evidence.verifySource ? evidence.verifySource() : evidence;
+    } };
+  }
+  const evidence = await startSourceValidation(ci);
+  return { ...request, ...(evidence.verifySource && !deferSourceEvidence ? await evidence.verifySource() : evidence) };
 }
 
 export async function admitNpmRelease(input, { resolveCandidate = resolvePublishedCandidate } = {}) {

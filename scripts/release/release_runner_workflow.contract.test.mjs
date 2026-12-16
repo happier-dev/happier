@@ -12,7 +12,7 @@ import { evaluate } from './releaseConditionsTestkit.mjs';
 import { projectHostedReleaseNodeInputs } from '../pipeline/release/run-release-operation.mjs';
 import { renderHostedReleaseSummary } from '../pipeline/release/summarize-release-status.mjs';
 import { runRelease } from '../pipeline/release/release-runner.mjs';
-import { RELEASE_NODES } from '../pipeline/release/release-graph.mjs';
+import { canBuildBeforeSourceValidation, RELEASE_NODES } from '../pipeline/release/release-graph.mjs';
 
 const workflows = new URL('../../.github/workflows/', import.meta.url);
 const workflow = (name) => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
@@ -74,6 +74,20 @@ test('F2 hosted placements dispatch independently and rolling readback stays in 
   assert.ok(release.jobs.admit_release_node.steps.some((step) => step.uses?.endsWith('/release-actor-guard')));
   for (const [, output] of JSON.stringify(release.jobs).matchAll(/needs\.admit_release_node\.outputs\.(\w+)/gu)) {
     assert.ok(Object.hasOwn(release.jobs.admit_release_node.outputs, output), `undeclared release node output: ${output}`);
+  }
+});
+
+test('each early hosted build placement executes on a separate read-only runner without release secrets', () => {
+  const { jobs } = workflow('release');
+  for (const node of RELEASE_NODES.filter(canBuildBeforeSourceValidation)) {
+    const inputs = { placement: node.placement, nodes: JSON.stringify({ ids: node.id }) };
+    const workers = Object.entries(jobs).filter(([id, job]) => id.startsWith('release_node_') && evaluate(job.if, inputs, {}));
+    assert.equal(workers.length, 1, node.id);
+    const [, job] = workers[0];
+    assert.deepEqual(job.needs, ['admit_release_node'], node.id);
+    assert.deepEqual(job.permissions, { actions: 'read', contents: 'read' }, node.id);
+    assert.equal(job.environment, undefined, node.id);
+    assert.doesNotMatch(JSON.stringify(job), /secrets\./u, node.id);
   }
 });
 
