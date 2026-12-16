@@ -1376,7 +1376,7 @@ for (const policy of ['accept', 'refuse', 'bootstrap']) {
   });
 }
 
-test('stale tooling during protected preparation preserves the next writer turn across bootstrap', {
+test('stale tooling during repeated preparation retains admission across bootstrap', {
   skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0,
 }, async t => {
   const { repo, git, freeze } = committedToolingFixture(t);
@@ -1401,7 +1401,7 @@ test('stale tooling during protected preparation preserves the next writer turn 
   assert.equal(attempts, 2);
   assert.ok(result.commit, JSON.stringify(result));
   assert.equal(git('rev-parse', result.commit + '^'), latest);
-  assert.equal(turns, 4, 'reloaded tooling must publish on its first turn despite another moved parent');
+  assert.equal(turns, 5, 'reloaded tooling must recheck the last moved parent before publishing');
 });
 
 test('stale-tooling bootstrap returns a stale result at an unchanged tip', async t => {
@@ -2209,12 +2209,12 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
   const parents = [];
   let parent = base;
   for (let round = 1; round <= 3; round++) {
-    const tree = git('rev-parse', commit('tsconfig.json', '{}'+ '\n'.repeat(round)) + '^{tree}');
+    const tree = git('rev-parse', commit('packages/protocol/src/actions/specs/competing.ts', `export type Competing = ${round};\n`) + '^{tree}');
     parent = git('commit-tree', tree, '-p', parent, '-m', 'Competing writer ' + round);
     parents.push(parent);
   }
   let turns = 0;
-  let protectedChecks;
+  const lockedChecks = [];
   const logs = [];
   const report = t.mock.method(console, 'error', line => logs.push(String(line)));
   const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
@@ -2223,12 +2223,18 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
     return withCommitLock(options, async () => {
       const start = logs.length;
       const result = await run();
-      if (turns === 3) protectedChecks = logs.slice(start);
+      lockedChecks.push(...logs.slice(start));
       return result;
     });
   });
   report.mock.restore();
-  assert.equal(turns, 3, logs.filter(line => line.includes('progress-turn') || line.includes('lock-yield')).join('\n'));
+  if (!refuses) {
+    assert.ok(!lockedChecks.some(line => line.includes('"segment":"runtime-generated"')),
+      'a render must never run under the ref lock, even after three invalidations');
+    assert.equal(logs.filter(line => line.includes('"segment":"runtime-generated"')).length, 4,
+      'each change to an action source must invalidate the previous render');
+  }
+  assert.equal(turns, 4, 'the packet must retry and then settle on the newest parent');
   if (refuses) {
     assert.equal(result.gate?.verdict, 'refused');
     assert.match(result.gate?.findings.join(' '), /fixture renderer refused/u);
@@ -2238,14 +2244,12 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
     assert.equal(git('rev-parse', result.commit + '^'), parents[2]);
     assert.equal(git('show', result.commit + ':' + dto), expected);
   }
-  assert.ok(protectedChecks.some(line => line.includes('"segment":"progress-turn"')));
-  assert.ok(protectedChecks.every(line => !line.includes('"check":"syntax"')));
 });
 
-protectedRenderTest('prepares and publishes in its next turn', false);
-protectedRenderTest('returns its renderer refusal in its next turn', true);
+protectedRenderTest('renders outside the ref lock and publishes on the newest parent', false);
+protectedRenderTest('returns its renderer refusal for the newest parent', true);
 
-test('protected v0.3 preparation releases the ref lock while a dependency writer finishes', async t => {
+test('v0.3 preparation waits for dependency refresh outside the ref lock', async t => {
   const { repo, git, candidate, ref, dto, expected } = protectedRenderFixture(t);
   const { withDependencyRefreshLock } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
   const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers();
@@ -2255,7 +2259,7 @@ test('protected v0.3 preparation releases the ref lock while a dependency writer
     reportAcquired();
     await release;
   });
-  const publication = { lostWriterTurns: 2, preparationMs: 2000 };
+  const publication = {};
   const notice = process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
   let refLockHeld = false;
   const waits = [];

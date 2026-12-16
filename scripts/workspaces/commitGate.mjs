@@ -617,9 +617,7 @@ async function finalizeAdmittedCommit({
       await withDependencyConsumption({ installDir: repo, refresh: false }, () => {});
     };
     let previous;
-    publication.lostWriterTurns ??= 0;
     const prepareHead = async head => {
-      const started = performance.now();
       let runtime;
       let bundled;
       if (previous?.runtime) {
@@ -637,52 +635,12 @@ async function finalizeAdmittedCommit({
       }
       const prepared = await prepare(head, [], undefined, runtime, bundled, previous?.runtime)
         .then(value => ({ value }), error => ({ error }));
-      // A refused preparation can also lose its turn before the gate can
-      // return the refusal. Time it without treating its checks as reusable.
-      publication.preparationMs = Math.max(publication.preparationMs ?? 0, performance.now() - started);
       if (prepared.value?.commit) previous = prepared.value;
       return prepared;
     };
     do {
-      if (!dry && publication.lostWriterTurns >= 2 && publication.preparationMs > 0) {
-        const budgetMs = Math.ceil(2 * publication.preparationMs);
-        let pending;
-        result = await finalize(async () => {
-          const head = readHead();
-          const started = performance.now();
-          reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'protected preparation' });
-          let timer;
-          try {
-            // Keep the historical two-preparation budget for a protected turn.
-            // Only completed validation of the current head can publish.
-            pending = prepareHead(head);
-            const prepared = await Promise.race([
-              pending, new Promise(resolve => { timer = setTimeout(resolve, budgetMs); }),
-            ]);
-            if (!prepared || performance.now() - started >= budgetMs) {
-              reportCommitPublicationSegment('lock-yield', { candidate, head, reason: 'protected-preparation-budget-exceeded' });
-              return { retryOrigin: true };
-            }
-            if (readHead() !== head || dependencyRefreshWriterBusy(prepared.error)) return { retryOrigin: true };
-            if ('error' in prepared) throw prepared.error;
-            return publish(prepared.value);
-          } finally {
-            clearTimeout(timer);
-            reportCommitPublicationSegment('progress-turn', {
-              candidate, head, budgetMs, elapsedMs: Math.round(performance.now() - started),
-            });
-          }
-        });
-        // Once the lock is free, drain any in-flight use of the private index
-        // before starting another replay. A dependency wait preserves the protected turn.
-        if (dependencyRefreshWriterBusy((await pending)?.error)) {
-          await waitForRenderDependencies();
-          continue;
-        }
-        // Bootstrap replays stale tooling with this same publication. It still owes the packet a protected turn.
-        if (result.gate?.reason?.code !== 'stale_publication_tooling') publication.lostWriterTurns = 0;
-        continue;
-      }
+      // A retry keeps the packet's preparation admission. A moved HEAD can
+      // reuse checked output under the lock, or trigger a new render here.
       const head = readHead();
       const prepared = await prepareHead(head);
       if (dependencyRefreshWriterBusy(prepared.error)) {
@@ -720,9 +678,8 @@ async function finalizeAdmittedCommit({
               return published;
             }
           }
-          publication.lostWriterTurns++;
           reportCommitPublicationSegment('prepare-retry', {
-            candidate, head, currentHead, lostWriterTurns: publication.lostWriterTurns,
+            candidate, head, currentHead,
             reason: 'parent-moved-after-prepare',
           });
           return { retryOrigin: true };
