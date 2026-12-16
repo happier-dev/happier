@@ -175,7 +175,7 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
         '--env', 'MYSQL_ALLOW_EMPTY_PASSWORD=yes', '--env', 'MYSQL_DATABASE=native_fixture', image!]);
     const sql = (statement: string) => run('docker', ['exec', name, 'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root', '--default-character-set=utf8mb4', '--batch', '--skip-column-names', '-e', statement]);
     let opened = 0; let closed = 0;
-    const openStream = async () => {
+    const openStream = async (containerLoopback = false) => {
         const child = spawn('docker', ['exec', '-i', name, '/bin/bash', '-c', proxy], { stdio: ['pipe', 'pipe', 'ignore'] });
         const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
         const exit = new Promise<void>((resolve, reject) => {
@@ -183,7 +183,7 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
         });
         opened++;
         let closing: Promise<void> | undefined;
-        return { stream, close() {
+        return { stream, ...(containerLoopback ? { peer: 'container-loopback' as const } : {}), close() {
             return closing ??= (async () => { stream.destroy(); child.kill(); await exit; closed++; })();
         } };
     };
@@ -192,7 +192,10 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
         await sql("CREATE USER 'happier_ro'@'127.0.0.1' IDENTIFIED BY 'native-fixture-password'; GRANT SELECT, SHOW VIEW ON native_fixture.* TO 'happier_ro'@'127.0.0.1'; CREATE TABLE native_fixture.items(id BIGINT PRIMARY KEY,note TEXT); INSERT INTO native_fixture.items VALUES(1,NULL)");
         // The host is deliberately unreachable. Every connection, including
         // cancellation, must consume the admitted container-local stream.
-        const connection = await openMysqlConnection('mysql://happier_ro:native-fixture-password@unreachable.invalid/native_fixture', undefined, { openStream });
+        const login = 'mysql://happier_ro:native-fixture-password@unreachable.invalid/native_fixture';
+        await expect(openMysqlConnection(login, undefined, { openStream }))
+            .rejects.toMatchObject({ code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED' });
+        const connection = await openMysqlConnection(login, undefined, { openStream: () => openStream(true) });
         try {
             await sql('CREATE TABLE native_fixture.Équipe(id INT); CREATE TABLE native_fixture.equipe(id INT)');
             expect(await connection.execute({ operation: 'relations.list', target, search: 'équipe', page: { rows: 10 } }))
@@ -276,7 +279,7 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
             expect(await pending).toMatchObject({ ok: false, status: 'cancelled', code: 'database_cancelled' });
         } finally { await connection.close(); }
         expect(closed).toBe(opened);
-        expect(opened).toBe(2);
+        expect(opened).toBe(3);
     } finally { await run('docker', ['stop', name]); }
 }, 120_000);
 

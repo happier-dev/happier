@@ -71,7 +71,12 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
     /** Caller-owned session policy applied once before any operation is exposed. */
     sessionGuardSql?: string;
     runOperation?: DatabaseConnectionOperationRunner;
-    openStream?: () => Promise<Readonly<{ stream: Duplex; close(): Promise<void> }>>;
+    openStream?: () => Promise<Readonly<{
+        stream: Duplex;
+        /** Set by the host that opens an admitted container's loopback. */
+        peer?: 'container-loopback';
+        close(): Promise<void>;
+    }>>;
 }> = {}): Promise<MysqlConnection & DatabaseReadRoleConnection> {
     signal?.throwIfAborted();
     if (options.tls && options.tls.trust !== 'encrypted_unverified' && isIP(parseDatabaseConnectionUrl(connectionString).hostname.replace(/^\[|\]$/gu, ''))) {
@@ -82,7 +87,15 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
     const connectionOptions = mysqlConnectionOptions(connectionString, options.tls);
     const openNative = async () => {
         const transport = await options.openStream?.();
-        try { return { core: createConnection({ ...connectionOptions, ...(transport ? { stream: transport.stream } : {}) }), transport }; }
+        try {
+            return { core: createConnection({
+                ...connectionOptions,
+                ...(transport ? { stream: transport.stream } : {}),
+                // The admitted Docker stream already selects the peer. Keep mysql2's
+                // default policy for other peers and keep configured TLS in force.
+                ...(!options.tls && transport?.peer === 'container-loopback' ? { allowPublicKeyRetrieval: true } : {}),
+            }), transport };
+        }
         catch (error) { await transport?.close(); throw error; }
     };
     const { core, transport } = await openNative();

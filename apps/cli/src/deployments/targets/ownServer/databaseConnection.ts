@@ -97,7 +97,7 @@ export async function openOwnServerDatabaseConnectionForHost(input: Readonly<{
                         `exec 3<>/dev/tcp/127.0.0.1/${containerPort} || exit; `
                         + 'cat <&3 & reader=$!; cat <&0 >&3 & writer=$!; '
                         + 'wait -n "$reader" "$writer"; kill "$reader" "$writer" 2>/dev/null; wait',
-                    ], scope.handle.retirementSignal) };
+                    ], scope.handle.retirementSignal).then(stream => ({ ...stream, peer: 'container-loopback' as const })) };
                 return await machineNativeEffectAdmission.runStage(effect, () => openConnection(url.toString(), signal, {
                     ...transport, runOperation,
                     ...(isPostgresql ? write ? { writeRoleSetupSql: postgresqlWriteRoleSetupSql }
