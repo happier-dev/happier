@@ -7707,6 +7707,7 @@ localTailscale: {
       },
       effectiveLabel: ({ label }: { label: string }) => `適用中: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `エージェントモード ${mode} がこの権限設定より優先されます。権限設定を使うにはモードの上書きを解除してください。`,
+      planModeGuidance: "プロバイダーがプランを提供している場合は、別の「モード」コントロールで切り替えてください。",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `デフォルトでは ${agent} の承認設定が使われます。`,
       default: "デフォルト",
       readOnly: "読み取り専用",

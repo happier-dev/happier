@@ -7557,6 +7557,7 @@ export const pt: TranslationStructure = {
       },
       effectiveLabel: ({ label }: { label: string }) => `Efetivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `O modo do agente ${mode} tem prioridade sobre esta permissão. Limpe a seleção de Modo para usar a permissão.`,
+      planModeGuidance: "Use o controle separado «Modo» para mudar para Plan quando o provedor oferecer essa opção.",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `O modo padrão usa as configurações de aprovação de ${agent}.`,
       default: "Padrão",
       readOnly: "Somente leitura",

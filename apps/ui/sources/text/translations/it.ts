@@ -7778,6 +7778,7 @@ export const it: TranslationStructure = {
       },
       effectiveLabel: ({ label }: { label: string }) => `Effettivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `La modalità agente ${mode} ha priorità su questa impostazione dei permessi. Cancella la selezione di Modalità per usare i permessi.`,
+      planModeGuidance: "Usa il controllo separato «Modalità» per passare a Plan quando il provider lo offre.",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `La modalità predefinita usa le impostazioni di approvazione di ${agent}.`,
       default: "Predefinito",
       readOnly: "Sola lettura",

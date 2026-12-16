@@ -7042,6 +7042,7 @@ export const de: TranslationStructure = {
             },
             effectiveLabel: ({ label }: { label: string }) => `Effektiv: ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `Der Agent-Modus ${mode} hat Vorrang vor dieser Berechtigungseinstellung. Entferne die Modus-Auswahl, um die Berechtigungseinstellung zu verwenden.`,
+            planModeGuidance: "Verwende das separate Steuerelement „Modus“, um zu Plan zu wechseln, falls der Anbieter diesen Modus unterstützt.",
             agentDefaultPermissions: ({ agent }: { agent: string }) => `Standard verwendet die Freigabeeinstellungen für ${agent}.`,
             default: 'Standard',
             readOnly: 'Nur Lesen',

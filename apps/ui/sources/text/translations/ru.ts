@@ -7433,6 +7433,7 @@ export const ru: TranslationStructure = {
       },
       effectiveLabel: ({ label }: { label: string }) => `Эффективно: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Режим агента ${mode} имеет приоритет над этой настройкой разрешений. Сбросьте выбор режима, чтобы использовать настройку разрешений.`,
+      planModeGuidance: "Если провайдер поддерживает режим планирования, выберите его в отдельном меню «Режим».",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `В режиме по умолчанию используются настройки подтверждения ${agent}.`,
       default: "По умолчанию",
       readOnly: "Только чтение",

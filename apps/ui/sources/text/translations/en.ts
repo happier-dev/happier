@@ -7075,6 +7075,7 @@ export const en = {
             },
             effectiveLabel: ({ label }: { label: string }) => `Effective: ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `Agent Mode ${mode} overrides this permission setting. Clear the Mode override to use the permission setting.`,
+            planModeGuidance: "Use the separate “Mode” control to switch to Plan when the provider offers it.",
             agentDefaultPermissions: ({ agent }: { agent: string }) => `Default uses the approval settings for ${agent}.`,
             default: 'Default',
             readOnly: 'Read Only',

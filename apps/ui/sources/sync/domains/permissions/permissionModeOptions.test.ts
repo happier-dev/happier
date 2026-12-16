@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setPreferredLanguageFromSettings } from '@/text';
 import type { PermissionMode } from './permissionTypes';
 import type { Metadata } from '../state/storageTypes';
 
@@ -10,6 +11,9 @@ import {
 } from './permissionModeOptions';
 
 describe('permissionModeOptions', () => {
+    beforeEach(() => setPreferredLanguageFromSettings('en'));
+    afterEach(() => setPreferredLanguageFromSettings(null));
+
     it('exposes canonical intents in option lists', () => {
         const claude = getPermissionModeOptionsForAgentType('claude').map((o) => o.value);
         expect(claude).toContain('safe-yolo');

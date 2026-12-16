@@ -7450,6 +7450,7 @@ export const pl: TranslationStructure = {
       },
       effectiveLabel: ({ label }: { label: string }) => `Obowiązuje: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Tryb agenta ${mode} ma pierwszeństwo przed tym ustawieniem uprawnień. Usuń wybór trybu, aby użyć ustawienia uprawnień.`,
+      planModeGuidance: "Użyj osobnego ustawienia „Tryb”, aby przełączyć się na Plan, jeśli dostawca go udostępnia.",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `Tryb domyślny używa ustawień zatwierdzania dla ${agent}.`,
       default: "Domyślny",
       readOnly: "Tylko do odczytu",
