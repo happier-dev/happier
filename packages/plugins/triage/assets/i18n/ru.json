@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "Настроенное действие",
   "plugins.triage.approval.configured.sessionStatus": "Состояние сеанса",
   "plugins.triage.review.relationNotRecorded": "Проверка началась. Связь не сохранена.",
+  "plugins.triage.review.rules.ignorePaths": "Пути, которые нужно пропускать",
+  "plugins.triage.review.rules.inlineThreshold": "Минимальная серьёзность для комментариев в коде",
   "plugins.triage.surface.detail.entryIdentity": "Сведения о записи",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} № {number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "Не удалось прочитать сеансы для этого действия.",

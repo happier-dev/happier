@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "Azione configurata",
   "plugins.triage.approval.configured.sessionStatus": "Stato della sessione",
   "plugins.triage.review.relationNotRecorded": "Revisione avviata. Il collegamento non è stato registrato.",
+  "plugins.triage.review.rules.ignorePaths": "Percorsi da ignorare",
+  "plugins.triage.review.rules.inlineThreshold": "Gravità minima per commentare in linea",
   "plugins.triage.surface.detail.entryIdentity": "Dettagli della voce",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} n. {number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "Impossibile leggere le sessioni per questa azione.",

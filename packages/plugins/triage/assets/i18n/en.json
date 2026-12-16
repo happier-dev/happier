@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "Configured action",
   "plugins.triage.approval.configured.sessionStatus": "Session status",
   "plugins.triage.review.relationNotRecorded": "Review started. Relation not recorded.",
+  "plugins.triage.review.rules.ignorePaths": "Paths to ignore",
+  "plugins.triage.review.rules.inlineThreshold": "Lowest severity to comment inline",
   "plugins.triage.surface.detail.entryIdentity": "Entry details",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} #{number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "Could not read Sessions for this action.",

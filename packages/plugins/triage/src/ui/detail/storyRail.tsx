@@ -25,6 +25,7 @@ import type { PluginUiActionControlController, SessionPendingPermissionV1, Sessi
 import type { TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
 
 import { TriageStoryLoadingLines } from '@happier-dev/triage-sources/ui';
+import { FINDING_SEVERITY_LABEL, findingSeverityKey } from '../../reviews/findingSeverity.js';
 import { useTriagePluralCount } from '../pluralCount.js';
 
 import { describeTriageAgentStatusV1, readTriageSessionWhereV1 } from './agentState.js';
@@ -47,10 +48,6 @@ function readTriageFindingLocationV1(anchor: TriageFindingV1['anchor']): string 
     default: return null;
   }
 }
-
-const FINDING_SEVERITY_LABEL = Object.freeze({
-  blocker: 'Blocker', high: 'High', medium: 'Medium', low: 'Low', nit: 'Nit',
-} as const satisfies Record<NonNullable<TriageFindingV1['findingSeverity']>, string>);
 
 /** How many of the agent's findings the step lists before counting the rest. */
 const SHOWN_FINDINGS = 3;
@@ -160,7 +157,7 @@ export function TriageAgentStep(props: Readonly<{
                       <ReviewSeverity
                         presentation="badge"
                         severity={severity}
-                        label={text(`plugins.triage.surface.detail.finding.severity.${severity}`, FINDING_SEVERITY_LABEL[severity])}
+                        label={text(findingSeverityKey(severity), FINDING_SEVERITY_LABEL[severity])}
                         testID={`triage-finding-severity-${finding.id}`}
                       />
                     )}

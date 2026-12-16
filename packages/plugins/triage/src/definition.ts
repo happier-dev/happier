@@ -185,6 +185,7 @@ import {
 
 import { PLUGIN_TARGETED_CONTRIBUTION_POINT_DEFINITIONS } from './targetedContributions.js';
 import { createInternalTaskSourceContributionV1, INTERNAL_TASK_ACTIONS_V1 } from './internalTasks/contribution.js';
+import { FINDING_SEVERITY_OPTIONS } from './reviews/findingSeverity.js';
 import { createReviewSourceContributionV1, REVIEW_ACTIONS_V1 } from './reviews/contribution.js';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 
@@ -448,6 +449,18 @@ function createTriagePlugin(): TriagePlugin {
             { path: 'sessionId', title: 'Session checkout' },
           ],
         },
+        inputHints: { fields: [
+          // `kind` belongs to the manual input and `reviewRules` to the selected one. Naming both keeps the whole union
+          // in the form; naming one alone would narrow it to that input and drop the other's fields.
+          { path: 'kind', title: 'Kind', widget: 'json',
+            visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'reviewRules' } } },
+          { path: 'reviewRules.ignorePaths', title: { key: 'plugins.triage.review.rules.ignorePaths', fallback: 'Paths to ignore' },
+            widget: 'text_list', listSeparator: 'newline', placeholder: 'dist/**',
+            visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'kind' } } },
+          { path: 'reviewRules.inlineThreshold', title: { key: 'plugins.triage.review.rules.inlineThreshold', fallback: 'Lowest severity to comment inline' },
+            widget: 'select', options: FINDING_SEVERITY_OPTIONS,
+            visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'kind' } } },
+        ] },
         inputSchema: TriagePreparePullRequestReviewInputV1Schema,
         resultSchema: TriagePreparePullRequestReviewResultV1Schema,
         hostAccess: ['account-storage', 'review-session-read'],

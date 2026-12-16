@@ -4810,6 +4810,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.resource.unavailable": "Aquests detalls no estan disponibles",
   "plugins.triage.resource.unavailableDescription": "Obre aquest recurs a GitHub o torna-ho a provar quan la connexió estigui disponible.",
   "plugins.triage.review.relationNotRecorded": "La revisió ha començat. No s’ha registrat el vincle.",
+  "plugins.triage.review.rules.ignorePaths": "Camins que cal ignorar",
+  "plugins.triage.review.rules.inlineThreshold": "Gravetat mínima per comentar en línia",
   "plugins.triage.reviews.unavailable": "No s’ha pogut obrir aquesta revisió",
   "plugins.triage.reviewSkip.author.bot": "un bot",
   "plugins.triage.reviewSkip.author.human": "una persona",

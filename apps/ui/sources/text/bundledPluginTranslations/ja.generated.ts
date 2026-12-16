@@ -4810,6 +4810,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.resource.unavailable": "詳細を表示できません",
   "plugins.triage.resource.unavailableDescription": "GitHub でこのリソースを開くか、接続が利用可能になってから再試行してください。",
   "plugins.triage.review.relationNotRecorded": "レビューを開始しました。関連付けは記録されていません。",
+  "plugins.triage.review.rules.ignorePaths": "無視するパス",
+  "plugins.triage.review.rules.inlineThreshold": "インラインコメントする最低の重大度",
   "plugins.triage.reviews.unavailable": "このレビューを開けませんでした",
   "plugins.triage.reviewSkip.author.bot": "ボット",
   "plugins.triage.reviewSkip.author.human": "人",

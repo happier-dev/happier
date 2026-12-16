@@ -4808,6 +4808,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.resource.unavailable'
     | 'plugins.triage.resource.unavailableDescription'
     | 'plugins.triage.review.relationNotRecorded'
+    | 'plugins.triage.review.rules.ignorePaths'
+    | 'plugins.triage.review.rules.inlineThreshold'
     | 'plugins.triage.reviewSkip.author.bot'
     | 'plugins.triage.reviewSkip.author.human'
     | 'plugins.triage.reviewSkip.author.unsupported'
@@ -10729,6 +10731,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.resource.unavailable",
   "plugins.triage.resource.unavailableDescription",
   "plugins.triage.review.relationNotRecorded",
+  "plugins.triage.review.rules.ignorePaths",
+  "plugins.triage.review.rules.inlineThreshold",
   "plugins.triage.reviewSkip.author.bot",
   "plugins.triage.reviewSkip.author.human",
   "plugins.triage.reviewSkip.author.unsupported",

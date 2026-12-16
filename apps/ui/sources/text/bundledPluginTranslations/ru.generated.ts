@@ -4810,6 +4810,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.resource.unavailable": "Эти сведения недоступны",
   "plugins.triage.resource.unavailableDescription": "Откройте этот ресурс на GitHub или повторите попытку, когда подключение станет доступно.",
   "plugins.triage.review.relationNotRecorded": "Проверка началась. Связь не сохранена.",
+  "plugins.triage.review.rules.ignorePaths": "Пути, которые нужно пропускать",
+  "plugins.triage.review.rules.inlineThreshold": "Минимальная серьёзность для комментариев в коде",
   "plugins.triage.reviews.unavailable": "Не удалось открыть это ревью",
   "plugins.triage.reviewSkip.author.bot": "бот",
   "plugins.triage.reviewSkip.author.human": "человек",

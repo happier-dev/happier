@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "Ação configurada",
   "plugins.triage.approval.configured.sessionStatus": "Estado da sessão",
   "plugins.triage.review.relationNotRecorded": "A revisão foi iniciada. O vínculo não foi registrado.",
+  "plugins.triage.review.rules.ignorePaths": "Caminhos a ignorar",
+  "plugins.triage.review.rules.inlineThreshold": "Gravidade mínima para comentar no código",
   "plugins.triage.surface.detail.entryIdentity": "Detalhes da entrada",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} n.º {number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "Não foi possível consultar as sessões para esta ação.",

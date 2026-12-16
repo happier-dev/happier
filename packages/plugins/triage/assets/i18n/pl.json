@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "Skonfigurowana akcja",
   "plugins.triage.approval.configured.sessionStatus": "Stan sesji",
   "plugins.triage.review.relationNotRecorded": "Rozpoczęto przegląd. Powiązanie nie zostało zapisane.",
+  "plugins.triage.review.rules.ignorePaths": "Ścieżki do pominięcia",
+  "plugins.triage.review.rules.inlineThreshold": "Najniższa ważność dla komentarzy w kodzie",
   "plugins.triage.surface.detail.entryIdentity": "Szczegóły wpisu",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} nr {number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "Nie udało się odczytać sesji dla tego działania.",

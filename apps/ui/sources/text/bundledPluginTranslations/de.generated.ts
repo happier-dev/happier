@@ -4810,6 +4810,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.resource.unavailable": "Diese Details sind nicht verfügbar",
   "plugins.triage.resource.unavailableDescription": "Öffne diese Ressource auf GitHub oder versuche es erneut, wenn die Verbindung verfügbar ist.",
   "plugins.triage.review.relationNotRecorded": "Review gestartet. Die Verknüpfung wurde nicht gespeichert.",
+  "plugins.triage.review.rules.ignorePaths": "Zu ignorierende Pfade",
+  "plugins.triage.review.rules.inlineThreshold": "Niedrigster Schweregrad für Inline-Kommentare",
   "plugins.triage.reviews.unavailable": "Dieses Review konnte nicht geöffnet werden",
   "plugins.triage.reviewSkip.author.bot": "ein Bot",
   "plugins.triage.reviewSkip.author.human": "eine Person",

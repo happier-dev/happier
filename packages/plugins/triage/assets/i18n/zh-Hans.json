@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "已配置的操作",
   "plugins.triage.approval.configured.sessionStatus": "会话状态",
   "plugins.triage.review.relationNotRecorded": "审查已开始。关联未记录。",
+  "plugins.triage.review.rules.ignorePaths": "要忽略的路径",
+  "plugins.triage.review.rules.inlineThreshold": "行内评论的最低严重程度",
   "plugins.triage.surface.detail.entryIdentity": "条目详情",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} #{number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "无法读取此操作所需的会话。",

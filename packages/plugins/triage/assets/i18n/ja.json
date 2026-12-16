@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "設定済みのアクション",
   "plugins.triage.approval.configured.sessionStatus": "セッションの状態",
   "plugins.triage.review.relationNotRecorded": "レビューを開始しました。関連付けは記録されていません。",
+  "plugins.triage.review.rules.ignorePaths": "無視するパス",
+  "plugins.triage.review.rules.inlineThreshold": "インラインコメントする最低の重大度",
   "plugins.triage.surface.detail.entryIdentity": "項目の詳細",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} #{number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "この操作に使うセッションを読み込めませんでした。",

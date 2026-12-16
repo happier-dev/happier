@@ -1,8 +1,11 @@
 import * as React from 'react';
+import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -565,6 +568,119 @@ describe('workflow editor declared bindings', () => {
         expect(screen.findByTestId('editor-action-plugin-field-topic')).not.toBeNull();
         expect(screen.findByTestId('editor-action-plugin-field-oldField')).not.toBeNull();
         expect(changed).toHaveBeenCalledTimes(1);
+    });
+    it('sets, clears and reopens the review options the real Prepare Action declares', async () => {
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        // The shipped declaration, completed as the daemon completes it, so the test fails if the Action stops declaring them.
+        const localId = 'entries/prepare-pull-request-review-v1';
+        const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/triage.json', import.meta.url)));
+        const action = manifest.contributes.actions.find(candidate => candidate.id === localId)!;
+        const completed = normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema)!;
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: manifest.displayName, version: manifest.version,
+                enabled: true, source: { kind: 'path', locator: '/plugins/triage' } } },
+            actionsById: { [`${manifest.id}/${localId}`]: { id: localId, pluginId: manifest.id, occurrenceId: 'occurrence-a',
+                title: action.title, scopes: action.scopes, surfaces: action.surfaces, execution: { target: 'daemon' },
+                dangerLevel: action.dangerLevel, available: true,
+                confirmation: action.confirmation, confirmationWhen: action.confirmationWhen,
+                inputHints: overlayPluginActionAuthoredInputHintsV2(completed, action.inputHints) } } });
+        machineRpc.mockResolvedValue({ protocolVersion: 1, projection });
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'prepare', actionId: `${manifest.id}/actions/${localId}`,
+            input: { sessionId: { kind: 'literal', value: 'session-a' } } };
+        let saved = initial;
+        const changed = vi.fn();
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'prepare', name: 'Review',
+            definition: createWorkflowDefinitionFixture({ blocks: [initial] }) });
+        function Editor() {
+            const [block, setBlock] = React.useState(saved);
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} composerScope={{ kind: 'machine', machineId: 'machine-a' }}
+                selected ordinal={1} total={1} actions={[]} onSelect={() => {}} testIDPrefix="editor"
+                onChangeBlock={next => { saved = next; changed(); setBlock(next); }} />;
+        }
+        const row = 'editor-action-prepare-field-reviewRules';
+        const paths = `${row}-literal:reviewRules.ignorePaths`;
+        // What a saved Workflow keeps is JSON: each opening reads it back through that.
+        const open = async (block: WorkflowActionLeafV1) => {
+            saved = JSON.parse(JSON.stringify(block));
+            changed.mockClear();
+            const screen = await renderScreen(<Editor />);
+            await vi.waitFor(() => expect(screen.findByTestId('editor-action-prepare-more-settings')).not.toBeNull());
+            return screen;
+        };
+        const severity = (screen: Awaited<ReturnType<typeof open>>) => screen.root.findAll(node =>
+            node.props.field?.path === 'reviewRules.inlineThreshold' && typeof node.props.onChange === 'function')[0]!;
+
+        const first = await open(initial);
+        expect(first.findByTestId(row)).toBeNull();
+        await first.pressByTestIdAsync('editor-action-prepare-more-settings');
+        // Both inputs the Action takes stay in the form, and neither one's own fields became required of the other.
+        expect(first.findByTestId('editor-action-prepare-field-comparisonSource')).not.toBeNull();
+        expect(first.findByTestId('editor-action-prepare-field-expectedHeadSha-required')).toBeNull();
+        await first.pressByTestIdAsync(`${row}-set`);
+        // Open for its fields, with nothing written until one has a value.
+        expect(changed).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(severity(first).props.options.map((option: { label: string }) => option.label))
+            .toEqual(['Blocker', 'High', 'Medium', 'Low', 'Nit']));
+        await act(async () => first.changeTextByTestId(paths, 'dist/**\ndocs/**'));
+        await act(async () => severity(first).props.onChange('high'));
+        const both = { ...initial.input, reviewRules: { kind: 'literal', value: { ignorePaths: ['dist/**', 'docs/**'], inlineThreshold: 'high' } } };
+        expect(saved.input).toEqual(both);
+        await first.unmount();
+
+        const reopened = await open(saved);
+        expect(reopened.findByTestId(paths)?.props.value).toBe('dist/**\ndocs/**');
+        expect(severity(reopened).props.value).toBe('high');
+        expect(changed).not.toHaveBeenCalled();
+        await act(async () => reopened.changeTextByTestId(paths, ''));
+        expect(saved.input).toEqual({ ...initial.input, reviewRules: { kind: 'literal', value: { inlineThreshold: 'high' } } });
+        await reopened.unmount();
+
+        // Its last field emptied, the group is no longer an input, and its field stays to type in.
+        const last = await open({ ...initial, input: { ...initial.input, reviewRules: { kind: 'literal', value: { ignorePaths: ['dist/**'] } } } });
+        await act(async () => last.changeTextByTestId(paths, ''));
+        expect(saved.input).toEqual(initial.input);
+        await act(async () => last.changeTextByTestId(paths, 'docs/**'));
+        expect(saved.input.reviewRules).toEqual({ kind: 'literal', value: { ignorePaths: ['docs/**'] } });
+        await chooseDropdownMenuItem(last, `${row}-input-0-actions`, 'remove');
+        expect(saved.input).toEqual(initial.input);
+        expect(last.findByTestId(paths)).toBeNull();
+        await last.unmount();
+
+        // The built-in review binds the group to a Workflow input; a fixed value in its place starts as the group's fields.
+        const bound = await open({ ...initial, input: { ...initial.input, reviewRules: { kind: 'input', name: 'reviewRules' } } });
+        await chooseDropdownMenuItem(bound, `${row}-input-0-value-trigger`, '$fixed');
+        expect(saved.input).toEqual(initial.input);
+        await act(async () => severity(bound).props.onChange('low'));
+        expect(saved.input.reviewRules).toEqual({ kind: 'literal', value: { inlineThreshold: 'low' } });
+        await bound.unmount();
+
+        const resolved: WorkflowActionLeafV1 = {
+            ...initial,
+            input: { ...initial.input, kind: { kind: 'literal', value: 'resolvedPullRequestForSession' } },
+        };
+        const reopenedResolved = await open(resolved);
+        await reopenedResolved.pressByTestIdAsync('editor-action-prepare-more-settings');
+        expect(reopenedResolved.findByTestId('editor-action-prepare-field-kind')).not.toBeNull();
+        expect(reopenedResolved.findByTestId(row)).toBeNull();
+        expect(saved.input).toEqual(resolved.input);
+        expect(changed).not.toHaveBeenCalled();
+    });
+    it.each([
+        { actionId: 'mcp.rules.set', key: 'items', before: [{ serverId: 'github', name: 'GitHub' }], after: [{ serverId: 'github', name: 'GitHub' }, { serverId: 'linear', name: 'Linear' }] },
+        { actionId: 'machines.presets.create', key: 'recipients', before: [{ accountId: 'account-b' }], after: [{ accountId: 'account-c' }] },
+    ])('keeps the saved $key list of $actionId readable and editable as a list', async ({ actionId, key, before, after }) => {
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'list', actionId, input: { [key]: { kind: 'literal', value: before } } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'list', name: 'List',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+            actions={[]} onSelect={() => {}} onChangeBlock={changed} testIDPrefix="editor" />);
+        const list = `editor-action-list-field-${key}-input-0-literal`;
+        expect(JSON.parse(screen.findByTestId(list)?.props.value)).toEqual(before);
+        expect(changed).not.toHaveBeenCalled();
+        await act(async () => screen.changeTextByTestId(list, JSON.stringify(after)));
+        expect(changed.mock.lastCall?.[0].input[key]).toEqual({ kind: 'literal', value: after });
     });
 });
 

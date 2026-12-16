@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "Konfigurierte Aktion",
   "plugins.triage.approval.configured.sessionStatus": "Sitzungsstatus",
   "plugins.triage.review.relationNotRecorded": "Review gestartet. Die Verknüpfung wurde nicht gespeichert.",
+  "plugins.triage.review.rules.ignorePaths": "Zu ignorierende Pfade",
+  "plugins.triage.review.rules.inlineThreshold": "Niedrigster Schweregrad für Inline-Kommentare",
   "plugins.triage.surface.detail.entryIdentity": "Eintragsdetails",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} Nr. {number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "Die Sitzungen für diese Aktion konnten nicht gelesen werden.",

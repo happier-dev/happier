@@ -4810,6 +4810,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.resource.unavailable": "这些详情暂不可用",
   "plugins.triage.resource.unavailableDescription": "请在 GitHub 上打开此资源，或在连接可用后重试。",
   "plugins.triage.review.relationNotRecorded": "审查已开始。关联未记录。",
+  "plugins.triage.review.rules.ignorePaths": "要忽略的路径",
+  "plugins.triage.review.rules.inlineThreshold": "行内评论的最低严重程度",
   "plugins.triage.reviews.unavailable": "无法打开此评审",
   "plugins.triage.reviewSkip.author.bot": "机器人",
   "plugins.triage.reviewSkip.author.human": "人",

@@ -35,6 +35,7 @@ import { WorkflowActionFieldTextValue, WorkflowBindingRow, WorkflowValueReferenc
 import { WorkflowActionTextFieldEditor } from './WorkflowActionTextFieldEditor';
 
 const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
+const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
 
 /** Typed words, so values can sit inside them: a text, URL or long-text field a command does not take literally. */
 function textCapable(hint: EffectiveActionInputField | null, literalOnly: boolean): boolean {
@@ -44,6 +45,24 @@ function textCapable(hint: EffectiveActionInputField | null, literalOnly: boolea
 /** The literal a newly set field starts from: an empty selection for a multi-select, empty text otherwise. */
 function initialActionFieldLiteral(hint: EffectiveActionInputField | null): WorkflowActionFieldBindingV1 {
     return { kind: 'literal', value: hint?.widget === 'multiselect' ? [] : '' };
+}
+
+const EMPTY_GROUP = { kind: 'literal', value: {} } as const satisfies WorkflowActionFieldBindingV1;
+
+/** `items.[].serverId`, `sources.0.setup`: the path goes through a list's items rather than an object's members. */
+function namesListItem(path: string): boolean {
+    return path.split('.').some(segment => segment === '[]' || /^\d+$/.test(segment));
+}
+
+/** An optional group without its emptied fields, or `undefined` once nothing is left. Members no field declares stay as they are. */
+function withoutEmptiedFields(value: unknown, path: string, fields: readonly EffectiveActionInputField[]): unknown {
+    if (fields.some(field => field.path === path)) {
+        return value === '' || (Array.isArray(value) && value.length === 0) ? undefined : value;
+    }
+    if (typeof value !== 'object' || value === null || Array.isArray(value) || !fields.some(field => field.path.startsWith(`${path}.`))) return value;
+    const kept = Object.entries(value).map(([key, member]) => [key, withoutEmptiedFields(member, `${path}.${key}`, fields)] as const)
+        .filter(([, member]) => member !== undefined);
+    return kept.length === 0 ? undefined : Object.fromEntries(kept);
 }
 
 type ActionFieldRow = Readonly<{
@@ -57,9 +76,11 @@ type ActionFieldRow = Readonly<{
 }>;
 
 /**
- * One row per top-level binding. Required nested controls edit their parent
- * literal together when the Action has no separate control for that parent.
- * Previously bound input without a current declaration stays visible.
+ * One row per top-level binding. Nested controls edit their parent literal
+ * together when the Action has no separate control for that parent; a group
+ * with no required field is optional, so it waits and is removed like any
+ * optional field. Previously bound input without a current declaration stays visible,
+ * and so does an optional group that names list items: fields cannot edit a list in place.
  */
 function resolveActionFieldRows(fields: readonly EffectiveActionInputField[], input: WorkflowActionLeafV1['input']): readonly ActionFieldRow[] {
     const rows: ActionFieldRow[] = [];
@@ -85,9 +106,10 @@ function resolveActionFieldRows(fields: readonly EffectiveActionInputField[], in
         });
     }
     for (const [key, group] of nested) {
-        if (seen.has(key) || group.some(field => field.widget === 'secret') || !group.some(field => field.required)) continue;
+        const required = group.some(field => field.required === true);
+        if (seen.has(key) || group.some(field => field.widget === 'secret' || (!required && namesListItem(field.path)))) continue;
         seen.add(key);
-        rows.push({ key, label: formatWorkflowFieldLabel(key), required: true, hint: null, nestedFields: group });
+        rows.push({ key, label: formatWorkflowFieldLabel(key), required, hint: null, nestedFields: group });
     }
     for (const key of Object.keys(input)) {
         if (seen.has(key)) continue;
@@ -148,17 +170,21 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         () => authoredHostSpec ?? findWorkflowActionSpec(block.actionId, catalog.specs, { authored: true }),
         [authoredHostSpec, block.actionId, catalog.specs],
     );
+    // An optional group is open for its fields before any has a value, and stays open while its last one is retyped.
+    const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(NO_OPEN_GROUPS);
+    const shownInput = React.useMemo<WorkflowActionLeafV1['input']>(() => !props.selected || openGroups.size === 0 ? block.input
+        : { ...Object.fromEntries([...openGroups].map(key => [key, EMPTY_GROUP])), ...block.input }, [block.input, openGroups, props.selected]);
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
         const rows = resolveActionFieldRows(fields.map(({ field }) => field), block.input);
         const offeredOptions = new Set(rows.flatMap(row => {
             if (!row.nestedFields) return [row.key];
-            if (!props.selected || block.input[row.key]?.kind !== 'literal') return [];
+            if (!props.selected || shownInput[row.key]?.kind !== 'literal') return [];
             return row.nestedFields.filter(field => field.widget === 'select' || field.widget === 'multiselect' || field.inputType)
                 .map(field => field.path);
         }));
         return { requests: fields.filter(({ field }) => offeredOptions.has(field.path)), rows };
-    }, [block, spec, props.selected]);
+    }, [block, spec, props.selected, shownInput]);
     const fieldOptions = useInputFieldOptions({ machineId: catalogScope.machineId, sessionId: catalogScope.sessionId, serverId: catalogScope.serverId,
         enabled: editable && spec !== null && spec.projectionError === undefined,
         requests });
@@ -180,13 +206,26 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     // The selected step can disclose the other optional settings (owner 2026-11-06, lab round 1106 F1).
     const [allSettingsShown, setAllSettingsShown] = React.useState(false);
     const quietRows = !editable || allSettingsShown ? NO_ROWS : rows.filter((row) =>
-        block.input[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required && props.fieldIssues?.[row.key] === undefined);
+        shownInput[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required && props.fieldIssues?.[row.key] === undefined);
     const shownRows = quietRows.length === 0 ? rows : rows.filter((row) => !quietRows.includes(row));
     const moreSettingsShown = quietRows.length > 0 && props.selected === true;
 
     const setBinding = (key: string, binding: WorkflowActionFieldBindingV1 | undefined) => {
         const { [key]: _previous, ...rest } = block.input;
         props.onChangeBlock({ ...block, input: binding === undefined ? rest : { ...rest, [key]: binding } });
+    };
+    const setGroupOpen = (key: string, open: boolean) => setOpenGroups(current => {
+        if (current.has(key) === open) return current;
+        const next = new Set(current);
+        if (open) next.add(key);
+        else next.delete(key);
+        return next;
+    });
+    const bindGroup = (key: string, value: unknown, fields: readonly EffectiveActionInputField[]) => {
+        setGroupOpen(key, true);
+        const kept = withoutEmptiedFields(value, key, fields);
+        if (kept === undefined && block.input[key] === undefined) return;
+        setBinding(key, kept === undefined ? undefined : { kind: 'literal', value: kept as Extract<WorkflowValueReference, { kind: 'literal' }>['value'] });
     };
 
     return (
@@ -227,14 +266,15 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.actionUnavailable', { action: displayName })}</Text> : rows.length === 0 ? spec === null ? null : (
                 <Text style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.noFields')}</Text>
             ) : <>{shownRows.map((row) => {
-                const binding = block.input[row.key];
-                const initialLiteral = spec?.initialInput?.[row.key];
+                const binding = shownInput[row.key];
+                const initialLiteral = spec?.initialInput?.[row.key] ?? (row.nestedFields === undefined ? undefined : EMPTY_GROUP.value);
+                const optionalGroup = row.required ? undefined : row.nestedFields;
                 const fieldId = `${rowPrefix}-field-${row.key}`;
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
                 const typed = binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
                 const unsetLabel = row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
-                const bindLiteral = (next: unknown) => setBinding(row.key, unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
+                const bindLiteral = (next: unknown) => optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
                     ? undefined : { kind: 'literal', value: next as Extract<WorkflowValueReference, { kind: 'literal' }>['value'] });
                 // The field's own control for a literal. Unset, a field with a declared default reads that default as its
                 // value; a chosen value never does, so one whose choices are still loading never reads as the default.
@@ -289,8 +329,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         }}
                         // A declared default is already a value: pressing it opens its field rather than binding an empty one.
                         onSet={() => {
-                            if (unsetLabel === undefined) setBinding(row.key, row.nestedFields === undefined
-                                ? initialActionFieldLiteral(row.hint) : { kind: 'literal', value: initialLiteral ?? {} });
+                            if (row.nestedFields !== undefined) bindLiteral(initialLiteral);
+                            else if (unsetLabel === undefined) setBinding(row.key, initialActionFieldLiteral(row.hint));
                             props.onSelect();
                         }}
                         editorOwnsLabel={typed}
@@ -376,7 +416,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                                 {...(chosenLiteral === undefined ? {} : { renderLiteral: chosenLiteral })}
                                 literalDisplayLabel={binding.kind === 'literal' && chosenLiteral === undefined
                                     ? formatWorkflowExecutionLiteral(binding.value, row.key) : null}
-                                {...(row.required ? {} : { onRemove: () => setBinding(row.key, undefined), label: row.label })}
+                                {...(row.required ? {} : { onRemove: () => { setGroupOpen(row.key, false); setBinding(row.key, undefined); }, label: row.label })}
                                 testIDPrefix={fieldId}
                             />
                         )}

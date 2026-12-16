@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "Action configurée",
   "plugins.triage.approval.configured.sessionStatus": "État de la session",
   "plugins.triage.review.relationNotRecorded": "La revue a démarré. Le lien n’a pas été enregistré.",
+  "plugins.triage.review.rules.ignorePaths": "Chemins à ignorer",
+  "plugins.triage.review.rules.inlineThreshold": "Gravité minimale pour commenter dans le code",
   "plugins.triage.surface.detail.entryIdentity": "Détails de l’élément",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} n° {number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "Impossible de consulter les sessions pour cette action.",

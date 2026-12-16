@@ -19,6 +19,8 @@
   "plugins.triage.approval.configured.reference": "Acció configurada",
   "plugins.triage.approval.configured.sessionStatus": "Estat de la sessió",
   "plugins.triage.review.relationNotRecorded": "La revisió ha començat. No s’ha registrat el vincle.",
+  "plugins.triage.review.rules.ignorePaths": "Camins que cal ignorar",
+  "plugins.triage.review.rules.inlineThreshold": "Gravetat mínima per comentar en línia",
   "plugins.triage.surface.detail.entryIdentity": "Detalls de l’entrada",
   "plugins.triage.surface.detail.numberedIdentity": "{kind} núm. {number}",
   "plugins.triage.surface.session.sessionCandidatesUnavailable": "No s’han pogut consultar les sessions per a aquesta acció.",

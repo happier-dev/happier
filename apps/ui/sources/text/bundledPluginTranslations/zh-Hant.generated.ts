@@ -4810,6 +4810,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.resource.unavailable": "這些詳細資料目前無法使用",
   "plugins.triage.resource.unavailableDescription": "請在 GitHub 上開啟此資源，或在連線可用後重試。",
   "plugins.triage.review.relationNotRecorded": "審查已開始。關聯未記錄。",
+  "plugins.triage.review.rules.ignorePaths": "要忽略的路徑",
+  "plugins.triage.review.rules.inlineThreshold": "行內留言的最低嚴重程度",
   "plugins.triage.reviews.unavailable": "無法開啟此審查",
   "plugins.triage.reviewSkip.author.bot": "機器人",
   "plugins.triage.reviewSkip.author.human": "人",
