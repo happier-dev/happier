@@ -61,10 +61,6 @@ if (args[0] === 'view' && args[2] === 'dist.integrity') {
 if (args[0] === 'view' && args[2] === 'dist-tags') {
   state.distTagQueries = (state.distTagQueries ?? 0) + 1;
   writeState();
-  if (mode === 'stale-tag' && state.distTagAdds > 0 && state.distTagQueries === 2) {
-    process.stdout.write(JSON.stringify(state.previousDistTags ?? {}) + '\\n');
-    process.exit(0);
-  }
   process.stdout.write(JSON.stringify(state.distTags ?? {}) + '\\n');
   process.exit(0);
 }
@@ -107,7 +103,7 @@ process.exit(2);
   return binDir;
 }
 
-function runNpmPublication(tmpDir, mode, initialState, { npmToken = false, cancelOnWait = false, expectedVersion } = {}) {
+function runNpmPublication(tmpDir, mode, initialState, { npmToken = false, oidc = true, cancelOnWait = false, expectedVersion } = {}) {
   const { tarballPath, integrity } = createTarball(tmpDir);
   const statePath = path.join(tmpDir, 'state.json');
   const callsPath = path.join(tmpDir, 'npm-calls.jsonl');
@@ -133,7 +129,10 @@ Atomics.wait = (_array, _index, _value, milliseconds) => {
     NPM_STUB_CALLS: callsPath,
     NPM_STUB_INTEGRITY: integrity,
     NPM_STUB_CANCEL_ON_WAIT: String(cancelOnWait),
-    GITHUB_ACTIONS: 'false',
+    GITHUB_ACTIONS: String(oidc),
+    ACTIONS_ID_TOKEN_REQUEST_URL: oidc ? 'https://oidc.example.test' : '',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: oidc ? 'oidc-fixture' : '',
+
     NODE_AUTH_TOKEN: npmToken ? 'npm-token-for-test' : '',
     NPM_TOKEN: npmToken ? 'npm-token-for-test' : '',
   };
@@ -223,65 +222,22 @@ test('pipeline npm publish script supports dry-run and derives dist-tag from cha
   assert.match(outGithub, /--provenance/, 'GitHub Actions default should enable npm provenance');
 });
 
-test('pipeline npm publish uses isolated npmrc when NPM_TOKEN is provided', async () => {
+test('local npm publication refuses legacy tokens and directs operators to the release graph', (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-token-'));
-  const tarballDir = path.join(tmpDir, 'dist', 'release-assets', 'cli');
-  fs.mkdirSync(tarballDir, { recursive: true });
-  const tarballPath = path.join(tarballDir, 'happier-cli-v0.0.0-preview.tgz');
-  fs.writeFileSync(tarballPath, 'dummy', 'utf8');
-
-  const out = execFileSync(
-    process.execPath,
-    [
-      resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-tarball.mjs'),
-      '--channel',
-      'production',
-      '--tarball',
-      tarballPath,
-      '--dry-run',
-    ],
-    {
-      cwd: repoRoot,
-      env: { ...process.env, NPM_TOKEN: 'npm-token-for-test' },
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 30_000,
-    },
-  );
-
-  assert.match(out, /\[pipeline\] npm auth: using isolated npmrc/);
-  assert.doesNotMatch(out, /npm-token-for-test/, 'script output must never include the npm token');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const result = runNpmPublication(tmpDir, 'absent', { integrityQueries: 0 }, { oidc: false, npmToken: true });
+  assert.match(String(result.error?.stderr), /OIDC.*release graph/iu);
+  assert.deepEqual(result.calls, []);
 });
 
-test('pipeline npm publish skips an exact version, repairs its dist-tag, and verifies the repair', () => {
+test('pipeline npm publish skips an exact version already published at the requested dist-tag', (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-exact-'));
-  const result = runNpmPublication(tmpDir, 'exact', {
-    remoteIntegrity: undefined,
-    distTags: { latest: '1.2.2' },
-    integrityQueries: 0,
-  }, { npmToken: true });
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const result = runNpmPublication(tmpDir, 'exact', { distTags: { latest: '1.2.3' } });
   assert.equal(result.error, undefined);
-  assert.equal(result.state.publishCalls ?? 0, 0, 'exact integrity must skip npm publish');
-  assert.equal(result.state.distTagAdds, 1, 'wrong dist-tag must be repaired');
-  assert.equal(result.state.distTags.latest, '1.2.3');
-  assert.ok(result.calls.some((args) => args[0] === 'view' && args[2] === 'dist.integrity'));
-  assert.ok(result.calls.some((args) => args[0] === 'dist-tag' && args[1] === 'add'));
-});
-
-test('pipeline npm publish tolerates a stale read after an already-applied dist-tag repair', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-stale-tag-'));
-  const result = runNpmPublication(tmpDir, 'stale-tag', {
-    remoteIntegrity: undefined,
-    distTags: { latest: '1.2.2' },
-    integrityQueries: 0,
-  }, { npmToken: true });
-  assert.equal(result.error, undefined);
-  assert.equal(result.state.publishCalls ?? 0, 0, 'exact integrity must skip npm publish');
-  assert.equal(result.state.distTagAdds, 1, 'the dist-tag mutation must not be repeated');
-  assert.equal(result.state.distTagQueries, 3, 'read-only verification should retry after one stale response');
-  assert.equal(result.state.distTags.latest, '1.2.3');
-  const distTagReads = result.calls.filter((args) => args[0] === 'view' && args[2] === 'dist-tags');
-  assert.equal(distTagReads.every((args) => args.includes('--prefer-online')), true, 'every verification read must bypass stale npm cache data');
+  assert.equal(result.state.publishCalls ?? 0, 0);
+  assert.equal(result.state.distTagAdds ?? 0, 0);
+  assert.ok(result.calls.some((args) => args[0] === 'view' && args[2] === 'dist-tags' && args.includes('--prefer-online')));
 });
 
 test('accepted npm publication completes without registry readback or another mutation', () => {
@@ -304,7 +260,7 @@ test('pipeline npm publish refuses an unrepairable existing dist-tag mismatch wi
   assert.notEqual(result.error, undefined);
   assert.equal(result.state.publishCalls ?? 0, 0);
   assert.equal(result.state.distTagAdds ?? 0, 0);
-  assert.match(String(result.error?.stderr), /without a token for a separate dist-tag repair/);
+  assert.match(String(result.error?.stderr), /trusted publishing cannot repair a dist-tag separately/);
 });
 
 test('pipeline npm publish fails closed when the existing version has different integrity', () => {

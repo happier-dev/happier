@@ -32,7 +32,7 @@ export const COMMAND_HELP_NPM = {
     ],
     bullets: [
       'Dev/preview publishes temporary versions (no commit) using the rolling release-ring suffix (for example X.Y.Z-dev.<sequence>).',
-      'Local auth: uses NPM_TOKEN if set, otherwise falls back to your local npm login state.',
+      'Publishing uses GitHub OIDC through the release graph. Use --dry-run to inspect the local command.',
     ],
     examples: [
       'node scripts/pipeline/run.mjs npm-release --channel dev --publish-cli true --mode pack+publish',
@@ -56,7 +56,7 @@ export const COMMAND_HELP_NPM = {
       '--keychain-service <name>         (default: happier/pipeline).',
       '--keychain-account <name>',
     ],
-    bullets: ['Usually used by npm-release; use directly only when you already have a tarball.'],
+    bullets: ['Publishing uses GitHub OIDC through the release graph. Use --dry-run locally.'],
     examples: ['node scripts/pipeline/run.mjs npm-publish --channel dev --tarball dist/release-assets/cli/happier-cli.tgz --dry-run'],
   },
 

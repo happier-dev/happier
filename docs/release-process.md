@@ -561,9 +561,10 @@ HTTP 403 and 404 fail immediately. Retries replace partial asset files and retai
 the existing before/after release snapshot and source identity checks.
 
 A successful `npm publish` completes tarball publication without registry/CDN
-readback. Resume still checks existing-version integrity and repairs a stale
-dist-tag when authorized. A failed publish still checks whether its exact tarball
-landed before reporting failure.
+readback. On resume, an existing tarball must match both the expected integrity
+and dist-tag. Trusted publishing authorization applies to publication, so a
+mismatched dist-tag requires operator action. A failed publish still checks
+whether its exact tarball landed before reporting failure.
 
 When a hosted run fails, use native failed-job rerun if workflow code and
 candidate bytes are unchanged. If workflow control changed, resume the failed

@@ -25,7 +25,7 @@ function writePackageTarball(root, tarballPath) {
   execFileSync('tar', ['-czf', tarballPath, '-C', root, 'package']);
 }
 
-function runPublishTarball({ githubActions }) {
+function runPublishTarball({ provenance }) {
   const dir = makeTempDir();
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -55,8 +55,10 @@ function runPublishTarball({ githubActions }) {
     ...process.env,
     PATH: `${binDir}:${process.env.PATH ?? ''}`,
     // Ensure the script is the one deciding, not the outer environment.
-    NPM_CONFIG_PROVENANCE: '',
-    GITHUB_ACTIONS: githubActions ? 'true' : '',
+    NPM_CONFIG_PROVENANCE: provenance ?? '',
+    GITHUB_ACTIONS: 'true',
+    ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example.test',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'oidc-fixture',
     NPM_STUB_INTEGRITY: integrity,
     NPM_STUB_PUBLISHED: path.join(dir, 'published'),
   };
@@ -76,12 +78,12 @@ function runPublishTarball({ githubActions }) {
   );
 }
 
-test('publish-tarball sets NPM_CONFIG_PROVENANCE=false by default locally', () => {
-  const stdout = runPublishTarball({ githubActions: false });
+test('publish-tarball honors an explicit provenance override in the OIDC job', () => {
+  const stdout = runPublishTarball({ provenance: 'false' });
   assert.match(stdout, /NPM_CONFIG_PROVENANCE=false/);
 });
 
 test('publish-tarball sets NPM_CONFIG_PROVENANCE=true by default in GitHub Actions', () => {
-  const stdout = runPublishTarball({ githubActions: true });
+  const stdout = runPublishTarball({});
   assert.match(stdout, /NPM_CONFIG_PROVENANCE=true/);
 });
