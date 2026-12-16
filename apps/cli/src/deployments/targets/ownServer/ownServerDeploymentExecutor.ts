@@ -24,7 +24,7 @@ import { configuration as cliConfiguration } from '@/configuration';
 import { usesCapturedPromotionImages, usesCapturedPromotionSource } from '../../storedPromotionCandidate';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { createDeploymentExecEnvPortForHost, createDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
-import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
+import { createDeploymentPhaseGrantCustodyForHost, prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 import { createDeploymentSettlementNotices, createBackupSettlementNotices, readEnvironmentAlertDeliveryForHost } from '@/deployments/deploymentSettlementNotices';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
@@ -434,6 +434,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 ...(sourceOutput ? { onProgress: phase => recordDeploymentSourceProgress(sourceOutput, request.context, phase) } : {}),
             });
             const source = await sourcePort.materialize({ environmentId: environment.environment.id, deploymentId: materializationId }, { signal });
+            const custody = createDeploymentPhaseGrantCustodyForHost({ machineId: host.machineId,
+                installationId: source.installationId, installationXWingSeed: runtime.secrets.installationXWingSeed });
             try {
                 const manifest = (await readProjectManifest({ root: source.rootPath })).document;
                 if (manifest && manifest.status !== 'valid') refuse('deployment_invalid');
@@ -445,7 +447,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     prepare: async ({ phase }: Readonly<{ phase: 'build' | 'runtime' }>) => secretMaterial = await prepareEnvironmentSecretBindingsForLaunch({ ...runtime.secrets,
                         environmentId: environment.environment.id, machineId: host.machineId, installationId: source.installationId,
                         phase, requirements: manifest?.status === 'valid' ? manifest.manifest.environmentVariables : [],
-                        bindings: environment.content.bindings, railpack: railpack !== undefined, assertCurrent }),
+                        bindings: environment.content.bindings, railpack: railpack !== undefined, assertCurrent }, custody),
                 });
                 const referenceAddresses: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses']> = [];
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec: runtime.exec, envPort, source,
@@ -533,10 +535,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             || request.materialization.kind === 'restoration' ? 'rollback' : 'deploy',
                         signal, assertCurrent }) });
                 return { runtime, source, project, assertCurrent, stageOutput, referenceAddresses,
+                    async releaseRuntime() { custody.dispose(); await runtime.release(); },
                     get deliveredTelemetry() { return deliveredTelemetry; },
                     get telemetrySampling() { return telemetrySampling; },
                     homeServerIdentityId: expectedIdentity.homeServerIdentityId };
             } catch (error) {
+                custody.dispose();
                 await settleCleanup('Deployment prepare source abort', () => source.abort());
                 throw error;
             }
@@ -689,7 +693,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             }
             await settleCleanup('Restore recovery project dispose', () => recovery.project.dispose());
             await settleCleanup('Restore recovery source abort', () => recovery.source.abort());
-            await settleCleanup('Restore recovery runtime release', () => recovery.runtime.release());
+            await settleCleanup('Restore recovery runtime release', () => recovery.releaseRuntime());
         }
     }
 
@@ -1204,7 +1208,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         } finally {
             await settleCleanup('Deployment review project dispose', () => prepared.project.dispose());
             await settleCleanup('Deployment review source abort', () => prepared.source.abort());
-            await settleCleanup('Deployment review runtime release', () => prepared.runtime.release());
+            await settleCleanup('Deployment review runtime release', () => prepared.releaseRuntime());
         }
     }
 
@@ -1968,13 +1972,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 }
                 await settleCleanup('Retained project dispose', () => retained?.project.dispose());
                 await settleCleanup('Retained source abort', () => retained?.source.abort());
-                await settleCleanup('Retained runtime release', () => retained?.runtime.release());
+                await settleCleanup('Retained runtime release', () => retained?.releaseRuntime());
                 await settleCleanup('Candidate project dispose', () => candidate?.dispose());
                 await settleCleanup('Prepared project dispose', () => prepared.project.dispose());
                 if (abortSourceOnExit) {
                     await settleCleanup('Prepared source abort', () => prepared.source.abort());
                 }
-                await settleCleanup('Prepared runtime release', () => prepared.runtime.release());
+                await settleCleanup('Prepared runtime release', () => prepared.releaseRuntime());
                 await settleCleanup('Prepared stage output close', () => prepared.stageOutput?.close());
             }
         } catch (error) { return failure(failureCode(error, request.context.signal?.aborted === true), error); }

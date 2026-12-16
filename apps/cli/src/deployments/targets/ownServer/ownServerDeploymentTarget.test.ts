@@ -1,4 +1,5 @@
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as secretGrantCrypto from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { executeOwnServerDatabaseOperationForHost } from './databaseConnection';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
@@ -752,6 +753,7 @@ describe('own-server target at the Action host boundary', () => {
                     targetLinks: environment.targetLinks.map(({ targetLink }) => structuredClone(targetLink)) }) }
             : { status: 200, data: { ok: true, canManage: true,
             source: { id: environment.environment.projectSourceId, revision: 1, name: 'Source', audience: [], createdByAccountId: accountId,
+                owner: { kind: 'account', accountId },
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/app', cloneUrl: 'https://github.com/owner/app.git' }, protocol: 'https' } } } };
         });
@@ -5238,9 +5240,24 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             if (scenario === 'runtime_stage' || (retainedHealth && scenario !== 'retained_health_first_deploy')) {
                 phase('activation');
                 receipt.deployment.state = 'running';
-                expect(await target.executeMember({ request: { ...request, context: { ...request.context,
-                    operationProgress: { update(value) { sourceProgress.push(value); } } } }, machineId: 'machine-a', installationId: 'installation-a',
-                    phase: 'activate', selectedDeploymentId: receipt.deployment.id })).toMatchObject({ ok: true, state: 'running' });
+                // Observe the cryptographic boundary without substituting its implementation.
+                const opens = vi.spyOn(secretGrantCrypto, 'openMachineSecretGrantBoxV1');
+                try {
+                    expect(await target.executeMember({ request: { ...request, context: { ...request.context,
+                        operationProgress: { update(value) { sourceProgress.push(value); } } } }, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'activate', selectedDeploymentId: receipt.deployment.id })).toMatchObject({ ok: true, state: 'running' });
+                    if (scenario === 'runtime_stage') {
+                        const byGrant = new Map<string, number>();
+                        for (const [{ context }] of opens.mock.calls) {
+                            const key = Buffer.from(context).toString('base64');
+                            byGrant.set(key, (byGrant.get(key) ?? 0) + 1);
+                        }
+                        expect(byGrant.size).toBeGreaterThan(0);
+                        expect([...byGrant.values()]).toEqual([...byGrant.keys()].map(() => 1));
+                    }
+                } finally {
+                    opens.mockRestore();
+                }
             } else {
                 const executed = await target.execute(request);
                 expect(executed, JSON.stringify({ memberFailures, machineResults: receipt.content.machineResults }))

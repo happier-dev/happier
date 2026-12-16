@@ -16,6 +16,26 @@ import { listMissingProjectSecretRequirements, type ProjectSecretReferenceEnviro
 import type { DeploymentMissingRequiredSecretsV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { BackupDestinationOpenV1 } from '@happier-dev/plugin-sdk';
 
+/** A finite phase may render several command environments from the same grants. */
+export function createDeploymentPhaseGrantCustodyForHost(input: Readonly<{
+    machineId: string;
+    installationId: string;
+    installationXWingSeed: Uint8Array;
+}>) {
+    const opened = new Map<MachineSecretGrantV1, Promise<MachineSecretGrantContentV1 | null>>();
+    return {
+        open(grant: MachineSecretGrantV1) {
+            let result = opened.get(grant);
+            if (!result) {
+                result = openMachineSecretGrant({ ...input, grant });
+                opened.set(grant, result);
+            }
+            return result;
+        },
+        dispose() { opened.clear(); },
+    };
+}
+
 function missing(): never {
     throw new PluginError({ code: 'secret_missing', message: 'An exact current Environment binding is unavailable' });
 }
@@ -61,7 +81,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         { kind: 'secret' } | { kind: 'value' }>) => Promise<string | Readonly<{
             value: string; route: NonNullable<DeploymentReferenceAddressV1['route']>;
         }>>;
-}>) {
+}>, phaseCustody?: ReturnType<typeof createDeploymentPhaseGrantCustodyForHost>) {
     await input.assertCurrent();
     const aliases = input.buildVariableAliases;
     const aliasesRequired = input.railpack === true && input.phase === 'build';
@@ -121,10 +141,11 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         selected = [...variables, ...registryUses];
     }
     const grants = new Map(input.grants.map(grant => [machineSecretGrantSubjectKey(grant), grant]));
-    const openedGrants = new Map<string, MachineSecretGrantContentV1>();
+    const custody = phaseCustody ?? createDeploymentPhaseGrantCustodyForHost({ machineId: input.machineId,
+        installationId: input.installationId, installationXWingSeed: input.installationXWingSeed });
     const definitions = new Map<string, Readonly<{ name: string; value: string }>>();
     const referenceAddresses: DeploymentReferenceAddressV1[] = [];
-    const refs: { resourceId: string; resourceRevision: number }[] = [];
+    const refs = new Map<string, { resourceId: string; resourceRevision: number }>();
     const env: Record<string, string> = Object.create(null);
     const operationalValues = new Map<string, string>();
     const secretValues: string[] = [];
@@ -151,7 +172,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             for (const name of Object.keys(env)) delete env[name];
             secretValues.length = 0;
             redactedValues.clear();
-            openedGrants.clear();
+            if (!phaseCustody) custody.dispose();
             definitions.clear();
             operationalValues.clear();
         }
@@ -174,15 +195,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             }
             // Current binding admission already selected each use; shared
             // resource ciphertext is opened once per exact installed subject.
-            let opened = openedGrants.get(key);
-            if (!opened) {
-                opened = await openMachineSecretGrant({ grant, machineId: input.machineId,
-                    installationId: input.installationId, installationXWingSeed: input.installationXWingSeed }) ?? undefined;
-                if (opened) {
-                    openedGrants.set(key, opened);
-                    refs.push({ resourceId: ref.resourceId, resourceRevision: binding.source.resourceRevision });
-                }
-            }
+            const opened = await custody.open(grant);
+            if (opened) refs.set(key, { resourceId: ref.resourceId, resourceRevision: binding.source.resourceRevision });
             if (!opened || opened.kind !== 'secret' || binding.purpose === 'variable' && opened.value.length === 0) {
                 if (binding.purpose !== 'variable') return missing();
                 missingRequiredSecretNames.add(binding.name);
@@ -195,8 +209,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
                 : { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, name: binding.name } };
             const grant = grants.get(machineSecretGrantSubjectKey(subject));
             if (!grant) return missing();
-            const opened = await openMachineSecretGrant({ grant, machineId: input.machineId,
-                installationId: input.installationId, installationXWingSeed: input.installationXWingSeed });
+            const opened = await custody.open(grant);
             if (!opened || opened.kind !== 'environmentValues'
                 || !isDeepStrictEqual(opened.binding, { purpose: 'variable', phase: binding.phase,
                     name: binding.name, ...(binding.grantRef ? { grantRef: binding.grantRef } : {}) })
@@ -226,9 +239,10 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         if (binding.source.kind === 'secret') {
             const ref = parseSavedSecretRefV1(binding.source.ref);
             if (ref.kind !== 'shared_resource') return missing();
-            const opened = openedGrants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'secret',
+            const grant = grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'secret',
                 environmentId: input.environmentId, machineId: input.machineId, installationId: input.installationId,
                 resourceId: ref.resourceId, resourceRevision: binding.source.resourceRevision }));
+            const opened = grant && await custody.open(grant);
             if (!opened || opened.kind !== 'secret') return missing();
             const value = opened.value;
             if (binding.purpose === 'variable') {
@@ -301,7 +315,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         } finally { operationalValues.clear(); }
     }
     return {
-        env, operationalValues, secretValues, refs, referenceAddresses, telemetryEnvironmentNames,
+        env, operationalValues, secretValues, referenceAddresses, telemetryEnvironmentNames,
+        get refs() { return [...refs.values()]; },
         get telemetryTokenHash() { return telemetryTokenHash; },
         async resolveTelemetry(names: readonly string[]) {
             if (disposed) return missing();
