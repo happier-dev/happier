@@ -70,11 +70,11 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
   }
   type App = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
   /** The wake as the app runs it, counting each HTTP request it makes. */
-  function createWake(app: App, owner: Readonly<{ id: string; secretKey: Uint8Array }>) {
+  function createWake(app: App, requester: Readonly<{ id: string; secretKey?: Uint8Array }>) {
     const requests: string[] = [];
     const request = async (method: 'GET' | 'POST', url: string, payload?: object) => {
       requests.push(`${method} ${url.split('?')[0]}`);
-      const response = await app.inject({ method, url, headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, ...(payload ? { payload } : {}) });
+      const response = await app.inject({ method, url, headers: { 'x-test-user-id': requester.id, ...protocolHeaders }, ...(payload ? { payload } : {}) });
       if (response.statusCode !== 200) throw Object.assign(new Error(response.body), { status: response.statusCode });
       return response.json();
     };
@@ -83,8 +83,9 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       randomBytes: tweetnacl.randomBytes,
       readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
       openKeys: async census => {
+        assert(requester.secretKey, 'A member wake must not receive the owner’s key census');
         const dataKey = census.dataEncryptionKey ? openEncryptedDataKeyEnvelopeV1({
-          envelope: privacyKit.decodeBase64(census.dataEncryptionKey), recipientSecretKeyOrSeed: owner.secretKey }) : null;
+          envelope: privacyKit.decodeBase64(census.dataEncryptionKey), recipientSecretKeyOrSeed: requester.secretKey }) : null;
         return dataKey ? { dataKey, provenanceDataKey: null } : null;
       },
       commit: input => request('POST', `/v1/artifacts/${input.artifactId}/access/key-envelopes`, input),
