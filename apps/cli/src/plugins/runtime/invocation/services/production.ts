@@ -38,6 +38,7 @@ import type { ExecSystemToolServiceV1 } from '../../exec/privateContract';
 import {
     bindDeclaredEventSubscriptions,
     createStablePluginEventsBroker,
+    PluginEventDeliveryCancelled,
     type DeclaredEventSubscriptionRegistration,
     type PluginInvocationEventsHost,
     type StablePluginEventsBroker,
@@ -368,11 +369,13 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 });
                 listenerDiagnosticLoggers.set(subscriptionIdentity, logger);
             }
+            const cancelled = error instanceof PluginEventDeliveryCancelled;
             logger.diagnostic({
-                code: 'plugin_event_listener_failed',
-                severity: 'error',
-                message: 'Plugin event listener failed',
+                code: cancelled ? error.code : 'plugin_event_listener_failed',
+                severity: cancelled ? 'warning' : 'error',
+                message: cancelled ? error.message : 'Plugin event listener failed',
                 details: {
+                    sequence: publication.event.sequence,
                     event: {
                         pluginId: publication.event.ref.pluginId,
                         localId: publication.event.ref.localId,

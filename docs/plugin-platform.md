@@ -2856,9 +2856,16 @@ existing Home-qualified demand owner before executable supplies are available.
 This discovery read does not select or authorize a source. Hidden Discussions,
 unrelated online Machines and reference-only plugins do not acquire that projection.
 Explicit startup activation remains unconditional. Continuous background services
-and Event subscriptions retain their startup lifecycle unless the declaration
-selects configuration demand below. Source custody, exact occurrence checks and retirement
-continue to govern both bundled and installed plugins.
+retain their startup lifecycle unless the declaration selects configuration demand
+below. When an admitted daemon plugin's only runtime registrations are Event
+subscriptions, its subscriptions bind before startup publication. A matching
+Event that passes the filter activates that exact occurrence. The broker delivers
+matching Events in order for each subscription. When a successor serves the same
+registration, source custody, and Account audience, admitted Events stay on the
+same delivery queue. If publication removes the registration or changes its
+custody or audience, undelivered Events receive the
+`plugin_events_delivery_cancelled` diagnostic. Subscriptions with configuration
+activation bind after the plugin activates.
 
 In 0.3 development source, optional `activation.configuration` selects positive
 startup demand from `accountCollections: [{ pluginId, collectionId }]`,

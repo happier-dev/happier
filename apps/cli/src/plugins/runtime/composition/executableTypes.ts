@@ -739,7 +739,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     startAdoptedBackgroundServices?(): void;
     /** Makes this registry's declared event handlers effect-capable at the
      * synchronous daemon publication boundary. */
-    publishDeclaredEventSubscriptions?(): void;
+    publishDeclaredEventSubscriptions?(serving?: ResolvedExecutablePluginRuntimeRegistry, changedPluginIds?: readonly string[]): void;
     /** Fences this registry's live push subscriptions — declared event handlers
      * and mounted UI resource watches — synchronously while lease-delayed
      * registry disposal remains pending. */
@@ -751,6 +751,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     /** Retains one serving plugin's activation component for a successor registry. */
     retainPluginActivationComponent?(pluginId: string): PluginRuntimeActivationRegistryLease | null;
     pendingPluginActivations?: Awaited<ReturnType<typeof activatePluginRuntimeRegistry>>['pendingPluginActivations'];
+    /** Live manifest subscriptions whose broker deliveries may cross an exact occurrence handover. */
+    declaredEventSubscriptionBindings?: ReadonlyMap<string, import('../invocation/services/events').DeclaredEventSubscriptionBindings>;
     /** Completes the existing retention from the registry serving at publication. */
     retainLatePluginActivations?(
         serving: ResolvedExecutablePluginRuntimeRegistry,

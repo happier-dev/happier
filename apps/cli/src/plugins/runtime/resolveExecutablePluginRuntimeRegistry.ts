@@ -19,7 +19,7 @@ import { deploymentUnavailableDiagnostic } from '@/deployments/deploymentFailure
 import { createAccountMachineSourceDeclarationReader } from './invocation/actions/accountMachineSourceDeclarations';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { createProductionPluginSettingsHostFactory } from './invocation/services/settingsHost';
-import { createPluginInvocationHostEventsService, createStablePluginEventsBroker } from './invocation/services/events';
+import { createPluginInvocationHostEventsService, createStablePluginEventsBroker, type DeclaredEventHandler, type DeclaredEventSubscriptionRegistration } from './invocation/services/events';
 import { resolveAgentAccountSettingsApplicationContext } from './agentPluginSettings';
 import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOperation';
@@ -194,6 +194,7 @@ import {
     collectActivationTargets,
     deriveActivationTargetRegistrationRights,
     isAutomaticActivationSuppressedByMachineRoles,
+    shouldActivateTargetOnEventDemand,
     type ActivationTarget,
 } from './lifecycle/activation/targets';
 import {
@@ -4723,10 +4724,32 @@ export async function resolveExecutablePluginRuntimeRegistry(
     let configurationActivationObserver: Awaited<ReturnType<typeof observePluginConfigurationActivation>> | undefined;
     let configurationActivationStart: Promise<void> | undefined;
     let declaredEventSubscriptionsPublished = false;
-    const publishDeclaredEventSubscriptions = (): void => {
-        if (!consumerAssembly.isOccurrenceCurrent()) return;
-        declaredEventSubscriptionsPublished = true;
+    const isSameServingPluginOccurrence = (serving: ResolvedExecutablePluginRuntimeRegistry, pluginId: string): boolean => {
+        const occurrence = candidateOccurrenceIdsByPluginId.get(pluginId);
+        const custody = admittedPluginSourceCustodiesByPluginId.get(pluginId);
+        if (!occurrence || !custody || serving.readPluginOccurrenceId(pluginId) !== occurrence) return false;
+        const servingCustody = serving.readPluginSourceCustody?.(pluginId);
+        return !!servingCustody && pluginSourceCustodyEqual(custody, servingCustody);
     };
+    const publishDeclaredEventSubscriptions: NonNullable<ResolvedExecutablePluginRuntimeRegistry['publishDeclaredEventSubscriptions']> =
+        (serving, changedPluginIds = []) => {
+            if (!consumerAssembly.isOccurrenceCurrent()) return;
+            const previousBindings = serving?.declaredEventSubscriptionBindings;
+            if (serving && previousBindings?.size && previousBindings !== declaredEventSubscriptionBindings) {
+                const changed = new Set(changedPluginIds);
+                for (const [key, binding] of declaredEventSubscriptionBindings) {
+                    const previous = previousBindings.get(key);
+                    if (previous) binding.retainDeliveryQueuesFrom(previous, pluginId =>
+                        !changed.has(pluginId) && isSameServingPluginOccurrence(serving, pluginId));
+                }
+            }
+            declaredEventSubscriptionsPublished = true;
+            // No current route admitted these remaining queues. Cancel them
+            // at publication even when another caller still leases the old registry.
+            if (previousBindings && previousBindings !== declaredEventSubscriptionBindings) {
+                for (const previous of previousBindings.values()) previous.cancelDeliveryQueues();
+            }
+        };
     /**
      * Hand declared event delivery to the successor synchronously at
      * publication, while retiring mounted UI watches only for occurrences that
@@ -4744,40 +4767,97 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (pluginIds) uiResourceWatches?.retirePlugins(pluginIds);
         else uiResourceWatches?.retire();
     };
-    async function refreshDeclaredEventSubscriptionBindings(): Promise<boolean> {
-        let activationChanged = false;
+    const eventDemandPluginIds = new Set(activationTargets.filter(shouldActivateTargetOnEventDemand)
+        .map(target => target.pluginId));
+    type EventSubscriptionBindingCandidate = Readonly<{
+        registration: DeclaredEventSubscriptionRegistration;
+        isCurrent(): boolean;
+    }>;
+    function* readEventSubscriptionBindingCandidates(includeDormant: boolean): Iterable<EventSubscriptionBindingCandidate> {
         for (const entry of activatedRegistry.targetRegistrations) {
-            if (entry.registration.family !== 'events') continue;
-            if (!activatedRegistry.activatedPluginIds.has(entry.pluginId)) continue;
-            const key = `${entry.pluginId}\u0000${entry.occurrenceId}\u0000${entry.registration.localId}`;
-            if (declaredEventSubscriptionBindings.has(key)) continue;
-            const pluginVersion = [...activatedRegistry.targetActivationFacts].reverse().find((fact) => (
-                fact.pluginId === entry.pluginId
-                && fact.status === 'active'
+            if (entry.registration.family !== 'events' || !activatedRegistry.activatedPluginIds.has(entry.pluginId)) continue;
+            const registration = entry.registration;
+            const pluginVersion = [...activatedRegistry.targetActivationFacts].reverse().find(fact => (
+                fact.pluginId === entry.pluginId && fact.status === 'active'
             ))?.pluginVersion;
             if (!pluginVersion) {
-                throw new Error(`Active event subscription '${entry.pluginId}/${entry.registration.localId}' has no activation identity`);
+                throw new Error(`Active event subscription '${entry.pluginId}/${registration.localId}' has no activation identity`);
             }
-            const registration = entry.registration;
+            const handler: DeclaredEventHandler = (payload, context) =>
+                Reflect.apply(registration.value, undefined, [payload, context]);
+            yield {
+                registration: {
+                    pluginId: entry.pluginId,
+                    pluginVersion,
+                    occurrenceId: entry.occurrenceId,
+                    localId: registration.localId,
+                    ...(eventDemandPluginIds.has(entry.pluginId) ? {
+                        prepareHandler: () => {
+                            const pending = activatedRegistry.pendingPluginActivations.get(entry.pluginId);
+                            return pending ? pending.result.then(() => handler) : handler;
+                        },
+                    } : { handler }),
+                },
+                isCurrent: () => isPluginConsumerCurrent(entry.pluginId)
+                    && activatedRegistry.targetRegistrations.includes(entry)
+                    && activatedRegistry.activatedPluginIds.has(entry.pluginId),
+            };
+        }
+        if (!includeDormant) return;
+        for (const target of activationTargets) {
+            const { pluginId, manifest } = target;
+            const occurrenceId = candidateOccurrenceIdsByPluginId.get(pluginId);
+            if (!occurrenceId || !eventDemandPluginIds.has(pluginId)
+                || activatedRegistry.activatedPluginIds.has(pluginId) || activatedRegistry.failedActivationPluginIds.has(pluginId)) continue;
+            const isCurrent = () => isPluginConsumerCurrent(pluginId)
+                && candidateOccurrenceIdsByPluginId.get(pluginId) === occurrenceId
+                && !activatedRegistry.failedActivationPluginIds.has(pluginId);
+            for (const right of deriveActivationTargetRegistrationRights(target)) {
+                const { localId } = right;
+                let readyHandler: DeclaredEventHandler | undefined;
+                const prepare = async (signal: AbortSignal) => {
+                    // The activation owner commits registrations before its serving consumers finish preparing.
+                    const pending = activatedRegistry.pendingPluginActivations.get(pluginId);
+                    if (pending) {
+                        await pending.result;
+                    } else if (!activatedRegistry.activatedPluginIds.has(pluginId)) {
+                        await activateContributionsOnDemand([{ pluginId, family: 'events', localId }]);
+                    }
+                    if (signal.aborted || !isCurrent() || !isCurrentPluginOccurrence(pluginId, occurrenceId)
+                        || !activatedRegistry.activatedPluginIds.has(pluginId)) return null;
+                    const entry = activatedRegistry.targetRegistrations.find(candidate => candidate.pluginId === pluginId
+                        && candidate.occurrenceId === occurrenceId && candidate.registration.family === 'events'
+                        && candidate.registration.localId === localId);
+                    if (entry?.registration.family !== 'events') return null;
+                    const { value } = entry.registration;
+                    readyHandler = (payload, context) => Reflect.apply(value, undefined, [payload, context]);
+                    return readyHandler;
+                };
+                yield {
+                    registration: {
+                        pluginId, pluginVersion: manifest.version, occurrenceId, localId,
+                        prepareHandler: signal => readyHandler ?? prepare(signal),
+                    },
+                    isCurrent,
+                };
+            }
+        }
+    }
+    async function refreshDeclaredEventSubscriptionBindings(includeDormant = false): Promise<boolean> {
+        let activationChanged = false;
+        for (const { registration, isCurrent } of readEventSubscriptionBindingCandidates(includeDormant)) {
+            const { pluginId, occurrenceId, localId } = registration;
+            const key = `${pluginId}\u0000${occurrenceId}\u0000${localId}`;
+            if (declaredEventSubscriptionBindings.has(key) || !isCurrent()) continue;
             try {
                 const binding = invocationServiceOwners.bindDeclaredEventSubscriptions({
-                    registrations: [Object.freeze({
-                        pluginId: entry.pluginId,
-                        pluginVersion,
-                        occurrenceId: entry.occurrenceId,
-                        localId: registration.localId,
-                        handler: (payload, context) => Reflect.apply(registration.value, undefined, [payload, context]),
-                    })],
-                    isOccurrenceCurrent: () => (
-                        isPluginConsumerCurrent(entry.pluginId)
-                        && activatedRegistry.targetRegistrations.includes(entry)
-                        && activatedRegistry.activatedPluginIds.has(entry.pluginId)
-                    ),
+                    registrations: [registration],
+                    isOccurrenceCurrent: isCurrent,
                     isEffectCapable: () =>
                         declaredEventSubscriptionsPublished,
                     createContext(contextInput) {
                         const lifetime = createPluginInvocationLifetime(
-                            composePluginConsumerSignal(entry.pluginId, contextInput.signal),
+                            composePluginConsumerSignal(pluginId, contextInput.signal),
                         );
                         const sourceCustody = readCurrentPluginSourceCustody(contextInput.pluginId);
                         const seed = Object.freeze({
@@ -4803,9 +4883,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             isOccurrenceCurrent: () => (
                                 !contextInput.signal.aborted
                                 && declaredEventSubscriptionsPublished
-                                && isPluginConsumerCurrent(entry.pluginId)
-                                && activatedRegistry.targetRegistrations.includes(entry)
-                                && activatedRegistry.activatedPluginIds.has(entry.pluginId)
+                                && isCurrent()
+                                && isCurrentPluginOccurrence(pluginId, occurrenceId)
+                                && activatedRegistry.activatedPluginIds.has(pluginId)
                             ),
                         });
                         try {
@@ -4840,9 +4920,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             } catch (error) {
                 // Failed required bindings retire the subscriber through the
                 // same consumer fence as other terminal activation failures.
-                await recordPluginActivationFailure(entry.pluginId, projectPluginFailureText(error));
+                await recordPluginActivationFailure(pluginId, projectPluginFailureText(error));
                 activationChanged = true;
-                const pluginKey = `${entry.pluginId}\u0000`;
+                const pluginKey = `${pluginId}\u0000`;
                 for (const [bindingKey, binding] of declaredEventSubscriptionBindings) {
                     if (!bindingKey.startsWith(pluginKey)) continue;
                     declaredEventSubscriptionBindings.delete(bindingKey);
@@ -5794,7 +5874,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     terminalActivationFailureFence = fenceTerminalActivationFailure;
     // Binding can reject an optional plugin. Construct the diagnostic and
     // retirement owners first so that rejection settles before publication.
-    if (await refreshDeclaredEventSubscriptionBindings()) {
+    if (await refreshDeclaredEventSubscriptionBindings(true)) {
         committedTargetActionInvocations.refresh();
     }
 
@@ -6034,6 +6114,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
     ): Promise<void> {
         activatedRegistry.recordPluginActivationFailure(pluginId, failure);
         await fenceTerminalActivationFailure(pluginId);
+    }
+
+    async function failServingEventActivation(pluginId: string, error: unknown): Promise<never> {
+        if (declaredEventSubscriptionsPublished && isPluginConsumerCurrent(pluginId)) {
+            await recordPluginActivationFailure(pluginId, projectPluginFailureText(error));
+        }
+        throw error;
     }
 
     async function acquireManagedProviderRuntime(
@@ -9166,22 +9253,38 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ))?.retain() ?? null;
         },
         pendingPluginActivations: activatedRegistry.pendingPluginActivations,
+        declaredEventSubscriptionBindings,
         retainLatePluginActivations(serving, changedPluginIds, holdServing) {
             const changed = new Set(changedPluginIds);
+            // A prepared successor may have retained a component before the
+            // serving composition recorded a terminal readiness failure. The
+            // occurrence only carries across when its source custody matches.
+            for (const fact of serving.targetActivationFacts ?? []) {
+                const { pluginId } = fact;
+                if (fact.status !== 'unavailable' || !eventDemandPluginIds.has(pluginId) || changed.has(pluginId)
+                    || fact.occurrenceId !== candidateOccurrenceIdsByPluginId.get(pluginId)
+                    || activatedRegistry.failedActivationPluginIds.has(pluginId)) continue;
+                const diagnostic = fact.diagnostics.at(-1);
+                if (diagnostic) {
+                    void recordPluginActivationFailure(pluginId, diagnostic).catch(error => {
+                        logger.warn('[PLUGIN RUNTIME] Retained activation failure cleanup failed', {
+                            error: projectPluginFailureText(error),
+                        });
+                    });
+                }
+            }
             const activated = activatedRegistry.activatedPluginIds;
             const failed = activatedRegistry.failedActivationPluginIds;
-            const sameServingOccurrence = (pluginId: string): boolean => {
-                if (changed.has(pluginId) || activated.has(pluginId) || failed.has(pluginId)) return false;
-                const occurrence = candidateOccurrenceIdsByPluginId.get(pluginId);
-                const custody = admittedPluginSourceCustodiesByPluginId.get(pluginId);
-                if (!occurrence || !custody || serving.readPluginOccurrenceId(pluginId) !== occurrence) return false;
-                const servingCustody = serving.readPluginSourceCustody?.(pluginId);
-                return !!servingCustody && pluginSourceCustodyEqual(custody, servingCustody);
-            };
+            const sameServingOccurrence = (pluginId: string) =>
+                !changed.has(pluginId) && !failed.has(pluginId) && isSameServingPluginOccurrence(serving, pluginId);
+            const servingPending = serving.pendingPluginActivations;
             const retain = (pluginId: string) => {
                 const component = serving.retainPluginActivationComponent?.(pluginId);
                 if (!component) return;
                 activationAssembly.retainComponent(component);
+                if (eventDemandPluginIds.has(pluginId) && component.daemonDatabase) {
+                    retainedDatabaseBindings.set(pluginId, component.daemonDatabase);
+                }
                 return component.registry;
             };
             const refreshConsumers = async (previousFacts: typeof activatedRegistry.targetActivationFacts, pluginIds: readonly string[]) => {
@@ -9197,12 +9300,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const previousFacts = activatedRegistry.targetActivationFacts;
             const retained: string[] = [];
             for (const pluginId of serving.activatedPluginIds) {
-                if (sameServingOccurrence(pluginId) && retain(pluginId)) retained.push(pluginId);
+                if (activated.has(pluginId) || !sameServingOccurrence(pluginId)) continue;
+                if (eventDemandPluginIds.has(pluginId) && servingPending?.has(pluginId)) continue;
+                if (retain(pluginId)) retained.push(pluginId);
             }
             if (retained.length) void refreshConsumers(previousFacts, retained).catch(onRefreshError);
 
-            const pending = [...serving.pendingPluginActivations ?? []].filter(([pluginId]) => (
-                !retained.includes(pluginId) && sameServingOccurrence(pluginId)
+            const pending = [...servingPending ?? []].filter(([pluginId]) => (
+                sameServingOccurrence(pluginId) && (eventDemandPluginIds.has(pluginId)
+                    || (!retained.includes(pluginId) && !activated.has(pluginId)))
             ));
             if (!pending.length) return;
             // Until registrations are ready the serving assembly still owns
@@ -9213,9 +9319,19 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     await work.registrationsReady;
                     if (!consumerAssembly.isOccurrenceCurrent() || consumerAssembly.isPluginRetired(pluginId)) return;
                     const facts = activatedRegistry.targetActivationFacts;
-                    const component = retain(pluginId);
+                    const component = activatedRegistry.activatedPluginIds.has(pluginId)
+                        ? retainedActivationRegistryLeases.find(lease => (
+                            lease.pluginIds.size === 1 && lease.pluginIds.has(pluginId)
+                        ))?.registry
+                        : retain(pluginId);
                     if (!component) return;
                     registrationsReady();
+                    if (eventDemandPluginIds.has(pluginId)) {
+                        // The activation component retains its database owner.
+                        // Wait for that owner's readiness before serving its FIFO.
+                        await work.result.catch(error => failServingEventActivation(pluginId, error));
+                        if (!declaredEventSubscriptionsPublished || !isPluginConsumerCurrent(pluginId)) return;
+                    }
                     await refreshConsumers(facts, [pluginId]);
                     return component;
                 }).catch(onRefreshError)
@@ -9252,16 +9368,23 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return false;
         };
         return async () => {
-            if (!hasServingCustody()) return false;
+            // An unchanged Event occurrence keeps its activation component's
+            // database owner when its delivery queue moves to a successor.
+            if (!hasServingCustody() && !eventDemandPluginIds.has(pluginId)) return false;
             if (wasServing) {
                 const capability = resolveDaemonDatabaseBinding(pluginId).readCapability(pluginId);
                 if (capability.status === 'unavailable' && capability.code === 'daemon_database_unavailable') {
                     // A cold demand-only occurrence skipped readiness preparation.
                     // Use the same executable declarations and defer opening SQLite until first use.
-                    await prepareDaemonDatabases({ pluginIds: [pluginId], deferStorageOpen: true });
-                    if (!hasServingCustody()) return false;
+                    try {
+                        await prepareDaemonDatabases({ pluginIds: [pluginId], deferStorageOpen: true });
+                    } catch (error) {
+                        if (!eventDemandPluginIds.has(pluginId)) throw error;
+                        await failServingEventActivation(pluginId, error);
+                    }
                 }
             }
+            if (!hasServingCustody()) return false;
             await refreshDeclaredEventSubscriptionBindings();
             await automationAssembly.refreshActivatedPlugin(pluginId);
             return hasServingCustody();

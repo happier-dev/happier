@@ -20,9 +20,8 @@ export type PluginContributionActivationDemand = Readonly<{
  * the live registration; adding a family without that boundary silently
  * deletes registrations the consumer still reads synchronously.
  *
- * Continuous background services and Event subscriptions remain eager unless
- * their declaration selects the host's configuration-demand boundary. Finite
- * services activate only through the canonical background-service demand boundary.
+ * Continuous background services remain eager unless their declaration selects
+ * configuration demand. Finite services activate through background-service demand.
  */
 const PRODUCT_DEMAND_READY_REGISTRATION_FAMILIES = new Set([
     'actions',
@@ -173,6 +172,15 @@ export function collectActivationTargets(contributes: ResolvedContributionRegist
     return Object.freeze([...targets.values()]);
 }
 
+export function shouldActivateTargetOnEventDemand(
+    target: Parameters<typeof deriveActivationTargetRegistrationRights>[0] & Pick<ResolvedActivationTarget, 'activationEvents'>,
+): boolean {
+    if (target.account || target.activationEvents?.includes('startup') || target.manifest.activation?.configuration) return false;
+    const rights = deriveActivationTargetRegistrationRights(target);
+    // Mixed targets retain their startup behavior. Some consumers, including service launch, read active registrations only.
+    return rights.length > 0 && rights.every(right => right.family === 'events');
+}
+
 export function shouldActivateTargetAtStartup(target: ActivationTarget): boolean {
     if (target.account) return false;
     if (target.activationEvents?.includes('startup')) return true;
@@ -181,7 +189,7 @@ export function shouldActivateTargetAtStartup(target: ActivationTarget): boolean
     if (target.manifest.activation?.configuration) return false;
     const inactiveServices = target.inactiveRoleBackgroundServiceIds;
     const registrationRights = target.registrationRights;
-    if (registrationRights.length === 0) return false;
+    if (registrationRights.length === 0 || shouldActivateTargetOnEventDemand(target)) return false;
 
     // Families stay on compatibility-eager activation until their real
     // consumer owns a positive asynchronous demand boundary. This prevents a

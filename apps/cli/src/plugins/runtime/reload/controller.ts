@@ -799,7 +799,7 @@ export function createPluginReloadController(params?: Readonly<{
                 generation += 1;
                 previousRegistry?.retireLiveSubscriptionConsumers?.(changedPluginIds);
                 applyCurrentResourceSessionAccessWitness(adoption.registry);
-                adoption.registry.publishDeclaredEventSubscriptions?.();
+                adoption.registry.publishDeclaredEventSubscriptions?.(serving ?? undefined, changedPluginIds);
                 if (adoption.durableRevision !== undefined) {
                     activeRegistryDurableRevision = adoption.durableRevision;
                 }

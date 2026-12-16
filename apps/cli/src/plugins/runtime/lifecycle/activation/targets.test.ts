@@ -33,6 +33,19 @@ function target(contributes: Record<string, unknown>, activationEvents: readonly
 }
 
 describe('activation target demand', () => {
+    it('keeps Event-only targets dormant while preserving mixed service launch and explicit startup', () => {
+        const events = [
+            { id: 'changed', kind: 'event', title: 'Changed' },
+            { id: 'watch', kind: 'subscription', target: { kind: 'plugin', event: 'changed' } },
+        ];
+        expect(shouldActivateTargetAtStartup(target({ events }))).toBe(false);
+        expect(shouldActivateTargetAtStartup(target({ events }, ['startup']))).toBe(true);
+        expect(shouldActivateTargetAtStartup(target({
+            events,
+            serviceLaunchEnvironments: [{ id: 'discover', environmentNames: [] }],
+        }))).toBe(true);
+    });
+
     it('derives declaration rights only when adding a distinct target, not for repeated startup or exact demand reads', () => {
         const source = target({ actions: Array.from({ length: 128 }, (_, index) => ({
             id: `run-${index}`, title: `Run ${index}`, scopes: ['session'], surfaces: ['cli'],

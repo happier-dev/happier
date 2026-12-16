@@ -16,6 +16,7 @@ import type {
     PluginContributionRef } from '@happier-dev/plugin-sdk';
 
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
+import { logger } from '@/ui/logger';
 
 import { validatePluginEventPayloadSchema } from '../../context/eventPayloadSchema';
 import { clonePluginPlainData } from '../../plainData';
@@ -47,11 +48,24 @@ type BrokerPublication = Readonly<{
     identity: EventPublicationIdentity;
 }>;
 
+type BrokerDelivery<E> = (event: E) => void | Promise<void>;
+type BrokerSubscriptionHandle = Readonly<{
+    deliverySignal: AbortSignal;
+    dispose(): void;
+}>;
+
+export class PluginEventDeliveryCancelled extends PluginError {
+    constructor() {
+        super({ code: 'plugin_events_delivery_cancelled', message: 'Plugin Event delivery was cancelled before the handler started' });
+    }
+}
+
 type BrokerSubscription = {
     readonly refKey: string;
     readonly ref: PluginContributionRef;
     readonly identity: EventPublicationIdentity;
-    readonly listener: (event: DeliveredPluginEvent) => void | Promise<void>;
+    readonly listener: BrokerDelivery<DeliveredPluginEvent>;
+    readonly deliveries: AbortController;
     readonly isCurrent: () => boolean;
     readonly isEffectCapable: () => boolean;
     readonly priority: number;
@@ -77,7 +91,8 @@ type HostBrokerSubscription = {
             | Readonly<{ kind: 'account' }>;
     }>;
     readonly accountAudience?: HostEventAccountAudience;
-    readonly listener: (event: HostEventEnvelopeV1) => void | Promise<void>;
+    readonly listener: BrokerDelivery<HostEventEnvelopeV1>;
+    readonly deliveries: AbortController;
     readonly isCurrent: () => boolean;
     readonly isEffectCapable: () => boolean;
     readonly queue: HostEventEnvelopeV1[];
@@ -93,12 +108,12 @@ export type StablePluginEventsBroker = Readonly<{
     subscribe(params: Readonly<{
         ref: PluginContributionRef;
         identity: EventPublicationIdentity;
-        listener: (event: DeliveredPluginEvent) => void | Promise<void>;
+        listener: BrokerDelivery<DeliveredPluginEvent>;
         isCurrent: () => boolean;
         isEffectCapable?: () => boolean;
         priority?: number;
         orderKey?: string;
-    }>): Disposable;
+    }>): BrokerSubscriptionHandle;
     publishHostEvent(event: HostSemanticEventV1): void;
     publishHostEventEnvelope(event: HostEventEnvelopeV1, options?: Readonly<{ accountAudience?: HostEventAccountAudience }>): void;
     subscribeHost(params: Readonly<{
@@ -106,10 +121,10 @@ export type StablePluginEventsBroker = Readonly<{
         accountAudience?: HostEventAccountAudience;
         currentSessionId?: string;
         bindCurrentSessionToEvent?: true;
-        listener: (event: HostEventEnvelopeV1) => void | Promise<void>;
+        listener: BrokerDelivery<HostEventEnvelopeV1>;
         isCurrent: () => boolean;
         isEffectCapable?: () => boolean;
-    }>): Disposable;
+    }>): BrokerSubscriptionHandle;
 }>;
 
 function eventError(code: string, message: string): PluginError {
@@ -197,11 +212,37 @@ export function createStablePluginEventsBroker(params?: Readonly<{
     const queueLimits = params?.queueLimits;
     let sequence = 0;
 
+    const reportListenerError = (subscription: BrokerSubscription, publication: BrokerPublication, error: unknown): void => {
+        try {
+            if (params?.onListenerError) {
+                params.onListenerError({ publication, subscriptionIdentity: subscription.identity, error });
+            } else if (error instanceof PluginEventDeliveryCancelled) {
+                logger.warn(error.message, {
+                    code: error.code,
+                    subscriber: subscription.identity.contributionQualifiedId,
+                    event: publication.event.ref,
+                    sequence: publication.event.sequence,
+                });
+            }
+        } catch {
+            // Listener diagnostics are failure-isolated from broker delivery.
+        }
+    };
+    const reportHostListenerError = (event: HostEventEnvelopeV1, error: unknown): void => {
+        try {
+            if (params?.onHostListenerError) {
+                params.onHostListenerError({ event, error });
+            } else if (error instanceof PluginEventDeliveryCancelled) {
+                logger.warn(error.message, { code: error.code, eventId: event.eventId });
+            }
+        } catch {
+            // Host Event diagnostics are failure-isolated from lifecycle producers.
+        }
+    };
+
     const disposeSubscription = (subscription: BrokerSubscription): void => {
         if (subscription.disposed) return;
         subscription.disposed = true;
-        subscription.queue.length = 0;
-        subscription.queueHead = 0;
         subscription.pendingDeliveries = 0;
         subscription.pendingBytes = 0;
         const bucket = subscriptionsByRef.get(subscription.refKey);
@@ -210,6 +251,13 @@ export function createStablePluginEventsBroker(params?: Readonly<{
             if (bucket.size === 0) subscriptionsByRef.delete(subscription.refKey);
         }
         sortedTargetsByRef.delete(subscription.refKey);
+        const cancelled = new PluginEventDeliveryCancelled();
+        subscription.deliveries.abort(cancelled);
+        for (let index = subscription.queueHead; index < subscription.queue.length; index += 1) {
+            reportListenerError(subscription, subscription.queue[index]!.publication, cancelled);
+        }
+        subscription.queue.length = 0;
+        subscription.queueHead = 0;
     };
 
     const drain = (subscription: BrokerSubscription): void => {
@@ -235,26 +283,15 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                     }
                     if (!subscription.isCurrent()) {
                         disposeSubscription(subscription);
+                        reportListenerError(subscription, queued.publication, subscription.deliveries.signal.reason);
                         return;
                     }
-                    if (!subscription.isEffectCapable()) {
-                        subscription.pendingDeliveries -= 1;
-                        subscription.pendingBytes -= queued.bytes;
-                        continue;
-                    }
                     try {
+                        if (!subscription.isEffectCapable()) throw new PluginEventDeliveryCancelled();
                         await withPluginEventActionOrigin(queued.publication.identity.originActionCaller,
                             () => subscription.listener(queued.publication.event));
                     } catch (error) {
-                        try {
-                            params?.onListenerError?.({
-                                publication: queued.publication,
-                                subscriptionIdentity: subscription.identity,
-                                error,
-                            });
-                        } catch {
-                            // Listener diagnostics are failure-isolated from broker delivery.
-                        }
+                        reportListenerError(subscription, queued.publication, error);
                     } finally {
                         if (!subscription.disposed) {
                             subscription.pendingDeliveries -= 1;
@@ -272,13 +309,18 @@ export function createStablePluginEventsBroker(params?: Readonly<{
     const disposeHostSubscription = (subscription: HostBrokerSubscription): void => {
         if (subscription.disposed) return;
         subscription.disposed = true;
-        subscription.queue.length = 0;
-        subscription.queueHead = 0;
         const bucket = hostSubscriptionsByEventId.get(subscription.target.eventId);
         if (bucket) {
             bucket.delete(subscription);
             if (bucket.size === 0) hostSubscriptionsByEventId.delete(subscription.target.eventId);
         }
+        const cancelled = new PluginEventDeliveryCancelled();
+        subscription.deliveries.abort(cancelled);
+        for (let index = subscription.queueHead; index < subscription.queue.length; index += 1) {
+            reportHostListenerError(subscription.queue[index]!, cancelled);
+        }
+        subscription.queue.length = 0;
+        subscription.queueHead = 0;
     };
 
     const drainHost = (subscription: HostBrokerSubscription): void => {
@@ -304,17 +346,14 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                     }
                     if (!subscription.isCurrent()) {
                         disposeHostSubscription(subscription);
+                        reportHostListenerError(queued, subscription.deliveries.signal.reason);
                         return;
                     }
-                    if (!subscription.isEffectCapable()) continue;
                     try {
+                        if (!subscription.isEffectCapable()) throw new PluginEventDeliveryCancelled();
                         await subscription.listener(queued);
                     } catch (error) {
-                        try {
-                            params?.onHostListenerError?.({ event: queued, error });
-                        } catch {
-                            // Host Event diagnostics are failure-isolated from lifecycle producers.
-                        }
+                        reportHostListenerError(queued, error);
                     }
                 }
             } finally {
@@ -458,7 +497,7 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 subscriberCount: targets.length,
             });
         },
-        subscribe(subscriptionParams): Disposable {
+        subscribe(subscriptionParams): BrokerSubscriptionHandle {
             const ref = Object.freeze({ ...subscriptionParams.ref });
             const refKey = pluginEventRefKey(ref);
             const subscription: BrokerSubscription = {
@@ -466,6 +505,7 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 ref,
                 identity: subscriptionParams.identity,
                 listener: subscriptionParams.listener,
+                deliveries: new AbortController(),
                 isCurrent: subscriptionParams.isCurrent,
                 isEffectCapable:
                     subscriptionParams.isEffectCapable
@@ -487,6 +527,7 @@ export function createStablePluginEventsBroker(params?: Readonly<{
             bucket.add(subscription);
             sortedTargetsByRef.delete(refKey);
             return Object.freeze({
+                deliverySignal: subscription.deliveries.signal,
                 dispose() {
                     disposeSubscription(subscription);
                 },
@@ -511,7 +552,7 @@ export function createStablePluginEventsBroker(params?: Readonly<{
         publishHostEventEnvelope(input, options): void {
             publishHostEventEnvelope(input, options?.accountAudience);
         },
-        subscribeHost(subscriptionParams): Disposable {
+        subscribeHost(subscriptionParams): BrokerSubscriptionHandle {
             const parsed = HostEventTargetV1Schema.safeParse(subscriptionParams.target);
             if (!parsed.success) {
                 throw eventError('plugin_host_events_invalid_target', 'Host Event subscription target is invalid');
@@ -537,12 +578,16 @@ export function createStablePluginEventsBroker(params?: Readonly<{
             }
             const accountAudience = subscriptionParams.accountAudience;
             if (target.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 && !accountAudience) {
-                return Object.freeze({ dispose() {} });
+                return Object.freeze({
+                    deliverySignal: AbortSignal.abort(new PluginEventDeliveryCancelled()),
+                    dispose() {},
+                });
             }
             const subscription: HostBrokerSubscription = {
                 target,
                 ...(accountAudience ? { accountAudience: Object.freeze({ serverId: accountAudience.serverId, accountId: accountAudience.accountId }) } : {}),
                 listener: subscriptionParams.listener,
+                deliveries: new AbortController(),
                 isCurrent: subscriptionParams.isCurrent,
                 isEffectCapable:
                     subscriptionParams.isEffectCapable
@@ -559,6 +604,7 @@ export function createStablePluginEventsBroker(params?: Readonly<{
             }
             bucket.add(subscription);
             return Object.freeze({
+                deliverySignal: subscription.deliveries.signal,
                 dispose() {
                     disposeHostSubscription(subscription);
                 },
@@ -612,13 +658,17 @@ function readJsonPayload(payload: unknown): JsonValue {
     }
 }
 
+export type DeclaredEventHandler = (payload: JsonValue, context: PluginInvocationContext) => unknown;
+
 export type DeclaredEventSubscriptionRegistration = Readonly<{
     pluginId: string;
     pluginVersion: string;
     occurrenceId: string;
     localId: string;
-    handler(payload: JsonValue, context: PluginInvocationContext): unknown;
-}>;
+}> & (
+    Readonly<{ handler: DeclaredEventHandler }>
+    | Readonly<{ prepareHandler(signal: AbortSignal): DeclaredEventHandler | Promise<DeclaredEventHandler | null> }>
+);
 
 function resolveDeclaredSubscriptionRef(
     pluginId: string,
@@ -632,8 +682,58 @@ function resolveDeclaredSubscriptionRef(
         : Object.freeze({ ...declaration.target.event });
 }
 
-/** Bind committed manifest subscription registrations to the canonical daemon-local broker. */
-export function bindDeclaredEventSubscriptions(params: Readonly<{
+type DeclaredEventSubscriptionOwner = Readonly<{
+    registration: DeclaredEventSubscriptionRegistration;
+    signal: AbortSignal;
+    isCurrent(): boolean;
+    isEffectCapable(): boolean;
+    createContext: DeclaredEventSubscriptionParameters['createContext'];
+}>;
+
+type DeclaredEventSubscriptionRoute = {
+    owner: DeclaredEventSubscriptionOwner;
+};
+
+type DeclaredEventBrokerBinding = Readonly<{
+    key: string;
+    route: DeclaredEventSubscriptionRoute;
+    disposable: BrokerSubscriptionHandle;
+}>;
+
+export class DeclaredEventSubscriptionBindings implements Disposable {
+    constructor(
+        private readonly broker: StablePluginEventsBroker,
+        private readonly controllers: AbortController[],
+        private readonly bindings: DeclaredEventBrokerBinding[],
+    ) {}
+
+    retainDeliveryQueuesFrom(previous: DeclaredEventSubscriptionBindings, isUnchanged: (pluginId: string) => boolean): void {
+        if (previous === this || previous.broker !== this.broker) return;
+        for (const [index, prepared] of this.bindings.entries()) {
+            if (!isUnchanged(prepared.route.owner.registration.pluginId)) continue;
+            const servingIndex = previous.bindings.findIndex(binding => binding.key === prepared.key);
+            if (servingIndex < 0) continue;
+            const [serving] = previous.bindings.splice(servingIndex, 1);
+            if (!serving) continue;
+            // The prepared route is still fenced. Keep the serving broker FIFO
+            // (including its running head) and switch only the route's owner.
+            prepared.disposable.dispose();
+            serving.route.owner = prepared.route.owner;
+            this.bindings[index] = serving;
+        }
+    }
+
+    cancelDeliveryQueues(): void {
+        for (const binding of this.bindings.splice(0).reverse()) binding.disposable.dispose();
+    }
+
+    dispose(): void {
+        this.cancelDeliveryQueues();
+        for (const controller of this.controllers.splice(0)) controller.abort();
+    }
+}
+
+type DeclaredEventSubscriptionParameters = Readonly<{
     host: PluginInvocationEventsHost;
     registrations: readonly DeclaredEventSubscriptionRegistration[];
     isOccurrenceCurrent(registration: DeclaredEventSubscriptionRegistration): boolean;
@@ -650,9 +750,28 @@ export function bindDeclaredEventSubscriptions(params: Readonly<{
         context: PluginInvocationContext;
         complete(): void;
     }>;
-}>): Disposable {
-    const bindings: Array<Readonly<{ controller: AbortController; disposable: Disposable }>> = [];
-    let disposed = false;
+}>;
+
+async function awaitDeclaredEventHandler(
+    prepared: Promise<DeclaredEventHandler | null>,
+    deliverySignal: AbortSignal,
+): Promise<DeclaredEventHandler | null> {
+    const cancelled = Promise.withResolvers<never>();
+    const cancel = () => cancelled.reject(deliverySignal.reason);
+    deliverySignal.addEventListener('abort', cancel, { once: true });
+    if (deliverySignal.aborted) cancel();
+    try {
+        return await Promise.race([prepared, cancelled.promise]);
+    } finally {
+        deliverySignal.removeEventListener('abort', cancel);
+    }
+}
+
+/** Bind admitted manifest subscriptions to the canonical daemon-local broker. */
+export function bindDeclaredEventSubscriptions(params: DeclaredEventSubscriptionParameters): DeclaredEventSubscriptionBindings {
+    const controllers: AbortController[] = [];
+    const bindings: DeclaredEventBrokerBinding[] = [];
+    const group = new DeclaredEventSubscriptionBindings(params.host.broker, controllers, bindings);
 
     try {
         for (const registration of params.registrations) {
@@ -665,30 +784,71 @@ export function bindDeclaredEventSubscriptions(params: Readonly<{
                     `Plugin subscription '${registration.pluginId}/${registration.localId}' is not declared`,
                 );
             }
+            const controller = new AbortController();
+            controllers.push(controller);
+            const isOwnerCurrent = () => !controller.signal.aborted && params.isOccurrenceCurrent(registration);
+            const route: DeclaredEventSubscriptionRoute = {
+                owner: {
+                    registration,
+                    signal: controller.signal,
+                    isCurrent: isOwnerCurrent,
+                    isEffectCapable: () => isOwnerCurrent() && (params.isEffectCapable?.(registration) ?? true),
+                    createContext: params.createContext,
+                },
+            };
+            const isCurrent = () => route.owner.isCurrent();
+            const isEffectCapable = () => route.owner.isEffectCapable();
+            const key = [registration.pluginId, registration.occurrenceId, registration.localId];
+            const deliver = async (
+                payload: JsonValue,
+                deliverySignal: AbortSignal,
+                sessionId?: string,
+                accountAudience?: HostEventAccountAudience,
+            ): Promise<void> => {
+                if (declaration.filterSchema) {
+                    const filter = validatePluginEventPayloadSchema({ payloadSchema: declaration.filterSchema, payload });
+                    if (!filter.success) return;
+                }
+                for (;;) {
+                    deliverySignal.throwIfAborted();
+                    const owner = route.owner;
+                    if (!owner.isEffectCapable()) throw new PluginEventDeliveryCancelled();
+                    const { registration, signal } = owner;
+                    let handler: DeclaredEventHandler | null;
+                    try {
+                        const prepared = 'handler' in registration ? registration.handler : registration.prepareHandler(signal);
+                        handler = typeof prepared === 'function' ? prepared : await awaitDeclaredEventHandler(prepared, deliverySignal);
+                    } catch (error) {
+                        if (route.owner !== owner) continue;
+                        throw error;
+                    }
+                    deliverySignal.throwIfAborted();
+                    if (route.owner !== owner) continue;
+                    if (!owner.isEffectCapable()) throw new PluginEventDeliveryCancelled();
+                    if (!handler) return;
+                    const invocation = owner.createContext({
+                        pluginId: registration.pluginId,
+                        pluginVersion: registration.pluginVersion,
+                        occurrenceId: registration.occurrenceId,
+                        localId: registration.localId,
+                        ...(sessionId ? { sessionId } : {}),
+                        ...(accountAudience ? { hostEventAccountAudience: accountAudience } : {}),
+                        signal,
+                    });
+                    try {
+                        if (!owner.isEffectCapable()) throw new PluginEventDeliveryCancelled();
+                        await handler(payload, invocation.context);
+                    } finally {
+                        invocation.complete();
+                    }
+                    return;
+                }
+            };
             if (declaration.target.kind === 'host') {
-                const controller = new AbortController();
-                const identity = Object.freeze({
-                    pluginId: registration.pluginId,
-                    pluginVersion: registration.pluginVersion,
-                    contributionId: registration.localId,
-                    contributionQualifiedId: `${registration.pluginId}/events/${encodeURIComponent(registration.localId)}`,
-                    occurrenceId: registration.occurrenceId,
-                    correlationId: `${registration.pluginId}/events/${registration.localId}`,
-                    surface: 'cli' as const,
-                });
-                const isCurrent = (): boolean => (
-                    !disposed
-                    && !controller.signal.aborted
-                    && params.isOccurrenceCurrent(registration)
-                );
-                const isEffectCapable = (): boolean => (
-                    isCurrent()
-                    && (params.isEffectCapable?.(registration) ?? true)
-                );
                 const accountAudience = declaration.target.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1
                     ? params.host.installedHostEventAccount
                     : undefined;
-                const disposable = params.host.broker.subscribeHost({
+                const disposable: BrokerSubscriptionHandle = params.host.broker.subscribeHost({
                     target: HostEventTargetV1Schema.parse({
                         eventId: declaration.target.eventId,
                         scope: declaration.target.scope,
@@ -697,35 +857,15 @@ export function bindDeclaredEventSubscriptions(params: Readonly<{
                     ...(accountAudience ? { accountAudience } : {}),
                     isCurrent,
                     isEffectCapable,
-                    async listener(event) {
-                        if (!isEffectCapable()) return;
-                        if (declaration.filterSchema) {
-                            const filter = validatePluginEventPayloadSchema({
-                                payloadSchema: declaration.filterSchema,
-                                payload: event.payload,
-                            });
-                            if (!filter.success) return;
-                        }
-                        const invocation = params.createContext({
-                            pluginId: registration.pluginId,
-                            pluginVersion: registration.pluginVersion,
-                            occurrenceId: registration.occurrenceId,
-                            localId: registration.localId,
-                            ...(accountAudience ? { hostEventAccountAudience: accountAudience } : {}),
-                            ...(event.scope.kind === 'session'
-                                ? { sessionId: event.scope.sessionId }
-                                : {}),
-                            signal: controller.signal,
-                        });
-                        try {
-                            if (!isEffectCapable()) return;
-                            await registration.handler(event.payload as JsonValue, invocation.context);
-                        } finally {
-                            invocation.complete();
-                        }
-                    },
+                    listener: event => deliver(
+                        event.payload as JsonValue,
+                        disposable.deliverySignal,
+                        event.scope.kind === 'session' ? event.scope.sessionId : undefined,
+                        accountAudience,
+                    ),
                 });
-                bindings.push(Object.freeze({ controller, disposable }));
+                bindings.push({ key: JSON.stringify([...key, 'host', declaration.target.eventId, declaration.target.scope,
+                    accountAudience?.serverId, accountAudience?.accountId]), route, disposable });
                 continue;
             }
             const ref = resolveDeclaredSubscriptionRef(registration.pluginId, declaration);
@@ -736,7 +876,6 @@ export function bindDeclaredEventSubscriptions(params: Readonly<{
                     `Plugin event target '${ref.pluginId}/${ref.localId}' is unavailable`,
                 );
             }
-            const controller = new AbortController();
             const identity = Object.freeze({
                 pluginId: registration.pluginId,
                 pluginVersion: registration.pluginVersion,
@@ -746,74 +885,22 @@ export function bindDeclaredEventSubscriptions(params: Readonly<{
                 correlationId: `${registration.pluginId}/events/${registration.localId}`,
                 surface: 'cli' as const,
             });
-            const isCurrent = (): boolean => (
-                !disposed
-                && !controller.signal.aborted
-                && params.isOccurrenceCurrent(registration)
-            );
-            const isEffectCapable = (): boolean => (
-                isCurrent()
-                && (params.isEffectCapable?.(registration) ?? true)
-            );
-            const disposable = params.host.broker.subscribe({
+            const disposable: BrokerSubscriptionHandle = params.host.broker.subscribe({
                 ref,
                 identity,
                 priority: declaration.priority ?? 0,
                 orderKey: `${registration.pluginId}\u0000${registration.localId}`,
                 isCurrent,
                 isEffectCapable,
-                async listener(event) {
-                    if (!isEffectCapable()) return;
-                    if (declaration.filterSchema) {
-                        const filter = validatePluginEventPayloadSchema({
-                            payloadSchema: declaration.filterSchema,
-                            payload: event.payload,
-                        });
-                        if (!filter.success) return;
-                    }
-                    const invocation = params.createContext({
-                        pluginId: registration.pluginId,
-                        pluginVersion: registration.pluginVersion,
-                        occurrenceId: registration.occurrenceId,
-                        localId: registration.localId,
-                        signal: controller.signal,
-                    });
-                    try {
-                        if (!isEffectCapable()) return;
-                        await registration.handler(event.payload, invocation.context);
-                    } finally {
-                        invocation.complete();
-                    }
-                },
+                listener: event => deliver(event.payload, disposable.deliverySignal),
             });
-            bindings.push(Object.freeze({ controller, disposable }));
+            bindings.push({ key: JSON.stringify([...key, 'plugin', ref.pluginId, ref.localId]), route, disposable });
         }
     } catch (error) {
-        disposed = true;
-        for (const binding of bindings.reverse()) {
-            binding.controller.abort();
-            void binding.disposable.dispose();
-        }
+        group.dispose();
         throw error;
     }
-
-    return Object.freeze({
-        async dispose() {
-            if (disposed) return;
-            disposed = true;
-            const errors: unknown[] = [];
-            for (const binding of bindings.reverse()) {
-                binding.controller.abort();
-                try {
-                    await binding.disposable.dispose();
-                } catch (error) {
-                    errors.push(error);
-                }
-            }
-            if (errors.length === 1) throw errors[0];
-            if (errors.length > 1) throw new AggregateError(errors, 'Plugin event subscription disposal failed');
-        },
-    });
+    return group;
 }
 
 export function createPluginInvocationPluginEventsService(params: Readonly<{
