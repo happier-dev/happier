@@ -963,27 +963,22 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
     let cleanupBufferedAssistantMessages: ((incoming: unknown) => void) | null = null;
     let lastTurnFlushSummary: StreamedTranscriptFlushSummary | null = null;
 
-	    const flushStreamedTranscriptWriter = async (
-	        reason: 'tool-call-boundary' | 'turn-end' | 'abort',
-	        interruptedReason?: string,
-        // Text commits behind the transcript rows queued before it, so its acknowledgement waits
-        // for them. Paths that must not hold Claude wait only until the text is queued.
-        wait: 'acknowledgement' | 'admission' = 'acknowledgement',
-	    ): Promise<StreamedTranscriptFlushSummary | null> => {
-	        if (!streamedTranscriptWriter) return null;
+    const flushStreamedTranscriptWriter = async (
+        reason: 'tool-call-boundary' | 'turn-end' | 'abort',
+        interruptedReason?: string,
+    ): Promise<StreamedTranscriptFlushSummary | null> => {
+        if (!streamedTranscriptWriter) return null;
         const flushOpts = {
             reason,
             ...(reason === 'abort' && interruptedReason ? { interruptedReason } : {}),
         };
         try {
-            return wait === 'admission'
-                ? await streamedTranscriptWriter.flushAllThroughDurableAdmission(flushOpts)
-                : await streamedTranscriptWriter.flushAll(flushOpts);
+            return await streamedTranscriptWriter.flushAll(flushOpts);
         } catch (error) {
             logger.debug('[claudeRemoteAgentSdk] Failed flushing streamed transcript writer (non-fatal)', { error, reason });
             return null;
-	        }
-	    };
+        }
+    };
 
 	    let didRequestTurnInterrupt = false;
 	    const repairTranscriptAfterAbort = async () => {
@@ -1820,7 +1815,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             }
             if (interruptedReason) {
                 // A replacement prompt waits for this settlement, so do not wait for earlier rows' acknowledgements.
-                lastTurnFlushSummary = await flushStreamedTranscriptWriter('abort', interruptedReason, 'admission');
+                lastTurnFlushSummary = await flushStreamedTranscriptWriter('abort', interruptedReason);
             } else {
                 updateThinking(false);
                 lastTurnFlushSummary = await flushStreamedTranscriptWriter('turn-end');
@@ -1992,7 +1987,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             ) {
                 foregroundTurn.interrupt.observedInterruption = true;
                 // The text this interrupt cut short precedes the marker, so queue it first.
-                await flushStreamedTranscriptWriter('abort', foregroundTurn.interrupt.reason, 'admission');
+                await flushStreamedTranscriptWriter('abort', foregroundTurn.interrupt.reason);
             }
             shapeLogger.log(`inbound:${inboundType}`, message);
             if (inboundType === 'stream_event') {
@@ -2063,7 +2058,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 const toolUseStart = extractToolUseStartFromStreamEvent(message);
                 if (toolUseStart) {
                     clearFinalizeGuardForNextTurnStart();
-                    await flushStreamedTranscriptWriter('tool-call-boundary', undefined, 'admission');
+                    await flushStreamedTranscriptWriter('tool-call-boundary');
                     flushBufferedStreamEventAssistantMessage(message);
                     const { key, sessionId, parentToolUseId } = buildStreamEventToolBlockKey(message);
                     streamingToolUses.set(key, {
@@ -2492,11 +2487,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 if (retainForeground) {
                     // Preserve output from earlier or partially answered work until the submitted
                     // prompts have outcomes. Session backlog alone does not identify those prompts.
-                    // Claude is already answering the queued prompts, so do not wait for acknowledgement.
-                    // The fallback still skips streamed text: this result marked it published.
+                    // Finish local transcript admission before continuing the already submitted prompts.
                     lastTurnFlushSummary = interruptedReason
-                        ? await flushStreamedTranscriptWriter('abort', interruptedReason, 'admission')
-                        : await flushStreamedTranscriptWriter('turn-end', undefined, 'admission');
+                        ? await flushStreamedTranscriptWriter('abort', interruptedReason)
+                        : await flushStreamedTranscriptWriter('turn-end');
                     if (!interruptedReason) maybeEmitResultAssistantFallback(message, resultText);
                     if (!didReleaseTurnForResult && !didFinalizeTurn) resetForegroundTurn();
                     if (isCompactCommand) {

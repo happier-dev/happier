@@ -2719,6 +2719,7 @@ describe('createSessionMutationOutbox', () => {
 
     it('flushes only the latest coalesced transcript snapshot after reconnect', async () => {
         process.env.HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS = '0';
+        const observer = new AbortController();
         const deliveredObservations: unknown[] = [];
         const socket = createObservationSocket({
             connected: false,
@@ -2733,7 +2734,7 @@ describe('createSessionMutationOutbox', () => {
             requestReconnect: () => {},
         });
 
-        await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+        const first = await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
             sessionId: 's1',
             provenance: { kind: 'non_dependent', source: 'external' },
             localId: 'segment-1',
@@ -2741,8 +2742,8 @@ describe('createSessionMutationOutbox', () => {
             content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Part one' } } },
             createdAt: 1_000,
             updatedAt: 1_100,
-        }));
-        await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+        }), { observeCommitSignal: observer.signal });
+        const latest = await outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
             sessionId: 's1',
             provenance: { kind: 'non_dependent', source: 'external' },
             localId: 'segment-1',
@@ -2750,11 +2751,13 @@ describe('createSessionMutationOutbox', () => {
             content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Final answer' } } },
             createdAt: 1_000,
             updatedAt: 1_200,
-        }));
+        }), { observeCommitSignal: observer.signal });
 
         socket.connected = true;
         await outbox.flush('connect');
 
+        await expect(first.whenCommitted).resolves.toBeNull();
+        await expect(latest.whenCommitted).resolves.toEqual({ committedSequence: 1 });
         expect(deliveredObservations).toHaveLength(1);
         expect(deliveredObservations[0]).toMatchObject({
             content: expect.objectContaining({

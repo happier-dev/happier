@@ -55,10 +55,3 @@ export function buildStreamedTranscriptSegmentSnapshotMeta(params: {
     ...segment.additionalMeta,
   };
 }
-
-/** Whether snapshot meta built above marks its segment as still streaming, so later snapshots of it follow. */
-export function isStreamingSegmentSnapshotMeta(meta: Record<string, unknown> | undefined): boolean {
-  const segment = meta?.happierStreamSegmentV1;
-  return typeof segment === 'object' && segment !== null
-    && (segment as { segmentState?: unknown }).segmentState === ('streaming' satisfies StreamedTranscriptSegmentState);
-}

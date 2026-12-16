@@ -13,6 +13,7 @@ export type StreamedTranscriptCommitOptions = {
 
 export type StreamedTranscriptEnqueueOptions = StreamedTranscriptCommitOptions & Readonly<{
   provenance: SessionTranscriptObservationProvenanceV1;
+  awaitDelivery?: boolean;
 }>;
 
 export type StreamedTranscriptWriterSession = Readonly<{

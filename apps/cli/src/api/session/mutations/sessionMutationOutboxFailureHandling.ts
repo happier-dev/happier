@@ -5,6 +5,7 @@ import {
 import { createSessionMutationDeadLetterEntry } from './sessionMutationPersistence';
 import type { SessionRuntimeActivityProjection } from '@happier-dev/protocol';
 import type { QueuedSessionMutation } from './sessionMutationTypes';
+import type { OutboxMutation } from './createSessionMutationOutbox';
 import type { SessionMutationDeadLetterEntry } from './sessionMutationPersistence';
 import { isAuthoritativeSessionMutation } from './sessionMutationDurabilityPolicy';
 
@@ -33,6 +34,7 @@ export type SessionMutationDeliveryOutcome =
         status: 'retryable';
         reason: string;
         httpStatus?: number;
+        retryAfterMs?: number;
     }>
     | Readonly<{
         status: 'unsupported_capability';
@@ -78,7 +80,7 @@ function resolveTurnDependencyKey(mutation: QueuedSessionMutation): string | nul
 }
 
 export function deadLetterDependentMutations(params: Readonly<{
-    batch: readonly QueuedSessionMutation[];
+    batch: readonly OutboxMutation[];
     startIndex: number;
     failedMutation: QueuedSessionMutation;
     deadLetters: SessionMutationDeadLetterEntry[];
@@ -88,7 +90,7 @@ export function deadLetterDependentMutations(params: Readonly<{
     let index = params.startIndex;
     while (index < params.batch.length) {
         const candidate = params.batch[index];
-        if (resolveTurnDependencyKey(candidate) !== failedDependencyKey) break;
+        if (candidate.kind !== 'session_turn' || resolveTurnDependencyKey(candidate) !== failedDependencyKey) break;
         params.deadLetters.push(createSessionMutationDeadLetterEntry({
             sessionId: params.failedMutation.payload.sessionId,
             mutation: candidate,

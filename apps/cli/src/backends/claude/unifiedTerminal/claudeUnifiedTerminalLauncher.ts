@@ -376,6 +376,7 @@ export async function claudeUnifiedTerminalLauncher(
     pushSender: session.pushSender,
     waitingForCommandLabel: 'Claude',
     logPrefix: '[unified]',
+    transcriptOrder: transcriptProjector,
     getPending: () => null,
     getQueueSize: () => session.queue.size(),
     hasOnlyBlockedPendingWork: () => session.client.hasOnlyBlockedPendingWork?.() === true,
@@ -517,16 +518,23 @@ export async function claudeUnifiedTerminalLauncher(
     if (turnInterrupt) {
       try {
         await turnInterrupt();
-        await binding.recordPromptTurnCancelled();
-        session.abortCurrentTaskTurn();
-        session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
-        return true;
       } catch (error) {
         logger.debug('[unified]: failed to interrupt Claude terminal turn; keeping unified host alive', error);
         await binding.recordPromptTurnCancelled();
         session.abortCurrentTaskTurn();
         return true;
       }
+      await binding.recordPromptTurnCancelled();
+      session.abortCurrentTaskTurn();
+      try {
+        await transcriptProjector.runInOrder(async () => {
+          if (!session.client.enqueueSessionEvent) throw new Error('Transcript journal admission is unavailable');
+          await session.client.enqueueSessionEvent({ type: 'message', message: 'Aborted by user' });
+        });
+      } catch (error) {
+        logger.warnFile('[unified]: failed to admit the abort notice', { error });
+      }
+      return true;
     }
     logger.debug('[unified]: UI abort requested before Claude terminal turn interrupt handler was ready');
     await binding.recordPromptTurnCancelled();

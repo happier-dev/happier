@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
+import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
 
 import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import {
   type ApiSessionSocketStub,
   createApiSessionSocketStub,
+  resolveApiSessionTranscriptObservationAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import type { UsageReportV1 } from './acpTokenCountUsageReport';
@@ -169,19 +171,19 @@ vi.mock('./snapshotSync', async (importOriginal) => {
 describe('ApiSessionClient message commit queue', () => {
   it('commits SDK text-block prompts as user messages', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true,
-      emitWithAckResult: { ok: true, id: 'prompt-row', seq: 1, localId: 'claude-jsonl:main:user:prompt', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: resolveApiSessionTranscriptObservationAck });
     userSocketStub = createApiSessionSocketStub({ connected: true });
     const { ApiSessionClient } = await import('./sessionClient');
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
     try {
-      await client.sendClaudeSessionMessageCommittedExact({ type: 'user', uuid: 'prompt',
+      await client.enqueueClaudeTranscriptMessage({ type: 'user', uuid: 'prompt',
         message: { content: [{ type: 'text', text: 'Keep this prompt visible' }] } });
-      const payload = sessionSocketStub.emitWithAck.mock.calls.find(([event]) => event === 'message')?.[1];
+      await client.flush();
+      const payload = sessionSocketStub.emitWithAck.mock.calls.find(([event]) => event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1)?.[1];
       expect(payload).toMatchObject({
         localId: 'claude-jsonl:main:user:prompt',
         messageRole: 'user',
-        message: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this prompt visible' } } },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this prompt visible' } } },
       });
     } finally {
       await client.close();
@@ -190,18 +192,18 @@ describe('ApiSessionClient message commit queue', () => {
 
   it('publishes a Claude command body once through the persisted message transport', async () => {
     vi.resetModules();
-    sessionSocketStub = createApiSessionSocketStub({ connected: true,
-      emitWithAckResult: { ok: true, id: 'command-row', seq: 1, localId: 'claude-jsonl:main:user:command', didWrite: true } });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: resolveApiSessionTranscriptObservationAck });
     userSocketStub = createApiSessionSocketStub({ connected: true });
     const { ApiSessionClient } = await import('./sessionClient');
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
     const text = 'Full command report\n'.repeat(100);
     const native = { stdout: text, backgroundTaskId: 'task-1', exit_code: 0 };
     try {
-      await client.sendClaudeSessionMessageCommittedExact({ type: 'user', uuid: 'command', toolUseResult: native,
+      await client.enqueueClaudeTranscriptMessage({ type: 'user', uuid: 'command', toolUseResult: native,
         message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: text }] } });
-      const payload = sessionSocketStub.emitWithAck.mock.calls.find(([event]) => event === 'message')?.[1];
-      expect(payload).toMatchObject({ message: { t: 'plain', v: { content: { type: 'output', data: {
+      await client.flush();
+      const payload = sessionSocketStub.emitWithAck.mock.calls.find(([event]) => event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1)?.[1];
+      expect(payload).toMatchObject({ content: { t: 'plain', v: { content: { type: 'output', data: {
         message: { content: [{ content: native }] },
       } } } } });
       expect(JSON.stringify(payload).split(JSON.stringify(text).slice(1, -1))).toHaveLength(2);
@@ -402,9 +404,7 @@ describe('ApiSessionClient message commit queue', () => {
         const report = args[0] as UsageReportV1;
         stored.set(JSON.stringify([report.sessionId, report.key]), report);
       },
-      emitWithAck: async (_event, payload) => ({
-        ok: true, id: 'message', seq: 1, localId: (payload as { localId?: string })?.localId ?? 'local', didWrite: true,
-      }),
+      emitWithAck: resolveApiSessionTranscriptObservationAck,
     });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
     const { ApiSessionClient } = await import('./sessionClient');
@@ -417,9 +417,10 @@ describe('ApiSessionClient message commit queue', () => {
 
     try {
       client.sendClaudeSessionMessage(message('first-row', 'first-inference', 3));
-      await client.sendClaudeSessionMessageCommittedExact(message('updated-row', 'first-inference', 7));
-      await client.sendClaudeSessionMessageCommittedExact(message('second-row', 'second-inference', 5));
-      await client.sendClaudeSessionMessageCommittedExact(message('duplicate-row', 'second-inference', 5));
+      await client.enqueueClaudeTranscriptMessage(message('updated-row', 'first-inference', 7));
+      await client.enqueueClaudeTranscriptMessage(message('second-row', 'second-inference', 5));
+      await client.enqueueClaudeTranscriptMessage(message('duplicate-row', 'second-inference', 5));
+      await client.flush();
 
       expect(stored.size).toBe(2);
       expect([...stored.values()].map(({ tokens }) => tokens.total).sort((a, b) => a - b)).toEqual([15, 17]);
@@ -657,46 +658,40 @@ describe('ApiSessionClient message commit queue', () => {
     expect(client.getCommittedUserMessageSeq('prompt-1')).toBe(42);
   });
 
-  it('awaits the exact Claude transcript commit before releasing its caller', async () => {
+  it('applies Claude usage after the relay confirms the locally admitted transcript row', async () => {
     vi.resetModules();
     supervisorStartCount = 0;
-    const messageAck = createDeferred<Ack>();
-    let messagePayload: any = null;
+    const releaseAcknowledgement = createDeferred<void>();
+    const localId = 'claude-jsonl:main:assistant:assistant-parent-1';
     sessionSocketStub = createApiSessionSocketStub({
       connected: true,
-      emitWithAck: async (event: string, payload: any) => {
-        if (event === 'message') {
-          messagePayload = payload;
-          return await messageAck.promise;
-        }
-        return { ok: true };
+      emitWithAck: async (event, payload) => {
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) await releaseAcknowledgement.promise;
+        return resolveApiSessionTranscriptObservationAck(event, payload);
       },
     });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
 
     const { ApiSessionClient } = await import('./sessionClient');
     const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
-    let didCommit = false;
-    const commit = client.sendClaudeSessionMessageCommittedExact({
+    const admission = client.enqueueClaudeTranscriptMessage({
       type: 'assistant',
       uuid: 'assistant-parent-1',
-      message: { role: 'assistant', content: [{ type: 'text', text: 'parent row' }] },
-    } as any).then(() => {
-      didCommit = true;
+      message: { id: 'inference-1', model: 'claude-opus-4-5', usage: { input_tokens: 10, output_tokens: 5 } },
     });
-
-    await vi.waitFor(() => expect(messagePayload).not.toBeNull());
-    expect(didCommit).toBe(false);
-    messageAck.resolve({
-      ok: true,
-      id: 'message-parent-1',
-      seq: 42,
-      localId: messagePayload.localId,
-      didWrite: true,
-    });
-    await commit;
-    expect(didCommit).toBe(true);
-    await client.close();
+    try {
+      await admission;
+      await vi.waitFor(() => expect(sessionSocketStub?.emitWithAck).toHaveBeenCalledWith(
+        SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, expect.objectContaining({ localId }),
+      ));
+      expect(sessionSocketStub.emit.mock.calls.filter(([event]) => event === 'usage-report')).toEqual([]);
+      releaseAcknowledgement.resolve();
+      await client.flush();
+      expect(sessionSocketStub.emit.mock.calls.filter(([event]) => event === 'usage-report')).toHaveLength(1);
+    } finally {
+      releaseAcknowledgement.resolve();
+      await client.close();
+    }
   });
 
   it('awaits caller-identified Codex transcript custody and reports an idempotent duplicate', async () => {

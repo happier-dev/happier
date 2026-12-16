@@ -157,6 +157,7 @@ export async function deliverTranscriptMessageMutationToReleasedServerV021(param
                 ...(params.mutation.messageRole
                     ? { messageRole: params.mutation.messageRole }
                     : {}),
+                ...(params.mutation.sessionEventType ? { sessionEventType: params.mutation.sessionEventType } : {}),
             },
         });
         const parsed = MessageAckResponseSchema.safeParse(raw);

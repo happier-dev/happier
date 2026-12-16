@@ -56,10 +56,11 @@ describe('DeferredApiSessionClient', () => {
     });
     const commit = vi.fn(async () => {});
     let settled = false;
-    const pending = deferred.sendClaudeSessionMessageCommittedExact(
-      { type: 'assistant', uuid: 'assistant-parent' },
-      { importedFrom: 'live' },
-    ).then(() => {
+    const observations = [
+      { message: { type: 'assistant' as const, uuid: 'assistant-parent' }, meta: { importedFrom: 'live' } },
+      { message: { type: 'user' as const, uuid: 'user-follow-up', message: { content: 'Follow-up' } } },
+    ];
+    const pending = deferred.enqueueClaudeTranscriptMessages(observations).then(() => {
       settled = true;
     });
     await Promise.resolve();
@@ -68,14 +69,11 @@ describe('DeferredApiSessionClient', () => {
     await deferred.attach({
       sessionId: 'session-claude-exact-commit',
       rpcHandlerManager: { registerHandler: vi.fn(), invokeLocal: vi.fn(async () => ({})) },
-      sendClaudeSessionMessageCommittedExact: commit,
+      enqueueClaudeTranscriptMessages: commit,
     } as unknown as DeferredApiSessionTarget);
 
     await pending;
-    expect(commit).toHaveBeenCalledExactlyOnceWith(
-      { type: 'assistant', uuid: 'assistant-parent' },
-      { importedFrom: 'live' },
-    );
+    expect(commit).toHaveBeenCalledExactlyOnceWith(observations);
   });
 
   it('leaves recovered Claude history with its producer until an attached client can admit it', async () => {
@@ -90,22 +88,23 @@ describe('DeferredApiSessionClient', () => {
     const batch = [{ message: row, observedAt: Date.parse('2026-12-13T10:00:00.000Z') }];
     await expect(deferred.sendRecoveredClaudeTranscriptMessages(batch)).resolves.toBe(false);
 
-    const liveMessage = { type: 'user', uuid: 'live-after-attach' } as const;
-    const live = deferred.sendClaudeSessionMessageCommittedExact(liveMessage);
+    const liveMessage = { type: 'user', uuid: 'live-after-attach', message: { content: 'live' } } as const;
+    const live = deferred.enqueueClaudeTranscriptMessages([{ message: liveMessage }]);
     await deferred.attach({
       sessionId: 'session-claude-recovered-history',
       rpcHandlerManager: { registerHandler: vi.fn(), invokeLocal: vi.fn(async () => ({})) },
       sendRecoveredClaudeTranscriptMessages: admitHistory,
-      sendClaudeSessionMessageCommittedExact: commitLive,
+      enqueueClaudeTranscriptMessages: commitLive,
     } as unknown as DeferredApiSessionTarget);
     await live;
-    expect(commitLive).toHaveBeenCalledExactlyOnceWith(liveMessage, undefined);
+    expect(commitLive).toHaveBeenCalledExactlyOnceWith([{ message: liveMessage }]);
     expect(admitHistory).not.toHaveBeenCalled();
 
     const admitted = deferred.sendRecoveredClaudeTranscriptMessages(batch);
     try {
-      await deferred.sendClaudeSessionMessageCommittedExact({ type: 'user', uuid: 'live-during-recovery' });
-      expect(commitLive).toHaveBeenLastCalledWith({ type: 'user', uuid: 'live-during-recovery' }, undefined);
+      const observations = [{ message: { type: 'user' as const, uuid: 'live-during-recovery', message: { content: 'live' } } }];
+      await deferred.enqueueClaudeTranscriptMessages(observations);
+      expect(commitLive).toHaveBeenLastCalledWith(observations);
     } finally {
       admission.resolve(true);
     }

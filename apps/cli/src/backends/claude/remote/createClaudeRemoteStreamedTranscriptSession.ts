@@ -1,8 +1,7 @@
-import { isStreamingSegmentSnapshotMeta, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
+import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { EphemeralSendResult } from '@/api/session/ephemeralSendOutcome';
 import type { SessionTranscriptCommitOrder } from '@/api/session/sessionClient';
-import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
 
 export type ClaudeRemoteStreamedTranscriptEphemeralOptions = Readonly<{
     localId: string;
@@ -23,25 +22,7 @@ export type ClaudeRemoteStreamedTranscriptEphemeralDeltaOptions = Readonly<{
 
 export type ClaudeRemoteStreamedTranscriptClient = Readonly<{
     subscribeToTranscriptReplayReady?: StreamedTranscriptWriterSession['subscribeToTranscriptReplayReady'];
-    sendAgentMessage: (
-        provider: ACPProvider,
-        body: ACPMessageData,
-        opts?: { localId?: string; meta?: Record<string, unknown> },
-    ) => void;
-    sendAgentMessageCommitted?: (
-        provider: ACPProvider,
-        body: ACPMessageData,
-        opts: { localId: string; meta?: Record<string, unknown> },
-    ) => Promise<void>;
-    enqueueAgentMessageCommitted?: (
-        provider: ACPProvider,
-        body: ACPMessageData,
-        opts: {
-            localId: string;
-            meta?: Record<string, unknown>;
-            provenance: SessionTranscriptObservationProvenanceV1;
-        },
-    ) => Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
+    enqueueAgentMessageCommitted?: StreamedTranscriptWriterSession['enqueueAgentMessageCommitted'];
     sendAgentMessageEphemeral?: (
         provider: ACPProvider,
         body: ACPMessageData,
@@ -70,35 +51,13 @@ export function createClaudeRemoteStreamedTranscriptSession(
     const sendEphemeral = client.sendAgentMessageEphemeral?.bind(client);
     const sendEphemeralDelta = client.sendAgentMessageEphemeralDelta?.bind(client);
     const subscribeToReplayReady = client.subscribeToTranscriptReplayReady?.bind(client);
-    // Streamed text is produced after SDK rows already queued, so a segment's first commit waits
-    // behind them. Once it settles, the segment's later commits go at once: the relay updates the
-    // row in place, and a retry's turn has passed while the rows still queued came after it.
-    // An id stays here from when its segment's first commit settles until its final snapshot
-    // commits, so a segment whose final snapshot never commits keeps one entry.
-    const startedTextLocalIds = new Set<string>();
-    const commitText: NonNullable<StreamedTranscriptWriterSession['sendAgentMessageCommitted']> = (provider, body, opts) => {
-        const commit = async () => {
-            try {
-                await client.sendAgentMessageCommitted?.(provider, body, opts);
-            } catch (error) {
-                startedTextLocalIds.add(opts.localId);
-                throw error;
-            }
-            if (isStreamingSegmentSnapshotMeta(opts.meta)) startedTextLocalIds.add(opts.localId);
-            else startedTextLocalIds.delete(opts.localId);
-        };
-        if (startedTextLocalIds.has(opts.localId)) return commit();
-        return transcriptOrder.runInOrder(commit);
-    };
+    const enqueue = client.enqueueAgentMessageCommitted?.bind(client);
     return {
         ...(subscribeToReplayReady ? { subscribeToTranscriptReplayReady: subscribeToReplayReady } : {}),
-        sendAgentMessage: (provider, body, opts) => client.sendAgentMessage(provider, body, opts),
-        ...(typeof client.sendAgentMessageCommitted === 'function' ? { sendAgentMessageCommitted: commitText } : {}),
-        ...(typeof client.enqueueAgentMessageCommitted === 'function'
+        ...(enqueue
             ? {
                 enqueueAgentMessageCommitted: (provider, body, opts) =>
-                    client.enqueueAgentMessageCommitted?.(provider, body, opts)
-                    ?? Promise.resolve({ persisted: false, delivered: false }),
+                    transcriptOrder.runInOrder(() => enqueue(provider, body, { ...opts, awaitDelivery: false })),
             }
             : {}),
         ...(typeof sendEphemeral === 'function'

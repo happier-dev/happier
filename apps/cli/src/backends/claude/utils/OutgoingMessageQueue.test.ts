@@ -10,9 +10,9 @@ describe('OutgoingMessageQueue', () => {
   it('passes optional meta through to the send function', async () => {
     vi.useFakeTimers();
     const send = vi.fn();
-    const queue = new OutgoingMessageQueue((message: any, meta?: Record<string, unknown>) => send(message, meta));
+    const queue = new OutgoingMessageQueue((rows) => { for (const { message, meta } of rows) send(message, meta); });
 
-    queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'x' } }, { meta: { importedFrom: 'test' } });
+    queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'x' } }, { meta: { importedFrom: 'test' } });
 
     await vi.runAllTimersAsync();
 
@@ -23,7 +23,7 @@ describe('OutgoingMessageQueue', () => {
     );
   });
 
-  it('does not finish a turn flush until every released message is committed', async () => {
+  it('does not finish a turn flush until every released message is admitted', async () => {
     let releaseCommit!: () => void;
     const commit = new Promise<void>((resolve) => {
       releaseCommit = resolve;
@@ -33,7 +33,7 @@ describe('OutgoingMessageQueue', () => {
       didStartCommit = true;
       await commit;
     });
-    queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'parent row' } });
+    queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'parent row' } });
     await vi.waitFor(() => expect(didStartCommit).toBe(true));
 
     let didFlush = false;
@@ -51,17 +51,19 @@ describe('OutgoingMessageQueue', () => {
   it('runs an ordered commit behind a delayed head item and returns its failure to the caller', async () => {
     vi.useFakeTimers();
     const order: string[] = [];
-    const queue = new OutgoingMessageQueue((message: any) => {
-      order.push(message.message.content);
+    const queue = new OutgoingMessageQueue((rows) => {
+      for (const { message } of rows) if (message.type === 'assistant' || message.type === 'user') {
+        order.push(String(message.message?.content));
+      }
     });
 
-    queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'tool call' } }, { delay: 250 });
+    queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'tool call' } }, { delay: 250 });
     const ordered = queue.runInOrder(async () => {
       order.push('reply text');
       throw new Error('commit rejected');
     });
     const outcome = ordered.then(() => 'resolved', (error: Error) => error.message);
-    queue.enqueue({ type: 'user', message: { role: 'user', content: 'later row' } });
+    queue.enqueue({ type: 'user', uuid: 'user-row', message: { role: 'user', content: 'later row' } });
 
     await vi.runOnlyPendingTimersAsync();
     expect(order).toEqual([]);
@@ -86,10 +88,10 @@ describe('OutgoingMessageQueue', () => {
   it('does not send messages behind an unreleased delayed head item (head-of-line blocking)', async () => {
     vi.useFakeTimers();
     const send = vi.fn();
-    const queue = new OutgoingMessageQueue((message: any) => send(message));
+    const queue = new OutgoingMessageQueue((rows) => { for (const { message } of rows) send(message); });
 
-    queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'first' } }, { delay: 250 });
-    queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'second' } });
+    queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'first' } }, { delay: 250 });
+    queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'second' } });
 
     // Let the 0ms process timer run; it should stop at the unreleased head item.
     await vi.runOnlyPendingTimersAsync();
@@ -107,10 +109,10 @@ describe('OutgoingMessageQueue', () => {
   it('can release delayed messages early by toolCallId', async () => {
     vi.useFakeTimers();
     const send = vi.fn();
-    const queue = new OutgoingMessageQueue((message: any) => send(message));
+    const queue = new OutgoingMessageQueue((rows) => { for (const { message } of rows) send(message); });
 
-    queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'delayed' } }, { delay: 10_000, toolCallIds: ['t1'] });
-    queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'after' } });
+    queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'delayed' } }, { delay: 10_000, toolCallIds: ['t1'] });
+    queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'after' } });
 
     await vi.runOnlyPendingTimersAsync();
     expect(send).toHaveBeenCalledTimes(0);
@@ -126,14 +128,14 @@ describe('OutgoingMessageQueue', () => {
   it('can release delayed head items atomically with enqueue (releaseToolCallIds)', async () => {
     vi.useFakeTimers();
     const send = vi.fn();
-    const queue = new OutgoingMessageQueue((message: any) => send(message));
+    const queue = new OutgoingMessageQueue((rows) => { for (const { message } of rows) send(message); });
 
     queue.enqueue(
-      { type: 'assistant', message: { role: 'assistant', content: 'delayed' } },
+      { type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'delayed' } },
       { delay: 10_000, toolCallIds: ['t1'] },
     );
     queue.enqueue(
-      { type: 'assistant', message: { role: 'assistant', content: 'after' } },
+      { type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'after' } },
       { releaseToolCallIds: ['t1'] },
     );
 
@@ -157,16 +159,16 @@ describe('OutgoingMessageQueue', () => {
       const send = vi.fn<(message: any) => void>(() => {
         throw new Error('boom');
       });
-      const queue = new OutgoingMessageQueue((message: any) => send(message));
+      const queue = new OutgoingMessageQueue((rows) => { for (const { message } of rows) send(message); });
 
-      queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'first' } });
-      queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'second' } });
+      queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'first' } });
+      queue.enqueue({ type: 'assistant', uuid: 'assistant-row', message: { role: 'assistant', content: 'second' } });
 
       await vi.runAllTimersAsync();
       await Promise.resolve();
 
       expect(unhandled).toEqual([]);
-      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenCalledOnce();
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }

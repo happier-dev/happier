@@ -1,26 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
-import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
-import { createDeferred } from '@/testkit/async/deferred';
-import { OutgoingMessageQueue } from '../utils/OutgoingMessageQueue';
 import { createClaudeRemoteStreamedTranscriptSession } from './createClaudeRemoteStreamedTranscriptSession';
 
 const directTranscriptOrder = { runInOrder: <T,>(commit: () => Promise<T>) => commit() };
 
-async function flushTranscriptCommitMicrotasks(): Promise<void> {
-    for (let i = 0; i < 6; i += 1) {
-        // eslint-disable-next-line no-await-in-loop
-        await Promise.resolve();
-    }
-}
-
 describe('createClaudeRemoteStreamedTranscriptSession', () => {
-    afterEach(() => {
-        vi.useRealTimers();
-        vi.restoreAllMocks();
-    });
-
     it('proxies optional ephemeral agent messages when the session client supports them', () => {
         const ephemeralCalls: Array<{
             provider: ACPProvider;
@@ -34,8 +19,6 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
         }> = [];
 
         const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: () => {},
-            sendAgentMessageCommitted: async () => {},
             sendAgentMessageEphemeral: (provider, body, opts) => {
                 ephemeralCalls.push({ provider, body, opts });
                 return { accepted: true, epoch: 0 };
@@ -87,244 +70,9 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
 
     it('keeps ephemeral sends unavailable when the session client does not support them', () => {
         const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: () => {},
-            sendAgentMessageCommitted: async () => {},
         }, directTranscriptOrder);
 
         expect(session.sendAgentMessageEphemeral).toBeUndefined();
-    });
-
-    it('keeps prompt-dependent streamed snapshots on the direct committed path', async () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(new Date(0));
-
-        const enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true as const, delivered: false }));
-        const sendAgentMessageCommitted = vi.fn(async () => {});
-        const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: vi.fn(),
-            sendAgentMessageCommitted,
-            enqueueAgentMessageCommitted,
-        } as any, directTranscriptOrder);
-        const writer = createStreamedTranscriptWriter({
-            provider: 'claude' as any,
-            session,
-            makeLocalId: () => 'segment-1',
-            initialCheckpointDelayMs: 10_000,
-            checkpointIntervalMs: 10_000,
-            checkpointMinChars: 999,
-        });
-
-        writer.appendAssistantDelta('Claude final');
-        await writer.flushAll({ reason: 'turn-end' });
-        await flushTranscriptCommitMicrotasks();
-
-        expect(sendAgentMessageCommitted).toHaveBeenCalledWith(
-            'claude',
-            { type: 'message', message: 'Claude final' },
-            expect.objectContaining({ localId: 'segment-1' }),
-        );
-        expect(enqueueAgentMessageCommitted).not.toHaveBeenCalled();
-    });
-
-    it('commits streamed assistant text after Claude transcript rows queued before it', async () => {
-        // Stand-in for the session commit lane: entry order is relay order, ACKs settle later.
-        const relayOrder: string[] = [];
-        const acks: Array<() => void> = [];
-        const enterLane = (row: string) => {
-            relayOrder.push(row);
-            return new Promise<void>((resolve) => acks.push(resolve));
-        };
-        const messageQueue = new OutgoingMessageQueue((message: { uuid: string }) => enterLane(message.uuid));
-        const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: vi.fn(),
-            sendAgentMessageCommitted: (_provider, body) =>
-                enterLane(body.type === 'message' ? `text:${body.message}` : body.type),
-        }, messageQueue);
-        const writer = createStreamedTranscriptWriter({
-            provider: 'claude' as any,
-            session,
-            makeLocalId: () => 'segment-1',
-            initialCheckpointDelayMs: 10_000,
-            checkpointIntervalMs: 10_000,
-            checkpointMinChars: 999,
-        });
-
-        messageQueue.enqueue({ type: 'assistant', uuid: 'tool-call', message: { role: 'assistant', content: [] } });
-        messageQueue.enqueue({ type: 'user', uuid: 'tool-result', message: { role: 'user', content: [] } });
-        writer.appendAssistantDelta('final answer');
-        let flushed = false;
-        const flush = writer.flushAll({ reason: 'turn-end' }).then(() => {
-            flushed = true;
-        });
-        while (!flushed) {
-            for (const ack of acks.splice(0)) ack();
-            // eslint-disable-next-line no-await-in-loop
-            await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-        await flush;
-
-        expect(relayOrder.slice(0, 2)).toEqual(['tool-call', 'tool-result']);
-        expect(relayOrder.slice(2)).toContain('text:final answer');
-    });
-
-    it('replays retained text and keeps later first writes behind earlier queued rows', async () => {
-        const relayOrder: string[] = [];
-        const toolCallAck = createDeferred<void>();
-        const messageQueue = new OutgoingMessageQueue(async (message: { uuid: string }) => {
-            relayOrder.push(message.uuid);
-            await toolCallAck.promise;
-        });
-        // The first text commit was in flight on the connection that dropped.
-        const lostCommit = createDeferred<void>();
-        let replayReady: ((signal: AbortSignal) => Promise<void>) | null = null;
-        let connectionEpoch = 1;
-        const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: vi.fn(),
-            sendAgentMessageCommitted: async (_provider, body) => {
-                const row = `text:${body.type === 'message' ? body.message : body.type}`;
-                relayOrder.push(row);
-                if (row === 'text:first answer' && relayOrder.indexOf(row) === relayOrder.length - 1) {
-                    await lostCommit.promise;
-                }
-            },
-            // Streaming text goes live; only each segment's final snapshot is committed here.
-            sendAgentMessageEphemeral: () => ({ accepted: true, epoch: connectionEpoch }),
-            getEphemeralStreamConnectionEpoch: () => connectionEpoch,
-            subscribeToTranscriptReplayReady: (listener) => {
-                replayReady = listener;
-                return () => {
-                    replayReady = null;
-                };
-            },
-        }, messageQueue);
-        let segment = 0;
-        const writer = createStreamedTranscriptWriter({
-            provider: 'claude' as any,
-            session,
-            makeLocalId: () => `segment-${++segment}`,
-            initialCheckpointDelayMs: 10_000,
-            checkpointIntervalMs: 10_000,
-            checkpointMinChars: 999,
-        });
-
-        writer.appendAssistantDelta('first answer');
-        await writer.flushAllThroughDurableAdmission({ reason: 'tool-call-boundary' });
-        messageQueue.enqueue({ type: 'assistant', uuid: 'tool-call', message: { role: 'assistant', content: [] } });
-        writer.appendAssistantDelta('second answer');
-        await writer.flushAllThroughDurableAdmission({ reason: 'tool-call-boundary' });
-        await flushTranscriptCommitMicrotasks();
-        if (!replayReady) throw new Error('the writer did not subscribe to reconnection replay');
-
-        // The old socket rejects its outstanding send. A later text segment still needs its
-        // first write, so it remains behind the tool call queued before it.
-        connectionEpoch = 2;
-        const replay = (replayReady as (signal: AbortSignal) => Promise<void>)(new AbortController().signal);
-        lostCommit.reject(new Error('Socket not connected'));
-        await vi.waitFor(() => expect(relayOrder).toContain('tool-call'));
-        toolCallAck.resolve();
-        await replay;
-        await messageQueue.flush();
-        expect(relayOrder.filter((row) => row === 'text:first answer')).toHaveLength(2);
-        expect(relayOrder.indexOf('text:second answer')).toBeGreaterThan(relayOrder.indexOf('tool-call'));
-    });
-
-    it('drains a final snapshot after the queued checkpoint gets its first acknowledgement', async () => {
-        const relayOrder: string[] = [];
-        const toolCallAck = createDeferred<void>();
-        const messageQueue = new OutgoingMessageQueue(async (message: { uuid: string }) => {
-            relayOrder.push(message.uuid);
-            await toolCallAck.promise;
-        });
-        let replayReady: ((signal: AbortSignal) => Promise<void>) | null = null;
-        let connectionEpoch = 1;
-        const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: vi.fn(),
-            sendAgentMessageCommitted: async (_provider, body) => {
-                relayOrder.push(`text:${body.type === 'message' ? body.message : body.type}`);
-            },
-            sendAgentMessageEphemeral: () => ({ accepted: true, epoch: connectionEpoch }),
-            getEphemeralStreamConnectionEpoch: () => connectionEpoch,
-            subscribeToTranscriptReplayReady: (listener) => {
-                replayReady = listener;
-                return () => {
-                    replayReady = null;
-                };
-            },
-        }, messageQueue);
-        const writer = createStreamedTranscriptWriter({
-            provider: 'claude' as any,
-            session,
-            makeLocalId: () => 'segment-1',
-            initialCheckpointDelayMs: 0,
-            checkpointIntervalMs: 10_000,
-            checkpointMinChars: 999,
-        });
-
-        messageQueue.enqueue({ type: 'assistant', uuid: 'tool-call', message: { role: 'assistant', content: [] } });
-        await vi.waitFor(() => expect(relayOrder).toEqual(['tool-call']));
-        // The checkpoint queues behind the tool call, so the final snapshot waits for the checkpoint.
-        writer.appendAssistantDelta('partial');
-        writer.appendAssistantDelta(' answer');
-        const flush = writer.flushAll({ reason: 'turn-end' });
-        await flushTranscriptCommitMicrotasks();
-        if (!replayReady) throw new Error('the writer did not subscribe to reconnection replay');
-
-        // The reconnection releases the old call's bounded wait. The checkpoint must
-        // still pass through the queue before the same-row final snapshot can commit.
-        connectionEpoch = 2;
-        const replay = (replayReady as (signal: AbortSignal) => Promise<void>)(new AbortController().signal);
-        toolCallAck.reject(new Error('Socket not connected'));
-        await replay;
-        await flush;
-        await messageQueue.flush();
-        expect(relayOrder).toEqual(['tool-call', 'text:partial', 'text:partial answer']);
-    });
-
-    it('preserves queued transcript order when readiness is replayed on the same connection', async () => {
-        const relayOrder: string[] = [];
-        const toolCallAck = createDeferred<void>();
-        const messageQueue = new OutgoingMessageQueue(async (message: { uuid: string }) => {
-            relayOrder.push(message.uuid);
-            if (message.uuid === 'tool-call') await toolCallAck.promise;
-        });
-        let replayReady: ((signal: AbortSignal) => Promise<void>) | null = null;
-        const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: vi.fn(),
-            sendAgentMessageCommitted: async (_provider, body) => {
-                relayOrder.push(`text:${body.type === 'message' ? body.message : body.type}`);
-            },
-            sendAgentMessageEphemeral: () => ({ accepted: true, epoch: 1 }),
-            getEphemeralStreamConnectionEpoch: () => 1,
-            subscribeToTranscriptReplayReady: (listener) => {
-                replayReady = listener;
-                return () => {
-                    replayReady = null;
-                };
-            },
-        }, messageQueue);
-        const writer = createStreamedTranscriptWriter({
-            provider: 'claude' as any,
-            session,
-            makeLocalId: () => 'segment-1',
-            initialCheckpointDelayMs: 10_000,
-            checkpointIntervalMs: 10_000,
-            checkpointMinChars: 999,
-        });
-
-        messageQueue.enqueue({ type: 'assistant', uuid: 'tool-call', message: { role: 'assistant', content: [] } });
-        messageQueue.enqueue({ type: 'user', uuid: 'tool-result', message: { role: 'user', content: [] } });
-        writer.appendAssistantDelta('answer');
-        await writer.flushAllThroughDurableAdmission({ reason: 'tool-call-boundary' });
-        await vi.waitFor(() => expect(relayOrder).toEqual(['tool-call']));
-        if (!replayReady) throw new Error('the writer did not subscribe to readiness replay');
-
-        // Readiness can converge again after a transient feature-probe failure, with the
-        // older tool result still waiting for its turn on the same healthy connection.
-        const replay = (replayReady as (signal: AbortSignal) => Promise<void>)(new AbortController().signal);
-        toolCallAck.resolve();
-        await replay;
-        await messageQueue.flush();
-        expect(relayOrder).toEqual(['tool-call', 'tool-result', 'text:answer']);
     });
 
     it('proxies optional ephemeral delta sends and connection epochs when the session client supports them', () => {
@@ -333,8 +81,6 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
         const getEphemeralStreamConnectionEpoch = vi.fn(() => 3);
 
         const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: () => {},
-            sendAgentMessageCommitted: async () => {},
             sendAgentMessageEphemeral: () => acceptedOutcome,
             sendAgentMessageEphemeralDelta,
             getEphemeralStreamConnectionEpoch,
@@ -360,8 +106,6 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
         const expectedOutcome = { accepted: true as const, epoch: 6 };
         const client = {
             expectedOutcome,
-            sendAgentMessage: () => {},
-            sendAgentMessageCommitted: async () => {},
             sendAgentMessageEphemeral() {
                 return this.expectedOutcome;
             },
@@ -385,8 +129,6 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
 
     it('keeps delta sends unavailable when the session client does not support them', () => {
         const session = createClaudeRemoteStreamedTranscriptSession({
-            sendAgentMessage: () => {},
-            sendAgentMessageCommitted: async () => {},
             sendAgentMessageEphemeral: () => ({ accepted: true, epoch: 0 }),
         }, directTranscriptOrder);
 

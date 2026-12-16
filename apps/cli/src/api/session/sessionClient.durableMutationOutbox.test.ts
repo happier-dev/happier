@@ -298,8 +298,8 @@ describe('ApiSessionClient durable mutation outbox', () => {
           type: 'materialized', localId: 'publication-input',
         });
         const observe = client.bindProviderInputOutcomeProducer({ providerId: 'codex', mode: 'app-server', matchesCurrentSession: () => true });
-        if (kind === 'command') {
-          observe({ kind: 'accepted', localId: 'publication-input', delivery: { kind: 'command' } });
+        if (kind === 'command' || kind === 'opaque') {
+          observe({ kind: 'accepted', localId: 'publication-input', ...(kind === 'command' ? { delivery: { kind: 'command' as const } } : {}) });
           await acceptedSettlement.promise;
           expect(pendingCount).toBe(0);
           return;
@@ -329,12 +329,8 @@ describe('ApiSessionClient durable mutation outbox', () => {
           const retried = await client.sessionTurnLifecycle.beginTurn({ provider: 'codex', startingInputLocalIds: ['publication-input'] });
           expect(retried.turnId).not.toBe(started.turnId);
         }
-        observe({ kind: 'accepted', localId: 'publication-input', ...(kind === 'opaque' ? {} : { delivery: { kind: 'primary_turn' as const } }) });
+        observe({ kind: 'accepted', localId: 'publication-input', delivery: { kind: 'primary_turn' } });
         await new Promise<void>((resolve) => setImmediate(resolve));
-        if (kind === 'opaque') {
-          await expect.poll(() => pendingCount).toBe(0);
-          return;
-        }
         expect(pendingCount).toBe(1);
         if (kind === 'aborted') {
           client.beginRuntimeTermination();
@@ -1176,6 +1172,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
   it.each(['offline', 'late-failure', 'discarded', 'opencode', 'deferred', 'deferred-before-attach', 'publisher-readiness'] as const)('publishes a streamed final after reconnect without another turn (%s)', async (scenario) => {
     useRealSupervisor = true;
     const withPublisher = scenario === 'publisher-readiness';
+    const usesClaudeJournal = withPublisher || scenario === 'deferred' || scenario === 'deferred-before-attach';
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       features: { sharing: { pendingQueueV2: { enabled: true } } },
       capabilities: withPublisher ? { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 } } } : {},
@@ -1208,8 +1205,11 @@ describe('ApiSessionClient durable mutation outbox', () => {
           return { ok: true, didMaterialize: false, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 2 };
         }
         if (event === 'session-runtime-activity-close') return { status: 'closed', sessionId: 'offline-final' };
-        if (event === 'message') {
-          const message = payload as { localId: string; message: unknown };
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+          return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+        }
+        if (event === 'message' || event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+          const message = payload as { localId: string; message?: unknown; content?: unknown };
           // Deferred attachment can also publish its startup-flush warning. Track
           // only the final's identity when checking replay and duplicate delivery.
           if (message.localId === 'final-segment') {
@@ -1223,9 +1223,12 @@ describe('ApiSessionClient durable mutation outbox', () => {
               await firstAck.promise;
               return { ok: false, error: 'write_failed' };
             }
-            stored.set(message.localId, message.message);
+            stored.set(message.localId, message.content ?? message.message);
           }
-          return { ok: true, id: message.localId, localId: message.localId, seq: ++committedMessageSeq };
+          const ack = { ok: true, id: message.localId, localId: message.localId, seq: ++committedMessageSeq };
+          return event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1
+            ? { ...ack, status: 'observed', didWrite: true, ingestedAt: 1 }
+            : ack;
         }
         return { ok: true };
       } });
@@ -1269,9 +1272,10 @@ describe('ApiSessionClient durable mutation outbox', () => {
         .createClaudeRemoteStreamedTranscriptSession(deferred, new OutgoingMessageQueue(async () => {}));
     }
     const writer = createStreamedTranscriptWriter({
-      provider: scenario === 'opencode' ? 'opencode' : withPublisher ? 'claude' : 'codex', session: transcriptSession,
+      provider: scenario === 'opencode' ? 'opencode' : usesClaudeJournal ? 'claude' : 'codex', session: transcriptSession,
       makeLocalId: () => 'final-segment', initialCheckpointDelayMs: 60_000,
     });
+    if (usesClaudeJournal) writer.setCommitProvenance({ kind: 'non_dependent', source: 'external' });
     const reconnect = createDeferred<void>();
     try {
       await lifecycle?.attachSession(client);
@@ -1293,7 +1297,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
           await expect.poll(() => deferredToAttach?.getBufferStats().entryCount).toBeGreaterThan(0);
           await deferredToAttach.attach(client as unknown as DeferredApiSessionTarget);
         }
-        expect((await flush).assistant.didDurablyFlush).toBe(false);
+        expect((await flush).assistant.didDurablyFlush).toBe(usesClaudeJournal);
       }
       expect(stored.size).toBe(0);
       if (scenario === 'discarded') writer.discard();
@@ -1769,6 +1773,224 @@ describe('ApiSessionClient durable mutation outbox', () => {
 
     expect(deliveredEvents).not.toContain('session-turn-mutation');
     await client.close();
+  });
+
+  it('retains streamed and native Claude rows in observation order across a disconnected relay', async () => {
+    vi.mocked(axios.post).mockRejectedValue(new Error('server offline'));
+    const observed: string[] = [];
+    const readyObservations: string[] = [];
+    const socket = createApiSessionSocketStub({
+      connected: false,
+      emitWithAck: (event, payload) => {
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+          return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+        }
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+          const { localId, sessionEventType } = payload as { localId: string; sessionEventType?: string };
+          observed.push(localId);
+          if (sessionEventType === 'ready') readyObservations.push(localId);
+          return { ok: true, status: 'observed', id: localId, localId, seq: observed.length, didWrite: true, ingestedAt: 1 };
+        }
+        return { v: 1 };
+      },
+    });
+    sessionSocketStub = socket;
+    userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    const sessionId = 's-claude-offline-transcript';
+    const { ApiSessionClient } = await import('./sessionClient');
+    const { createStreamedTranscriptWriter } = await import('./streamedTranscriptWriter');
+    const { createClaudeRemoteStreamedTranscriptSession } = await import('@/backends/claude/remote/createClaudeRemoteStreamedTranscriptSession');
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: sessionId }));
+    const order = new OutgoingMessageQueue(rows => client.enqueueClaudeTranscriptMessages(rows));
+    const writer = createStreamedTranscriptWriter({
+      provider: 'claude',
+      session: createClaudeRemoteStreamedTranscriptSession(client, order),
+      makeLocalId: () => 'assistant-segment',
+    });
+    writer.setCommitProvenance({ kind: 'non_dependent', source: 'external' });
+    const localIds = [
+      'assistant-segment', 'claude-jsonl:main:user:tool-result', 'turn-ready', 'claude-jsonl:main:user:next-prompt',
+    ];
+    try {
+      writer.appendAssistantDelta('Before the tool');
+      const summary = await writer.flushAll({ reason: 'tool-call-boundary' });
+      expect(summary.assistant.didDurablyFlush).toBe(true);
+      await Promise.all([
+        order.runInOrder(() => client.enqueueClaudeTranscriptMessage({
+          type: 'user', uuid: 'tool-result',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'result' }] },
+        })),
+        order.runInOrder(() => client.enqueueSessionEvent({ type: 'ready' }, 'turn-ready')),
+        order.runInOrder(() => client.enqueueClaudeTranscriptMessage({
+          type: 'user', uuid: 'next-prompt', message: { content: 'next prompt' },
+        })),
+      ]);
+      expect((await readPersistedOutboxMutations(sessionId)).map((row) => (
+        row as { payload: { localId: string } }
+      ).payload.localId)).toEqual(localIds);
+      expect(observed).toEqual([]);
+      socket.connected = true;
+      await client.flush();
+      expect(observed).toEqual(localIds);
+      expect(readyObservations).toEqual(['turn-ready']);
+    } finally {
+      socket.connected = true;
+      writer.discard();
+      order.destroy();
+      await client.close();
+    }
+  });
+
+  it.each([false, true])('publishes accepted Claude input between its earlier and later observations (retry: %s)', async (retry) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      features: { sharing: { pendingQueueV2: { enabled: true }, pendingDeliveryState: { enabled: true } } },
+      capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 } } },
+    })));
+    const admitRowAtRelay = createDeferred<void>();
+    const releaseSettlementRetry = createDeferred<void>();
+    const committed: string[] = [];
+    let earlierWriteOffered = false;
+    let settlementAttempts = 0;
+    const beforeUuid = 'row-before-input';
+    const afterUuid = 'row-after-input';
+    const marks = {
+      localId: 'claude-accepted-input',
+      before: `claude-jsonl:main:assistant:${beforeUuid}`,
+      after: `claude-jsonl:main:assistant:${afterUuid}`,
+    };
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+      if (event === 'session-runtime-activity-snapshot') {
+        const request = payload as { sessionId: string; mutationId: string; snapshot: { state: string; activeCount: number } };
+        return { status: 'applied', sessionId: request.sessionId, mutationId: request.mutationId,
+          projection: { ...request.snapshot, observedAt: 1, revision: 1 } };
+      }
+      if (event === 'pending-materialize-next') {
+        return { ok: true, didMaterialize: true, didWrite: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
+          message: { id: null, seq: null, localId: marks.localId, messageRole: 'user', providerAction: 'send',
+            requestedAction: { v: 1, kind: 'enqueue' }, deliveryState: { mode: 'provider', unresolved: true },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'next prompt' } } },
+            createdAt: 1, updatedAt: 1 } };
+      }
+      if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+        return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+      }
+      if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+        const { localId } = payload as { localId: string };
+        if (localId === marks.before) {
+          earlierWriteOffered = true;
+          await admitRowAtRelay.promise;
+        }
+        committed.push(localId);
+        return { ok: true, status: 'observed', id: localId, localId, seq: committed.length, didWrite: true, ingestedAt: 1 };
+      }
+      if (event === ACCEPTED_PENDING_SETTLEMENT_EVENT_V1) {
+        settlementAttempts += 1;
+        if (retry && settlementAttempts === 1) {
+          return { ok: false, error: 'transaction-unavailable', retryAfterMs: 250 };
+        }
+        if (retry) await releaseSettlementRetry.promise;
+        committed.push(marks.localId);
+        return { ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3,
+          message: { id: 'committed-input', seq: committed.length, localId: marks.localId, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'next prompt' } } },
+            createdAt: 1, updatedAt: 1 } };
+      }
+      return { ok: true };
+    } });
+    userSocketStub = createApiSessionSocketStub({ connected: false });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const fixture = createPlainSessionFixture({ id: 's-claude-accepted-order', pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 });
+    const client = new ApiSessionClient('tok', { ...fixture, metadata: { ...fixture.metadata, flavor: 'claude', machineId: 'machine-1' } });
+    const order = new OutgoingMessageQueue(rows => client.enqueueClaudeTranscriptMessages(rows));
+    const observe = client.bindProviderInputOutcomeProducer({
+      providerId: 'claude', mode: 'remote', matchesCurrentSession: () => true, transcriptCommitOrder: order,
+    });
+    let pendingDrain: Promise<void> | undefined;
+    try {
+      await client.getRuntimeActivitySnapshotPublisher().publish({ state: 'idle', activeCount: 0 });
+      await expect.poll(() => (client as unknown as {
+        sessionSyncPendingInputServerContract: { mode?: string } | null;
+      }).sessionSyncPendingInputServerContract?.mode).toBe('session_sync_v2_pending_input_v1');
+      await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+        .resolves.toMatchObject({ type: 'materialized', localId: marks.localId });
+      await order.runInOrder(() => client.enqueueClaudeTranscriptMessage({
+        type: 'assistant', uuid: beforeUuid, message: { content: [{ type: 'text', text: 'Earlier answer' }] },
+      }));
+      await expect.poll(() => earlierWriteOffered).toBe(true);
+      observe({ kind: 'accepted', localId: marks.localId, delivery: { kind: 'command' } });
+      const laterAdmission = order.runInOrder(() => client.enqueueClaudeTranscriptMessage({
+        type: 'assistant', uuid: afterUuid, message: { content: [{ type: 'text', text: 'Later answer' }] },
+      }));
+      // A mode switch joins local admission. That must finish with the earlier relay write held.
+      let drained = false;
+      pendingDrain = Promise.all([order.flush(), laterAdmission]).then(() => { drained = true; });
+      await expect.poll(() => drained).toBe(true);
+      expect(committed).toEqual([]);
+      expect((await readPersistedOutboxMutations(fixture.id)).map(row => (
+        row as { payload: { localId: string } }
+      ).payload.localId)).toEqual([marks.before, marks.after]);
+      admitRowAtRelay.resolve();
+      if (retry) {
+        await expect.poll(() => settlementAttempts).toBe(2);
+        expect(committed).toEqual([marks.before]);
+        releaseSettlementRetry.resolve();
+      }
+      await expect.poll(() => committed).toEqual([marks.before, marks.localId, marks.after]);
+      expect(settlementAttempts).toBe(retry ? 2 : 1);
+    } finally {
+      admitRowAtRelay.resolve();
+      releaseSettlementRetry.resolve();
+      await pendingDrain;
+      order.destroy();
+      await client.close();
+    }
+  });
+
+  it('admits a ready group of Claude rows through one durable write while delivery is held', async () => {
+    const releaseEarlierWrite = createDeferred<void>();
+    let earlierWriteOffered = false;
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+      if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+        return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+      }
+      if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+        const { localId } = payload as { localId: string };
+        if (localId === 'claude-jsonl:main:assistant:earlier') {
+          earlierWriteOffered = true;
+          await releaseEarlierWrite.promise;
+        }
+        return { ok: true, status: 'observed', id: localId, localId, seq: 1, didWrite: true, ingestedAt: 1 };
+      }
+      return { ok: true };
+    } });
+    userSocketStub = createApiSessionSocketStub({ connected: false });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const sessionId = 'ready-claude-group';
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: sessionId }));
+    const order = new OutgoingMessageQueue(rows => client.enqueueClaudeTranscriptMessages(rows));
+    const { paths } = await createRuntimePersistenceContext(sessionId);
+    const disk = vi.spyOn(fsBoundary, 'rename');
+    const countWrites = () => disk.mock.calls.filter(([, path]) => path === paths.queuePath).length;
+    const rows = Array.from({ length: 16 }, (_, index) => ({
+      type: 'assistant' as const, uuid: `row-${index}`, message: { content: [{ type: 'text', text: 'a'.repeat(4096) }] },
+    }));
+    try {
+      await client.enqueueClaudeTranscriptMessage({ type: 'assistant', uuid: 'earlier', message: { content: [] } });
+      await expect.poll(() => earlierWriteOffered).toBe(true);
+      const writesBeforeGroup = countWrites();
+      for (const row of rows) order.enqueue(row);
+      await order.flush();
+      const observed = (await readPersistedOutboxMutations(sessionId)).map((row) => (
+        row as { payload: { localId: string } }
+      ).payload.localId);
+      expect(observed).toEqual(['claude-jsonl:main:assistant:earlier', ...rows.map(row => `claude-jsonl:main:assistant:${row.uuid}`)]);
+      expect(countWrites() - writesBeforeGroup).toBe(1);
+    } finally {
+      releaseEarlierWrite.resolve();
+      disk.mockRestore();
+      order.destroy();
+      await client.close();
+    }
   });
 
   it('delivers queued terminal session turn mutations for an active turn after reconnect', async () => {

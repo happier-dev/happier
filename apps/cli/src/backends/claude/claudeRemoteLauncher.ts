@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Session } from "./session";
 import type { Metadata } from '@/api/types';
 import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
@@ -146,6 +145,7 @@ import {
     type NormalizedClaudeRemoteModeKind,
 } from './remote/normalizeClaudeRemoteMode';
 import type { ClaudeCompletionEvent } from './contextCompactionEvents';
+import type { SessionEventMessage } from '@/api/session/sessionMessageTypes';
 import { mergeSessionWorkStateMetadataV1, type SessionWorkStateV1 } from '@/session/workState/sessionWorkStateMetadata';
 import { createClaudeGoalWorkStateSource } from './workState/claudeGoalSource';
 import {
@@ -217,17 +217,6 @@ function getLaunchErrorInfo(e: unknown): LaunchErrorInfo {
     const stack = typeof err.stack === 'string' ? err.stack : undefined;
 
     return { asString, name, message, code, stack };
-}
-
-function sendClaudeCompletionEvent(params: Readonly<{
-    session: Session;
-    event: ClaudeCompletionEvent;
-}>): void {
-    if (typeof params.event === 'string') {
-        params.session.client.sendSessionEvent({ type: 'message', message: params.event });
-        return;
-    }
-    params.session.client.sendSessionEvent(params.event);
 }
 
 function isAbortError(e: unknown): boolean {
@@ -528,22 +517,17 @@ export async function claudeRemoteLauncher(
         await abortFuture?.promise;
     }
 
-    // Rows of the aborted turn can still be queued; the notice commits after them. It keeps its
-    // place until acknowledged: best-effort events are not ordered with transcript rows.
-    function sendAbortNotice(): void {
-        const notice = { type: 'message', message: 'Aborted by user' } as const;
-        const localId = randomUUID();
-        // The best-effort lane holds the notice across a reconnect; the shared id keeps it one row.
-        const sendBestEffort = () => session.client.sendSessionEvent(notice, localId);
+    function enqueueTranscriptNotice(event: SessionEventMessage): void {
         void messageQueue.runInOrder(async () => {
-            if (!session.client.sendSessionEventCommitted) return sendBestEffort();
-            try {
-                await session.client.sendSessionEventCommitted(notice, { localId });
-            } catch (error) {
-                logger.warnFile('[remote]: abort notice lost its transcript place; sending it best-effort', { error });
-                sendBestEffort();
+            if (!session.client.enqueueSessionEvent) {
+                throw new Error('Transcript journal admission is unavailable');
             }
-        }).catch((error) => logger.warnFile('[remote]: failed to send the abort notice', { error }));
+            await session.client.enqueueSessionEvent(event);
+        }).catch((error) => logger.warnFile('[remote]: failed to admit transcript notice', { error }));
+    }
+
+    function sendAbortNotice(): void {
+        enqueueTranscriptNotice({ type: 'message', message: 'Aborted by user' });
     }
 
 	    async function doAbort() {
@@ -653,19 +637,20 @@ export async function claudeRemoteLauncher(
 
     // Create outgoing message queue
     const messageQueue = new OutgoingMessageQueue(
-        async (logMessage, meta) => {
-            const commit = session.client.sendClaudeSessionMessageCommittedExact;
-            if (!commit) {
-                throw new Error('Claude transcript ordering requires exact session message commits');
+        async (observations) => {
+            const admit = session.client.enqueueClaudeTranscriptMessages;
+            if (!admit) {
+                throw new Error('Claude transcript journal admission is unavailable');
             }
-            await commit.call(session.client, logMessage, meta);
+            await admit.call(session.client, observations);
         },
     );
 
     const streamedTranscriptWriter: StreamedTranscriptWriter = createStreamedTranscriptWriter({
-        provider: 'claude' as any,
+        provider: 'claude',
         session: createClaudeRemoteStreamedTranscriptSession(session.client, messageQueue),
     });
+    streamedTranscriptWriter.setCommitProvenance({ kind: 'non_dependent', source: 'external' });
 
     // Centralized Claude Dynamic Workflow ACTIVITY source (CWF2/CWF3/CWF4). Built at the launcher
     // (which owns credentials + stored-content encryption) and fed the SAME raw transcript channel as
@@ -1665,6 +1650,7 @@ export async function claudeRemoteLauncher(
                     pushSender: session.pushSender,
                     waitingForCommandLabel: 'Claude',
                     logPrefix: '[remote]',
+                    transcriptOrder: messageQueue,
                     assistantPreviewTracker: turnAssistantPreviewTracker,
                     getPending: () => pending?.batch ?? null,
                     getQueueSize: () => session.queue.size(),
@@ -2007,7 +1993,11 @@ export async function claudeRemoteLauncher(
                     },
                     onCompletionEvent: (event: ClaudeCompletionEvent) => {
                         logger.debug('[remote]: Completion event', event);
-                        sendClaudeCompletionEvent({ session, event });
+                        if (typeof event === 'string') {
+                            session.client.sendSessionEvent({ type: 'message', message: event });
+                        } else {
+                            enqueueTranscriptNotice(event);
+                        }
                     },
                     onSessionReset: () => {
                         logger.debug('[remote]: Session reset');

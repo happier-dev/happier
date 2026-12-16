@@ -849,8 +849,7 @@ describe('claudeRemoteAgentSdk stream events', () => {
             appendThinkingDelta: vi.fn(),
             overrideAssistantText: vi.fn(() => !writerSegmentFlushed),
             overrideThinkingText: vi.fn(() => !writerSegmentFlushed),
-            flushAll: vi.fn(async () => {}),
-            flushAllThroughDurableAdmission: vi.fn(async ({ reason }: { reason: string }) => {
+            flushAll: vi.fn(async ({ reason }: { reason: string }) => {
                 if (reason === 'tool-call-boundary') writerSegmentFlushed = true;
             }),
         };
@@ -2882,51 +2881,29 @@ describe('claudeRemoteAgentSdk stream events', () => {
 });
 
 describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
-    // Stand-in for the relay: it receives rows in lane order and acknowledges them later.
-    const createHeldCommitLane = () => {
-        const relayOrder: string[] = [];
-        const acks: Array<() => void> = [];
-        const enter = (row: string) => {
-            relayOrder.push(row);
-            return new Promise<void>((resolve) => acks.push(resolve));
-        };
-        const acknowledgeUntilSettled = async (work: Promise<unknown>) => {
-            let settled = false;
-            const done = work.finally(() => {
-                settled = true;
-            });
-            while (!settled) {
-                for (const ack of acks.splice(0)) ack();
-                // eslint-disable-next-line no-await-in-loop
-                await new Promise<void>((resolve) => setImmediate(resolve));
-            }
-            await done;
-        };
-        return { relayOrder, enter, acknowledgeUntilSettled };
-    };
-
-    // The real queue, adapter and writer, wired the way the remote launcher wires them.
-    const createClaudeTranscript = (lane: ReturnType<typeof createHeldCommitLane>) => {
-        const messageQueue = new OutgoingMessageQueue((message: { type: string; uuid?: string }) =>
-            lane.enter(`sdk:${message.uuid ?? message.type}`));
+    const createClaudeTranscript = () => {
+        const admittedRows: string[] = [];
+        const messageQueue = new OutgoingMessageQueue(rows => {
+            for (const { message } of rows) admittedRows.push(`sdk:${String(message.uuid ?? message.type)}`);
+        });
         let segmentCount = 0;
         const writer = createStreamedTranscriptWriter({
             provider: 'claude',
             session: createClaudeRemoteStreamedTranscriptSession({
-                sendAgentMessage: () => {},
-                // Live text goes out as ephemeral updates, so the row commits once, at its boundary.
                 sendAgentMessageEphemeral: () => ({ accepted: true, epoch: 0 }),
-                sendAgentMessageCommitted: (_provider, body) =>
-                    lane.enter(body.type === 'message' ? `text:${body.message}` : body.type),
+                enqueueAgentMessageCommitted: async (_provider, body) => {
+                    admittedRows.push(body.type === 'message' ? `text:${body.message}` : body.type);
+                    return { persisted: true, delivered: false };
+                },
             }, messageQueue),
             makeLocalId: () => `segment-${++segmentCount}`,
             initialCheckpointDelayMs: 10_000,
             checkpointIntervalMs: 10_000,
             checkpointMinChars: 999,
         });
-        // An SDK row produced earlier in the turn is still waiting for its acknowledgement.
+        writer.setCommitProvenance({ kind: 'non_dependent', source: 'external' });
         messageQueue.enqueue({ type: 'assistant', uuid: 'earlier-row', message: { role: 'assistant', content: [] } });
-        return { messageQueue, writer };
+        return { admittedRows, messageQueue, writer };
     };
 
     const createGate = () => {
@@ -2984,9 +2961,8 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
         } as any);
     };
 
-    it('keeps reading the stream at a tool boundary while the flushed text waits behind earlier rows', async () => {
-        const lane = createHeldCommitLane();
-        const { messageQueue, writer } = createClaudeTranscript(lane);
+    it('admits streamed text between the earlier SDK row and the next tool call', async () => {
+        const { admittedRows, messageQueue, writer } = createClaudeTranscript();
         const emitted: any[] = [];
         const streamEnd = createGate();
         const run = runClaude({
@@ -3024,16 +3000,15 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
             await vi.waitFor(() => expect(emitted.map((message) => message.uuid)).toContain('tool-row'), { timeout: 1_000 });
         } finally {
             streamEnd.open();
-            // The launcher drains its queue after the runner returns.
-            await lane.acknowledgeUntilSettled(run.finally(() => messageQueue.flush()));
+            await run.finally(() => messageQueue.flush());
+            messageQueue.destroy();
         }
 
-        expect(lane.relayOrder.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:I will inspect that.', 'sdk:tool-row']);
+        expect(admittedRows.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:I will inspect that.', 'sdk:tool-row']);
     });
 
-    it('keeps interrupted text ahead of the interruption and settles the turn while it waits behind earlier rows', async () => {
-        const lane = createHeldCommitLane();
-        const { messageQueue, writer } = createClaudeTranscript(lane);
+    it('admits interrupted text ahead of the interruption marker and settles the turn', async () => {
+        const { admittedRows, messageQueue, writer } = createClaudeTranscript();
         const turnInterrupt: { current: (() => Promise<void>) | null } = { current: null };
         const textConsumed = createGate();
         const interruptRequested = createGate();
@@ -3070,24 +3045,21 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
             if (!interrupt) throw new Error('Expected the runner to register its turn interrupt');
             await interrupt();
             interruptRequested.open();
-            // The earlier row still waits for its acknowledgement; the interrupted turn settles anyway.
             await vi.waitFor(() => expect(settledOutcome).toBe('interrupted'), { timeout: 1_000 });
-            expect(lane.relayOrder).toEqual(['sdk:earlier-row']);
         } finally {
             streamEnd.open();
-            // The launcher drains its queue after the runner returns.
-            await lane.acknowledgeUntilSettled(run.finally(() => messageQueue.flush()));
+            await run.finally(() => messageQueue.flush());
+            messageQueue.destroy();
         }
 
-        expect(lane.relayOrder.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:Partial answer', 'sdk:interrupt-marker']);
+        expect(admittedRows.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:Partial answer', 'sdk:interrupt-marker']);
     });
 
     it.each([
         { streamedText: 'Answer one', resultTextRows: 0 },
         { streamedText: null, resultTextRows: 1 },
     ])('keeps reading past a result that retains queued prompts (streamed text: $streamedText)', async ({ streamedText, resultTextRows }) => {
-        const lane = createHeldCommitLane();
-        const { messageQueue, writer } = createClaudeTranscript(lane);
+        const { messageQueue, writer } = createClaudeTranscript();
         const emitted: any[] = [];
         const streamEnd = createGate();
         const run = runClaude({
@@ -3114,8 +3086,8 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
             await vi.waitFor(() => expect(emitted.map((message) => message.uuid)).toContain('next-answer-row'), { timeout: 1_000 });
         } finally {
             streamEnd.open();
-            // The launcher drains its queue after the runner returns.
-            await lane.acknowledgeUntilSettled(run.finally(() => messageQueue.flush()));
+            await run.finally(() => messageQueue.flush());
+            messageQueue.destroy();
         }
 
         // Admitted streamed text is the answer, so the result text is only a fallback when nothing streamed.

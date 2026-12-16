@@ -69,6 +69,9 @@ journal filename during rollback, so ordinary pending mutations remain available
 and recovered transcript rows are held for the next upgrade. If the newer CLI
 finds history in the original file, it moves that history before trying to send
 it. The outbox restores the recorded queue order when it loads both files.
+Live transcript observations use the same released journal key and preserve the
+exact provider identifiers in the message payload. Ready notices keep the
+existing session event representation when delivered through the journal.
 
 - New readers accept supported old shapes; new writes use the canonical current shape.
 - Old readers need to accept new writes only when coexistence, independent component rollout, or rollback makes that direction reachable.

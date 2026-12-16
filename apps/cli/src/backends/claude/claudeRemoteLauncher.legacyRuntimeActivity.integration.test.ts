@@ -148,10 +148,12 @@ function createHarness(providerTasks?: SessionRuntimeActivityContributionHandle,
       invokeLocal: vi.fn(async () => ({})),
     },
     sendClaudeSessionMessage: vi.fn(),
+    enqueueClaudeTranscriptMessages: vi.fn(async () => {}),
     blockPendingMessageDelivery: vi.fn(async () => false),
     registerSessionRuntimeControls: vi.fn(() => vi.fn()),
     fetchRecentTranscriptTextItemsForAcpImport: vi.fn(async () => []),
     sendSessionEvent: vi.fn(),
+    enqueueSessionEvent: vi.fn(async () => {}),
     getMetadataSnapshot: vi.fn(() => hasMetadata ? metadata : null),
     waitForMetadataUpdate: vi.fn(async () => false),
     waitForPendingEligibilityUpdate: vi.fn(async () => false),
@@ -487,7 +489,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false,
       claudeRemoteEnableFileCheckpointing: command !== '/clear',
     } as const;
-    const readyCount = () => vi.mocked(session.client.sendSessionEvent).mock.calls.filter(([event]) => event.type === 'ready').length;
+    const readyCount = () => vi.mocked(session.client.enqueueSessionEvent!).mock.calls.filter(([event]) => event.type === 'ready').length;
     session.queue.push('first', mode, { userMessageLocalId: 'first' });
     const termination = new AbortController();
     const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
@@ -551,7 +553,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
     ));
     const mode = { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false } as const;
-    const readyCount = () => vi.mocked(session.client.sendSessionEvent).mock.calls.filter(([event]) => event.type === 'ready').length;
+    const readyCount = () => vi.mocked(session.client.enqueueSessionEvent!).mock.calls.filter(([event]) => event.type === 'ready').length;
     session.queue.push('first', mode, { userMessageLocalId: 'first' });
     const termination = new AbortController();
     const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
@@ -827,8 +829,8 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
       upsertSessionSystemRecord: async () => {},
-      sendClaudeSessionMessageCommittedExact: async (row: { uuid?: string }) => {
-        if (row.uuid !== 'in-flight-tool') return;
+      enqueueClaudeTranscriptMessages: async (observations: readonly { message: { uuid?: string } }[]) => {
+        if (!observations.some(({ message }) => message.uuid === 'in-flight-tool')) return;
         toolRowStarted = true;
         await toolRowAcknowledged.promise;
       },
@@ -929,13 +931,13 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
         .map(([, body]) => body.type)
         .filter((type) => type === 'task_started' || type === 'task_complete' || type === 'turn_aborted');
       expect(lifecycle).toEqual(['task_started', 'turn_aborted', 'task_started']);
-      expect(session.client.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'ready' });
+      expect(session.client.enqueueSessionEvent).not.toHaveBeenCalledWith({ type: 'ready' });
       toolRowAcknowledged.resolve();
       finishReplacement.resolve();
       if (hasOrdinaryLocalInput) {
         await vi.waitFor(() => expect(received[2]).toEqual([{ type: 'text', text: 'ordinary' }]));
       } else {
-        await vi.waitFor(() => expect(session.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+        await vi.waitFor(() => expect(session.client.enqueueSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
       }
     } finally {
       toolRowAcknowledged.resolve();
@@ -965,11 +967,11 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     message: { role: 'assistant', content: [{ type: 'text', text }] },
   });
 
-  it('commits the abort notice after the interrupted turn rows and before the rows that follow it', async () => {
+  it('admits the abort notice to the journal after the interrupted turn rows and before the rows that follow it', async () => {
     const { session } = createHarness(undefined, { providerSessionId: null });
-    const commits: string[] = [];
-    const assistantRowAck = createDeferred<void>();
-    const noticeAck = createDeferred<void>();
+    const admissions: string[] = [];
+    const assistantRowAdmission = createDeferred<void>();
+    const noticeAdmission = createDeferred<void>();
     const lateRowProduced = createDeferred<void>();
     let abortHandler: RpcHandler | undefined;
     vi.mocked(session.client.rpcHandlerManager.registerHandler).mockImplementation((method: string, handler: RpcHandler) => {
@@ -978,17 +980,18 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
       upsertSessionSystemRecord: async () => {},
-      // The relay commit is the boundary: rows and the notice settle when their acknowledgements arrive.
-      sendClaudeSessionMessageCommittedExact: async (row: { uuid?: unknown }) => {
-        commits.push(`row:${String(row.uuid)}`);
-        if (row.uuid === 'assistant-before-abort') await assistantRowAck.promise;
+      // Hold individual writes at the journal admission boundary.
+      enqueueClaudeTranscriptMessages: async (observations: readonly { message: { uuid?: unknown } }[]) => {
+        for (const { message } of observations) {
+          admissions.push(`row:${String(message.uuid)}`);
+          if (message.uuid === 'assistant-before-abort') await assistantRowAdmission.promise;
+        }
       },
-      sendSessionEventCommitted: async (event: { type: string; message?: string }) => {
-        if (event.type === 'message') commits.push(`notice:${event.message}`);
-        await noticeAck.promise;
+      enqueueSessionEvent: async (event: { type: string; message?: string }) => {
+        if (event.type !== 'message') return;
+        admissions.push(`notice:${event.message}`);
+        await noticeAdmission.promise;
       },
-      // An earlier event still waits for its acknowledgement, so nothing sent best-effort reaches the relay yet.
-      sendSessionEvent: () => {},
     });
     const interrupted = createDeferred<void>();
     const finishQuery = createDeferred<void>();
@@ -1005,28 +1008,28 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
     try {
       // The legacy runner's startup takes seconds here, as in the idle-exit tests below.
-      await vi.waitFor(() => expect(commits).toContain('row:assistant-before-abort'), { timeout: 30_000 });
+      await vi.waitFor(() => expect(admissions).toContain('row:assistant-before-abort'), { timeout: 30_000 });
       if (!abortHandler) throw new Error('the launcher did not register its abort handler');
       await abortHandler();
       lateRowProduced.resolve(undefined);
       await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(commits).toEqual(['row:assistant-before-abort']);
+      expect(admissions).toEqual(['row:assistant-before-abort']);
 
-      assistantRowAck.resolve(undefined);
-      await vi.waitFor(() => expect(commits).toContain('notice:Aborted by user'));
+      assistantRowAdmission.resolve(undefined);
+      await vi.waitFor(() => expect(admissions).toContain('notice:Aborted by user'));
       await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(commits).toEqual(['row:assistant-before-abort', 'notice:Aborted by user']);
+      expect(admissions).toEqual(['row:assistant-before-abort', 'notice:Aborted by user']);
 
-      noticeAck.resolve(undefined);
-      await vi.waitFor(() => expect(commits).toEqual([
+      noticeAdmission.resolve(undefined);
+      await vi.waitFor(() => expect(admissions).toEqual([
         'row:assistant-before-abort',
         'notice:Aborted by user',
         'row:assistant-after-abort',
       ]));
     } finally {
       interrupted.resolve(undefined);
-      assistantRowAck.resolve(undefined);
-      noticeAck.resolve(undefined);
+      assistantRowAdmission.resolve(undefined);
+      noticeAdmission.resolve(undefined);
       lateRowProduced.resolve(undefined);
       finishQuery.resolve(undefined);
       termination.abort('test-finished');
@@ -1034,11 +1037,11 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
-  it('sends the abort notice best-effort under the same id when its commit fails', async () => {
+  it('does not send an out-of-order abort notice when journal admission fails', async () => {
     const { session } = createHarness(undefined, { providerSessionId: null });
     const rows: string[] = [];
-    const committedIds: string[] = [];
-    const bestEffortSends: Array<{ message?: string; id?: string }> = [];
+    const journalNotices: string[] = [];
+    const directEvents: string[] = [];
     let abortHandler: RpcHandler | undefined;
     vi.mocked(session.client.rpcHandlerManager.registerHandler).mockImplementation((method: string, handler: RpcHandler) => {
       if (method === 'abort') abortHandler = handler;
@@ -1046,18 +1049,19 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
       upsertSessionSystemRecord: async () => {},
-      sendClaudeSessionMessageCommittedExact: async (row: { uuid?: unknown }) => { rows.push(String(row.uuid)); },
+      enqueueClaudeTranscriptMessages: async (observations: readonly { message: { uuid?: unknown } }[]) => {
+        rows.push(...observations.map(({ message }) => String(message.uuid)));
+      },
       // The socket dropped, so a commit that needs an acknowledgement fails at once.
-      sendSessionEventCommitted: async (_event: unknown, opts: { localId: string }) => {
-        committedIds.push(opts.localId);
+      sendSessionEventCommitted: async (event: { message?: string }) => {
+        directEvents.push(event.message ?? '');
         throw new Error('Socket not connected');
       },
-      sendSessionEvent: (event: { type: string; message?: string }, id?: string) => {
-        if (event.type !== 'message') return;
-        bestEffortSends.push({ message: event.message, id });
-        // Building the payload can fail as well; that failure must not escape the launcher.
-        throw new Error('payload unavailable');
+      enqueueSessionEvent: async (event: { message?: string }) => {
+        journalNotices.push(event.message ?? '');
+        throw new Error('Transcript journal storage unavailable');
       },
+      sendSessionEvent: (event: { message?: string }) => { directEvents.push(event.message ?? ''); },
     });
     const finishQuery = createDeferred<void>();
     useLegacyClaudeQuery(async function* () {
@@ -1072,9 +1076,9 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       await vi.waitFor(() => expect(rows).toContain('assistant-before-abort'), { timeout: 30_000 });
       if (!abortHandler) throw new Error('the launcher did not register its abort handler');
       await abortHandler();
-      await vi.waitFor(() => expect(bestEffortSends).toHaveLength(1));
-      expect(bestEffortSends[0]).toEqual({ message: 'Aborted by user', id: committedIds[0] });
-      expect(committedIds).toHaveLength(1);
+      await vi.waitFor(() => expect([...journalNotices, ...directEvents]).toContain('Aborted by user'));
+      expect(directEvents).not.toContain('Aborted by user');
+      expect(journalNotices).toEqual(['Aborted by user']);
     } finally {
       finishQuery.resolve(undefined);
       termination.abort('test-finished');

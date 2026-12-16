@@ -24,11 +24,11 @@ describe('createClaudeRemoteReadyHandler', () => {
       notificationsSettingsV1: { v: 1, pushEnabled: true, ready: false, permissionRequest: true },
     });
 
-    const sendSessionEvent = vi.fn();
+    const enqueueSessionEvent = vi.fn(async () => {});
     const sendToAllDevices = vi.fn();
 
     const onReady = createClaudeRemoteReadyHandler({
-      session: { sessionId: 's_1', sendSessionEvent },
+      session: { sessionId: 's_1', enqueueSessionEvent },
       pushSender: { sendToAllDevices },
       logPrefix: '[remote]',
       waitingForCommandLabel: 'Claude',
@@ -39,7 +39,7 @@ describe('createClaudeRemoteReadyHandler', () => {
 
     onReady();
 
-    expect(sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
+    expect(enqueueSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
     expect(sendToAllDevices).not.toHaveBeenCalled();
   });
 
@@ -48,11 +48,11 @@ describe('createClaudeRemoteReadyHandler', () => {
       notificationsSettingsV1: { v: 1, pushEnabled: true, ready: true, permissionRequest: true },
     });
 
-    const sendSessionEvent = vi.fn();
+    const enqueueSessionEvent = vi.fn(async () => {});
     const sendToAllDevices = vi.fn();
 
     const onReady = createClaudeRemoteReadyHandler({
-      session: { sessionId: 's_1', sendSessionEvent },
+      session: { sessionId: 's_1', enqueueSessionEvent },
       pushSender: { sendToAllDevices },
       logPrefix: '[remote]',
       waitingForCommandLabel: 'Claude',
@@ -63,18 +63,18 @@ describe('createClaudeRemoteReadyHandler', () => {
 
     onReady();
 
-    expect(sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
+    expect(enqueueSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
     expect(sendToAllDevices).toHaveBeenCalledTimes(1);
   });
 
   it('uses the structured turn assistant preview when present', () => {
-    const sendSessionEvent = vi.fn();
+    const enqueueSessionEvent = vi.fn(async () => {});
     const sendToAllDevices = vi.fn();
     const tracker = createTurnAssistantPreviewTracker();
     tracker.replace('The branch is ready to review.');
 
     const onReady = createClaudeRemoteReadyHandler({
-      session: { sessionId: 's_1', sendSessionEvent },
+      session: { sessionId: 's_1', enqueueSessionEvent },
       pushSender: { sendToAllDevices },
       logPrefix: '[remote]',
       waitingForCommandLabel: 'Claude',
@@ -93,7 +93,7 @@ describe('createClaudeRemoteReadyHandler', () => {
   });
 
   it('falls back to the session-owned turn assistant snapshot when no structured preview exists', () => {
-    const sendSessionEvent = vi.fn();
+    const enqueueSessionEvent = vi.fn(async () => {});
     const sendToAllDevices = vi.fn();
     const getTurnAssistantTextSnapshot = vi.fn(() => ({
       turnToken: 'turn-1',
@@ -107,7 +107,7 @@ describe('createClaudeRemoteReadyHandler', () => {
     }));
 
     const onReady = createClaudeRemoteReadyHandler({
-      session: { sessionId: 's_1', sendSessionEvent, getTurnAssistantTextSnapshot },
+      session: { sessionId: 's_1', enqueueSessionEvent, getTurnAssistantTextSnapshot },
       pushSender: { sendToAllDevices },
       logPrefix: '[remote]',
       waitingForCommandLabel: 'Claude',
@@ -129,7 +129,7 @@ describe('createClaudeRemoteReadyHandler', () => {
   });
 
   it('reads session titles from class-style metadata snapshot methods without losing this binding', () => {
-    const sendSessionEvent = vi.fn();
+    const enqueueSessionEvent = vi.fn(async () => {});
     const sendToAllDevices = vi.fn();
     const session = {
       sessionId: 's_1',
@@ -138,7 +138,7 @@ describe('createClaudeRemoteReadyHandler', () => {
           text: '  Automation session  ',
         },
       },
-      sendSessionEvent,
+      enqueueSessionEvent,
       getMetadataSnapshot() {
         return this.metadata;
       },
@@ -154,7 +154,7 @@ describe('createClaudeRemoteReadyHandler', () => {
     });
 
     expect(() => onReady()).not.toThrow();
-    expect(sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
+    expect(enqueueSessionEvent).toHaveBeenCalledWith({ type: 'ready' });
     expect(sendToAllDevices).toHaveBeenCalledWith(
       'Automation session',
       expect.stringContaining('Claude'),
@@ -163,11 +163,11 @@ describe('createClaudeRemoteReadyHandler', () => {
   });
 
   it('does nothing when pending or queue is non-empty', () => {
-    const sendSessionEvent = vi.fn();
+    const enqueueSessionEvent = vi.fn(async () => {});
     const sendToAllDevices = vi.fn();
 
     const onReady = createClaudeRemoteReadyHandler({
-      session: { sessionId: 's_1', sendSessionEvent },
+      session: { sessionId: 's_1', enqueueSessionEvent },
       pushSender: { sendToAllDevices },
       logPrefix: '[remote]',
       waitingForCommandLabel: 'Claude',
@@ -177,7 +177,7 @@ describe('createClaudeRemoteReadyHandler', () => {
 
     onReady();
 
-    expect(sendSessionEvent).not.toHaveBeenCalled();
+    expect(enqueueSessionEvent).not.toHaveBeenCalled();
     expect(sendToAllDevices).not.toHaveBeenCalled();
   });
 
@@ -213,11 +213,11 @@ describe('createClaudeRemoteReadyHandler', () => {
       settingsSecretsReadKeys: [],
     });
 
-    const sendSessionEvent = vi.fn();
+    const enqueueSessionEvent = vi.fn(async () => {});
     const sendToAllDevices = vi.fn();
 
     const onReady = createClaudeRemoteReadyHandler({
-      session: { sessionId: 's_1', sendSessionEvent },
+      session: { sessionId: 's_1', enqueueSessionEvent },
       accountSettings: settings,
       settingsSecretsReadKeys: [],
       pushSender: { sendToAllDevices },

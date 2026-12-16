@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
@@ -7,7 +10,6 @@ import { createClaudeRemoteUnifiedProviderInputOutcomeGeneration } from '@/backe
 import { createClaudeUnifiedInputArbiter } from '@/backends/claude/unifiedTerminal/createClaudeUnifiedInputArbiter';
 import { createClaudeUnifiedPendingQueuePump } from '@/backends/claude/unifiedTerminal/createClaudeUnifiedPendingQueuePump';
 import { createDeferred } from '@/testkit/async/deferred';
-import { OutgoingMessageQueue } from '@/backends/claude/utils/OutgoingMessageQueue';
 import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
 import {
   type ApiSessionSocketStub,
@@ -98,19 +100,40 @@ vi.mock('./connection/createSessionSocketTransport', () => ({
 
 const enqueueSessionTurnMock = vi.fn(async (_mutation: unknown) => {});
 const enqueueTranscriptMessageMock = vi.fn(async (_mutation: unknown) => ({ persisted: true, delivered: true }));
-const flushOutboxMock = vi.fn(async (_reason: unknown) => {});
-const closeOutboxMock = vi.fn(async () => {});
 const setServerContractMock = vi.fn(async (_result: unknown) => {});
+const testOutboxes = new Set<SessionMutationOutbox>();
+let testServerDir: string;
 
-vi.mock('./mutations/createSessionMutationOutbox', () => ({
-  createSessionMutationOutbox: (): SessionMutationOutbox => ({
-    enqueueAgentStateRequestSettlement: async () => ({ persisted: true, delivered: true }),
-    enqueueSessionTurn: (mutation: { action?: unknown }) => enqueueSessionTurnMock(mutation),
-    enqueueTranscriptMessage: (mutation: unknown) => enqueueTranscriptMessageMock(mutation),
-    enqueueRecoveredTranscriptMessages: async () => true,
-    enqueueRuntimeActivitySnapshot: async () => ({ persisted: true, delivered: true }),
-    setSessionSyncPendingInputServerContract: (result: unknown) => setServerContractMock(result),
-    readRuntimeActivitySnapshotTail: () => ({
+vi.mock('./mutations/sessionMutationPersistence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./mutations/sessionMutationPersistence')>();
+  return {
+    ...actual,
+    resolveSessionMutationJournalPaths: (input: Parameters<typeof actual.resolveSessionMutationJournalPaths>[0]) => (
+      actual.resolveSessionMutationJournalPaths({ ...input, activeServerDir: testServerDir })
+    ),
+  };
+});
+
+vi.mock('./mutations/createSessionMutationOutbox', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./mutations/createSessionMutationOutbox')>();
+  return { ...actual, createSessionMutationOutbox: (params: Parameters<typeof actual.createSessionMutationOutbox>[0]): SessionMutationOutbox => {
+    const outbox = actual.createSessionMutationOutbox(params);
+    testOutboxes.add(outbox);
+    return {
+      ...outbox,
+      enqueueSessionTurn: async (mutation) => {
+        await enqueueSessionTurnMock(mutation);
+        await outbox.enqueueSessionTurn(mutation);
+      },
+      enqueueTranscriptMessage: async (mutation, options) => {
+        await enqueueTranscriptMessageMock(mutation);
+        return await outbox.enqueueTranscriptMessage(mutation, options);
+      },
+      setSessionSyncPendingInputServerContract: async (result) => {
+        await setServerContractMock(result);
+        await outbox.setSessionSyncPendingInputServerContract(result);
+      },
+      readRuntimeActivitySnapshotTail: () => ({
       sequence: 1,
       custody: null,
       settlement: {
@@ -120,13 +143,11 @@ vi.mock('./mutations/createSessionMutationOutbox', () => ({
         committedProjection: { state: 'idle', activeCount: 0, observedAt: 1, revision: 1 },
         committedRevision: 1,
       },
-    }),
-    waitForRuntimeActivitySnapshotTailChange: async () => false,
-    awaitReady: async () => {},
-    flush: (reason: unknown) => flushOutboxMock(reason),
-    close: () => closeOutboxMock(),
-  }),
-}));
+      }),
+      waitForRuntimeActivitySnapshotTailChange: async () => false,
+    };
+  } };
+});
 
 let supervisorPhase = 'online';
 let supervisorOnConnected: (() => Promise<void> | void) | null = null;
@@ -219,6 +240,7 @@ async function createClient(
     },
   } as any);
   (client as unknown as { accountIdPromise: Promise<string> }).accountIdPromise = Promise.resolve('account-1');
+  await Promise.all([...testOutboxes].map(outbox => outbox.awaitReady()));
   await supervisorConnectedPromise;
   return client;
 }
@@ -356,7 +378,8 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     await sessionClientModulePromise;
   }, 120_000);
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    testServerDir = await mkdtemp(join(tmpdir(), 'happier-pending-turn-drain-'));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
       features: {
         sharing: {
@@ -393,8 +416,6 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     listDeliveryStatusesMock.mockResolvedValue([]);
     enqueueSessionTurnMock.mockClear();
     enqueueTranscriptMessageMock.mockClear();
-    flushOutboxMock.mockClear();
-    closeOutboxMock.mockClear();
     setServerContractMock.mockClear();
     readCredentialsMock.mockReset();
     readCredentialsMock.mockResolvedValue({
@@ -412,8 +433,11 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
+    await Promise.all([...testOutboxes].map(outbox => outbox.close()));
+    testOutboxes.clear();
+    await rm(testServerDir, { recursive: true, force: true });
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -2266,214 +2290,6 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect(hasProviderInputAcceptance(client, 'new-server-local')).toBe(true);
   });
 
-  it('settles a remote Unified prompt between earlier and later queued output', async () => {
-    const client = await createClient({
-      latestTurnStatus: 'completed',
-      pendingCount: 1,
-      pendingVersion: 1,
-      metadata: { deliveredUserMessageSeqV1: 0, flavor: 'claude' },
-    });
-    await waitForCurrentPendingInputContract(client);
-    materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('ordered-prompt'));
-    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
-
-    // The relay acknowledges transcript commits slowly; record the order they reach it.
-    const relayOrder: string[] = [];
-    const earlierRowAck = createDeferred<void>();
-    const promptRowAck = createDeferred<void>();
-    const transcriptQueue = new OutgoingMessageQueue(async (row: { id: string }) => {
-      relayOrder.push(row.id);
-      if (row.id === 'row-before') await earlierRowAck.promise;
-    });
-    resolveAcceptedPendingDeliveryMock.mockImplementationOnce(async () => {
-      await promptRowAck.promise;
-      relayOrder.push('ordered-prompt');
-      return {
-        didResolve: true,
-        pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
-      };
-    });
-    const outcome = createClaudeRemoteUnifiedProviderInputOutcomeGeneration(client, {
-      isCurrentRuntimeMode: () => true,
-      transcriptCommitOrder: transcriptQueue,
-    });
-
-    transcriptQueue.enqueue({ id: 'row-before' });
-    outcome.observeAccepted({ userMessageLocalIds: ['ordered-prompt'] });
-    transcriptQueue.enqueue({ id: 'row-after' });
-    await waitUntil(() => relayOrder.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(relayOrder).toEqual(['row-before']);
-    expect(resolveAcceptedPendingDeliveryMock).not.toHaveBeenCalled();
-
-    earlierRowAck.resolve();
-    await waitUntil(() => resolveAcceptedPendingDeliveryMock.mock.calls.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(relayOrder).toEqual(['row-before']);
-
-    promptRowAck.resolve();
-    await transcriptQueue.flush();
-    expect(relayOrder).toEqual(['row-before', 'ordered-prompt', 'row-after']);
-    expect((client as any).canonicalPendingDeliveryByLocalId.has('ordered-prompt')).toBe(false);
-  });
-
-  it.each(['same connection', 'reconnect'] as const)('keeps accepted settlement in order through a transaction retry on %s', async (connection) => {
-    const client = await createClient({
-      latestTurnStatus: 'completed',
-      pendingCount: 1,
-      pendingVersion: 1,
-      metadata: { deliveredUserMessageSeqV1: 0 },
-    });
-    await waitForCurrentPendingInputContract(client);
-    materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('retried-prompt'));
-    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
-
-    const relayOrder: string[] = [];
-    const transcriptQueue = new OutgoingMessageQueue(async (row: { id: string }) => {
-      relayOrder.push(row.id);
-    });
-    resolveAcceptedPendingDeliveryMock
-      .mockImplementationOnce(async () => {
-        relayOrder.push('settlement');
-        throw new PendingQueueAcceptedSettlementError(
-          'transaction-unavailable',
-          connection === 'reconnect' ? 15_000 : 250,
-          'req-retried-prompt',
-        );
-      })
-      .mockImplementationOnce(async () => {
-        relayOrder.push('settlement-retry');
-        return {
-          didResolve: true,
-          pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
-        };
-      });
-    const observe = client.bindProviderInputOutcomeProducer({
-      providerId: 'codex',
-      mode: 'unifiedTerminal',
-      matchesCurrentSession: () => true,
-      transcriptCommitOrder: transcriptQueue,
-    });
-
-    transcriptQueue.enqueue({ id: 'row-before' });
-    observe({ kind: 'accepted', localId: 'retried-prompt' });
-    transcriptQueue.enqueue({ id: 'row-after' });
-    if (connection === 'reconnect') {
-      await waitUntil(() => relayOrder.includes('settlement'));
-      if (!supervisorOnConnected) throw new Error('missing supervised reconnect callback');
-      await supervisorOnConnected();
-    }
-    await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('retried-prompt'));
-    await transcriptQueue.flush();
-
-    expect(relayOrder).toEqual(['row-before', 'settlement', 'settlement-retry', 'row-after']);
-  });
-
-  it('keeps a queued accepted settlement in its place when the session reconnects before it starts', async () => {
-    const client = await createClient({
-      latestTurnStatus: 'completed',
-      pendingCount: 1,
-      pendingVersion: 1,
-      metadata: { deliveredUserMessageSeqV1: 0 },
-    });
-    await waitForCurrentPendingInputContract(client);
-    materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('reconnected-prompt'));
-    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
-
-    const relayOrder: string[] = [];
-    const earlierRowAck = createDeferred<void>();
-    const promptRowAck = createDeferred<void>();
-    const transcriptQueue = new OutgoingMessageQueue(async (row: { id: string }) => {
-      relayOrder.push(row.id);
-      if (row.id === 'row-before') await earlierRowAck.promise;
-    });
-    resolveAcceptedPendingDeliveryMock.mockImplementationOnce(async () => {
-      await promptRowAck.promise;
-      relayOrder.push('reconnected-prompt');
-      return {
-        didResolve: true,
-        pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
-      };
-    });
-    const observe = client.bindProviderInputOutcomeProducer({
-      providerId: 'codex',
-      mode: 'unifiedTerminal',
-      matchesCurrentSession: () => true,
-      transcriptCommitOrder: transcriptQueue,
-    });
-
-    transcriptQueue.enqueue({ id: 'row-before' });
-    observe({ kind: 'accepted', localId: 'reconnected-prompt' });
-    transcriptQueue.enqueue({ id: 'row-after' });
-    await waitUntil(() => relayOrder.length === 1);
-
-    // The session connection is replaced while the settlement still waits behind the earlier row.
-    if (!supervisorOnConnected) throw new Error('missing supervised reconnect callback');
-    await supervisorOnConnected();
-    earlierRowAck.resolve();
-    await waitUntil(() => resolveAcceptedPendingDeliveryMock.mock.calls.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(relayOrder).toEqual(['row-before']);
-
-    promptRowAck.resolve();
-    await transcriptQueue.flush();
-    await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('reconnected-prompt'));
-    expect(relayOrder).toEqual(['row-before', 'reconnected-prompt', 'row-after']);
-    expect(resolveAcceptedPendingDeliveryMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps a queued settlement ahead of later rows while disconnected', async () => {
-    const client = await createClient({
-      latestTurnStatus: 'completed',
-      pendingCount: 1,
-      pendingVersion: 1,
-      metadata: { deliveredUserMessageSeqV1: 0 },
-    });
-    await waitForCurrentPendingInputContract(client);
-    materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('offline-prompt'));
-    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
-
-    const relayOrder: string[] = [];
-    const earlierRowAck = createDeferred<void>();
-    const transcriptQueue = new OutgoingMessageQueue(async (row: { id: string }) => {
-      relayOrder.push(row.id);
-      if (row.id === 'row-before') await earlierRowAck.promise;
-    });
-    resolveAcceptedPendingDeliveryMock.mockImplementationOnce(async () => {
-      relayOrder.push('offline-prompt');
-      return {
-        didResolve: true,
-        pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
-      };
-    });
-    const observe = client.bindProviderInputOutcomeProducer({
-      providerId: 'codex',
-      mode: 'unifiedTerminal',
-      matchesCurrentSession: () => true,
-      transcriptCommitOrder: transcriptQueue,
-    });
-
-    transcriptQueue.enqueue({ id: 'row-before' });
-    observe({ kind: 'accepted', localId: 'offline-prompt' });
-    transcriptQueue.enqueue({ id: 'row-after' });
-    await waitUntil(() => relayOrder.length === 1);
-
-    // The exact settlement reaches the front while disconnected and cannot send until reconnect.
-    if (!sessionSocketStub) throw new Error('missing session socket');
-    sessionSocketStub.connected = false;
-    earlierRowAck.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(relayOrder).toEqual(['row-before']);
-    expect(resolveAcceptedPendingDeliveryMock).not.toHaveBeenCalled();
-
-    if (!supervisorOnConnected) throw new Error('missing supervised reconnect callback');
-    sessionSocketStub.connected = true;
-    await supervisorOnConnected();
-    await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('offline-prompt'));
-    await transcriptQueue.flush();
-    expect(relayOrder).toEqual(['row-before', 'offline-prompt', 'row-after']);
-  });
-
   it('retries only the exact accepted settlement at typed 503 delay without changing socket health', async () => {
     const infoFileSpy = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
@@ -2843,7 +2659,6 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
       expect.objectContaining({
         sessionId: 's1',
         localId: 'generic-500-local',
-        attempt: 1,
         error: expect.objectContaining({
           code: 'pending_queue_accepted_settlement_failed',
           settlementError: 'transcript-conflict',

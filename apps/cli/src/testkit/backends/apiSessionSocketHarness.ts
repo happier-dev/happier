@@ -1,4 +1,10 @@
 import { vi } from 'vitest';
+import {
+    SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
+    SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1,
+    SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+    SessionTranscriptObservationV1Schema,
+} from '@happier-dev/protocol';
 
 type SocketEventHandler = (...args: unknown[]) => void;
 
@@ -59,6 +65,17 @@ export function resolveApiSessionSocketDefaultAck(event: string, payload: unknow
         };
     }
     return { ok: true, id: 'm1', seq: 1, localId: 'l1' };
+}
+
+export function resolveApiSessionTranscriptObservationAck(event: string, payload: unknown): unknown {
+    if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+        return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+    }
+    if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+        const { localId } = SessionTranscriptObservationV1Schema.parse(payload);
+        return { ok: true, status: 'observed', id: localId, localId, seq: 1, didWrite: true, ingestedAt: 1 };
+    }
+    return resolveApiSessionSocketDefaultAck(event, payload);
 }
 
 export function createApiSessionSocketStub(options: {
