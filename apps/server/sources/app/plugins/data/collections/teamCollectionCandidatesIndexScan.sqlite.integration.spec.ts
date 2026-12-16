@@ -141,9 +141,9 @@ describe('Team-shared PluginCollection candidate index plans and authorization p
         const otherTeamRow = makeRow('other-team');
 
         // Seed 600 unrelated multi-tenant rows across noise teams so any full-table scan is exposed.
-        const noiseTeams = [];
+        const noiseTeams: string[] = [];
         for (let i = 0; i < 10; i += 1) {
-            noiseTeams.push(await db.team.create({ data: { name: `Coll Noise Team ${i}` } }));
+            noiseTeams.push((await db.team.create({ data: { name: `Coll Noise Team ${i}` } })).id);
         }
         const noiseRows = Array.from({ length: 600 }, (_, i) => makeRow(`noise-${String(i).padStart(4, '0')}`));
         for (const chunk of portableQueryChunks({
@@ -165,7 +165,7 @@ describe('Team-shared PluginCollection candidate index plans and authorization p
             ...noiseRows.map((row, i) => ({
                 rowDbId: row.id,
                 principalKind: 'team',
-                teamId: noiseTeams[i % noiseTeams.length]!.id,
+                teamId: noiseTeams[i % noiseTeams.length]!,
                 accessLevel: 'view' as const,
                 createdByAccountId: owner.id,
             })),
