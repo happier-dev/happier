@@ -22,6 +22,7 @@ const txSessionFindUniqueOrThrow = vi.fn();
 const txSessionUpdate = vi.fn();
 const txSessionUpdateMany = vi.fn();
 const txSessionPendingMessageFindFirst = vi.fn();
+const txSessionPendingMessageFindUniqueOrThrow = vi.fn();
 const txSessionPendingMessageCount = vi.fn();
 const txSessionPendingMessageUpdateMany = vi.fn();
 const txSessionMessageFindFirst = vi.fn();
@@ -34,6 +35,7 @@ const tx = {
     },
     sessionPendingMessage: {
         findFirst: txSessionPendingMessageFindFirst,
+        findUniqueOrThrow: txSessionPendingMessageFindUniqueOrThrow,
         count: txSessionPendingMessageCount,
         updateMany: txSessionPendingMessageUpdateMany,
     },
@@ -107,9 +109,19 @@ const pendingRow = (
 });
 
 function setQueueHead(kind: Parameters<typeof pendingRow>[0]): void {
+    const row = pendingRow(kind);
     txSessionPendingMessageFindFirst.mockImplementation(async (query: { select?: { requestedAction?: boolean }; where?: { OR?: unknown } }) => (
-        query.select?.requestedAction && !query.where?.OR ? pendingRow(kind) : null
+        query.select?.requestedAction && !query.where?.OR ? row : null
     ));
+    txSessionPendingMessageFindUniqueOrThrow.mockImplementation(async (query: {
+        where: { sessionId_localId: { sessionId: string; localId: string } };
+    }) => {
+        const { sessionId, localId } = query.where.sessionId_localId;
+        if (sessionId !== trustedPublisherFence.sessionId || localId !== row.localId) {
+            throw new Error("Pending row not found");
+        }
+        return row;
+    });
 }
 
 describe("materializeNextPendingMessage current Pending owner", () => {
@@ -125,6 +137,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         txSessionUpdate.mockReset();
         txSessionUpdateMany.mockReset();
         txSessionPendingMessageFindFirst.mockReset();
+        txSessionPendingMessageFindUniqueOrThrow.mockReset();
         txSessionPendingMessageCount.mockReset();
         txSessionPendingMessageUpdateMany.mockReset();
         txSessionMessageFindFirst.mockReset();
@@ -167,9 +180,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
             runtimeActivityRevision: -1n,
         });
         selectedSessionRow = malformedActivity;
-        txSessionFindUniqueOrThrow
-            .mockResolvedValueOnce(malformedActivity)
-            .mockResolvedValueOnce({ pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
+        txSessionFindUniqueOrThrow.mockResolvedValueOnce({ pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
         setQueueHead("send_now");
 
         const result = await materializeNextPendingMessage({
@@ -216,7 +227,6 @@ describe("materializeNextPendingMessage current Pending owner", () => {
     }) => {
         const before = sessionRow(projection);
         selectedSessionRow = before;
-        txSessionFindUniqueOrThrow.mockResolvedValue(before);
         setQueueHead("enqueue");
 
         const result = await materializeNextPendingMessage({
@@ -234,10 +244,6 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         const idle = sessionRow();
         selectedSessionRow = idle;
         setQueueHead("enqueue");
-        txSessionFindUniqueOrThrow
-            .mockResolvedValueOnce(idle)
-            .mockResolvedValueOnce(idle)
-            .mockResolvedValueOnce({ pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
 
         const stale = await materializeNextPendingMessage({
             actorUserId: "u1",
@@ -263,10 +269,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
         selectedSessionRow = idle;
         installSessionFindUniqueResponses();
         setQueueHead("enqueue");
-        txSessionFindUniqueOrThrow
-            .mockResolvedValueOnce(idle)
-            .mockResolvedValueOnce(idle)
-            .mockResolvedValueOnce({ pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
+        txSessionFindUniqueOrThrow.mockResolvedValueOnce({ pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 9 });
         txSessionPendingMessageUpdateMany.mockResolvedValue({ count: 0 });
 
         const exact = await materializeNextPendingMessage({
@@ -283,9 +286,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
             expect.objectContaining({ where: expect.objectContaining({ localId: "pending-enqueue" }) }),
         );
         const transactionPreflightSelect = txSessionFindUnique.mock.calls.find((call) => call[0]?.select?.encryptionMode)?.[0]?.select as Record<string, unknown>;
-        const transactionSelect = txSessionFindUniqueOrThrow.mock.calls[0]?.[0]?.select as Record<string, unknown>;
         expect(transactionPreflightSelect).not.toHaveProperty("runtimeActivitySourceClass");
-        expect(transactionSelect).not.toHaveProperty("runtimeActivitySourceClass");
     });
 
     it("repairs stale positive pending counters without clobbering a newer version", async () => {
