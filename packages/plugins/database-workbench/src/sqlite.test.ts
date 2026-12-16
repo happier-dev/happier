@@ -255,6 +255,35 @@ describe('SQLite selected-file operations', () => {
             } },
         } });
     });
+    it('preserves a concurrent same-byte BLOB and rolls back the Apply batch', async () => {
+        const { execute, path } = await fixture();
+        const loaded = await execute({ operation: 'rows.read', target, relation, columns: ['label'],
+            order: [], page: { rows: 4 } });
+        if (!loaded.ok || loaded.operation !== 'rows.read') throw new Error('Missing loaded rows');
+        const original = loaded.result.rows[1]?.cells[0];
+        expect(original).toEqual({ type: 'text', value: 'two' });
+        if (!original) throw new Error('Missing loaded cell');
+        const key = [{ column: 'id', value: { type: 'integer' as const, value: '2' } }];
+        const update = { kind: 'update' as const, key, original: [{ column: 'label', value: original }],
+            values: [{ column: 'label', value: value('changed') }] };
+
+        const writer = openSqliteDatabaseSync(path);
+        try {
+            writer.exec("UPDATE records SET label=CAST(label AS BLOB) WHERE id=2");
+            const applied = await execute({ operation: 'edits.apply', target, relation,
+                changes: [{ kind: 'insert', values: [{ column: 'label', value: value('rolled back') }] }, update] });
+            expect(applied).toMatchObject({ ok: false, status: 'conflict', code: 'database_edit_conflict',
+                changeIndex: 1, reason: 'row_changed' });
+            expect(writer.prepare('SELECT typeof(label) AS storage, hex(label) AS bytes FROM records WHERE id=2').get())
+                .toEqual({ storage: 'blob', bytes: '74776F' });
+            expect(writer.prepare('SELECT count(*) AS total FROM records').get()).toEqual({ total: 4 });
+            writer.exec("UPDATE records SET label=CAST(label AS TEXT) WHERE id=2");
+            expect(await execute({ operation: 'edits.apply', target, relation, changes: [update] }))
+                .toMatchObject({ ok: true, updated: '1' });
+        } finally {
+            writer.close();
+        }
+    });
     it('applies changes atomically and rolls back earlier writes on optimistic conflicts and statement failures', async () => {
         const { execute } = await fixture();
         const key = [{ column: 'id', value: { type: 'integer' as const, value: '2' } }];
@@ -271,6 +300,34 @@ describe('SQLite selected-file operations', () => {
         expect(await execute({ operation: 'edits.apply', target, relation: { schema: 'main', name: 'keyless' }, changes: [{ kind: 'insert', values: [{ column: 'label', value: { kind: 'default' } }] }] })).toMatchObject({ ok: true, inserted: '1' });
         expect(await execute({ operation: 'edits.apply', target, relation: { schema: 'main', name: 'keyless' }, changes: [{ kind: 'delete', key: [cell('label', 'default')] }] })).toMatchObject({ ok: false, status: 'unavailable' });
         expect(await execute({ operation: 'edits.apply', target, relation, changes: [{ kind: 'insert', values: [{ column: 'derived', value: value('bad') }] }] })).toMatchObject({ ok: false, code: 'invalid_action_input' });
+    });
+    it('allows browsing and inserts but refuses keyed operations on a nullable composite primary key', async () => {
+        const { execute, path } = await fixture();
+        const ambiguous = { schema: 'main', name: 'ambiguous' };
+        const key = [{ column: 'a', value: { type: 'null' as const } }, cell('b', 'same')];
+        const writer = openSqliteDatabaseSync(path);
+        try {
+            writer.exec(`CREATE TABLE ambiguous (a TEXT,b TEXT,label TEXT,PRIMARY KEY(a,b));
+                INSERT INTO ambiguous VALUES (NULL,'same','first'),(NULL,'same','second');`);
+        } finally {
+            writer.close();
+        }
+        expect(await execute({ operation: 'rows.read', target, relation: ambiguous, columns: ['label'],
+            order: [{ column: 'label', direction: 'asc' }], page: { rows: 1 } }))
+            .toMatchObject({ ok: true, result: { rows: [{ cells: [{ value: 'first' }] }],
+                completeness: { continuation: { kind: 'offset' } } } });
+        expect(await execute({ operation: 'edits.apply', target, relation: ambiguous,
+            changes: [{ kind: 'insert', values: [{ column: 'label', value: value('third') }] }] }))
+            .toMatchObject({ ok: true, inserted: '1' });
+        const range = { unit: 'utf8_bytes' as const, offset: 0, length: 5 };
+        expect(await execute({ operation: 'cell.read', target, relation,
+            key: [{ column: 'id', value: { type: 'integer', value: '2' } }], column: 'label', range }))
+            .toMatchObject({ ok: true, value: { type: 'text', value: 'two' } });
+        const ambiguousRead = await execute({ operation: 'cell.read', target, relation: ambiguous, key, column: 'label', range });
+        const ambiguousEdit = await execute({ operation: 'edits.apply', target, relation: ambiguous,
+            changes: [{ kind: 'delete', key }] });
+        expect(ambiguousRead).toMatchObject({ ok: false, reason: 'primary_key_required' });
+        expect(ambiguousEdit).toMatchObject({ ok: false, status: 'unavailable', reason: 'primary_key_required' });
     });
     it('reads binary and UTF-8 cell ranges and provides a single SQLite query plan', async () => {
         const { execute, path } = await fixture();

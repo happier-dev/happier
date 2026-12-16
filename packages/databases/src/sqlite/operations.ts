@@ -179,11 +179,15 @@ function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, 
     const hasPrimaryIndex = primaryOnly ? indexes.length > 0 : indexes.some(row => row[2] === 'pk');
     const rowidAlias = primaryKey.length === 1 && !hasPrimaryIndex
         && columns.find(row => text(row, 1) === primaryKey[0])?.[2]?.toString().toUpperCase() === 'INTEGER' ? primaryKey[0] : undefined;
-    return {
-        master, identity, kind, columnRows: columns, primaryKey, indexes,
-        columns: columns.filter(row => Number(row[6]) !== 1).map(row => ({ name: text(row, 1), nativeType: text(row, 2) || 'unknown', semanticType: sqliteSemanticType(text(row, 2)),
-            nullable: Number(row[3]) === 0 && text(row, 1) !== rowidAlias, defaultExpression: row[4] === null ? null : text(row, 4), generated: Number(row[6]) === 2 || Number(row[6]) === 3 })),
-    };
+    const definitions = columns.filter(row => Number(row[6]) !== 1).map(row => ({
+        name: text(row, 1), nativeType: text(row, 2) || 'unknown', semanticType: sqliteSemanticType(text(row, 2)),
+        nullable: Number(row[3]) === 0 && text(row, 1) !== rowidAlias, defaultExpression: row[4] === null ? null : text(row, 4),
+        generated: Number(row[6]) === 2 || Number(row[6]) === 3,
+    }));
+    // A declared SQLite composite PRIMARY KEY can contain duplicate NULLs.
+    const stableKey = primaryKey.every(name => definitions.some(column => column.name === name && !column.nullable))
+        ? primaryKey : [];
+    return { master, identity, kind, columnRows: columns, primaryKey, stableKey, indexes, columns: definitions };
 }
 function structure(query: SqliteQuery, relation: DatabaseRelationV1, includeIncoming = false): DatabaseRelationStructureV1 {
     const { master, identity, kind, columnRows, columns, primaryKey, indexes } = readRelationMetadata(query, relation);
@@ -282,9 +286,7 @@ function keyset(order: readonly DatabaseOrderV1[], values: readonly DatabaseName
 function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseOperationResultV1 {
     const metadata = readRelationMetadata(query, input.relation, true);
     const columnByName = new Map(metadata.columns.map(column => [column.name, column] as const));
-    // Ordinary SQLite composite PRIMARY KEYs permit duplicate NULLs. Catalog
-    // nullability, including rowid aliases, comes from the relation metadata.
-    const primaryKey = metadata.primaryKey.every(name => columnByName.get(name)?.nullable === false) ? metadata.primaryKey : [];
+    const primaryKey = metadata.stableKey;
     const selected = input.columns.length ? input.columns : metadata.columns.map(column => column.name);
     const order = [...input.order];
     const orderColumns = new Set(order.map(item => item.column));
@@ -319,11 +321,11 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
         columns: selected.map(column => columnByName.get(column)!),
     });
 }
-function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): SqliteCompiledStatement {
+function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<ReturnType<typeof readRelationMetadata>, 'columns' | 'stableKey'>): SqliteCompiledStatement {
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     if (change.kind !== 'insert') {
-        if (!metadata.primaryKey.length) unavailable('primary_key_required');
-        if (change.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
+        if (!metadata.stableKey.length) unavailable('primary_key_required');
+        if (change.key.length !== metadata.stableKey.length || metadata.stableKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
     }
     const columnByName = new Map(metadata.columns.map(item => [item.name, item] as const));
     const expression = (column: string, value: Extract<DatabaseEditV1, { kind: 'insert' }>['values'][number]['value']) => {
@@ -345,7 +347,7 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
                 if (!original) invalid('missing_original_value');
                 const column = quoteSqliteIdentifier(item.column); const value = bind(statement, original.value);
                 predicates.push(original.value.type === 'text' || original.value.type === 'json' || original.value.type === 'temporal'
-                    ? `CAST(${column} AS BLOB) IS CAST(${value} AS BLOB)` : `${column} IS ${value}`);
+                    ? `(typeof(${column}) = 'text' AND CAST(${column} AS BLOB) IS CAST(${value} AS BLOB))` : `${column} IS ${value}`);
             }
             statement.text = `UPDATE ${qualified(relation)} SET ${change.values.map(item => `${quoteSqliteIdentifier(item.column)}=${expression(item.column, item.value)}`).join(',')} WHERE ${predicates.join(' AND ')}`;
         } else statement.text = `DELETE FROM ${qualified(relation)} WHERE ${predicates.join(' AND ')}`;
@@ -358,7 +360,7 @@ function readCell(
     utf16Encoding: SqliteExecutionOptions['utf16Encoding'],
 ): DatabaseOperationResultV1 {
     const metadata = readRelationMetadata(query, input.relation, true);
-    if (!metadata.primaryKey.length || input.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
+    if (!metadata.stableKey.length || input.key.length !== metadata.stableKey.length || metadata.stableKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column); if (!definition) invalid('unknown_column');
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     const key = input.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
