@@ -230,11 +230,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   await writeFile(join(proc, 'admission_broker.mjs'), `
 export * from ${JSON.stringify(brokerOwner)};
 import { createAdmissionBroker, readAdmissionMemorySample } from ${JSON.stringify(brokerOwner)};
+import { serveAdmissionBroker } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/proc/admission_broker.mjs')).href)};
 import { appendFileSync, existsSync, readFileSync, watch } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readLinuxWorkerProcesses } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/proc/service_memory.mjs')).href)};
+import { readProcessJobScopeWorkingSetKiB, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes } from './admission_memory.mjs';
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url && process.argv[2] === '--serve') {
   if (process.argv[3] !== ${JSON.stringify(admissionRoot)}) throw new Error('Native admission fixture root mismatch');
   const root = ${JSON.stringify(root)};
@@ -257,23 +259,19 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     return { hostAvailableMemoryKiB: values[0], hostTotalMemoryKiB: values[1],
       availableMemoryKiB: Math.min(values[1], values[0] + waitingResidentMemoryKiB), totalMemoryKiB: values[1] };
   };
-  const broker = createAdmissionBroker({ root: ${JSON.stringify(admissionRoot)}, oldLockPath: ${JSON.stringify(join(admissionRoot, 'old-admission.lock'))}, readCpuCapacity: ${totalCpuCores === undefined ? 'undefined' : '() => ' + JSON.stringify(totalCpuCores)}, sampleResources: ({ slots, waiters }) => {
+  const broker = createAdmissionBroker({ root: ${JSON.stringify(admissionRoot)}, oldLockPath: ${JSON.stringify(join(admissionRoot, 'old-admission.lock'))},
+    readCpuCapacity: ${totalCpuCores === undefined ? 'undefined' : '() => ' + JSON.stringify(totalCpuCores)},
+    readSlotWorkingSetKiB: readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec: readProcessJobScopeCpuUsageUsec,
+    readSlotMemoryPeakBytes: readProcessJobScopeMemoryPeakBytes,
+    sampleResources: ({ slots, waiters }) => {
     appendFileSync(${JSON.stringify(resourceSamplesPath)}, 'sample\\n');
-    if (process.env.FIXTURE_SAMPLES) appendFileSync(process.env.FIXTURE_SAMPLES, 'sample\\n');
     // Both OS readers must see the same simulated processes, never the runner's waiter pages.
     let snapshot;
     const processes = () => snapshot ??= readProcesses();
     return readAdmissionMemorySample({ slots, waiters, readProcesses: processes, readMemory,
       readWaitingResidentKiB: pid => processes().get(pid)?.pssKiB });
   }, readHostAvailableMemoryKiB: () => readMemory().hostAvailableMemoryKiB });
-  let started = false;
-  try { await broker.start(); started = true; process.stdout.write('ready\\n'); }
-  catch (error) {
-    if (error.code === 'EADDRINUSE') process.stdout.write('ready\\n');
-    else { process.stderr.write('HSTACK_ADMISSION_BROKER_UNAVAILABLE\\n'); process.exitCode = 76; }
-    await broker.close();
-  }
-  if (started) {
+  if (await serveAdmissionBroker(broker)) {
     // One fixture broker watches its owned root lifetime; teardown must not
     // leave a detached host behind after the temporary worker is removed.
     const lifetime = watch(dirname(root), () => {
@@ -303,6 +301,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       `}`,
       'export const readProcessJobScopeWorkingSetKiB = () => null;',
       'export const readProcessJobScopeCpuUsageUsec = () => null;',
+      'export const readProcessJobScopeMemoryPeakBytes = () => null;',
       'export const readProcessJobScopeOomCount = () => 0;',
       'export const readOwnJobScopeMemoryMeasurement = () => ({ peakBytes: null, events: {} });',
       // Simulate an already capped worker. Zero is not a valid cgroup limit,

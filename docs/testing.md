@@ -776,6 +776,14 @@ achievable memory and reservations; callers do not apply separate limits.
 Existing broker processes load this change only on replacement through the
 client-owned socket succession path.
 
+On Linux, callers in the per-user systemd slice start a cold broker as a
+user-manager service outside `happier-jobs.slice`. Cancelling a job or ending
+its login session leaves the broker available while the user manager runs. The
+service reports ready after the broker adopts retained slots and records its
+initial resource observation. The admission root's startup lock and socket
+arbitrate concurrent starts. Linux callers outside the per-user slice use the
+direct launch path.
+
 In current 0.3 development, the Linux host admission broker owns capacity and
 arrival order within each priority tier, with head-floor reservation and backfill. CPU reservations share
 that queue and each slot's lifetime with memory. The broker reads the OS's

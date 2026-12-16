@@ -2343,6 +2343,23 @@ export function createAdmissionBroker({ root,
   };
 }
 
+export async function serveAdmissionBroker(broker) {
+  let started = false;
+  try {
+    try { await broker.start(); started = true; }
+    catch (error) { if (error.code !== 'EADDRINUSE') throw error; }
+    if (process.argv.includes('--notify-ready', 4)) {
+      await execFileAsync('systemd-notify', ['--ready']);
+    } else process.stdout.write('ready\n');
+    if (started) return true;
+  } catch {
+    process.stderr.write('HSTACK_ADMISSION_BROKER_UNAVAILABLE\n');
+    process.exitCode = 76;
+  }
+  await broker.close();
+  return false;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === '--serve') {
   const argument = name => process.argv.slice(4).find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
   const descriptor = name => {
@@ -2355,10 +2372,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
   };
   const broker = createAdmissionBroker({ root: process.argv[3], oldLockPath: argument('old-lock-path'),
     oldLockFd: descriptor('old-lock-fd'), startupLockFd: descriptor('startup-lock-fd') });
-  try { await broker.start(); process.stdout.write('ready\n'); }
-  catch (error) {
-    if (error.code === 'EADDRINUSE') process.stdout.write('ready\n');
-    else { process.stderr.write('HSTACK_ADMISSION_BROKER_UNAVAILABLE\n'); process.exitCode = 76; }
-    await broker.close();
-  }
+  await serveAdmissionBroker(broker);
 }

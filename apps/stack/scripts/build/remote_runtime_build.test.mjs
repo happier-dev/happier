@@ -273,12 +273,7 @@ test('explicit local runtime placement reuses its real admitted worker ancestor 
   const workerEntry = fileURLToPath(new URL('./remote_runtime_build.mjs', import.meta.url));
   await writeFile(join(workerDir, 'remote_runtime_build.mjs'),
     `process.argv[1] = ${JSON.stringify(workerEntry)}; await import(${JSON.stringify(new URL('./remote_runtime_build.mjs', import.meta.url).href)});\n`);
-  const binDir = join(root, 'bin');
-  await mkdir(binDir);
-  const memory = join(root, 'memory');
-  await writeFile(memory, '28311552 31457280');
-  await writeFile(join(binDir, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) /bin/cat "$FIXTURE_MEMORY" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
-  await chmod(join(binDir, 'awk'), 0o755);
+  await fixture.setMemoryObservation({ availableMemoryKiB: 28311552, totalMemoryKiB: 31457280 });
   const parentEntry = join(root, 'parent.mjs');
   const imports = join(root, 'worker-imports');
   const importObserver = join(root, 'import-observer.mjs');
@@ -300,7 +295,7 @@ import { writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { withAdmittedRuntimeBuildPlacement } from ${JSON.stringify(new URL('./remote_runtime_build.mjs', import.meta.url).href)};
 import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(fixture.admissionClientPath).href)};
-await writeFile(${JSON.stringify(memory)}, '15728640 31457280');
+await writeFile(${JSON.stringify(fixture.memoryOverridePath)}, JSON.stringify({ availableMemoryKiB: 15728640, totalMemoryKiB: 31457280 }));
 const result = await withAdmittedRuntimeBuildPlacement({
   rootDir: ${JSON.stringify(repoDir)}, stackBaseDir: ${JSON.stringify(stackBaseDir)},
   selection: {components:{server:true}}, target: {platform:process.platform,arch:process.arch},
@@ -321,7 +316,7 @@ console.log('INHERITED_ADMISSION=' + JSON.stringify(result));
   // The real shell admission creates/authenticates the ancestor envelope.
   const child = spawn(fixture.launcher, ['--heavyweight-admission', '--class=runtime-build', '--machine=placed-worker',
     '--', process.execPath, parentEntry], { cwd: repoDir, env: { ...buildNativeAdmissionFixtureEnv(),
-      PATH: binDir + ':' + process.env.PATH, FIXTURE_MEMORY: memory, HAPPIER_STACK_REPO_DIR: repoDir,
+      HAPPIER_STACK_REPO_DIR: repoDir,
       HAPPIER_DEV_TARGET_EXECUTION: '1',
     }, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';

@@ -586,7 +586,7 @@ test('controller explicit local compilation refuses without override and overrid
   await writeFile(compiler, `process.stdout.write('compiler-started\\n'); process.exit(7);\n`);
   // The real entry and selector derive repository identity from their location.
   // Keep that identity in this fixture while forwarding installed dependencies.
-  for (const entry of ['runTypeScriptCli.mjs', 'resolveTypeScriptCliInvocation.mjs']) {
+  for (const entry of ['runTypeScriptCli.mjs', 'resolveTypeScriptCliInvocation.mjs', 'runAdmittedTypeScript.mjs']) {
     const sourceModule = new URL(`../../../scripts/workspaces/${entry}`, import.meta.url);
     const source = await readFile(sourceModule, 'utf8');
     const forwarded = source.replace(/(from\s+|import\()(['"])(\.[^'"]+)\2/g, (match, prefix, quote, specifier) => {
@@ -639,7 +639,7 @@ syncBuiltinESMExports();
   await executable(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n');
   const invoke = async (memory, options = [], extraEnv = {}, payload = ['pnpm', 'run', '--silent', 'typecheck']) => {
     await nativeFixture.setMemoryObservation({ availableMemoryKiB: memory, totalMemoryKiB: memory });
-    return spawnSync('/bin/sh', [native, '--local', ...options, '--', ...payload], {
+    return spawnSync('/bin/sh', [native, '--local', '--local-reason=exercise local compiler admission', ...options, '--', ...payload], {
       cwd: checkout, encoding: 'utf8', timeout: 15000,
       env: { ...executionNeutralEnv, HOME: root, PATH: `${bin}:${process.env.PATH}`, CI: '', MEMORY_KIB: String(memory),
         NODE_OPTIONS: `${executionNeutralEnv.NODE_OPTIONS ?? ''} --import=${preload}`.trim(), ...extraEnv },
@@ -4950,21 +4950,20 @@ test(`memory-aware ${admissionClass} target admission${nested ? ' beneath compos
 
 test('compilation capacity rejects an undersized fresh admission while an admitted parent retains its envelope', { timeout: 30_000 }, async (t) => {
   const { invocation } = await memoryRoutingFixture(t, { availableKiB: 14680064, totalKiB: 15728640 });
-  const { launcher } = await installNativeAdmissionFixture({ root: invocation.env.HOME, prepareDependencies: true });
+  const native = await installNativeAdmissionFixture({ root: invocation.env.HOME, prepareDependencies: true });
+  await native.setMemoryObservation({ availableMemoryKiB: 14680064, totalMemoryKiB: 15728640 });
+  const { launcher } = native;
   const binDir = invocation.env.PATH.split(':')[0];
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
   await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "8\\n"\n');
   await executable(join(binDir, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) /usr/bin/awk \'{print $7, $8}\' "$STARVED_SAMPLE" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
   await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "compiler-payload\\n"\n');
-  await executable(join(binDir, 'tsc'), '#!/bin/sh\nprintf "compiler-payload\\n"\n');
   const directArgs = [launcher, '--heavyweight-admission', '--class=compilation', '--machine=fixture', '--', 'probe-command'];
   for (const ci of ['', 'true']) {
-    for (const args of [directArgs, ...(ci === '' ? [[launcher, '--local', '--allow-local-compilation', '--', 'tsc', '--noEmit']] : [])]) {
-      const result = spawnSync('/bin/sh', args, { ...invocation, env: { ...invocation.env, CI: ci }, timeout: 10_000 });
-      assert.equal(result.status, 75, result.stderr);
-      assert.equal(result.stdout, '');
-      assert.match(result.stderr, /HSTACK_MEMORY_CAPACITY/);
-    }
+    const result = spawnSync('/bin/sh', directArgs, { ...invocation, env: { ...invocation.env, CI: ci }, timeout: 10_000 });
+    assert.equal(result.status, 75, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /HSTACK_MEMORY_CAPACITY/);
     const inherited = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=validation', '--machine=fixture', '--', '/bin/sh', ...directArgs], {
       ...invocation, env: { ...invocation.env, CI: ci }, timeout: 10_000,
     });

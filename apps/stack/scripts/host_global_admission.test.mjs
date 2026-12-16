@@ -35,16 +35,9 @@ async function createJointAdmissionFixture(t, available = 9437184) {
   await writeFile(observedPidsPath, '[]');
   const native = await installNativeAdmissionFixture({ root: fixture.root, observedPidsPath });
   const { launcher } = native;
-  const memory = fixture.path('memory');
-  await writeFile(memory, `${available} 73400320\n`);
-  writeFakeBin({ root: fixture.root, name: 'awk', content: `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) /usr/bin/awk '{print $1, $2}' "$FIXTURE_MEMORY" ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-` });
+  await native.setMemoryObservation({ availableMemoryKiB: available, totalMemoryKiB: 73400320 });
   writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-  const env = { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:/usr/bin:/bin`, FIXTURE_MEMORY: memory,
+  const env = { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:/usr/bin:/bin`,
     HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '',
     HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '',
     HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '' };
@@ -60,7 +53,7 @@ esac
     t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
     return { child, exited, closed, stdout: () => stdout, stderr: () => stderr };
   };
-  return { ...fixture, ...native, memory, env, start };
+  return { ...fixture, ...native, env, start };
 }
 
 async function createSocketAdmissionFixture(t, totalSlots = 3) {
@@ -288,12 +281,14 @@ test('cancelling a workspace-blocked command removes only its demand and acquire
 test('physical capacity refusal is typed and work starts at its exact measured floor', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
   const floor = resolveHeavyweightMemoryFloorKiB('compilation');
   const fixture = await createJointAdmissionFixture(t, floor - 1);
-  await writeFile(fixture.memory, `${floor - 1} ${floor - 1}\n`);
+  // Keep the host's compiler limit at the floor while changing slice capacity.
+  const hostTotalMemoryKiB = 2 * floor;
+  await fixture.setMemoryObservation({ availableMemoryKiB: floor - 1, totalMemoryKiB: floor - 1, hostTotalMemoryKiB });
   const refused = fixture.start(null, ['/usr/bin/printf', 'unexpected'], 'compilation', ['--no-wait', '--failure-id=physical-floor']);
   assert.deepEqual(await refused.exited, { status: 75, signal: null }, refused.stderr());
   assert.equal(refused.stdout(), '');
   assert.match(refused.stderr(), /HSTACK_ADMISSION_CAPACITY:physical-floor/);
-  await writeFile(fixture.memory, `${floor} ${floor}\n`);
+  await fixture.setMemoryObservation({ availableMemoryKiB: floor, totalMemoryKiB: floor, hostTotalMemoryKiB });
   const admitted = fixture.start(null, ['/usr/bin/printf', 'admitted'], 'compilation');
   assert.deepEqual(await admitted.exited, { status: 0, signal: null }, admitted.stderr());
   assert.equal(admitted.stdout(), 'admitted');

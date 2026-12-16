@@ -11,6 +11,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { brokerAddress } from './admission_socket.mjs';
+import { resolveReleasedUserService } from './released_spawn.mjs';
 import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -34,6 +35,16 @@ class BrokerStartupUnavailable extends Error {
 }
 
 async function startBroker(root) {
+  const absoluteRoot = resolve(root);
+  const service = resolveReleasedUserService(process.execPath, [brokerPath, '--serve', absoluteRoot, '--notify-ready'], {
+    cwd: absoluteRoot,
+    unsetEnvironment: ['NODE_TEST_CONTEXT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB'],
+  });
+  if (service) {
+    try { await execFileAsync('systemd-run', service.args, { env: service.env }); }
+    catch (cause) { throw new BrokerStartupUnavailable('host admission broker startup failed', { cause }); }
+    return;
+  }
   // A node:test runner's child context would keep the detached broker attached to
   // that test run (it never exits, even when its root is removed).
   const { NODE_TEST_CONTEXT, ...env } = process.env;

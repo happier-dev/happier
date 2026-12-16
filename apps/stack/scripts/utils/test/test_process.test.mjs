@@ -41,16 +41,10 @@ test('managed native test execution preserves the test runner result', async t =
 
 test('Stack suite admission covers a nested source bundle when no capacity remains for enlargement', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createTempFixture(t);
-  const { launcher } = await installNativeAdmissionFixture({ root: fixture.root });
-  const memory = fixture.path('memory');
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  const { launcher, memoryOverridePath } = native;
   const floor = resolveHeavyweightMemoryFloorKiB('source-bundle');
-  await writeFile(memory, `${floor} ${floor}\n`);
-  writeFakeBin({ root: fixture.root, name: 'awk', content: `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) /usr/bin/awk '{print $1, $2}' "$FIXTURE_MEMORY" ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-` });
+  await native.setMemoryObservation({ availableMemoryKiB: floor, totalMemoryKiB: floor });
   writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
   const file = fixture.path('nested.test.mjs');
   const observed = fixture.path('result.json');
@@ -61,7 +55,7 @@ esac
     test('nested source build', () => {
       // Model a peer consuming the remaining physical memory after this
       // suite was admitted. Already-covered work must still proceed.
-      writeFileSync(${JSON.stringify(memory)}, '0 ${floor}\\n');
+      writeFileSync(${JSON.stringify(memoryOverridePath)}, JSON.stringify({ availableMemoryKiB: 0, totalMemoryKiB: ${floor} }));
       const nested = spawnSync('/bin/sh', [${JSON.stringify(launcher)},
         '--heavyweight-admission', '--class=source-bundle', '--machine=worker', '--',
         process.execPath, '-e', ''], { encoding: 'utf8' });
@@ -71,8 +65,7 @@ esac
   const result = await runStackTestFiles([file], {
     admission: { launcherPath: launcher },
     env: { ...buildNativeAdmissionFixtureEnv(), NODE_TEST_CONTEXT: undefined,
-      PATH: `${fixture.path('bin')}:${dirname(process.execPath)}:${process.env.PATH}`,
-      FIXTURE_MEMORY: memory },
+      PATH: `${fixture.path('bin')}:${dirname(process.execPath)}:${process.env.PATH}` },
     stdio: 'ignore',
   });
   assert.equal(result.code, 0);
