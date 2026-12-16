@@ -160,9 +160,14 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   };
   write(join(ui, 'package.json'), '{"name":"@fixture/ui","type":"module"}');
   write(fixture.path('package.json'), '{"private":true,"type":"module"}');
-  write(join(ui, 'sources/text/_all.ts'), "export const SUPPORTED_LANGUAGE_CODES = ['en', 'fr'];");
-  write(join(ui, 'sources/text/translations/fr.ts'), "export const fr = { greeting: 'bonjour' };");
-  write(join(ui, 'sources/text/bundledPluginTranslations/fr.generated.ts'), 'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
+  write(join(ui, 'sources/text/_all.ts'), "export const SUPPORTED_LANGUAGE_CODES = ['en', 'fr', 'zh-Hans'];");
+  write(join(ui, 'sources/text/shared.ts'), "export const shared = 'shared';");
+  for (const [language, host] of [['fr', 'fr'], ['zh-Hans', 'zhHans']]) {
+    write(join(ui, 'sources/text/translations', language + '.ts'),
+      `import { shared } from '../shared'; export const ${host} = { greeting: '${language}', shared };`);
+    write(join(ui, 'sources/text/bundledPluginTranslations', language + '.generated.ts'),
+      `export const BUNDLED_PLUGIN_TRANSLATIONS = { greeting: 'plugin-${language}' };`);
+  }
   for (const entry of ['sources/sync/encryption/nativeCryptoWorker/webCryptoWorker.ts', 'sources/auth/password/passwordKdf.worker.ts',
     'sources/components/ui/code/highlighting/shiki/shiki.worker.ts', 'sources/components/atmosphere/atmosphere.worker.ts']) {
     write(join(ui, entry), 'globalThis.workerMarker = 1;');
@@ -182,9 +187,11 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   const esbuildUrl = pathToFileURL(uiRequire.resolve('esbuild'));
   const esbuild = await import(esbuildUrl);
   const builds = { worklet: 0, worker: 0 };
+  let sharedLocaleCompilations = 0;
   let editDuringBuild = true;
   const build = async options => {
     const result = await esbuild.build(options);
+    if (result.metafile?.inputs['sources/text/shared.ts']) sharedLocaleCompilations++;
     if (options.stdin?.sourcefile === 'atmosphere-worklet-entry.js') builds.worklet++;
     if (options.entryPoints?.includes(workerEntry)) {
       builds.worker++;
@@ -205,6 +212,16 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
     validationKind: 'source-test', focusedTest: true });
   await prepare();
   assert.ok(counts[0] > 0, 'the cold run compiles its assets');
+  for (const output of [SOURCE_UI_ASSET_OUTPUT_PATHS.locales, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb]) {
+    const map = join(ui, output);
+    const entries = [...readFileSync(map, 'utf8').matchAll(/"([^"]+)": require\("([^"]+)"\)/gu)];
+    assert.deepEqual(entries.map(([, language]) => language), ['fr', 'zh-Hans']);
+    for (const [, language, specifier] of entries) {
+      const source = readFileSync(join(dirname(map), specifier), 'utf8');
+      assert.ok(source.includes('plugin-' + language), 'each standalone bundle includes its plugin translations');
+    }
+  }
+  assert.equal(sharedLocaleCompilations, 2, 'compile shared locale inputs once for native and once for web');
   assert.deepEqual(builds, { worklet: 1, worker: 1 }, 'each cold atmosphere target compiles once');
   assert.match(readFileSync(worklet, 'utf8'), /createAtmosphereWorkletCore/);
   assert.match(readFileSync(worker, 'utf8'), /workerMarker=1/);

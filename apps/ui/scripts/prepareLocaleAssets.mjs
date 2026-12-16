@@ -269,32 +269,45 @@ async function compileLocaleAssets({ uiPackageDir,
         fileURLToPath(new URL('./localeAssetPaths.cjs', import.meta.url)), languagePath]);
     const assets = { native: [], web: [] };
     const assetPaths = [];
-    for (const language of SUPPORTED_LANGUAGE_CODES.filter(language => language !== 'en')) {
-        const host = language === 'zh-Hans' ? 'zhHans' : language === 'zh-Hant' ? 'zhHant' : language;
-        for (const platform of projection ? [projection] : ['native', 'web']) {
-            // The web asset has its own dependency closure, including Zod. Configure
-            // that copy before authored translation imports can validate schemas.
-            const bootstrap = platform === 'web'
-                ? `import ${JSON.stringify(fileURLToPath(new URL('../sources/boot/configureZodLocale.ts', import.meta.url)))};\n` : '';
-            const result = await build({
-                stdin: { contents: `${bootstrap}import { ${host} } from './translations/${language}';\nimport { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations/${language}.generated';\nexport const bundle = { host: ${host}, plugins: BUNDLED_PLUGIN_TRANSLATIONS };`,
-                    loader: 'ts', resolveDir: resolve(uiPackageDir, 'sources/text') },
-                absWorkingDir: uiPackageDir, bundle: true, platform: 'browser', format: platform === 'web' ? 'esm' : 'cjs',
-                target: ['es2020'], minify: true, charset: 'utf8', write: false, metafile: true,
-                plugins: [{ name: 'authored-workspace-source', setup(builder) {
-                    builder.onResolve({ filter: /^@happier-dev\// }, args => {
-                        const path = sourceOptions.resolveSourceImport(args.path);
-                        return path ? { path } : undefined;
-                    });
-                } }],
-            });
-            for (const input of Object.keys(result.metafile.inputs)) {
-                if (input !== '<stdin>') inputPaths.add(resolve(uiPackageDir, input));
-            }
-            const source = result.outputFiles[0].text;
+    const languages = SUPPORTED_LANGUAGE_CODES.filter(language => language !== 'en');
+    const platforms = projection ? [projection] : ['native', 'web'];
+    for (const platform of platforms) {
+        // Share parsing across languages but keep each bundle independently loadable.
+        // Web configures its own Zod copy before any translation imports validate schemas.
+        const bootstrap = platform === 'web'
+            ? `import ${JSON.stringify(fileURLToPath(new URL('../sources/boot/configureZodLocale.ts', import.meta.url)))};\n` : '';
+        const result = await build({
+            entryPoints: languages.map(language => ({ in: 'locale:' + language, out: language })),
+            outdir: outputDirectory, absWorkingDir: uiPackageDir, bundle: true, platform: 'browser',
+            format: platform === 'web' ? 'esm' : 'cjs',
+            target: ['es2020'], minify: true, charset: 'utf8', write: false, metafile: true,
+            plugins: [{ name: 'authored-workspace-source', setup(builder) {
+                builder.onResolve({ filter: /^locale:/ }, args => ({ namespace: 'locale', path: args.path.slice('locale:'.length) }));
+                builder.onLoad({ filter: /.*/, namespace: 'locale' }, ({ path: language }) => {
+                    const host = language === 'zh-Hans' ? 'zhHans' : language === 'zh-Hant' ? 'zhHant' : language;
+                    return {
+                        contents: `${bootstrap}import { ${host} } from './translations/${language}';\nimport { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations/${language}.generated';\nexport const bundle = { host: ${host}, plugins: BUNDLED_PLUGIN_TRANSLATIONS };`,
+                        loader: 'ts', resolveDir: resolve(uiPackageDir, 'sources/text'),
+                    };
+                });
+                builder.onResolve({ filter: /^@happier-dev\// }, args => {
+                    const path = sourceOptions.resolveSourceImport(args.path);
+                    return path ? { path } : undefined;
+                });
+            } }],
+        });
+        for (const input of Object.keys(result.metafile.inputs)) {
+            if (!input.startsWith('locale:')) inputPaths.add(resolve(uiPackageDir, input));
+        }
+        // esbuild caches file.text. Decode one bundle at a time instead of retaining
+        // all decoded translations alongside their UTF-8 bytes.
+        const outputs = new Map(result.outputFiles.map(file => [basename(file.path, '.js'), file.contents]));
+        const decoder = new TextDecoder();
+        for (const language of languages) {
+            const source = outputs.get(language);
             const digest = createHash('sha256').update(source).digest('hex');
             const assetPath = join(outputDirectory, `${digest}${platform === 'web' ? '.web' : ''}.locale.bundle`);
-            await preparation.retain(assetPath, source);
+            await preparation.retain(assetPath, decoder.decode(source));
             assetPaths.push(assetPath);
             let specifier = relative(dirname(publicationPath), assetPath).replaceAll('\\', '/');
             if (!specifier.startsWith('.')) specifier = `./${specifier}`;
@@ -304,7 +317,7 @@ async function compileLocaleAssets({ uiPackageDir,
     // Platform siblings keep development and production graphs on their own
     // projection without relying on production-only dead code elimination.
     const webOutputPath = projection === 'web' ? outputPath : outputPath.replace(/\.js$/u, '.web.js');
-    const maps = (projection ? [projection] : ['native', 'web']).map(platform => ({
+    const maps = platforms.map(platform => ({
         outputPath: platform === 'web' ? webOutputPath : outputPath,
         contents: `// Generated by prepareLocaleAssets.mjs.\nexport const LOCALE_ASSETS = {\n${assets[platform].join('\n')}\n};\n`,
     }));
