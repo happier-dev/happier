@@ -22,6 +22,7 @@ import { resolveSessionPullRequestFixResolutionProgress } from './sessionPullReq
 import { arePluginMachineExecutionRoutingsEqual, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type {
   AdmittedTargetedOperationExecutionHandle,
+  PluginActionInputById,
   PluginActionResultById,
   PluginMachineExecutionOriginV1,
   PluginMachineExecutionRoutingV1,
