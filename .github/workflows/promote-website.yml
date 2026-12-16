@@ -542,17 +542,3 @@ jobs:
           set -euo pipefail
           status="$(curl --fail --silent --show-error --max-redirs 0 --output /dev/null --write-out '%{http_code}' https://next.happier.dev/)"
           test "$status" = 200
-      - name: Verify the deployed curated catalog
-        if: inputs.environment == 'production' || inputs.environment == 'next'
-        working-directory: apps/website
-        run: |
-          set -euo pipefail
-          headers="$(mktemp)"
-          live="$(mktemp)"
-          trap 'rm -f "$headers" "$live"' EXIT
-          curl --fail --silent --show-error --max-redirs 0 \
-            --dump-header "$headers" \
-            --output "$live" \
-            https://marketplace.happier.dev/catalog.json
-          grep -Eiq '^content-type:[[:space:]]*application/json([;[:space:]]|$)' "$headers"
-          cmp --silent dist/catalog.json "$live"

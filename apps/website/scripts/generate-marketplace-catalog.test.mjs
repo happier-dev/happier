@@ -231,12 +231,6 @@ test('rejects inexact versions, malformed SRI, and private registry bindings', a
   }
 });
 
-test('publication configuration exposes only the curated catalog path on the marketplace host', async () => {
-  const wrangler = await readFile(join(websiteRoot, 'wrangler.toml'), 'utf8');
-  assert.match(wrangler, /pattern\s*=\s*"marketplace\.happier\.dev\/catalog\.json"[\s\S]*?zone_name\s*=\s*"happier\.dev"/u);
-  assert.doesNotMatch(wrangler, /pattern\s*=\s*"marketplace\.happier\.dev"\s*[\r\n]+\s*custom_domain\s*=\s*true/u);
-});
-
 test('committed editorial source parses offline without npm availability', async () => {
   const raw = await readFile(join(websiteRoot, 'marketplace', 'catalog.source.json'), 'utf8');
   const source = JSON.parse(raw);

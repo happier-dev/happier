@@ -1,0 +1,17 @@
+name = "happier-marketplace"
+compatibility_date = "2026-08-17"
+workers_dev = true
+preview_urls = false
+
+[assets]
+directory = "./dist"
+
+# The same Worker takes the custom domain after the old website route and
+# placeholder DNS record have been removed.
+[env.custom]
+name = "happier-marketplace"
+workers_dev = false
+
+[[env.custom.routes]]
+pattern = "marketplace.happier.dev"
+custom_domain = true

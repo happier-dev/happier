@@ -1,0 +1,116 @@
+name: Publish curated marketplace catalog
+
+on:
+  push:
+    branches: [v0.3]
+    paths:
+      - apps/website/marketplace/catalog.source.json
+      - apps/website/scripts/generate-marketplace-catalog.mjs
+      - packages/protocol/src/marketplace/**
+      - packages/protocol/src/registries/**
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: Cloudflare route for the curated marketplace catalog
+        required: true
+        type: choice
+        default: workers_dev
+        options:
+          - workers_dev
+          - custom_domain
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-marketplace
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.repository == 'happier-dev/happier' && github.ref == 'refs/heads/v0.3'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout the catalog source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Install catalog dependencies
+        uses: ./.github/actions/install-pnpm-dependencies
+      - name: Build the curated catalog
+        run: |
+          set -euo pipefail
+          pnpm --filter @happier-dev/website run generate:marketplace-catalog
+          install -Dm644 apps/website/public/catalog.json apps/website/marketplace/dist/catalog.json
+          install -Dm644 apps/website/marketplace/_headers apps/website/marketplace/dist/_headers
+      - name: Upload the built catalog
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: marketplace-catalog
+          path: apps/website/marketplace/dist
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: cloudflare-deploy
+    env:
+      DEPLOY_TARGET: ${{ inputs.deploy_target || vars.MARKETPLACE_DEPLOY_TARGET || 'workers_dev' }}
+      WRANGLER_OUTPUT_FILE_PATH: .wrangler-publish.jsonl
+    steps:
+      - name: Checkout the Worker configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Download the exact built catalog
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: marketplace-catalog
+          path: apps/website/marketplace/dist
+      - name: Publish to Cloudflare
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_SHA: ${{ github.sha }}
+        working-directory: apps/website/marketplace
+        run: |
+          bash ../../../scripts/pipeline/cloudflare/publish-worker.sh \
+            --environment "$DEPLOY_TARGET" \
+            --release-sha "$RELEASE_SHA"
+      - name: Verify the deployed curated catalog
+        working-directory: apps/website/marketplace
+        run: |
+          set -euo pipefail
+          if [[ "$DEPLOY_TARGET" == workers_dev ]]; then
+            origin="$(jq -er 'select(.type == "deploy") | .targets[] | select(test("^https://happier-marketplace\\.[a-z0-9-]+\\.workers\\.dev$"))' "$WRANGLER_OUTPUT_FILE_PATH")"
+          else
+            origin=https://marketplace.happier.dev
+          fi
+          headers="$(mktemp)"
+          live="$(mktemp)"
+          trap 'rm -f "$headers" "$live"' EXIT
+          status="$(curl --fail --silent --show-error \
+            --dump-header "$headers" \
+            --output "$live" \
+            --write-out '%{http_code}' \
+            "$origin/catalog.json")"
+          test "$status" = 200
+          grep -Eiq '^content-type:[[:space:]]*application/json([[:space:]]*;|[[:space:]]*$)' "$headers"
+          cmp dist/catalog.json "$live"
+          echo "Verified $origin/catalog.json against the catalog built in this run."

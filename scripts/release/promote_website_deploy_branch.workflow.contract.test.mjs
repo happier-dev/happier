@@ -47,7 +47,7 @@ test('promote-website delegates deploy branch promotion to pipeline script', asy
   assert.doesNotMatch(raw, /Wait for deploy workflow/i);
 });
 
-test('next publishes its Worker without promoting a release branch and shares catalog verification', async () => {
+test('next publishes its Worker without promoting a release branch or checking the marketplace host', async () => {
   const { parse } = await import('yaml');
   const workflow = parse(await loadWorkflow('promote-website.yml'));
   const steps = workflow.jobs.deploy_cloudflare.steps;
@@ -70,9 +70,7 @@ test('next publishes its Worker without promoting a release branch and shares ca
     step.id === 'app_token' || step.id === 'before' || step.id === 'after' || step.name === 'Promote exact release SHA')) {
     assert.equal(step.if, "inputs.environment != 'next'");
   }
-  const catalogChecks = steps.filter((step) => /cmp --silent dist\/catalog.json/.test(step.run ?? ''));
-  assert.equal(catalogChecks.length, 1, 'one catalog verification serves both deployments');
-  assert.equal(catalogChecks[0].if, "inputs.environment == 'production' || inputs.environment == 'next'");
+  assert.ok(steps.every((step) => !(step.run?.includes("curl") && step.run.includes("marketplace.happier.dev"))));
   const homepage = steps.find((step) => step.name === 'Verify the next website');
   assert.equal(homepage.if, "inputs.environment == 'next'");
   for (const status of ['200', '301']) {

@@ -96,11 +96,3 @@ simple = { limit = 6, period = 60 }
 [[env.next.routes]]
 pattern = "next.happier.dev"
 custom_domain = true
-
-# Only next owns the catalog until launch. At 0.3 launch remove this route
-# from next (deploy next first), then add it to the top-level production routes
-# and deploy production. Never let two Workers claim it simultaneously.
-# The plain route requires a proxied marketplace.happier.dev DNS record.
-[[env.next.routes]]
-pattern = "marketplace.happier.dev/catalog.json"
-zone_name = "happier.dev"

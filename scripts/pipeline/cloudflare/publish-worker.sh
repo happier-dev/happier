@@ -12,18 +12,20 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$deploy_environment" in
-  preview|production|next) ;;
-  *) echo "--environment must be preview, production or next" >&2; exit 2 ;;
+  preview|production|next|workers_dev|custom_domain) ;;
+  *) echo "--environment must be preview, production, next, workers_dev or custom_domain" >&2; exit 2 ;;
 esac
 if [[ ! "$release_sha" =~ ^[0-9a-f]{40}$ ]]; then
   echo "--release-sha must be a lowercase full commit SHA" >&2
   exit 2
 fi
 
-if [ "$deploy_environment" = production ]; then
+if [[ "$deploy_environment" == production || "$deploy_environment" == workers_dev ]]; then
   publish_args=(deploy --message "promote $release_sha")
 elif [ "$deploy_environment" = next ]; then
   publish_args=(deploy --env next --message "promote $release_sha")
+elif [ "$deploy_environment" = custom_domain ]; then
+  publish_args=(deploy --env custom --message "promote $release_sha")
 else
   publish_args=(versions upload --preview-alias preview --message "promote $release_sha")
 fi

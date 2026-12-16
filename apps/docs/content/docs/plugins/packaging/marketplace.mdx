@@ -128,9 +128,9 @@ review shows what Happier actually imports from the resolved commit.
 
 ## Curated catalog availability
 
-The strict static snapshot is served at
-`https://marketplace.happier.dev/catalog.json` together with the 0.3 preview
-site on `next.happier.dev`. The snapshot contains no plugin listings yet. Happier's first-party plugin
+The 0.3 catalog workflow publishes the static snapshot through the
+`happier-marketplace` Worker. The public catalog URL after cutover is
+`https://marketplace.happier.dev/catalog.json`. The snapshot contains no plugin listings yet. Happier's first-party plugin
 packages are bundled privately; they are not public npm coordinates that the
 marketplace can install.
 
@@ -138,13 +138,20 @@ The first curated listing requires an approved review and a public, exact npm
 release whose integrity and plugin metadata can be verified. Curation records
 recommendation and provenance; it never makes a plugin trusted automatically.
 Community npm discovery and user-added catalogs remain available independently
-of curated content. The pre-release `next` website promotion will serve the
-catalog alongside `next.happier.dev`, leaving the stable website unchanged.
-Both `next` and production promotions require the catalog hostname to resolve
-and compare the served bytes with the release candidate before succeeding.
-At 0.3 launch, the catalog route must be removed from the next Worker before
-it is assigned to the production Worker. The catalog hostname requires a
-proxied DNS record; the next website's custom domain creates its own record.
+of curated content.
+
+The catalog workflow uses the website's catalog generator and checks that the
+live response has a JSON content type and matches the snapshot built in that
+run. The first deploy uses `deploy_target=workers_dev`. After that endpoint
+passes verification, remove the old website Worker route and placeholder DNS
+record. Then use `deploy_target=custom_domain` to attach
+`marketplace.happier.dev`. Set the repository Actions variable
+`MARKETPLACE_DEPLOY_TARGET` to `custom_domain` so later catalog changes on
+`v0.3` publish to the custom domain.
+
+GitHub requires the workflow file on the default branch before it accepts a
+manual dispatch. With that file registered, run the first deploy with
+`gh workflow run publish-marketplace.yml --repo happier-dev/happier --ref v0.3 -f deploy_target=workers_dev`.
 
 ## Requirements
 
