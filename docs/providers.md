@@ -589,6 +589,9 @@ is not offered.
 header and Workers AI Read bearer contract to OpenAI Responses and Anthropic
 Messages. It preserves the vendor model ID and uses the existing manual
 catalog. Actual protocol and tool support depend on the tenant and model.
+Keep `/ai/v1` in the saved Account Messages address. Happier removes the
+trailing version from Claude Code's launch base and the managed native path
+projection because Claude Code adds `/v1/messages` at request time.
 Use the account Chat endpoint for a published `dynamic/<route>` model. A
 `custom/<alias>` model can use account Chat, Responses or Messages when the
 alias has a target compatible with that protocol. Both names resolve within the

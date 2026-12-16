@@ -39,6 +39,16 @@ describe('projectTeamCredentialNativeRequestMatchesV1', () => {
       .toEqual({ kind: 'anthropic_messages', generation: true });
   });
 
+  it('admits only the native Messages and token-count paths for a versioned Anthropic endpoint', () => {
+    expect(projectTeamCredentialNativeRequestMatchesV1({
+      protocol: 'anthropic',
+      normalizedUrl: 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1',
+    })).toEqual([
+      { methods: ['POST'], path: '/client/v4/accounts/account/ai/v1/messages' },
+      { methods: ['POST'], path: '/client/v4/accounts/account/ai/v1/messages/count_tokens' },
+    ]);
+  });
+
   it('refuses unsupported protocols and unsafe or noncanonical endpoint bases', () => {
     expect(projectTeamCredentialNativeRequestMatchesV1({
       protocol: 'openai-chat', normalizedUrl: 'https://ai-gateway.vercel.sh/coding-agent/v1',

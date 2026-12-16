@@ -6,7 +6,11 @@ import type {
   AgentProviderBindingPrepared,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHash } from 'node:crypto';
-import { normalizeProviderCredentialHeaderName, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
+import {
+  normalizeProviderCredentialHeaderName,
+  projectAnthropicNativeBasePath,
+  readAnthropicNativeCredentialOptionV1,
+} from '@happier-dev/plugin-sdk/providers';
 import { CLAUDE_PROVIDER_MODEL_ROLES } from './modelRoles.js';
 import { CLAUDE_AUTH_ISOLATION_ENV_KEYS } from '../auth/services/runtime/env.js';
 
@@ -199,11 +203,13 @@ async function materializeClaudeProviderBindingV1(
     throw new Error('Claude provider binding supports only the Anthropic protocol');
   }
   const credential = resolveCredential(input);
+  const nativeBaseUrl = new URL(input.binding.endpoint.normalizedUrl);
+  nativeBaseUrl.pathname = projectAnthropicNativeBasePath(nativeBaseUrl.pathname);
   return {
     v: 1,
     kind: 'spawnEnv',
     env: buildClaudeNativeUpstreamEnvironment({
-      baseUrl: input.binding.endpoint.normalizedUrl,
+      baseUrl: nativeBaseUrl.href,
       customHeaders: renderCustomHeaders(credential.headers),
       apiKey: credential.apiKey,
       authToken: credential.authToken,

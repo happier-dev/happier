@@ -131,10 +131,20 @@ import type {
     SessionModelSelectionResolutionErrorCode,
 } from './projections.js';
 
-const PROVIDER_TYPE_ADDITIONS = ['ProviderCatalogFormatParser', 'ProviderErrorV1'] as const;
+const PROVIDER_TYPE_ADDITIONS = [
+    'ProviderBatchHandler',
+    'ProviderBatchRequest',
+    'ProviderBatchResult',
+    'ProviderBatchService',
+    'ProviderCatalogFormatParser',
+    'ProviderErrorV1',
+] as const;
 const PROVIDER_RUNTIME_ADDITIONS = [
     'ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1',
     'OPENAI_RESPONSES_BEARER_TRANSPORT_V1',
+    'ProviderBatchJobSchema',
+    'ProviderBatchResultSchema',
+    'ProviderBatchResultsSchema',
     'ProviderBrokerAdmissionFailureCodeV1Schema',
     'ProviderErrorCodeV1Schema',
     'createProviderErrorV1',
@@ -142,6 +152,7 @@ const PROVIDER_RUNTIME_ADDITIONS = [
     'formatReasoningEffortTierLabel',
     'isOpenAIResponsesBearerDestinationV1',
     'providerCatalogFields',
+    'projectAnthropicNativeBasePath',
     'readAnthropicNativeCredentialOptionV1',
     'resolveProviderCatalogFormatParser',
 ] as const;

@@ -83,6 +83,7 @@ export type { SessionModelSelectionResolutionErrorCode } from './projections.js'
 export { SessionModelSelectionV1Schema } from './projections.js';
 export { areProviderContributionKeysEqualV1 } from './projections.js';
 export { containsProviderRegisteredSensitiveValue } from './projections.js';
+export { projectAnthropicNativeBasePath } from './projections.js';
 export { normalizeProviderCredentialHeaderName } from './projections.js';
 export { resolveProviderBindingCompatibilityWithFingerprintV1 } from './projections.js';
 export {

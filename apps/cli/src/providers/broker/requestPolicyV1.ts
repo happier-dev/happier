@@ -1,7 +1,11 @@
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import type { MachineProvisionerNativeCredentialBindingV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { normalizeProviderEndpointUrlSyntax, normalizeProviderOriginRelativePathSyntax } from '@happier-dev/protocol/providers/safety/url';
+import {
+    normalizeProviderEndpointUrlSyntax,
+    normalizeProviderOriginRelativePathSyntax,
+    projectAnthropicNativeBasePath,
+} from '@happier-dev/protocol/providers/safety/url';
 import { normalizeProviderPublicHeaders } from '@happier-dev/protocol/providers/credential-headers';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1 } from '@happier-dev/protocol/teams';
@@ -180,7 +184,9 @@ export function projectTeamCredentialNativeRequestMatchesV1(input: Readonly<{
     try {
         const endpoint = normalizeProviderEndpointUrlSyntax(input.normalizedUrl, { allowQuery: false });
         if (endpoint.protocol !== 'https:' || endpoint.normalizedUrl !== input.normalizedUrl) return null;
-        const basePath = new URL(endpoint.normalizedUrl).pathname.replace(/\/$/u, '');
+        const pathname = new URL(endpoint.normalizedUrl).pathname;
+        const nativeBase = input.protocol === 'anthropic' ? projectAnthropicNativeBasePath(pathname) : pathname;
+        const basePath = nativeBase.replace(/\/$/u, '');
         const requests = REQUEST_ROUTES.flatMap(route => route.native && route.wireProtocol === input.protocol
             ? [{ path: normalizeProviderOriginRelativePathSyntax(`${basePath}${route.native.path}`), methods: [route.native.method] }]
             : []);

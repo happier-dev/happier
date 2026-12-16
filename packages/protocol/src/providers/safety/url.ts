@@ -221,6 +221,11 @@ function normalizeAndValidateResolvedAddresses(addresses: readonly string[]): Re
   };
 }
 
+// Native Anthropic clients append /v1/messages (and /count_tokens) themselves.
+export function projectAnthropicNativeBasePath(pathname: string): string {
+  return pathname.replace(/\/v1\/?$/u, '');
+}
+
 export function normalizeProviderEndpointUrlSyntax(
   rawUrl: string,
   options: Readonly<{ allowQuery?: boolean }> = {},

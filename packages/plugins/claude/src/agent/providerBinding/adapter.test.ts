@@ -8,6 +8,8 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { PLUGIN_MANIFEST } from '../../manifest.js';
+import { ANTHROPIC_PROVIDER_CONTRIBUTION } from '../../provider/contribution.js';
+import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../openrouter/src/provider/contribution.js';
 import { ANTHROPIC_EFFORT_LEVELS } from '../../provider/catalog.js';
 import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1, CLAUDE_PROVIDER_OWNED_ENV_KEYS } from './adapter.js';
 import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
@@ -112,6 +114,22 @@ describe('Claude provider-binding adapter V1', () => {
       ANTHROPIC_DEFAULT_SONNET_MODEL: 'balanced-model',
       ANTHROPIC_DEFAULT_OPUS_MODEL: 'deep-model',
     });
+  });
+
+  it.each([
+    ['direct Anthropic', ANTHROPIC_PROVIDER_CONTRIBUTION.endpointTemplates.find(endpoint => endpoint.protocol === 'anthropic')?.baseUrl, 'https://api.anthropic.com/'],
+    ['Cloudflare Account Messages', 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1', 'https://api.cloudflare.com/client/v4/accounts/account/ai'],
+    ['Cloudflare Account Messages with a final slash', 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1/', 'https://api.cloudflare.com/client/v4/accounts/account/ai'],
+    ['Cloudflare gateway Messages', 'https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic', 'https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic'],
+    ['OpenRouter Messages', OPENROUTER_PROVIDER_CONTRIBUTION.endpointTemplates.find(endpoint => endpoint.protocol === 'anthropic')?.baseUrl, 'https://openrouter.ai/api'],
+  ])('materializes the native Messages launch base for %s', async (_name, normalizedUrl, expected) => {
+    if (!normalizedUrl) throw new Error('Expected the Provider to declare an Anthropic base URL');
+    const base = materializeInput();
+    const env = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+      ...base,
+      binding: { ...base.binding, endpoint: { ...base.binding.endpoint, normalizedUrl } },
+    });
+    expect(applyOverlay({}, env.env).ANTHROPIC_BASE_URL).toBe(expected);
   });
 
   it('refuses a custom-only materialization without native startup authentication', async () => {
