@@ -1,4 +1,5 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { AccessibleMachineAccessV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineKeyBasisV1Schema, MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -7,6 +8,16 @@ import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/
 import { MachineAgentInventoryItemSchema, type CapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol/diagnostics/bugReportMachineDiagnostics';
+
+/**
+ * A Machine whose presence the presence owner has answered, as a live row is: an unanswered row is only a cold
+ * target, never online or offline (12edbadfec2). Presence-dependent suites build their Machines with this.
+ */
+export function createAnsweredMachineFixture(overrides: Parameters<typeof createMachineFixture>[0] = {}): Machine {
+    const machine = createMachineFixture({ presenceProtocolVersion: 1, ...overrides });
+    publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, []);
+    return machine;
+}
 
 /** Complete daemon RPC wire response; doctor-only tests replace the snapshot they exercise. */
 export function createMachineDiagnosticsFixture(overrides: Partial<BugReportMachineDiagnosticsSnapshot> = {}): BugReportMachineDiagnosticsSnapshot {

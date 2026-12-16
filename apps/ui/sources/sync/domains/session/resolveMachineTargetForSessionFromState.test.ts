@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture as answeredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { linkMachineActivity, publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -11,12 +11,6 @@ import {
     resolveMachineTerminalTargetForSessionFromState,
     resolveMachineTargetForSessionFromState,
 } from './resolveMachineTargetForSessionFromState';
-
-function answeredMachineFixture(overrides: Parameters<typeof createMachineFixture>[0] = {}) {
-    const machine = createMachineFixture({ presenceProtocolVersion: 1, ...overrides });
-    publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, []);
-    return machine;
-}
 
 function activeMachine(id: string, host: string) {
     return answeredMachineFixture({ id, activeAt: Date.now(),

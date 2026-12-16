@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
 const getStateSpy = vi.fn();
+
+// Machines carry answered presence, as live rows do; a bare literal is an unanswered cold target.
+const answeredMachines = (machines: Record<string, Parameters<typeof createAnsweredMachineFixture>[0]>) =>
+    Object.fromEntries(Object.entries(machines).map(([id, machine]) => [id, createAnsweredMachineFixture(machine)]));
 
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
@@ -24,14 +29,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 m1: {
                     id: 'm1',
                     active: true,
                     activeAt: 1,
                     metadata: { host: 'mbp-host' },
                 },
-            },
+            }),
         });
 
         expect(readMachineTargetForSession('s1')).toEqual({
@@ -60,14 +65,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 m1: {
                     id: 'm1',
                     active: true,
                     activeAt: 1,
                     metadata: { host: 'host' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -102,7 +107,7 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-other': {
                     id: 'm-other',
                     active: true,
@@ -115,7 +120,7 @@ describe('sessionMachineTarget', () => {
                     activeAt: 2,
                     metadata: { host: 'direct.local' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -170,7 +175,7 @@ describe('sessionMachineTarget', () => {
                     },
                 ],
             },
-            machines: {
+            machines: answeredMachines({
                 'm-other': {
                     id: 'm-other',
                     active: true,
@@ -183,7 +188,7 @@ describe('sessionMachineTarget', () => {
                     activeAt: 2,
                     metadata: { host: 'direct.local' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -205,14 +210,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-project': {
                     id: 'm-project',
                     active: true,
                     activeAt: 1,
                     metadata: { host: 'project.local' },
                 },
-            },
+            }),
             getProjectForSession: (sessionId: string) =>
                 sessionId === 's1'
                     ? {
@@ -243,14 +248,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-host': {
                     id: 'm-host',
                     active: true,
                     activeAt: 1,
                     metadata: { host: 'mbp-host' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -273,7 +278,7 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 m1: {
                     id: 'm1',
                     active: false,
@@ -286,7 +291,7 @@ describe('sessionMachineTarget', () => {
                     activeAt: 2,
                     metadata: { host: 'mbp-host' },
                 },
-            },
+            }),
             getProjectForSession: (sessionId: string) =>
                 sessionId === 's1'
                     ? {
@@ -314,14 +319,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-project': {
                     id: 'm-project',
                     active: true,
                     activeAt: 10,
                     metadata: { host: 'mbp-host' },
                 },
-            },
+            }),
             getProjectForSession: (sessionId: string) =>
                 sessionId === 's1'
                     ? {
@@ -350,7 +355,7 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-stale': {
                     id: 'm-stale',
                     active: false,
@@ -364,7 +369,7 @@ describe('sessionMachineTarget', () => {
                     activeAt: 10,
                     metadata: { host: 'alice-mbp', homeDir: '/Users/alice' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -388,14 +393,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-replacement': {
                     id: 'm-replacement',
                     active: true,
                     activeAt: 10,
                     metadata: { host: 'alice-mbp', homeDir: '/Users/alice' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -430,14 +435,14 @@ describe('sessionMachineTarget', () => {
                     },
                 ],
             },
-            machines: {
+            machines: answeredMachines({
                 'm-lookup': {
                     id: 'm-lookup',
                     active: true,
                     activeAt: 1,
                     metadata: { host: 'lookup.local' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -469,14 +474,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-peer': {
                     id: 'm-peer',
                     active: true,
                     activeAt: 42,
                     metadata: { host: 'mbp.local' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -505,7 +510,7 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-stale': {
                     id: 'm-stale',
                     active: false,
@@ -518,7 +523,7 @@ describe('sessionMachineTarget', () => {
                     activeAt: 42,
                     metadata: { host: 'mbp.local' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -538,14 +543,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-project': {
                     id: 'm-project',
                     active: true,
                     activeAt: 10,
                     metadata: { host: 'mbp-host' },
                 },
-            },
+            }),
             getProjectForSession: (sessionId: string) =>
                 sessionId === 's1'
                     ? {
@@ -579,7 +584,7 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-old': {
                     id: 'm-old',
                     active: false,
@@ -596,7 +601,7 @@ describe('sessionMachineTarget', () => {
                     activeAt: 10,
                     metadata: { host: 'mbp-host' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
@@ -622,7 +627,7 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-session': {
                     id: 'm-session',
                     active: false,
@@ -635,7 +640,7 @@ describe('sessionMachineTarget', () => {
                     activeAt: 2,
                     metadata: { host: 'project-host' },
                 },
-            },
+            }),
             getProjectForSession: (sessionId: string) =>
                 sessionId === 's1'
                     ? {
@@ -691,7 +696,7 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-old': {
                     id: 'm-old',
                     active: false,
@@ -714,7 +719,7 @@ describe('sessionMachineTarget', () => {
                         homeDir: '/workspace',
                     },
                 },
-            },
+            }),
             getProjectForSession: (sessionId: string) =>
                 sessionId === 's1'
                     ? {
@@ -769,7 +774,7 @@ describe('sessionMachineTarget', () => {
                     },
                 ],
             },
-            machines: {
+            machines: answeredMachines({
                 'm-old': {
                     id: 'm-old',
                     active: false,
@@ -792,7 +797,7 @@ describe('sessionMachineTarget', () => {
                         homeDir: '/workspace',
                     },
                 },
-            },
+            }),
             getProjectForSession: (sessionId: string) =>
                 sessionId === 's1'
                     ? {
@@ -833,8 +838,8 @@ describe('sessionMachineTarget', () => {
         });
     });
 
-    it('does not use direct metadata as a control target when local machine state proves it is offline', async () => {
-        const { readMachineControlTargetForSession } = await import('./sessionMachineTarget');
+    it('keeps an offline Machine identity for Home control without offering a direct RPC target', async () => {
+        const { readMachineControlTargetForSession, readMachineTargetForSession } = await import('./sessionMachineTarget');
         getStateSpy.mockReturnValue({
             sessions: {
                 s1: {
@@ -845,18 +850,23 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-session': {
                     id: 'm-session',
                     active: false,
                     activeAt: 1,
                     metadata: { host: 'offline.local' },
                 },
-            },
+            }),
             getProjectForSession: () => null,
         });
 
-        expect(readMachineControlTargetForSession('s1')).toBeNull();
+        expect(readMachineTargetForSession('s1')).toBeNull();
+        expect(readMachineControlTargetForSession('s1')).toEqual({
+            machineId: 'm-session',
+            basePath: '/workspace/repo',
+            confidence: 'metadata_direct',
+        });
     });
 
     it('does not use a project display target for control when direct session metadata points at another machine', async () => {
@@ -871,14 +881,14 @@ describe('sessionMachineTarget', () => {
                     },
                 },
             },
-            machines: {
+            machines: answeredMachines({
                 'm-project': {
                     id: 'm-project',
                     active: true,
                     activeAt: 1,
                     metadata: { host: 'project.local' },
                 },
-            },
+            }),
             getProjectForSession: (sessionId: string) =>
                 sessionId === 's1'
                     ? {

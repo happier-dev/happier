@@ -210,7 +210,7 @@ describe('sessionExecutionRuns', () => {
         expect(notifyExecutionRunActivityMock).toHaveBeenCalledWith({
             serverId: 'server-a',
             sessionId: 'session-1',
-        });
+        }, { runId: 'run_1' });
     });
 
     it('calls execution.run.start for a fully explicit legacy-safe native selection', async () => {
@@ -368,7 +368,7 @@ describe('sessionExecutionRuns', () => {
         expect(notifyExecutionRunActivityMock).toHaveBeenCalledWith({
             serverId: 'server-a',
             sessionId: 'session-1',
-        });
+        }, { runId: 'run_1' });
     });
 
     it('returns ok:false error shapes from execution.run.stop without treating them as unsupported', async () => {
