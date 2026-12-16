@@ -6,6 +6,7 @@ import { isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 import { expandUnifiedDiffContext } from '@/components/ui/code/model/expandUnifiedDiffContext';
 import { reconcileCodeLineFindRanges } from '@/components/ui/code/model/reconcileCodeLineFindRanges';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 
 export type ReviewFindTarget = Readonly<{ filePath: string; lineId: string }>;
 type FileSnapshot = Readonly<{ targetLineId?: string; count: number; ranges: ReadonlyMap<string, readonly FindTextRange[]>; lines?: readonly CodeLine[] }>;
@@ -28,7 +29,6 @@ function sameFile(left: FileSnapshot, right: FileSnapshot): boolean {
 }
 
 /** Ephemeral projection of the review loader's bytes; the loader remains the only fetch owner. */
-
 export function createChangedFilesReviewFind() {
     let snapshot: ReviewFindSnapshot = { open: false, query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' } };
     const listeners = new Set<() => void>();
@@ -44,7 +44,7 @@ export function createChangedFilesReviewFind() {
     }>();
     let input: Input | null = null;
     let unsubscribes: Array<() => void> = [];
-    let matches: Match[] = [];
+    let totalMatches = 0;
     let current: Match | null = null;
     let currentIndex = -1;
     let invalidPattern = false;
@@ -52,7 +52,9 @@ export function createChangedFilesReviewFind() {
     let partialCount = 0;
     const EMPTY_MATCHES: readonly Match[] = [];
     type PathEval = Readonly<{ pending: boolean; partial: boolean; matches: readonly Match[] }>;
+    // Filled in display order. Updating one entry keeps its position.
     const pathEvals = new Map<string, PathEval>();
+    const pathPositions = new Map<string, number>();
     const logicalFileMatchCounts = new Map<string, number>();
     const refolders = new Map<string, NonNullable<FindController['refold']>>();
     const publish = () => { for (const listener of listeners) listener(); };
@@ -122,55 +124,77 @@ export function createChangedFilesReviewFind() {
     const buildStatus = (): FindStatus => (
         !snapshot.open || !snapshot.query ? { kind: 'idle' }
             : invalidPattern ? { kind: 'invalidPattern' }
-            : pendingCount > 0 ? { kind: 'searching', current: currentIndex >= 0 ? currentIndex + 1 : null, total: matches.length }
-            : { kind: 'results', total: matches.length, current: currentIndex >= 0 ? currentIndex + 1 : null,
+            : pendingCount > 0 ? { kind: 'searching', current: currentIndex >= 0 ? currentIndex + 1 : null, total: totalMatches }
+            : { kind: 'results', total: totalMatches, current: currentIndex >= 0 ? currentIndex + 1 : null,
                 files: logicalFileMatchCounts.size, coverage: partialCount > 0 ? 'partialErrors' : 'complete' }
     );
 
+    const updateStatus = () => {
+        const status = retainShallow(snapshot.status, buildStatus());
+        if (status === snapshot.status) return false;
+        snapshot = { ...snapshot, status };
+        return true;
+    };
+
+    const matchAt = (index: number): Match | null => {
+        for (const { matches } of pathEvals.values()) {
+            if (index < matches.length) return matches[index]!;
+            index -= matches.length;
+        }
+        return null;
+    };
+
     const reconcileCurrent = (previousCurrent: Match | null, previousIndex: number, resetCurrent: boolean) => {
         if (previousCurrent && !resetCurrent) {
-            const foundIndex = matches.findIndex((match) => match.filePath === previousCurrent.filePath
-                && match.lineId === previousCurrent.lineId && match.start === previousCurrent.start && match.end === previousCurrent.end);
-            if (foundIndex >= 0) {
-                currentIndex = foundIndex;
-                current = matches[foundIndex]!;
+            const fileMatches = pathEvals.get(previousCurrent.filePath)?.matches ?? EMPTY_MATCHES;
+            const offset = fileMatches.findIndex((match) => match.lineId === previousCurrent.lineId
+                && match.start === previousCurrent.start && match.end === previousCurrent.end);
+            if (offset >= 0) {
+                currentIndex = offset;
+                for (const [path, evaluation] of pathEvals) {
+                    if (path === previousCurrent.filePath) break;
+                    currentIndex += evaluation.matches.length;
+                }
+                current = fileMatches[offset]!;
                 return;
             }
         }
-        if (matches.length === 0) {
+        if (totalMatches === 0) {
             currentIndex = -1;
             current = null;
             return;
         }
-        currentIndex = resetCurrent ? 0 : Math.max(0, Math.min(previousIndex, matches.length - 1));
-        current = matches[currentIndex]!;
+        currentIndex = resetCurrent ? 0 : Math.max(0, Math.min(previousIndex, totalMatches - 1));
+        current = matchAt(currentIndex);
     };
 
     const refresh = (resetCurrent = false) => {
         const previousCurrent = current;
         const previousIndex = currentIndex;
-        matches = [];
         pathEvals.clear();
+        pathPositions.clear();
         logicalFileMatchCounts.clear();
+        totalMatches = 0;
         pendingCount = 0;
         partialCount = 0;
-        invalidPattern = false;
-        if (snapshot.open && snapshot.query && input) {
-            invalidPattern = 'invalidPattern' in matchFindText('', snapshot.query, snapshot.options);
-            if (!invalidPattern) for (const path of input.paths) {
-                const evalResult = evaluatePath(path, input);
+        const searchInput = snapshot.open && snapshot.query ? input : null;
+        invalidPattern = searchInput !== null && 'invalidPattern' in matchFindText('', snapshot.query, snapshot.options);
+        if (searchInput && !invalidPattern) {
+            for (const path of searchInput.paths) {
+                pathPositions.set(path, pathPositions.size);
+                const evalResult = evaluatePath(path, searchInput);
                 pathEvals.set(path, evalResult);
                 if (evalResult.pending) pendingCount += 1;
                 if (evalResult.partial) partialCount += 1;
+                totalMatches += evalResult.matches.length;
                 if (evalResult.matches.length > 0) {
                     const logical = logicalPathOf(path);
                     logicalFileMatchCounts.set(logical, (logicalFileMatchCounts.get(logical) ?? 0) + evalResult.matches.length);
-                    for (const match of evalResult.matches) matches.push(match);
                 }
             }
         }
         reconcileCurrent(previousCurrent, previousIndex, resetCurrent);
-        snapshot = { ...snapshot, status: buildStatus() };
+        updateStatus();
         decoratePaths(new Set([...files.keys(), ...(input?.paths ?? [])]));
         publish();
         if (previousCurrent && !current) input?.reveal(null);
@@ -198,6 +222,7 @@ export function createChangedFilesReviewFind() {
         const prevMatchCount = prevEval?.matches.length ?? 0;
         const nextMatchCount = nextEval.matches.length;
         if (prevMatchCount !== nextMatchCount) {
+            totalMatches += nextMatchCount - prevMatchCount;
             const logical = logicalPathOf(changedPath);
             const nextLogicalCount = (logicalFileMatchCounts.get(logical) ?? 0) - prevMatchCount + nextMatchCount;
             if (nextLogicalCount > 0) logicalFileMatchCounts.set(logical, nextLogicalCount);
@@ -206,23 +231,19 @@ export function createChangedFilesReviewFind() {
 
         const matchesChanged = prevEval?.matches !== nextEval.matches && (prevMatchCount > 0 || nextMatchCount > 0);
         if (matchesChanged) {
-            const rebuilt: Match[] = [];
-            for (const path of input.paths) {
-                const entry = pathEvals.get(path);
-                if (entry && entry.matches.length > 0) {
-                    for (const match of entry.matches) rebuilt.push(match);
-                }
+            if (!previousCurrent || previousCurrent.filePath === changedPath) {
+                reconcileCurrent(previousCurrent, previousIndex, false);
+            } else if (pathPositions.get(changedPath)! < pathPositions.get(previousCurrent.filePath)!) {
+                currentIndex += nextMatchCount - prevMatchCount;
             }
-            matches = rebuilt;
-            reconcileCurrent(previousCurrent, previousIndex, false);
         }
 
-        snapshot = { ...snapshot, status: buildStatus() };
+        const statusChanged = updateStatus();
         const dirtyPaths = new Set<string>([changedPath]);
         if (previousCurrent && previousCurrent !== current) dirtyPaths.add(previousCurrent.filePath);
         if (current && current !== previousCurrent) dirtyPaths.add(current.filePath);
         decoratePaths(dirtyPaths);
-        publish();
+        if (statusChanged) publish();
         if (previousCurrent && !current) input.reveal(null);
         if (current && (!previousCurrent || current.filePath !== previousCurrent.filePath || current.lineId !== previousCurrent.lineId)) {
             input.reveal({ filePath: current.filePath, lineId: current.lineId });
@@ -265,15 +286,15 @@ export function createChangedFilesReviewFind() {
             snapshot = { ...snapshot, options }; refresh(true);
         },
         step(direction: 1 | -1) {
-            if (!matches.length) return;
+            if (!totalMatches) return;
             const previousCurrent = current;
-            currentIndex = (currentIndex + direction + matches.length) % matches.length;
-            current = matches[currentIndex]!;
-            snapshot = { ...snapshot, status: buildStatus() };
+            currentIndex = (currentIndex + direction + totalMatches) % totalMatches;
+            current = matchAt(currentIndex)!;
+            const statusChanged = updateStatus();
             decoratePaths(previousCurrent && previousCurrent.filePath !== current.filePath
                 ? [previousCurrent.filePath, current.filePath]
                 : [current.filePath]);
-            publish();
+            if (statusChanged) publish();
             input?.reveal({ filePath: current.filePath, lineId: current.lineId });
         },
         stop() {},

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { renderHook, flushHookEffects } from '@/dev/testkit';
+import { createDeferred, renderHook, flushHookEffects } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { createChangedFilesReviewDiffStateSource } from './ChangedFilesReviewDiffStore';
 import { createChangedFilesReviewFind } from './useChangedFilesReviewFind';
@@ -8,7 +8,6 @@ import { useChangedFilesReviewDiffLoading } from './useChangedFilesReviewDiffLoa
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
 
 const patch = ['@@ -1,11 +1,11 @@', ...Array.from({ length: 10 }, (_, i) => ` context ${i}`), '-old', '+new'].join('\n');
-const paths = ['a.ts', 'unloaded.ts', 'image.png', 'failed.ts'];
 
 describe('review Find', () => {
     it('keeps the current occurrence on equal refresh and clamps its index when it disappears', () => {
@@ -29,6 +28,33 @@ describe('review Find', () => {
         expect(model.getSnapshot()).toMatchObject({ open: true, query: 'needle', options: { matchCase: true, regex: false },
             status: { current: 2, total: 2 } });
         expect([...model.getFileSnapshot('a.ts').ranges.values()].flat().filter(range => range.current)).toHaveLength(1);
+        dispose();
+    });
+
+    it('replaces a vanished match in the middle and steps back across an empty file', () => {
+        const source = createChangedFilesReviewDiffStateSource();
+        const paths = ['first.ts', 'empty.ts', 'middle.ts', 'last.ts'];
+        for (const [path, text] of [['first.ts', 'needle first'], ['empty.ts', 'unrelated'],
+            ['middle.ts', 'needle middle'], ['last.ts', 'needle last']] as const) {
+            source.setDiffState(path, { status: 'loaded', diff: `@@ -1 +1 @@\n-old\n+${text}`, error: null });
+        }
+        const model = createChangedFilesReviewFind();
+        const reveal = vi.fn();
+        const dispose = model.connect({ paths, diffStateSource: source, reveal });
+        model.open();
+        model.setQuery('needle');
+        model.step(1);
+        expect(reveal).toHaveBeenLastCalledWith(expect.objectContaining({ filePath: 'middle.ts' }));
+
+        source.setDiffState('middle.ts', { status: 'loaded', diff: '@@ -1 +1 @@\n-old\n+replacement', error: null });
+        expect(model.status).toMatchObject({ kind: 'results', current: 2, total: 2 });
+        expect(reveal).toHaveBeenLastCalledWith(expect.objectContaining({ filePath: 'last.ts' }));
+        expect(model.getFileSnapshot('middle.ts').ranges.size).toBe(0);
+        expect(model.getFileSnapshot('last.ts').targetLineId).toBeDefined();
+
+        model.step(-1);
+        expect(model.status).toMatchObject({ kind: 'results', current: 1, total: 2 });
+        expect(reveal).toHaveBeenLastCalledWith(expect.objectContaining({ filePath: 'first.ts' }));
         dispose();
     });
     it('keeps pending, unreadable and mismatched revision context out of complete-empty results', () => {
@@ -82,26 +108,48 @@ describe('review Find', () => {
     });
 
     it('uses the real loader for unopened files, searches folded text and reports binary/error coverage', async () => {
+        const paths = ['a.ts', 'image.png', 'failed.ts', 'other.ts', 'unloaded.ts'];
         const files: ScmFileStatus[] = paths.map((fullPath) => ({ fullPath, filePath: '', fileName: fullPath,
             status: 'modified', isIncluded: false, linesAdded: 1, linesRemoved: 1 }));
         const reveal = vi.fn();
-        const fetchUnifiedDiffForPath = vi.fn(async ({ path }: { path: string }) => path === 'failed.ts'
-            ? { success: false as const, error: 'unreadable' }
-            : { success: true as const, diff: path === 'image.png' ? '' : patch });
+        const noMatch = createDeferred<{ success: true; diff: string }>();
+        const match = createDeferred<{ success: true; diff: string }>();
+        const fetchUnifiedDiffForPath = async ({ path }: { path: string }) => {
+            if (path === 'other.ts') return noMatch.promise;
+            if (path === 'unloaded.ts') return match.promise;
+            if (path === 'failed.ts') return { success: false as const, error: 'unreadable' };
+            return { success: true as const, diff: path === 'image.png' ? '' : patch };
+        };
         const { getCurrent } = await renderHook(() => {
             const [model] = React.useState(() => createChangedFilesReviewFind());
             const open = React.useSyncExternalStore(model.subscribe, () => model.getSnapshot().open);
             const { diffStateSource } = useChangedFilesReviewDiffLoading({ sessionId: 's', isRepo: true,
                 reviewFiles: files, diffArea: 'both', requestedPaths: open ? paths : ['a.ts'],
-                tooLarge: true, selectedPath: '', normalizeError: String, fallbackError: 'unreadable',
+                tooLarge: true, selectedPath: '', normalizeError: String, fallbackError: 'unreadable', maxConcurrency: 2,
                 fetchUnifiedDiffForPath });
             React.useEffect(() => model.connect({ paths, diffStateSource, reveal }), [model, diffStateSource]);
             return { model, diffStateSource };
         });
         expect(getCurrent().diffStateSource.getDiffState('unloaded.ts').status).toBe('idle');
         await act(() => { getCurrent().model.open(); getCurrent().model.setQuery('context 5'); });
+        const { model, diffStateSource } = getCurrent();
+        await vi.waitFor(() => {
+            expect(diffStateSource.getDiffState('failed.ts').status).toBe('error');
+            expect(diffStateSource.getDiffState('other.ts').status).toBe('loading');
+            expect(diffStateSource.getDiffState('unloaded.ts').status).toBe('loading');
+            expect(model.status).toEqual({ kind: 'searching', total: 1, current: 1 });
+        });
+        const searching = model.getSnapshot();
+        const onStatus = vi.fn();
+        const unsubscribe = model.subscribe(onStatus);
+        await act(async () => noMatch.resolve({ success: true, diff: '@@ -1 +1 @@\n-old\n+unrelated' }));
+        await vi.waitFor(() => expect(diffStateSource.getDiffState('other.ts').status).toBe('loaded'));
+        expect(diffStateSource.getDiffState('unloaded.ts').status).toBe('loading');
+        expect.soft(model.getSnapshot()).toBe(searching);
+        expect.soft(onStatus).not.toHaveBeenCalled();
+        await act(async () => match.resolve({ success: true, diff: patch }));
         await flushHookEffects();
-        const model = getCurrent().model;
+        unsubscribe();
         expect(model.status).toMatchObject({ kind: 'results', total: 2, current: 1, files: 2, coverage: 'partialErrors' });
         expect(model.getFileSnapshot('unloaded.ts').count).toBe(1);
         await act(() => { model.step(1); });
@@ -133,34 +181,64 @@ describe('review Find', () => {
         dispose();
     });
 
-    it('updates incrementally in O(N) as diffs stream in and steps matches in O(1) without rescanning every file', () => {
-        const FILE_COUNT = 200;
-        const manyPaths = Array.from({ length: FILE_COUNT }, (_, i) => `src/file-${i}.ts`);
+    it('updates only the arriving file and publishes only changes to streamed Find status', () => {
+        const fileCount = 200;
+        const matchingPaths = Array.from({ length: fileCount }, (_, index) => `src/match-${index}.ts`);
+        const otherPaths = Array.from({ length: fileCount }, (_, index) => `src/other-${index}.ts`);
+        const lastPath = 'src/last.ts';
+        let pathReads = 0;
+        const orderedPaths = new Proxy([...matchingPaths, ...otherPaths, lastPath], {
+            get(target, key, receiver) {
+                if (typeof key === 'string' && /^\d+$/.test(key)) pathReads += 1;
+                return Reflect.get(target, key, receiver);
+            },
+        });
+        const diff = (text: string) => `@@ -1 +1 @@\n-old\n+${text}`;
         const source = createChangedFilesReviewDiffStateSource();
-        const getDiffStateSpy = vi.spyOn(source, 'getDiffState');
+        const getDiffState = vi.spyOn(source, 'getDiffState');
+        source.setDiffState(lastPath, { status: 'loaded', diff: diff('needle last'), error: null });
         const model = createChangedFilesReviewFind();
         const reveal = vi.fn();
-        const dispose = model.connect({ paths: manyPaths, diffStateSource: source, reveal });
+        const dispose = model.connect({ paths: orderedPaths, diffStateSource: source, reveal });
         model.open();
         model.setQuery('needle');
-        getDiffStateSpy.mockClear();
+        expect(model.status).toEqual({ kind: 'searching', total: 1, current: 1 });
+        const waiting = model.getSnapshot();
+        const activeFile = model.getFileSnapshot(lastPath);
+        const onStatus = vi.fn();
+        const unsubscribe = model.subscribe(onStatus);
+        reveal.mockClear();
+        getDiffState.mockClear();
+        pathReads = 0;
 
-        for (let i = 0; i < FILE_COUNT; i += 1) {
-            const diff = `@@ -1,2 +1,2 @@\n-old ${i}\n+needle ${i}\n`;
-            source.setDiffState(manyPaths[i]!, { status: 'loaded', diff, error: null });
+        for (const path of otherPaths) {
+            source.setDiffState(path, { status: 'loaded', diff: diff('absent'), error: null });
         }
-
-        // Incremental per-path updates should read only the changed file per arrival (~200), not O(N^2) (~40,000).
-        expect(getDiffStateSpy.mock.calls.length).toBeLessThanOrEqual(FILE_COUNT * 2);
-        expect(model.status).toMatchObject({ kind: 'results', total: FILE_COUNT, current: 1, files: FILE_COUNT, coverage: 'complete' });
-
-        // Stepping through 20 matches should not re-read any diff states at all.
-        getDiffStateSpy.mockClear();
-        for (let i = 0; i < 20; i += 1) {
-            model.step(1);
+        const unchangedPublications = onStatus.mock.calls.length;
+        const keptStatus = model.getSnapshot() === waiting;
+        // Earlier files arrive last and out of display order, so an append-only match list cannot pass.
+        for (const path of matchingPaths.toReversed()) {
+            source.setDiffState(path, { status: 'loaded', diff: diff('needle new'), error: null });
         }
-        expect(getDiffStateSpy).toHaveBeenCalledTimes(0);
-        expect(model.status).toMatchObject({ kind: 'results', total: FILE_COUNT, current: 21, files: FILE_COUNT, coverage: 'complete' });
+        expect(model.status).toEqual({ kind: 'results', total: fileCount + 1, current: fileCount + 1,
+            files: fileCount + 1, coverage: 'complete' });
+        expect(model.getFileSnapshot(lastPath)).toBe(activeFile);
+        expect(reveal).not.toHaveBeenCalled();
+        expect.soft(pathReads, 'ordered path reads during streamed arrivals').toBeLessThanOrEqual(fileCount);
+        expect({ unchangedPublications, keptStatus, changedPublications: onStatus.mock.calls.length - unchangedPublications,
+            arrivedDiffReads: getDiffState.mock.calls.length }).toEqual({
+            unchangedPublications: 0, keptStatus: true, changedPublications: fileCount,
+            arrivedDiffReads: fileCount * 2,
+        });
+
+        getDiffState.mockClear();
+        model.step(1);
+        expect(reveal).toHaveBeenLastCalledWith(expect.objectContaining({ filePath: matchingPaths[0] }));
+        model.step(-1);
+        expect(reveal).toHaveBeenLastCalledWith(expect.objectContaining({ filePath: lastPath }));
+        expect(model.status).toMatchObject({ current: fileCount + 1 });
+        expect(getDiffState).not.toHaveBeenCalled();
+        unsubscribe();
         dispose();
     });
 });
