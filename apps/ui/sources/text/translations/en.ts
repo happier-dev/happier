@@ -14744,6 +14744,7 @@ const enBrowserSurface = {
     allGroups: 'All tab groups',
     managedOn: ({ machine }: { machine: string }) => `Clean profile on ${machine} · no saved sign-ins`,
     noGroupYet: 'No group yet · opens one for this session',
+    signedIn: 'Signed in',
     cleanProfile: 'Clean profile',
     userBrowserTitle: 'Your Chrome tab group (Signed in)',
     userBrowserConsequence:

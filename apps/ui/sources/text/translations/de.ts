@@ -13470,6 +13470,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             allGroups: 'Alle Tabgruppen',
             managedOn: ({ machine }: { machine: string }) => `Sauberes Profil auf ${machine} · keine gespeicherten Anmeldungen`,
             noGroupYet: 'Noch keine Gruppe · öffnet eine für diese Sitzung',
+            signedIn: 'Angemeldet',
             cleanProfile: 'Sauberes Profil',
             userBrowserTitle: 'Deine Chrome-Tabgruppe (Angemeldet)',
             userBrowserConsequence:

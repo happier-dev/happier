@@ -13424,6 +13424,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       allGroups: 'Tous les groupes d’onglets',
       managedOn: ({ machine }: { machine: string }) => `Profil vierge sur ${machine} · aucune connexion enregistrée`,
       noGroupYet: 'Pas encore de groupe · en ouvre un pour cette session',
+      signedIn: 'Connecté',
       cleanProfile: 'Profil vierge',
       userBrowserTitle: 'Votre groupe d’onglets Chrome (Connecté)',
       userBrowserConsequence:

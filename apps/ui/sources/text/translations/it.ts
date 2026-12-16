@@ -13811,6 +13811,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       allGroups: 'Tutti i gruppi di schede',
       managedOn: ({ machine }: { machine: string }) => `Profilo pulito su ${machine} · nessun accesso salvato`,
       noGroupYet: 'Ancora nessun gruppo · ne apre uno per questa sessione',
+      signedIn: 'Con accesso',
       cleanProfile: 'Profilo pulito',
       userBrowserTitle: 'Il tuo gruppo di schede Chrome (Con accesso)',
       userBrowserConsequence:

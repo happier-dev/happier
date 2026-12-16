@@ -13703,6 +13703,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       allGroups: 'Todos os grupos de separadores',
       managedOn: ({ machine }: { machine: string }) => `Perfil limpo em ${machine} · sem sessões guardadas`,
       noGroupYet: 'Ainda sem grupo · abre um para esta sessão',
+      signedIn: 'Sessão iniciada',
       cleanProfile: 'Perfil limpo',
       userBrowserTitle: 'O seu grupo de separadores do Chrome (Sessão iniciada)',
       userBrowserConsequence:

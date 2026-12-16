@@ -11156,6 +11156,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             allGroups: '所有分頁群組',
             managedOn: ({ machine }: { machine: string }) => `${machine} 上的乾淨設定檔 · 沒有已儲存的登入`,
             noGroupYet: '還沒有群組 · 將為此工作階段開啟一個',
+            signedIn: '已登入',
             cleanProfile: '乾淨設定檔',
             userBrowserTitle: '你的 Chrome 分頁群組（已登入）',
             userBrowserConsequence:

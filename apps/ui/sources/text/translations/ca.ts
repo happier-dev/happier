@@ -12783,6 +12783,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             allGroups: 'Tots els grups de pestanyes',
             managedOn: ({ machine }: { machine: string }) => `Perfil net a ${machine} · sense inicis de sessió desats`,
             noGroupYet: 'Encara sense grup · n’obre un per a aquesta sessió',
+            signedIn: 'Sessió iniciada',
             cleanProfile: 'Perfil net',
             userBrowserTitle: 'El teu grup de pestanyes de Chrome (Sessió iniciada)',
             userBrowserConsequence:

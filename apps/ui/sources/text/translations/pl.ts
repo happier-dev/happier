@@ -13419,6 +13419,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       allGroups: 'Wszystkie grupy kart',
       managedOn: ({ machine }: { machine: string }) => `Czysty profil na ${machine} · bez zapisanych logowań`,
       noGroupYet: 'Nie ma jeszcze grupy · otworzy ją dla tej sesji',
+      signedIn: 'Zalogowano',
       cleanProfile: 'Czysty profil',
       userBrowserTitle: 'Twoja grupa kart Chrome (zalogowano)',
       userBrowserConsequence:

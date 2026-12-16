@@ -13886,6 +13886,7 @@ localTailscale: {
       allGroups: 'すべてのタブグループ',
       managedOn: ({ machine }: { machine: string }) => `${machine} のクリーンプロファイル · 保存済みログインなし`,
       noGroupYet: 'グループはまだありません · このセッション用に開きます',
+      signedIn: 'ログイン済み',
       cleanProfile: 'クリーンプロファイル',
       userBrowserTitle: '自分の Chrome タブグループ（ログイン済み）',
       userBrowserConsequence:

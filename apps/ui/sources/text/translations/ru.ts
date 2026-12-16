@@ -13442,6 +13442,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       allGroups: 'Все группы вкладок',
       managedOn: ({ machine }: { machine: string }) => `Чистый профиль на ${machine} · без сохранённых входов`,
       noGroupYet: 'Группы пока нет · откроет её для этой сессии',
+      signedIn: 'Вход выполнен',
       cleanProfile: 'Чистый профиль',
       userBrowserTitle: 'Ваша группа вкладок Chrome (вход выполнен)',
       userBrowserConsequence:

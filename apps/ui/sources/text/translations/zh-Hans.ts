@@ -13220,6 +13220,7 @@ export const zhHans: TranslationStructure = {
       allGroups: '所有标签页组',
       managedOn: ({ machine }: { machine: string }) => `${machine} 上的干净配置文件 · 没有已保存的登录`,
       noGroupYet: '还没有分组 · 将为此会话打开一个',
+      signedIn: '已登录',
       cleanProfile: '干净配置文件',
       userBrowserTitle: '你的 Chrome 标签页组（已登录）',
       userBrowserConsequence:
