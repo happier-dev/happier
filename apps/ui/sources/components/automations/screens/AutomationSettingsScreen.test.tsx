@@ -43,8 +43,6 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
     { platformOS: 'ios' },
     { useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }) },
 ));
-vi.mock('@/components/ui/lists/Item', () => createPassThroughModule(['Item']));
-vi.mock('@/components/ui/lists/ItemGroup', () => createPassThroughModule(['ItemGroup']));
 vi.mock('@/components/ui/lists/ItemList', () => createPassThroughModule(['ItemList']));
 vi.mock('@/components/ui/forms/Switch', () => createPassThroughModule(['Switch']));
 vi.mock('@/components/ui/surfaces/SurfaceStateCard', () => ({
@@ -54,30 +52,12 @@ vi.mock('@/components/ui/surfaces/SurfaceStateCard', () => ({
 await loadSyncSingletonForTests();
 const { AutomationSettingsScreen } = await import('./AutomationSettingsScreen');
 
-/**
- * The limit's field as the person drives it. `FieldValueItem` hands `Item` (a pass-through here) a value
- * field over the shared draft owner (`useHappierFieldValueDraft`): its `field` carries the typed draft and
- * the change and commit entries, beside the field's own disabled and error facts.
- */
-function maxActiveRunsField(screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'root'>): Readonly<{
-    props: Readonly<{
-        value: string;
-        editable: boolean;
-        error: string | null;
-        onChangeText(value: string): void;
-        onBlur(): void;
-        onSubmitEditing(): void;
-    }>;
-}> {
-    const row = screen.root.findAll((node) => node.props?.testID === 'automation-settings-max-active-runs' && node.props?.rightElement)[0];
-    if (!row) throw new Error('Run capacity field is not rendered');
-    const { field, disabled, error } = (row.props.rightElement as React.ReactElement<{
-        field: { draft: string; change(text: string): void; commit(): void };
-        disabled: boolean;
-        error?: string | null;
-    }>).props;
-    return { props: { value: field.draft, editable: !disabled, error: error ?? null,
-        onChangeText: field.change, onBlur: field.commit, onSubmitEditing: field.commit } };
+const maxActiveRunsFieldTestId = 'automation-settings-max-active-runs-field';
+
+function maxActiveRunsField(screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'findByTestId'>) {
+    const field = screen.findByTestId(maxActiveRunsFieldTestId);
+    if (!field) throw new Error('Run capacity input is not rendered');
+    return field;
 }
 
 describe('AutomationSettingsScreen', () => {
@@ -148,13 +128,7 @@ describe('AutomationSettingsScreen', () => {
             </DestinationInstanceHost>);
             try {
                 if (state === 'ready') {
-                    // Item's existing pass-through does not mount rightElement; use the real
-                    // FieldValueItem's public saved value to prove the screen loaded its settings.
-                    await waitForHomeGovernance(() => {
-                        const field = screen.root.findAll(node => node.props.testID === 'automation-settings-max-active-runs'
-                            && typeof node.props.value === 'string')[0];
-                        expect(field?.props.value).toBe('4');
-                    });
+                    await waitForHomeGovernance(() => expect(maxActiveRunsField(screen).props.value).toBe('4'));
                 } else if (state === 'failed') {
                     await waitForHomeGovernance(() => expect(screen.findByTestId('automation-settings-load-error')).not.toBeNull());
                 } else {
@@ -300,14 +274,15 @@ describe('AutomationSettingsScreen', () => {
         });
 
         expect(harness.requestsFor('/v3/automations/settings').filter(request => request.input !== null)).toHaveLength(0);
-        expect(field().props.error).toBe('automations.settings.maxActiveRunsPerMachineInvalid');
+        const error = () => screen.findByTestId(`${maxActiveRunsFieldTestId}.error`);
+        expect(error()?.props.children).toBe('automations.settings.maxActiveRunsPerMachineInvalid');
         expect(field().props.value).toBe('0');
 
         // Correcting the draft clears the refusal before anything is written.
         await act(async () => {
             field().props.onChangeText('3');
         });
-        expect(field().props.error).toBeNull();
+        expect(error()).toBeNull();
     });
 
     it('recovers an initial load failure through the explicit retry without writing settings', async () => {
