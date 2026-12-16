@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { HTML, limitLogHTML } from './open';
+import { HTML, limitLogHTML, renderOpen } from './open';
 
 function page(html = HTML): Document {
   const doc = document.implementation.createHTMLDocument('open');
@@ -11,10 +11,16 @@ function page(html = HTML): Document {
 }
 
 describe('/open money and promises', () => {
-  it('draws the money section as its empty state, with no figure, until a month is published', () => {
-    const money = page().querySelector<HTMLElement>('#money')!;
-    expect(money.hidden).toBe(false);
-    expect(money.querySelector('[data-money] .mempty')?.textContent).toContain('first monthly numbers');
+  it('leaves the whole money section out while no finance month is published, with nothing pointing at it', () => {
+    const doc = page();
+    expect(doc.querySelector('#money, [data-money], [data-money-line]')).toBeNull();
+    expect(doc.querySelector('a[href*="#money"]')).toBeNull();
+    expect(doc.body.textContent).not.toContain('first monthly numbers');
+  });
+
+  it('draws the money section, still without a figure, once a month is published', () => {
+    const money = page(renderOpen(undefined, 'en', true)).querySelector<HTMLElement>('#money')!;
+    expect(money.querySelector('[data-money]')).not.toBeNull();
     expect(money.textContent).not.toMatch(/\$\s?\d/);
   });
 

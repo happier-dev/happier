@@ -6,6 +6,7 @@ import { escapeHtml as esc } from '../../engines/publicWalls';
 
 import { CATALOG, money, planTeaserPrice } from '../../data/cloudPlans';
 import { LIMIT_CHANGES, type LimitChange } from '../../data/limitChanges';
+import { FINANCES_PUBLISHED } from '../../engines/publicFinances.js';
 import { supporterPlanetHTML } from '../../engines/supporter-planet.js';
 
 // /open, the philosophy page. Words from the R20 copy deck (.project/tmp/website-r12/r20/open-copy.md); behaviour in
@@ -31,8 +32,23 @@ export function limitLogHTML(changes: readonly LimitChange[], copy: typeof OPEN_
         </div>`).join('')}</div>`;
 }
 
+/** "Where the money goes", drawn only once a finance month is published; it starts empty and pages/open.js fills it. */
+function moneySectionHTML(copy: typeof OPEN_COPY): string {
+  return `  <section class="s" id="money" data-sky="warm" aria-labelledby="mo-h"><div class="page">
+    <div class="mo-head" data-quiet>
+      <div>
+        <h2 class="h2" id="mo-h">${esc(copy.whereTheMoneyGoes)}</h2>
+        <p class="lede" data-money-line>${esc(copy.costsAndIncomeInUs)}</p>
+      </div>
+    </div>
+    <div data-money><div class="sheet mempty"><canvas data-cover="0" data-size="148" aria-hidden="true"></canvas><div><p>${esc(copy.theFirstMonthlyNumbersGo)}</p><small>${esc(copy.untilThenThisPlanetStays)}</small></div></div></div>
+  </div></section>
+
+`;
+}
+
 export const STYLE = '';
-export function renderOpen(copy: typeof OPEN_COPY = OPEN_COPY, locale: Locale = 'en'): string {
+export function renderOpen(copy: typeof OPEN_COPY = OPEN_COPY, locale: Locale = 'en', financesPublished = FINANCES_PUBLISHED): string {
     const link = (path: string) => {
         const { href, hrefLang } = resolveSiteLink(path, locale, (value) => localePath(locale, value));
         return `href="${esc(href)}"${hrefLang ? ` hreflang="${hrefLang}"` : ''}`;
@@ -151,17 +167,7 @@ export function renderOpen(copy: typeof OPEN_COPY = OPEN_COPY, locale: Locale = 
     <p class="funding__note">${esc(copy.allPaidPlansAreMonthly)}</p>
   </div></section>
 
-  <section class="s" id="money" data-sky="warm" aria-labelledby="mo-h"><div class="page">
-    <div class="mo-head" data-quiet>
-      <div>
-        <h2 class="h2" id="mo-h">${esc(copy.whereTheMoneyGoes)}</h2>
-        <p class="lede" data-money-line>${esc(copy.costsAndIncomeInUs)}</p>
-      </div>
-    </div>
-    <div data-money><div class="sheet mempty"><canvas data-cover="0" data-size="148" aria-hidden="true"></canvas><div><p>${esc(copy.theFirstMonthlyNumbersGo)}</p><small>${esc(copy.untilThenThisPlanetStays)}</small></div></div></div>
-  </div></section>
-
-  <section class="s" id="never" data-sky="rose" aria-labelledby="ne-h"><div class="page">
+${financesPublished ? moneySectionHTML(copy) : ''}  <section class="s" id="never" data-sky="rose" aria-labelledby="ne-h"><div class="page">
     <div class="head" data-quiet><h2 class="h2" id="ne-h">${esc(copy.whatWeWonTDo)} <span class="soft">${esc(copy.todayOrLater)}</span></h2></div>
     <ul class="never">${NEVER.map((t, i) => `<li data-reveal style="--i:${i % 2}">${CROSS}<span>${t}</span></li>`).join('')}</ul>
   </div></section>

@@ -1,3 +1,9 @@
+/* Whether stats.happier.dev serves an approved finances.json. It has none until the first month is approved, and asking for
+   a missing file puts a failed request in every visitor's console, so set this with that first publication. Until then
+   /open leaves its money section out entirely (owner 2026-12-16); once set, the page fetches the file and still checks it
+   whole. */
+export const FINANCES_PUBLISHED = false;
+
 const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isCount = (v) => isNum(v) && v >= 0 && Number.isInteger(v);

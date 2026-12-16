@@ -2,13 +2,13 @@ import { substitute } from '../../i18n/rich';
 // /open: how Happier stays free. Words from the R20 copy deck (owner 2026-12-04: free and accessible to everyone, and
 // honest that building it costs money); the money rules are the 0.2 site's (components/MoneySheet.tsx in the 0.2 tree).
 // The money sheet reads finances.json from stats.happier.dev with the same whole-document check; until an approved month
-// is published the section is its plan-06 empty state with no figure (owner 2026-11-30: no numbers); the limit log is
+// is published the page has no money section at all (owner 2026-12-16); the limit log is
 // data/limitChanges.ts. The supporter planet is the shared one from /supporters (engines/supporter-planet.js).
 import { boot, $, $$, q, stateBar, mountPlanetStage, avatar } from '../engines/support-shim.js';
 import { paintCoverMark, prep } from '../engines/badge-art.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
 import { segmentWords } from '../../i18n/segmentWords';
-import { parseFinances } from '../engines/publicFinances.js';
+import { FINANCES_PUBLISHED, parseFinances } from '../engines/publicFinances.js';
 import { isDark, reduced } from '../engines/lab-shim.js';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters } from '../engines/publicWalls.ts';
 
@@ -94,10 +94,8 @@ function renderMoney() {
   </div>`;
   paintChart(); paintCover();
 }
-/* stats.happier.dev has no finances.json until the first month is approved, and asking for a missing file puts a failed
-   request in every visitor's console. So the page asks only once a month is published: set FINANCES_PUBLISHED with that
-   first publication. The file is still checked whole; a missing or malformed one keeps the section out. */
-const FINANCES_PUBLISHED = false;
+/* The page asks for finances.json only once a month is published (FINANCES_PUBLISHED in engines/publicFinances.js); a missing
+   or malformed file keeps the figures out. */
 if (FINANCES_PUBLISHED) fetchPublicStat('finances.json', parseFinances).then((file) => { if (!file) return; finances = file; renderMoney(); });
 
 /* ── Supporters: the /supporters planet, one dot per supporter number. The caption carries the live count; with no
