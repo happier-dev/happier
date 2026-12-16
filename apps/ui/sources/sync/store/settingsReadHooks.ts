@@ -109,12 +109,14 @@ export function useSettingsValues<K extends string>(keys: readonly K[]): Readonl
 export function usePersistedAccountSettingsValues<K extends keyof Settings>(
   scope: AccountSettingsScope | null,
   keys: readonly K[],
+  options?: Readonly<{ requireAccepted?: boolean }>,
 ): Readonly<Pick<Settings, K>> | null {
+  const requireAccepted = options?.requireAccepted === true;
   const stableScope = useShallow((value: AccountSettingsScope | null) => value)(scope);
   const stableKeys = useShallow((value: readonly K[]) => value)(keys);
   const source = React.useMemo(() => {
     let token: string | null | undefined;
-    let selected: Readonly<Pick<Settings, K>> | undefined;
+    let selected: Readonly<Pick<Settings, K>> | null | undefined;
     return {
       subscribe(listener: () => void) {
         return stableScope ? subscribeAccountSettingsPersistenceMutations(listener, { scope: stableScope, keys: stableKeys }) : () => {};
@@ -123,15 +125,20 @@ export function usePersistedAccountSettingsValues<K extends keyof Settings>(
         if (!stableScope) return null;
         const nextToken = readAccountSettingsPersistenceMutationToken(stableScope);
         if (nextToken !== token || selected === undefined) {
-          const settings = settingsParse(loadAccountSettings(stableScope).settings);
-          const next = Object.fromEntries(stableKeys.map(key => [key, settings[key]])) as Pick<Settings, K>;
-          selected = retainDeep(selected, next);
+          const envelope = loadAccountSettings(stableScope);
+          if (requireAccepted && envelope.version === null) {
+            selected = null;
+          } else {
+            const settings = settingsParse(envelope.settings);
+            const next = Object.fromEntries(stableKeys.map(key => [key, settings[key]])) as Pick<Settings, K>;
+            selected = retainDeep(selected ?? undefined, next);
+          }
           token = nextToken;
         }
         return selected;
       },
     };
-  }, [stableScope, stableKeys]);
+  }, [requireAccepted, stableScope, stableKeys]);
   return React.useSyncExternalStore(source.subscribe, source.read, source.read);
 }
 

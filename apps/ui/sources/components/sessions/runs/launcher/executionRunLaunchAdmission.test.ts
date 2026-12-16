@@ -35,6 +35,7 @@ import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/us
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { createPluginActionInputSelectionHostApiHandler } from '@/components/plugins/surfaces/pluginActionInputSelectionHostApi';
@@ -400,6 +401,40 @@ describe('real execution Run launch admission', () => {
             encryptedValue: { _isSecretValue: true, value: 'synthetic-test-value' }, createdAt: 1, updatedAt: 1 })];
         await act(async () => storage.setState(state => ({ settings: { ...state.settings, secrets } })));
         expect(hook.getCurrent().settings.secrets).toBe(secrets);
+    });
+
+    it('updates the mounted launch choices when the addressed background Home accepts new preferences', async () => {
+        boundary.accountId = 'background-launch-account';
+        const { input, session } = await launchFixture();
+        const focusedAccountId = 'focused-launch-account';
+        const focusedId = await homeHarness!.addHome({ serverUrl: 'https://focused-launch.example.test', name: 'Focused Home',
+            serverIdentityId: 'srv_focused_launch', accountId: focusedAccountId, currentAccount: true, active: false });
+        const focusedScope = { serverId: resolveServerProfileScopeIdForIdentifier(focusedId), accountId: focusedAccountId };
+        const target = 'agent:happier.agent.claude/claude';
+        const disabled = { ...settingsDefaults, backendEnabledByTargetKey: { [target]: false } };
+        storage.setState({ settingsScope: focusedScope, settingsVersion: 1, settings: disabled });
+        saveAccountSettings(focusedScope, disabled, 1);
+
+        const counter = createRenderCommitCounter();
+        const picker = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            const launch = useExecutionRunLaunchContext(session.id, input.serverId);
+            return { ready: launch.exactSettings !== null, enabledAgents: launch.enabledAgentIds };
+        });
+        expect(picker.getCurrent().ready).toBe(false);
+        await act(async () => saveAccountSettings(input.accountLifetime.scope, settingsDefaults, 1));
+        expect(picker.getCurrent().ready).toBe(true);
+        expect(picker.getCurrent().enabledAgents).toContain('claude');
+
+        counter.reset();
+        await act(async () => saveAccountSettings(input.accountLifetime.scope,
+            { ...settingsDefaults, showLineNumbers: !settingsDefaults.showLineNumbers }, 2));
+        expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+
+        await act(async () => saveAccountSettings(input.accountLifetime.scope, disabled, 3));
+        expect(picker.getCurrent().enabledAgents).not.toContain('claude');
+        await act(async () => saveAccountSettings(input.accountLifetime.scope, settingsDefaults, 4));
+        expect(picker.getCurrent().enabledAgents).toContain('claude');
     });
 
     it('rechecks exact Account settings when a retained launch callback runs', async () => {

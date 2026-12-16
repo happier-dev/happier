@@ -14,7 +14,7 @@ import { useSessionViewShellSession } from '@/components/sessions/shell/sessionV
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { storage } from '@/sync/domains/state/storage';
-import { useSettingsValues } from '@/sync/store/settingsReadHooks';
+import { usePersistedAccountSettingsValues, useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -39,16 +39,23 @@ import { projectExecutionRunResolvedSelection } from '@happier-dev/protocol/exec
 import { resolveConnectedServicesAuthLabel } from '@/components/settings/connectedServices/model/resolveConnectedServicesAuthLabel';
 import { t } from '@/text';
 
+const LAUNCH_SETTINGS_KEYS = ['backendEnabledByTargetKey', 'secrets', 'executionRunsNotifyParentOnCompletionDefault'] as const;
+
 /** Exact Account, Session and Machine admission shared by every Run launcher presentation. */
 export function useExecutionRunLaunchContext(sessionId: string | null, serverId: string | null,
     workspace?: Readonly<{ machineId: string; cwd: string }>, detachedProtocolRequired = sessionId === null) {
     const storedSession = useSessionViewShellSession(sessionId ?? '', serverId);
     const session = sessionId ? storedSession : null;
-    const activeSettings = useSettingsValues(['backendEnabledByTargetKey', 'secrets', 'executionRunsNotifyParentOnCompletionDefault']);
-    const activeSettingsScope = useAccountSettingsScope();
     const requestedServerIds = React.useMemo(() => [serverId], [serverId]);
     const accountBindings = useServerCredentialAccountScopeBindings(requestedServerIds);
     const accountBinding = React.useMemo(() => [...accountBindings.values()][0] ?? null, [accountBindings]);
+    const activeSettingsScope = useAccountSettingsScope();
+    const settingsScope = accountBinding?.isCurrent() ? accountBinding.scope : null;
+    const usesFocusedSettings = settingsScope !== null && activeSettingsScope !== null
+        && areAccountSettingsScopesEqual(activeSettingsScope, settingsScope);
+    const activeSettings = useSettingsValues(usesFocusedSettings ? LAUNCH_SETTINGS_KEYS : []);
+    const backgroundSettings = usePersistedAccountSettingsValues(usesFocusedSettings ? null : settingsScope,
+        LAUNCH_SETTINGS_KEYS, { requireAccepted: true });
     const profileCatalog = useProfileCatalog(accountBinding?.scope);
     const profileCatalogReady = isExecutionRunSessionProfileReady(session, profileCatalog?.catalog);
     const { snapshot: acpCatalog } = useAcpCatalog(accountBinding?.scope ?? null);
@@ -61,12 +68,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         const persisted = loadAccountSettings(accountBinding.scope);
         return persisted.version === null ? null : settingsParse(persisted.settings);
     }, [accountBinding]);
-    const exactSettings = React.useMemo(() => {
-        if (!accountBinding?.isCurrent()) return null;
-        if (activeSettingsScope && areAccountSettingsScopesEqual(activeSettingsScope, accountBinding.scope)) return activeSettings;
-        const persisted = loadAccountSettings(accountBinding.scope);
-        return persisted.version === null ? null : settingsParse(persisted.settings);
-    }, [accountBinding, activeSettings, activeSettingsScope]);
+    const exactSettings = usesFocusedSettings ? activeSettings : backgroundSettings;
     const settings = exactSettings ?? settingsDefaults;
     const enabledAgentIds = React.useMemo(() => getEnabledAgentIds({ backendEnabledByTargetKey: settings.backendEnabledByTargetKey }), [settings.backendEnabledByTargetKey]);
     const defaultBackend = React.useMemo(() => session ? resolveSessionActionDefaultBackend({ session, enabledAgentIds,
