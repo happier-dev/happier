@@ -1,7 +1,7 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
-import { UiContributedActionExecuteResponseV1Schema, type UiContributedActionExecuteRequestV1, type UiContributedActionExecuteResponseV1 } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
+import { UiContributedActionExecuteResponseV1Schema, type UiContributedActionExecuteResponseV1 } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
 import { clientActionAmbiguous } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { SocketRpcAnsweringClientV1, SocketRpcAnsweringClientCandidateV1 } from '@happier-dev/protocol/socketRpc';
 import type { MountedAccountPluginExecutionSelectionResolver } from '../mountedPluginInvocationCaller';
@@ -30,7 +30,7 @@ function unavailable(clientId?: string, cause?: unknown): UiContributedActionExe
 /** Uses the existing machine socket once; an uncertain effect is never retried. */
 export function createClientActionMachineRpcExecutor(
   getMachineClient: () => ClientActionMachineRpc | null | undefined,
-): (request: UiContributedActionExecuteRequestV1, options: Parameters<ClientContributedActionExecutor>[1]) => Promise<UiContributedActionExecuteResponseV1> {
+): ClientContributedActionExecutor {
   return async (request, options) => {
     const client = getMachineClient();
     // Positive reconnect advertisements cannot prove absence. The authenticated
@@ -54,8 +54,11 @@ export function createClientActionMachineRpcExecutor(
       // AppShell selects the Account declaration when both sources publish a
       // Client Action. Explicitly captured Machine occurrences are sent verbatim.
       const accountAction = selection?.kind === 'available'
-        && selection.manifest.contributes.actions.find(action => action.id === request.action.localId);
-      const outbound = selection?.kind === 'available' && accountAction && accountAction.execution.target === 'client'
+        ? selection.manifest.contributes.actions.find(action => action.id === request.action.localId && action.execution.target === 'client')
+        : undefined;
+      const approvalRefusal = options.checkOriginApproval?.(accountAction);
+      if (approvalRefusal) return approvalRefusal;
+      const outbound = selection?.kind === 'available' && accountAction
         ? { ...request, expectedContributorOccurrenceId: selection.custodyId }
         : request;
       const response = await client.callConnectedClientRpc(

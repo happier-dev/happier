@@ -113,6 +113,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   const publishChange = () => { for (const observer of changeObservers) observer(); };
 
   let acceptedEnvelope: string | null = params.acceptedEnvelope ?? null;
+  let sourceArtifactId: WorkflowRunSummaryV1['sourceArtifactId'] = null;
   let hasCleanup = params.hasCleanup;
   let managedCreationId: string | null = null;
   let checkpointEnvelope: string | null = null;
@@ -136,7 +137,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   const requiresAttention = () => state !== 'cancelled'
     && [...rows.values()].some(value => ATTENTION_LIFECYCLES.some(lifecycle => lifecycle === value.index.lifecycle));
 
-  const summary = (): WorkflowRunSummaryV1 => ({ sourceArtifactId: null, ownerAccountId: keyCensus.ownerAccountId, visibleTeamId: keyCensus.visibleTeamId,
+  const summary = (): WorkflowRunSummaryV1 => ({ sourceArtifactId, ownerAccountId: keyCensus.ownerAccountId, visibleTeamId: keyCensus.visibleTeamId,
     failureUnseen: false, invocationAttentionRequired: requiresAttention(), attentionSeenFailureAt: null, finishedAt: null,
     id: params.runId,
     origin: params.origin,
@@ -210,6 +211,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           managedCreationId = operation.managedCreation === undefined ? null
             : SessionManagedCreationV1Schema.parse(operation.managedCreation).managedId;
           acceptedEnvelope = String(operation.acceptedEnvelope);
+          sourceArtifactId = typeof operation.sourceArtifactId === 'string' ? operation.sourceArtifactId : null;
           hasCleanup = typeof operation.hasCleanup === 'boolean' ? operation.hasCleanup : undefined;
           const delivery = operation.resultDelivery;
           if (delivery && typeof delivery === 'object' && 'kind' in delivery
@@ -227,6 +229,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (acceptedEnvelope === null) {
           retainAdmissionKeys(operation);
           acceptedEnvelope = String(operation.acceptedEnvelope);
+          sourceArtifactId = typeof operation.sourceArtifactId === 'string' ? operation.sourceArtifactId : null;
           hasCleanup = typeof operation.hasCleanup === 'boolean' ? operation.hasCleanup : undefined;
           revision += 1;
         }

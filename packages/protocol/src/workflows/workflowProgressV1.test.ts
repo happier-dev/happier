@@ -54,6 +54,17 @@ describe('workflow progress v1', () => {
     expect(WorkflowProgressEnvelopeV1Schema.safeParse({ ...failed,
       validationIssues: [{ ...failed.validationIssues?.[0], rejectedValue: 'private' }] }).success).toBe(false);
   });
+  it('preserves typed trigger input refusals in Workflow Action failures', () => {
+    for (const code of [
+      'workflow_trigger_target_mismatch',
+      'workflow_trigger_placement_mismatch',
+      'inline_trigger_team_not_allowed',
+      'post_summary_source_unsupported',
+    ]) {
+      const failure = { ok: false, errorCode: 'invalid_input', error: 'Invalid trigger input', details: { code } };
+      expect(WorkflowActionFailureV1Schema.parse(failure)).toEqual(failure);
+    }
+  });
   it('keeps content-unavailable details from the generic Action producer while rejecting extra fields', () => {
     const failure = projectActionExecuteFailure({
       ok: false, errorCode: 'content_unavailable', error: 'Unavailable', details: { reason: 'invalid_header' },

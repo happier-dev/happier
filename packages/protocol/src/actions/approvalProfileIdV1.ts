@@ -12,3 +12,14 @@ export const ApprovalProfileResolutionV1Schema = lazyZodSchema(() => z.strictObj
   requestedId: ApprovalProfileIdV1Schema,
 }));
 export type ApprovalProfileResolutionV1 = Readonly<z.infer<typeof ApprovalProfileResolutionV1Schema>>;
+
+export const WorkflowApprovalProfileSourceV1Schema = lazyZodSchema(() => z.enum([
+  'step', 'workflow', 'trigger', 'outside_start',
+]));
+export type WorkflowApprovalProfileSourceV1 = z.infer<typeof WorkflowApprovalProfileSourceV1Schema>;
+
+export const OUTSIDE_WORKFLOW_START_SOURCE_KINDS_V1 = [
+  'webhook', 'external_channel', 'external_event', 'github_event', 'mcp_event', 'folder_drop', 'plugin_event',
+] as const;
+export const OutsideWorkflowStartSourceKindV1Schema = lazyZodSchema(() => z.enum(OUTSIDE_WORKFLOW_START_SOURCE_KINDS_V1));
+export type OutsideWorkflowStartSourceKindV1 = z.infer<typeof OutsideWorkflowStartSourceKindV1Schema>;

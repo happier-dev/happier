@@ -24245,6 +24245,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         workspaceUnavailable: "A pasta selecionada não existe ou não está acessível nesta máquina. Escolhe uma pasta acessível.",
         workspaceConflict: "A pasta selecionada já não corresponde a este espaço de trabalho. Seleciona novamente o espaço de trabalho.",
         committedRevisionUnavailable: "Este fluxo precisa de uma revisão confirmada no repositório. Cria um commit do projeto ou escolhe um repositório com um commit.",
+        outsideReplayRequiresPerson: 'Um evento externo iniciou esta execução. Uma pessoa tem de a iniciar novamente.',
         waitSelfDependency: 'Isto deixaria o fluxo de trabalho à espera da conversa que o iniciou.',
         updateRequired: 'A máquina que executa isto precisa de um Happier mais recente para aceitar este passo.',
         ineligible: 'Esta execução avançou, por isso já não é possível.',

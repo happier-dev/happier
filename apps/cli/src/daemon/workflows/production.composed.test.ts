@@ -218,6 +218,43 @@ const onlyStep = {
 
 it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigger requester through contained approval and Resume (%s)', async cause => {
   const directory = process.cwd();
+  const { randomBytes } = await import('node:crypto');
+  const { createAccountWorkflowTriggerActions } = await import('@happier-dev/protocol/actions/executor/workflowTriggerAccountHost');
+  const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+  const automationId = 'automation-1';
+  const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+  const accountCurrentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
+    blocks: [{ kind: 'action', id: 'list', actionId: 'machines.list', input: {} }] };
+  let saved: ReturnType<typeof AutomationDefinitionDetailSchema.parse> | undefined;
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected trigger storage operation'); };
+  const triggers = createAccountWorkflowTriggerActions({ newId: kind => kind === 'trigger' ? triggerId : automationId,
+    randomBytes, resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness,
+      writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
+    resolveWorkflow: unexpected,
+    automations: { list: unexpected, listDetails: unexpected, get: unexpected, reconcile: unexpected, delete: unexpected,
+      create: async request => {
+        const { automationId: id, ...created } = request;
+        const [trigger] = request.triggers;
+        if (trigger?.trigger.kind !== 'schedule') throw new Error('Expected the schedule used to save the Channel Automation');
+        saved = AutomationDefinitionDetailSchema.parse({ ...created, id, description: created.description ?? null, templateVersion: 1,
+          lastRunAt: null, targetType: null, existingSessionId: null, createdAt: 1, updatedAt: 1,
+          assignments: request.assignments?.map(assignment => ({ ...assignment, updatedAt: 1, priority: 0 })) ?? [],
+          triggers: [{ ...trigger.trigger, id: trigger.triggerId, revision: 0, createdAt: 1, updatedAt: 1,
+            nextRunAt: null, triggerDefinitionEnvelope: null }],
+        });
+        return saved;
+      },
+    },
+  });
+  // The Channel binding runs an existing Automation. Save that Automation through the
+  // same profile-choice writer as every other trigger set, before admitting its Run.
+  await triggers.add({ target: { kind: 'inline', definition }, project: { machineId, directory },
+    approvalProfileId: 'reviewed-machines', trigger: { kind: 'schedule', enabled: true,
+      schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } },
+  }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+  if (saved?.executionRecipe?.v !== 2) throw new Error('Trigger writer did not save the Workflow recipe');
   let approval: ApprovalRequestV2 | undefined;
   let effects = 0;
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
@@ -237,7 +274,7 @@ it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigge
     approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
   });
   const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
-    origin: { kind: 'automation', automationId: 'automation-1' } });
+    origin: { kind: 'automation', automationId } });
   const coordinate = () => createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
     workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
@@ -254,7 +291,6 @@ it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigge
         runtimeAccountId: accountId, sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 }),
       observeRun: async () => { throw new Error('Listing has no execution Run'); } } },
   });
-  const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
   const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'sessionLifecycle',
     event: 'parentTurnCompleted', sourceSessionId: 'source-session', sourceTurnId: 'turn-1', occurredAt: 1 } });
   const automationCause = AutomationRunCauseSchema.parse(cause === 'manual' ? { kind: 'manual', invokedAt: 1 }
@@ -264,12 +300,10 @@ it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigge
     : { kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId: '11111111-1111-4111-8111-111111111111',
       triggerRevision: 1, occurrenceKey, occurredAt: 1, evidence: { sourceSessionId: 'source-session',
         sourceTurnId: 'turn-1', event: 'parentTurnCompleted', policy: { kind: 'currentTurn' } } });
-  const claim = { runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1', automationCause,
+  const claim = { runId, attempt: 0, expectedRevision: 0, automationId, automationCause,
     ...(cause === 'channel' ? { automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: {} }) } : {}),
-    causeWorkDepth: 0, accountCurrentness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
-    definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: { version: 1, inputs: [], defaults: {},
-      blocks: [{ kind: 'action', id: 'list', actionId: 'machines.list', input: {} }] },
-      approvalProfileId: 'reviewed-machines', workspace: { directory }, executionTarget: { kind: 'session' } } }) };
+    causeWorkDepth: 0, accountCurrentness,
+    definitionEnvelope: JSON.stringify(saved.executionRecipe.workflow) };
   expect(await coordinate()(claim)).toMatchObject({ state: 'paused', reason: 'approval_required' });
   expect(storage.rows().some(row => row.index.lifecycle === 'waiting_for_approval')).toBe(true);
   expect(approval).toMatchObject({ status: 'open', executionOriginV1: { caller: { kind: 'workflowRun', authenticatedStarterV1: {

@@ -43,6 +43,8 @@ import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
+import { usesAgentApprovalDefault } from '../actionApprovalPolicy.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveWorkflowOutsideStartSourceKindV1 } from '../approvalProfiles.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildHttpProofV1, readHostAdmittedReviewedChildV1,
   readHostAdmittedBackupReceiverSetupApplyV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1, readHostReviewedChildRootV1 } from './deploymentRoleChild.js';
@@ -80,7 +82,8 @@ import type { WorkflowPluginSourceReaderV1 } from '../../workflows/workflowPlugi
 import { resolveInputTypeOptions, readInputFieldOptionsConstraint, validateInputFieldSchema, validateInputFieldValue } from '../../inputs/inputTypeRuntime.js';
 import type { InputOption } from '../../inputs/inputFields.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActionExecuteFailure, readActionFailureCauseV1 } from '../actionExecutionResult.js';
-import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
+import { WORKFLOW_OPERATION_PROBLEM_COPY_V1, WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
+  WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
   projectWorkflowFinalResultProducerV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 import { prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 as resolveInputs,
@@ -1382,10 +1385,35 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const inputSource = occurrenceReplay?.targetRevision && rawSource.kind === 'inline' && rawSource.sourceArtifactId
       ? { kind: 'saved' as const, definitionId: rawSource.sourceArtifactId, revision: occurrenceReplay.targetRevision } : rawSource;
     const replaySource = replayRequest && !occurrenceReplay ? await readAccepted(replayRequest.runId, args.context.signal) : undefined;
+    const seededSource = seedAddress && fromOccurrencePath ? await readAccepted(seedAddress.seededFromRunId, args.context.signal) : undefined;
+    if (seededSource && (rawSource.kind !== 'inline' || seededSource.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId)) {
+      throw workflowError('invalid_input');
+    }
+    const previous = replaySource ?? seededSource;
+    const previousOrigin = previous?.accepted.origin;
+    const previousRunOrigin = previous?.snapshot.run.origin;
+    const outsideStartSourceKind = previousOrigin?.outsideStartSourceKind
+      ?? (previousRunOrigin?.kind === 'automation' ? resolveWorkflowOutsideStartSourceKindV1(previousRunOrigin.cause ?? null) : undefined);
     const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
       : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {
       if (replaySource.accepted.executionSeed.kind === 'test_step') throw workflowError('invalid_input');
+    }
+    if (replaySource) {
+      assertRunResourceRestriction(args.context, { machineId: replaySource.accepted.machineId,
+        project: replaySource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      if ((input.roleOverrides !== undefined && !sameStrictJsonValue(input.roleOverrides, replaySource.accepted.roleOverrides ?? []))
+        || (input.executionTarget !== undefined && !sameStrictJsonValue(input.executionTarget, replaySource.accepted.executionTarget))
+        || (input.metadata !== undefined && !sameStrictJsonValue(input.metadata, replaySource.accepted.metadata))) throw workflowError('invalid_input');
+    }
+    if (previous && outsideStartSourceKind !== undefined) {
+      if (seededSource) assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
+        project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      if (usesAgentApprovalDefault(args.context)) {
+        const errorCode = 'workflow_outside_replay_requires_person';
+        throw createActionExecuteFailureError({ ok: false, errorCode, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1[errorCode].text,
+          effectAttempted: false });
+      }
     }
     if (replaySource && replayRequest?.reviewerIds
       && readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
@@ -1420,13 +1448,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           state: replaySource.snapshot.run.state, outcomes, costConsent: replayRequest.costConsent === true,
           ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
           ...(replayRequest.reviewerIds ? { reviewerIds: replayRequest.reviewerIds } : {}) }) };
-    }
-    if (replaySource) {
-      assertRunResourceRestriction(args.context, { machineId: replaySource.accepted.machineId,
-        project: replaySource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
-      if ((input.roleOverrides !== undefined && !sameStrictJsonValue(input.roleOverrides, replaySource.accepted.roleOverrides ?? []))
-        || (input.executionTarget !== undefined && !sameStrictJsonValue(input.executionTarget, replaySource.accepted.executionTarget))
-        || (input.metadata !== undefined && !sameStrictJsonValue(input.metadata, replaySource.accepted.metadata))) throw workflowError('invalid_input');
     }
     const admittedTarget = requestedTarget ?? (replaySource ? {
       ...replaySource.accepted.workspaceTarget.project,
@@ -1643,11 +1664,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
     }
     let openedSeed: WorkflowRunExecutionSeedV1['source'];
-    if (seedAddress && fromOccurrencePath) {
-      const source = await readAccepted(seedAddress.seededFromRunId, args.context.signal);
-      if (rawSource.kind !== 'inline' || source.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId) {
-        throw workflowError('invalid_input');
-      }
+    if (seededSource && seedAddress && fromOccurrencePath) {
+      const source = seededSource;
       if (occurrenceReplay) {
         if ('executionSeed' in source.accepted && source.accepted.executionSeed?.kind === 'test_step') throw workflowError('invalid_input');
         const sourceRevision = (source.accepted.source.kind === 'saved' || source.accepted.source.kind === 'automation')
@@ -1986,22 +2004,31 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         : !callerAuthorization ? await deps.resolveLocalAuthenticatedStarter?.(args.context) : undefined
         : undefined;
       let replaySnapshot = replaySource?.accepted;
-      const newSessionApprovalProfileId = args.context.newSessionApprovalProfileId;
+      const outsidePolicy = previousOrigin?.actionPolicy?.approvalProfileSource === undefined
+        ? undefined : previousOrigin.actionPolicy;
+      const approvalProfileId = outsideStartSourceKind === undefined ? args.context.approvalProfileId : outsidePolicy?.approvalProfileId;
+      const approvalProfileSource = outsideStartSourceKind === undefined
+        ? args.context.workflowApprovalProfileSource : outsidePolicy?.approvalProfileSource;
+      const approvalProfileTeamOrGroupDerived = outsideStartSourceKind === undefined ? args.context.approvalProfileTeamOrGroupDerived : undefined;
+      const newSessionApprovalProfileId = outsideStartSourceKind === undefined ? args.context.newSessionApprovalProfileId
+        : approvalProfileId === undefined ? previousOrigin?.newSessionApprovalProfileId ?? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : undefined;
       if (replaySnapshot) {
         // A new Run reuses the frozen program, not its previous
         // requester. Retain the origin location without editing the prior Run.
         const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter,
           ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
-        const { approvalProfileId: _priorProfile, approvalProfileTeamOrGroupDerived: _priorProfileSource, ...actionPolicy } = origin.actionPolicy
+        const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
+          approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy
           ?? { authority: args.context.authority ?? 'account_automation' as const };
         const { executionSeed: _priorSeed, ...base } = 'executionSeed' in replaySnapshot ? replaySnapshot : { ...replaySnapshot, executionSeed: undefined };
         const replayBirthDefault = newSessionApprovalProfileId ?? origin.newSessionApprovalProfileId;
         replaySnapshot = { ...base, origin: { ...origin,
+          ...(outsideStartSourceKind === undefined ? {} : { outsideStartSourceKind }),
           ...(replayBirthDefault === undefined ? {} : { newSessionApprovalProfileId: replayBirthDefault }),
           actionPolicy: { ...actionPolicy,
-            ...(args.context.approvalProfileId === undefined ? {} : { approvalProfileId: args.context.approvalProfileId }),
-            ...(args.context.approvalProfileTeamOrGroupDerived === undefined ? {}
-              : { approvalProfileTeamOrGroupDerived: args.context.approvalProfileTeamOrGroupDerived }) },
+            ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+            ...(approvalProfileId === undefined || approvalProfileSource === undefined ? {} : { approvalProfileSource }),
+            ...(approvalProfileTeamOrGroupDerived === undefined ? {} : { approvalProfileTeamOrGroupDerived }) },
           ...(authenticatedStarter ? { authenticatedStarterV1: authenticatedStarter } : {}),
           ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}) } };
       }
@@ -2032,14 +2059,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget,
         workspaceTarget: { ...preparedWorkspace.workspaceTarget, ...(projectFiles ? { projectFiles } : {}) },
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
+          ...(outsideStartSourceKind === undefined ? {} : { outsideStartSourceKind }),
           ...(newSessionApprovalProfileId === undefined ? {} : { newSessionApprovalProfileId }),
           ...(discussionOrigin ? { discussion: discussionOrigin } : {}),
           ...(authenticatedStarter ? { authenticatedStarterV1: authenticatedStarter } : {}),
           actionPolicy: { ...(args.context.surface ? { surface: args.context.surface } : {}),
             authority: args.context.authority ?? 'account_automation',
-            ...(args.context.approvalProfileId === undefined ? {} : { approvalProfileId: args.context.approvalProfileId }),
-            ...(args.context.approvalProfileTeamOrGroupDerived === undefined ? {}
-              : { approvalProfileTeamOrGroupDerived: args.context.approvalProfileTeamOrGroupDerived }),
+            ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+            ...(approvalProfileId === undefined || approvalProfileSource === undefined ? {} : { approvalProfileSource }),
+            ...(approvalProfileTeamOrGroupDerived === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
             ...(originActionsSettings ? { actionsSettings: originActionsSettings } : {}) },
           ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}) },
         authorization: { principal: controller.principal,

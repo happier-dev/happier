@@ -20,6 +20,20 @@ import {
 } from '../automations/automationTriggerDefinition.js';
 
 describe('External / Restricted built-in ApprovalProfileV1 preset (U2)', () => {
+  it('holds a sensitive clipboard read under the implicit outside-event default', () => {
+    const actionId = 'computer.clipboard.read';
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
+    const route = (newSessionApprovalProfileId?: string) => resolveActionApprovalRouting({
+      actionId, settings, spec: getActionSpec(actionId),
+      context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'run' },
+        newSessionApprovalProfileId },
+    });
+    expect(route().required).toBe(false);
+    expect(route(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).toMatchObject({
+      required: true, approvalProfileSource: 'outside_start',
+    });
+  });
+
   it('exposes a schema-valid built-in preset and resolves it without affecting legacy missing IDs', () => {
     expect(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID).toBe('builtin:external_restricted');
     expect(ApprovalProfileV1Schema.safeParse(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1).success).toBe(true);

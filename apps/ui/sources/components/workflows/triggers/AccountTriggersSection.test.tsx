@@ -265,7 +265,7 @@ function serve(set: ReturnType<typeof fixture>) {
             enabled: true, priority: 0, updatedAt: 1 })), triggers: set.triggers,
         ...(set.legacy ? { templateCiphertext: set.legacy.lockedReason ? AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED : AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN } : {
             executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: set.revision,
-                workflow: { t: 'plain', v: { workspace: { directory: set.project?.directory ?? '/repo' }, executionTarget: set.context?.executionTarget ?? { kind: 'session' },
+                workflow: { t: 'plain', v: { ...set.context, workspace: { directory: set.project?.directory ?? '/repo' }, executionTarget: set.context?.executionTarget ?? { kind: 'session' },
                     ...(set.target?.kind === 'inline' ? { inlineDefinition: set.target.definition } : {}) } }, triggerEvidence: null }),
         }) });
     rows = [row];
@@ -2551,6 +2551,34 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()).toMatchObject([{ expectedTemplateVersion: 1, triggers: [{ kind: 'existing', triggerId: 't1', expectedRevision: 1, enabled: false }] }]);
         expect(rows[0]!.triggers[0]!.enabled).toBe(false);
     });
+    it('saves schedule and prompt edits without choosing the inherited approval profile', async () => {
+        const set = WorkflowTriggerSetV1Schema.parse({ ...fixture(false, [trigger('t1'), trigger('t2', 19)]),
+            context: { executionTarget: { kind: 'session' }, approvalProfileId: null } });
+        serve(set);
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        const row = 'workflows-column:trigger:digest:t2';
+        const submit = 'workflows-column-trigger-popover-submit';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+        await screen.pressByTestIdAsync(row);
+        const scheduleTime = screen.findAll(node => node.props.accessibilityLabel === 'workflows.triggers.popover.at'
+            && node.props.value === '19:00')[0];
+        expect(scheduleTime).toBeDefined();
+        await act(async () => scheduleTime?.props.onChangeText('10:30'));
+        expect(screen.findByTestId(submit)?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync(submit);
+        await waitForHomeGovernance(() => expect(storage.getState().workflowTriggerSetsById.digest?.revision,
+            screen.findByTestId('workflows-column-trigger-popover-failure')?.props.children).toBe(2));
+        await screen.pressByTestIdAsync(row);
+        await act(async () => screen.changeTextByTestId('workflows-column-trigger-popover-prompt', 'Renamed digest'));
+        await screen.pressByTestIdAsync(submit);
+        await waitForHomeGovernance(() => expect(storage.getState().workflowTriggerSetsById.digest?.revision).toBe(3));
+        expect(writes()).toHaveLength(2);
+        for (const write of writes()) {
+            expect(writtenContext(write)).toHaveProperty('approvalProfileId', null);
+            expect(writtenContext(write)).not.toHaveProperty('approvalProfileChosen');
+        }
+    });
+
     it('toggles the trigger through its Action and edits Runs on through the same writer', async () => {
         answerMachine('m2');
         const set = fixture(false, [trigger('t1'), trigger('t2', 19)]); serve(set);

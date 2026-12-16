@@ -15,7 +15,7 @@ import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js"
 
 import { ActionApprovalSchema, resolveActionApprovalFlow } from '../actions/actionApprovalMetadata.js';
 import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema, WorkflowApprovalProfileSourceV1Schema } from '../actions/approvalProfileIdV1.js';
 import { ActionResolvedSessionTargetsV1Schema, normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
@@ -262,6 +262,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   callerSurface: z.optional(ActionCallerSurfaceV1Schema),
   /** Original admitted preference reference; replay must not inherit the deciding caller's selection. */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  /** The admitted Workflow profile was the reason this Action asked. The Run retains its typed cause. */
+  approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   /** Accepted Workflow agent birth default, separate from the approved Action's profile. */
   newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),
   /** Host-admitted native Workflow leaf depth, retained through its approval. */

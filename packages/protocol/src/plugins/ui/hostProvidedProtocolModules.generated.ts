@@ -347,6 +347,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/externalActionTargetSelectors': () => import('../../actions/externalActionTargetSelectors.js'),
     '@happier-dev/protocol/actions/externalLinkActionFamily': () => import('../../actions/externalLinkActionFamily.js'),
     '@happier-dev/protocol/actions/externalLinkActionIdsV1': () => import('../../actions/externalLinkActionIdsV1.js'),
+    '@happier-dev/protocol/actions/externalRestrictedActions': () => import('../../actions/externalRestrictedActions.js'),
     '@happier-dev/protocol/actions/fileSaveActionFamily': () => import('../../actions/fileSaveActionFamily.js'),
     '@happier-dev/protocol/actions/filesystemActionFamily': () => import('../../actions/filesystemActionFamily.js'),
     '@happier-dev/protocol/actions/filesystemActionIdsV1': () => import('../../actions/filesystemActionIdsV1.js'),

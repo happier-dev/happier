@@ -24287,6 +24287,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         workspaceUnavailable: "Wybranego folderu nie ma na tej maszynie lub nie można uzyskać do niego dostępu. Wybierz dostępny folder.",
         workspaceConflict: "Wybrany folder nie odpowiada już temu obszarowi roboczemu. Wybierz obszar roboczy ponownie.",
         committedRevisionUnavailable: "Ten przepływ wymaga rewizji repozytorium zapisanej w commicie. Utwórz commit projektu lub wybierz repozytorium z commitem.",
+        outsideReplayRequiresPerson: 'To uruchomienie rozpoczęło się wskutek zdarzenia zewnętrznego. Osoba musi je ponownie uruchomić.',
         waitSelfDependency: 'To zostawiłoby przepływ pracy czekający na rozmowę, która go uruchomiła.',
         updateRequired: 'Maszyna, która to wykonuje, potrzebuje nowszego Happiera, aby przyjąć ten krok.',
         ineligible: 'To uruchomienie poszło dalej, więc nie jest to już możliwe.',

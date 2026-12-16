@@ -234,7 +234,9 @@ export function summarizeWorkflowTriggerRowsV1(rows: readonly Parameters<typeof 
   }
   return result;
 }
-const ContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, onComplete: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true }));
+const ContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, onComplete: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true, approvalProfileChosen: true }));
+// Older editors may echo this stored field. The trigger owner ignores it.
+const echoedApprovalProfileChoice = () => z.optional(z.unknown());
 /** A policy-independent capture identity; Environment edits do not rewrite a saved Workflow's target. */
 export const WorkflowDeploymentBackupTargetV1Schema = lazyZodSchema(() => z.omit(DeploymentBackupRunInputV1Schema, { expectedRevision: true }));
 export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
@@ -429,6 +431,9 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
     ...zMini.partial(ContextFields).shape,
+    /** The profile control's explicit choice. Null selects the Account settings. */
+    approvalProfileChoice: AutomationStoredWorkflowDefinitionV2Schema.shape.approvalProfileId,
+    approvalProfileChosen: echoedApprovalProfileChoice(),
     target: zMini.optional(TriggerTargetV1Schema),
     enabled: z.optional(z.boolean()),
     trigger: zMini.optional(AutomationTriggerDefinitionSchema),
@@ -522,6 +527,8 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
     }>>,
     ReturnType<typeof zMini.extend<(typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][3], {
       subject: z.ZodMiniOptional<typeof HealthCheckSubjectV1Schema>;
+      defaultApprovalProfileId: (typeof AutomationEventTriggerDefinitionStoredPayloadV1Schema)['shape']['defaultApprovalProfileId'];
+      approvalProfileUnavailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     }>>,
     typeof OpenedSessionLifecycleTriggerDetailSchema,
     (typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][5],
@@ -573,6 +580,9 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
     zMini.extend(AutomationTriggerDetailSchema._zod.def.options[3], {
       /** Private source owner projection, independent of execution placement and Environment lifecycle. */
       subject: z.optional(HealthCheckSubjectV1Schema),
+      defaultApprovalProfileId: AutomationEventTriggerDefinitionStoredPayloadV1Schema.shape.defaultApprovalProfileId,
+      /** The Event definition could not be opened to read the saved choice. */
+      approvalProfileUnavailable: z.optional(z.literal(true)),
     }),
     OpenedSessionLifecycleTriggerDetailSchema, AutomationTriggerDetailSchema._zod.def.options[5],
     OpenedPullRequestTriggerDetailSchema,
@@ -681,7 +691,7 @@ export function isWorkflowTriggerSourceGoneV1(set: Pick<WorkflowTriggerSetV1, 'h
 }
 
 const SessionId = asProtocolZod(SessionIdSchema);
-const SessionContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true }));
+const SessionContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true, approvalProfileChosen: true }));
 const SessionPullRequestTriggerSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(AutomationAuthoredPullRequestTriggerSchema, {
   pullRequest: zMini.optional(AutomationPullRequestTriggerSchema.shape.pullRequest),
 })));
@@ -732,7 +742,7 @@ export const SessionTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export const SessionTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionId, triggerId: AutomationTriggerIdSchema, expectedRevision: Revision,
-  patch: z.strictObject({ ...zMini.partial(SessionContextFields).shape, target: zMini.optional(TriggerTargetV1Schema),
+  patch: z.strictObject({ ...zMini.partial(SessionContextFields).shape, approvalProfileChosen: echoedApprovalProfileChoice(), target: zMini.optional(TriggerTargetV1Schema),
     project: zMini.optional(WorkflowProjectTargetV1Schema),
     enabled: z.optional(z.boolean()), trigger: z.optional(SessionTriggerDefinitionV1Schema) }).check(z.refine((patch) => Object.keys(patch).length > 0, 'A trigger update needs a change')),
 }));

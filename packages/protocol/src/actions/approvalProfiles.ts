@@ -14,7 +14,11 @@ import { applySessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
 import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 
 import { ApprovalProfileIdV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
+import { OUTSIDE_WORKFLOW_START_SOURCE_KINDS_V1, type OutsideWorkflowStartSourceKindV1,
+  type WorkflowApprovalProfileSourceV1 } from './approvalProfileIdV1.js';
 import type { SessionInputCausalPermissionAuthorityV1 } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
+import type { AutomationRunCause } from '../automations/automationRunCause.js';
+import type { AutomationTriggerKind } from '../automations/automationTriggerIdentity.js';
 export { ApprovalProfileIdV1ProtocolSchema, ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
 const ApprovalProfileSurfaceListV1Schema = lazyZodSchema(() => z.array(z.keyof(ActionSurfaceSchema)));
 
@@ -80,26 +84,30 @@ export function getBuiltInApprovalProfileV1(id: string | null | undefined): Appr
   return null;
 }
 
-export type SessionOriginSourceKindV1 =
-  | 'interactive'
-  | 'webhook'
-  | 'external_channel'
-  | 'external_event'
-  | 'github_event'
-  | 'mcp_event'
-  | 'folder_drop'
-  | 'plugin_event'
-  | 'schedule';
+export type SessionOriginSourceKindV1 = OutsideWorkflowStartSourceKindV1 | 'interactive' | 'schedule';
 
-const UNTRUSTED_EXTERNAL_SESSION_SOURCE_KINDS: ReadonlySet<SessionOriginSourceKindV1> = new Set([
-  'webhook',
-  'external_channel',
-  'external_event',
-  'github_event',
-  'mcp_event',
-  'folder_drop',
-  'plugin_event',
-]);
+const outsideStartSourceKinds: ReadonlySet<SessionOriginSourceKindV1> = new Set(OUTSIDE_WORKFLOW_START_SOURCE_KINDS_V1);
+
+function isOutsideStartSourceKindV1(kind: SessionOriginSourceKindV1): kind is OutsideWorkflowStartSourceKindV1 {
+  return outsideStartSourceKinds.has(kind);
+}
+
+export function resolveWorkflowTriggerSourceKindV1(triggerKind: AutomationTriggerKind): SessionOriginSourceKindV1 {
+  switch (triggerKind) {
+    case 'pluginEvent': return 'plugin_event';
+    case 'prComment':
+    case 'ciFailed': return 'external_channel';
+    case 'schedule': return 'schedule';
+    case 'action':
+    case 'runLifecycle':
+    case 'sessionLifecycle': return 'interactive';
+  }
+}
+
+export function resolveAutomationRunSourceKindV1(cause: AutomationRunCause | undefined): SessionOriginSourceKindV1 {
+  if (cause?.kind === 'trigger') return resolveWorkflowTriggerSourceKindV1(cause.triggerKind);
+  return cause?.kind === 'conversation' ? 'external_channel' : 'interactive';
+}
 
 /**
  * Resolves the default `approvalProfileId` attached when a source creates
@@ -114,10 +122,55 @@ export function resolveDefaultSessionApprovalProfileIdForSource(input: Readonly<
   if (input.defaultApprovalProfileId !== undefined) {
     return input.defaultApprovalProfileId;
   }
-  if (UNTRUSTED_EXTERNAL_SESSION_SOURCE_KINDS.has(input.sourceKind)) {
+  if (isOutsideStartSourceKindV1(input.sourceKind)) {
     return EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
   }
   return undefined;
+}
+
+export function resolveWorkflowOutsideStartSourceKindV1(cause: AutomationRunCause | null): OutsideWorkflowStartSourceKindV1 | undefined {
+  const kind = cause === null ? 'external_event' : resolveAutomationRunSourceKindV1(cause);
+  return isOutsideStartSourceKindV1(kind) ? kind : undefined;
+}
+
+type WorkflowApprovalProfileSelectionV1 = Readonly<{
+  profileId: string | null | undefined;
+  from: WorkflowApprovalProfileSourceV1 | 'none';
+  outsideStartSourceKind?: OutsideWorkflowStartSourceKindV1;
+}>;
+
+/** Omission inherits. An explicit null selects Account settings. */
+export function resolveWorkflowApprovalProfileSelectionV1(input: Readonly<{
+  step?: string | null;
+  workflow?: string | null;
+  triggerSet?: Readonly<{ approvalProfileId?: string | null; approvalProfileChosen?: true }>;
+  trigger?: string | null;
+  automationCause?: AutomationRunCause | null;
+  // Editors preview a trigger before it has admitted a Run or produced a cause.
+  sourceKind?: SessionOriginSourceKindV1;
+  admitted?: WorkflowApprovalProfileSelectionV1;
+}>): WorkflowApprovalProfileSelectionV1 {
+  if (input.step !== undefined) return { profileId: input.step, from: 'step' };
+  if (input.workflow !== undefined) return { profileId: input.workflow, from: 'workflow' };
+  if (input.admitted) return input.admitted;
+  const outsideStartSourceKind = input.automationCause !== undefined
+    ? resolveWorkflowOutsideStartSourceKindV1(input.automationCause)
+    : input.sourceKind !== undefined && isOutsideStartSourceKindV1(input.sourceKind)
+      ? input.sourceKind : undefined;
+  const origin = outsideStartSourceKind === undefined ? {} : { outsideStartSourceKind };
+  const triggerSetProfile = input.triggerSet?.approvalProfileId;
+  if (triggerSetProfile !== undefined && input.triggerSet?.approvalProfileChosen === true) {
+    return { profileId: triggerSetProfile, from: 'trigger', ...origin };
+  }
+  if (outsideStartSourceKind === undefined && triggerSetProfile !== undefined) {
+    // Keep the ambient profile on existing internal and scheduled paths.
+    return { profileId: triggerSetProfile, from: 'none' };
+  }
+  if (input.trigger !== undefined) return { profileId: input.trigger, from: 'trigger', ...origin };
+  if (outsideStartSourceKind !== undefined) {
+    return { profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, from: 'outside_start', outsideStartSourceKind };
+  }
+  return { profileId: undefined, from: 'none' };
 }
 
 /**

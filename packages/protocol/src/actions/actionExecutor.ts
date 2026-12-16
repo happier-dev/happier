@@ -1043,6 +1043,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   async function createActionApprovalRequest(args: Readonly<{
     actionId: ActionId; input: unknown; actionArgs: unknown; preview: unknown; context: ActionExecutorContext;
     approval: NonNullable<ApprovalRequestV2['approval']>; sharedRequesterRequest: boolean;
+    approvalProfileSource?: NonNullable<ApprovalRequestV2['executionOriginV1']>['approvalProfileSource'];
     discussionDraftReview?: true;
     humanApprovalRequired?: boolean;
     deciderRequirement?: ApprovalRequestV2['deciderRequirement'];
@@ -1085,6 +1086,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const { requesterConfirmation } = requesterAdmission;
     const originAdmission = await prepareApprovalExecutionOrigin({ actionId, input: args.actionArgs,
       admittedInput: input, context: ctx, targetSessionId, hostChild: args.hostChild === true,
+      ...(args.approvalProfileSource ? { approvalProfileSource: args.approvalProfileSource } : {}),
       ...(requesterConfirmation ? { requesterConfirmation } : {}) });
     if (!originAdmission.ok) return originAdmission;
     const { origin: executionOriginV1 } = originAdmission;
@@ -5038,6 +5040,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           onEffectDispatch: options?.onEffectDispatch,
           deciderRequirement: approvalRouting.deciderRequirement,
           ...(launchProfileRevision ? { launchProfileRevision } : {}),
+          ...(baseApprovalRouting.approvalProfileSource ? { approvalProfileSource: baseApprovalRouting.approvalProfileSource } : {}),
           approval: { flow: approvalRouting.flow, result: approvalRouting.result,
             ...(baseApprovalRouting.profile ? { profile: baseApprovalRouting.profile } : {}) }, sharedRequesterRequest,
           ...(discussionDraftReviewRequired ? { discussionDraftReview: true } : {}),

@@ -24199,6 +24199,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         workspaceUnavailable: "La carpeta seleccionada no existe o no es accesible en esta máquina. Elige una carpeta accesible.",
         workspaceConflict: "La carpeta seleccionada ya no corresponde a este espacio de trabajo. Vuelve a seleccionar el espacio de trabajo.",
         committedRevisionUnavailable: "Este flujo necesita una revisión confirmada del repositorio. Crea un commit del proyecto o elige un repositorio que tenga un commit.",
+        outsideReplayRequiresPerson: 'Un evento externo inició esta ejecución. Una persona debe volver a iniciarla.',
         waitSelfDependency: 'Esto dejaría el flujo de trabajo esperando a la conversación que lo inició.',
         updateRequired: 'La máquina que lo ejecuta necesita una versión más reciente de Happier para aceptar este paso.',
         ineligible: 'Esta ejecución ha avanzado, así que eso ya no es posible.',

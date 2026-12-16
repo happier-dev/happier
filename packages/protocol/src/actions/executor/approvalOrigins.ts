@@ -189,6 +189,7 @@ type ApprovalExecutionOriginInput = Readonly<{
   /** Caller context before preparation of a distinct effect target. */
   requesterSessionContext?: Pick<ActionExecutorContext, 'defaultSessionId' | 'defaultSessionMachineId'>;
   requesterConfirmation?: ApprovalRequesterConfirmationV1;
+  approvalProfileSource?: ApprovalExecutionOriginV1['approvalProfileSource'];
   /** The executor's private host-child dispatch admitted this invocation. */
   hostChild?: boolean;
 }>;
@@ -379,6 +380,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     surface,
     ...(params.context.callerSurface ? { callerSurface: params.context.callerSurface } : {}),
     ...(params.context.approvalProfileId === undefined ? {} : { approvalProfileId: params.context.approvalProfileId }),
+    ...(params.approvalProfileSource ? { approvalProfileSource: params.approvalProfileSource } : {}),
     ...(caller.kind === 'workflowRun' && params.context.newSessionApprovalProfileId !== undefined
       ? { newSessionApprovalProfileId: params.context.newSessionApprovalProfileId } : {}),
     ...(admittedWorkflowLeafDepth === undefined ? {} : { agentStartWorkDepth: admittedWorkflowLeafDepth }),

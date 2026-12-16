@@ -700,7 +700,7 @@ export type ActionExecutorContext = Readonly<{
   actionAutomationAdmission?: import('./actionSettlement.js').ActionAutomationInvocationV1;
   /** Admitted Run cause carried privately to its child Actions. */
   workflowAutomationCause?: import('../../automations/automationRunCause.js').AutomationRunCause;
-  /** Accepted Workflow default for new Sessions and background agents. Host-only, separate from Action policy. */
+  /** Host-only admitted Workflow default for new Sessions, background agents, and contained Actions. */
   newSessionApprovalProfileId?: string;
   /** Host-bound source Session project identity for scoped sessionAttention approval bounds. */
   sessionAttentionProjectId?: string | null;
@@ -1356,6 +1356,8 @@ export type ActionExecutorContext = Readonly<{
   approvalProfileId?: string | null;
   /** Opened once by the host catalog, shared by admission and its consumers. */
   approvalProfile?: import('../approvalProfiles.js').BoundApprovalProfileV1 | null;
+  /** Source of the explicit profile frozen on a Workflow leaf. */
+  workflowApprovalProfileSource?: import('../approvalProfileIdV1.js').WorkflowApprovalProfileSourceV1;
   /** Creation provenance of the inherited profile; private host context, never authored Action input. */
   approvalProfileTeamOrGroupDerived?: boolean;
   /**

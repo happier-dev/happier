@@ -21,7 +21,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createActionExecutor, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -752,7 +752,7 @@ describe('Workflow approved operation private custody', () => {
     } }, resolveEncryption: async () => h.encryption,
       readSavedTriggerConsent: input => triggers.readSavedConsent(input, input.context) });
     const context: ActionExecutorContext = { ...h.context, surface: 'agent', authority: 'account_automation', serverId: 'home',
-      interactivePresentation: 'unavailable' };
+      newSessionApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, interactivePresentation: 'unavailable' };
     const read = (actualSemanticInput: unknown, input: unknown = preparedInput) => reader({ runId,
       actionId: 'deployments.deploy', input, semanticInput: actualSemanticInput, context, phase: 'prepare' });
     const proof = await read(semanticInput);
@@ -798,12 +798,18 @@ describe('Workflow approved operation private custody', () => {
         deploymentRevision: 1, state: 'queued' };
     };
     const childExecutor = createActionExecutor({ deploymentAction: childTransport,
-      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(childTransport) });
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(childTransport),
+      readApprovalProfile: id => bindApprovalProfileV1([], id) });
     const required = await reader({ runId, actionId: 'deployments.deploy', input: preparedInput, semanticInput,
       context: { ...context, actionsSettings: normalizeActionsSettingsV1({ v: 1,
         actions: { 'deployments.deploy': { approvalRequiredSurfaces: ['agent'] } } }) }, phase: 'dispatch' });
     expect(typeof required?.invokeReviewedChild).toBe('function');
     expect(await required?.invokeReviewedChild?.(issued => childExecutor.execute('deployments.deploy', preparedInput, issued)))
+      .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+    const explicitlyRestricted = await reader({ runId, actionId: 'deployments.deploy', input: preparedInput, semanticInput,
+      context: { ...context, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, workflowApprovalProfileSource: 'step' },
+      phase: 'dispatch' });
+    expect(await explicitlyRestricted?.invokeReviewedChild?.(issued => childExecutor.execute('deployments.deploy', preparedInput, issued)))
       .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
     expect(effects).toBe(0);
     const automatic = await dispatch();

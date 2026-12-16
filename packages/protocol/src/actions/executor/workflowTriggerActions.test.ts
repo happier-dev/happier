@@ -1565,6 +1565,7 @@ describe('person-saved exact-input trigger consent', () => {
     const saved = await f.actions.add(input, { surface: 'cli', authority: 'present_user', approvalProfileId });
     if (approvalProfileId === undefined) expect(saved.set.context).not.toHaveProperty('approvalProfileId');
     else expect(saved.set.context).toHaveProperty('approvalProfileId', approvalProfileId);
+    expect(saved.set.context).not.toHaveProperty('approvalProfileChosen');
     const extended = await f.actions.add(input, { surface: 'cli', authority: 'present_user', approvalProfileId: 'profile:other' });
     if (approvalProfileId === undefined) expect(extended.set.context).not.toHaveProperty('approvalProfileId');
     else expect(extended.set.context).toHaveProperty('approvalProfileId', approvalProfileId);
@@ -1572,10 +1573,12 @@ describe('person-saved exact-input trigger consent', () => {
   });
   it.each(['profile:other', null] as const)('applies an explicit profile when adding to an existing Workflow trigger set (%s)', async approvalProfileId => {
     const f = fixture();
-    await f.actions.add(WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger, approvalProfileId: 'profile:review' }));
+    await f.actions.add(WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger }), {
+      surface: 'cli', authority: 'present_user', approvalProfileId: 'profile:review',
+    });
     const extended = await f.actions.add(WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger, approvalProfileId }));
     expect(extended.set.context).toHaveProperty('approvalProfileId', approvalProfileId);
-    expect((await f.actions.list({ workflow })).sets[0]?.context).toHaveProperty('approvalProfileId', approvalProfileId);
+    expect((await f.actions.list({ workflow })).sets[0]?.context).toMatchObject({ approvalProfileId, approvalProfileChosen: true });
   });
   it('stores only the selected approval profile reference and preserves explicit detach on update', async () => {
     const f = fixture();
@@ -1583,13 +1586,45 @@ describe('person-saved exact-input trigger consent', () => {
     const saved = await f.actions.add(input);
     expect(saved.set.context).toMatchObject({ approvalProfileId: 'profile:review' });
     const reloaded = await f.actions.list({ workflow });
-    expect(reloaded.sets[0]?.context).toMatchObject({ approvalProfileId: 'profile:review' });
+    expect(reloaded.sets[0]?.context).toMatchObject({ approvalProfileId: 'profile:review', approvalProfileChosen: true });
     const detached = await f.actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({
-      automationId: saved.set.automationId, expectedRevision: saved.set.revision, patch: { approvalProfileId: null },
+      automationId: saved.set.automationId, expectedRevision: saved.set.revision, patch: { approvalProfileChoice: null },
     }));
-    expect(detached.set.context).toMatchObject({ approvalProfileId: null });
+    expect(detached.set.context).toMatchObject({ approvalProfileId: null, approvalProfileChosen: true });
     expect(WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, project, trigger,
       approvalProfileId: { id: 'profile:review', defaultMode: 'allow' } }).success).toBe(false);
+  });
+  it('discards echoed approval provenance on ordinary edits to an inherited trigger profile', async () => {
+    const f = fixture();
+    const saved = await f.actions.add(WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger }), {
+      surface: 'cli', authority: 'present_user', approvalProfileId: null,
+    });
+    const schedule = { kind: trigger.kind, schedule: { ...trigger.schedule, everyMs: 120_000 } };
+    const scheduled = await f.actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({
+      automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: saved.set.revision,
+      patch: { trigger: schedule, approvalProfileId: null },
+    }));
+    expect(scheduled.set.revision).toBe(saved.set.revision + 1);
+    expect(scheduled.set.context?.approvalProfileChosen).toBeUndefined();
+    const renamed = await f.actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({
+      automationId: saved.set.automationId, expectedRevision: scheduled.set.revision,
+      patch: { display: { name: 'Renamed schedule', description: null }, approvalProfileId: null, approvalProfileChosen: true },
+    }));
+    expect(renamed.set.context).toMatchObject({ approvalProfileId: null, display: { name: 'Renamed schedule' } });
+    expect(renamed.set.context).not.toHaveProperty('approvalProfileChosen');
+  });
+  it('refuses a changed legacy profile value before saving a trigger edit', async () => {
+    const f = fixture();
+    const saved = await f.actions.add(WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger }), {
+      surface: 'cli', authority: 'present_user', approvalProfileId: null,
+    });
+    await expect(f.actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({
+      automationId: saved.set.automationId, expectedRevision: saved.set.revision,
+      patch: { approvalProfileId: 'builtin:full-trust' },
+    }))).rejects.toMatchObject({ code: 'invalid_input', details: { code: 'trigger_approval_profile_choice_required' } });
+    expect((await f.actions.list({ workflow })).sets[0]).toMatchObject({
+      revision: saved.set.revision, context: { approvalProfileId: null },
+    });
   });
   it.each(['plain', 'e2ee'] as const)('reapproves a saved trigger through the exact child of a reviewed Move for %s', async mode => {
     const f = fixture(deploymentWorkflowDefinition());
@@ -1744,6 +1779,64 @@ const deploymentEventTrigger = { kind: 'pluginEvent' as const, enabled: true,
   filter: null, maximumObservationAgeMs: null };
 
 describe('Account source watcher assignment', () => {
+  it.each(['profile:event', null] as const)('reopens a saved Event profile choice %s and marks an unavailable definition', async defaultApprovalProfileId => {
+    const f = fixture();
+    const encryption: AdmittedAutomationAccountEncryptionV1 = {
+      kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+    };
+    let nextId = 0;
+    const params = { automations: f.deps.automations, resolveEncryption: async () => encryption,
+      randomBytes: (length: number) => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
+      newId: () => `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}` };
+    const eventRef = { pluginId: 'com.acme.events', localId: 'ticket-created' };
+    const { set, triggerId } = await createAccountWorkflowTriggerActions(params).add({
+      target: { kind: 'inline', definition }, project, trigger: { ...deploymentEventTrigger, eventRef, defaultApprovalProfileId,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+          ...deploymentEventTrigger.observationTransport.watcherMaterializationRef, pluginId: eventRef.pluginId,
+        } },
+      },
+    });
+    const { automationId } = set;
+    const reopened = createAccountWorkflowTriggerActions(params);
+    const read = async () => WorkflowTriggerListResultV1Schema.parse(await reopened.list({ automationId })).sets[0]?.triggers[0];
+    expect.soft(await read()).toMatchObject({ id: triggerId, defaultApprovalProfileId });
+
+    const healthy = await createAccountWorkflowTriggerActions(params).add({
+      target: { kind: 'inline', definition }, project, trigger: { ...deploymentEventTrigger, eventRef,
+        sourceInstanceId: 'other-repo-source', defaultApprovalProfileId: 'profile:healthy',
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+          ...deploymentEventTrigger.observationTransport.watcherMaterializationRef, pluginId: eventRef.pluginId,
+        } },
+      },
+    });
+    // The trigger envelope can fail to open independently of the readable Workflow recipe.
+    const row = f.rows.get(automationId);
+    if (!row) throw new Error('Expected the trigger writer to retain a definition');
+    f.rows.set(automationId, { ...row, triggers: row.triggers.map(item => item.kind === 'pluginEvent'
+      ? { ...item, triggerDefinitionEnvelope: 'unreadable event envelope' } : item) });
+    const unavailable = await read();
+    expect(unavailable).toMatchObject({ id: triggerId, approvalProfileUnavailable: true });
+    expect(unavailable).not.toHaveProperty('defaultApprovalProfileId');
+    const { AutomationStoredContentEnvelopeV1Schema } = await import('../../automations/automationStoredContentEnvelopeV1.js');
+    const { AutomationTriggerDefinitionStoredPayloadV1Schema } = await import('../../automations/automationTriggerDefinitionStoredContent.js');
+    f.rows.set(automationId, { ...row, triggers: row.triggers.map(item => {
+      if (item.kind !== 'pluginEvent') return item;
+      const envelope = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(item.triggerDefinitionEnvelope));
+      if (envelope.t !== 'plain') throw new Error('Expected the Account writer to seal plain Event content');
+      const payload = AutomationTriggerDefinitionStoredPayloadV1Schema.parse(envelope.v);
+      // The persisted binding stays valid. Only the private Event schema is obsolete.
+      return { ...item, triggerDefinitionEnvelope: JSON.stringify({ ...envelope, v: { ...payload, definition: { v: 1 } } }) };
+    }) });
+    const sets = WorkflowTriggerListResultV1Schema.parse(await reopened.list({ scope: 'account_inline' })).sets;
+    expect(sets.find(item => item.automationId === automationId)?.triggers).toContainEqual(expect.objectContaining({
+      id: triggerId, approvalProfileUnavailable: true,
+    }));
+    expect(sets.find(item => item.automationId === healthy.set.automationId)?.triggers).toContainEqual(expect.objectContaining({
+      id: healthy.triggerId, defaultApprovalProfileId: 'profile:healthy',
+    }));
+  });
+
   it.each(['plain', 'e2ee'] as const)('preserves the subject Home, saved probe and full filter when saving and editing %s Health Links', async mode => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }

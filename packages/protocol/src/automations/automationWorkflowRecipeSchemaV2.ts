@@ -124,6 +124,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
   /** Present for every new definition; omitted only by retained 0.2 storage. */
   display: z.optional(AutomationDefinitionDisplayV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  /** Explicit choice on the trigger set, including Account settings. Older values may be inherited. */
+  approvalProfileChosen: z.optional(z.literal(true)),
   workspace: z.optional(z.strictObject({
     directory: z.string().check(z.minLength(1)),
     workspaceRefId: zMini.optional(preservedBoundedNfcString(191, 'Workspace reference ids')),

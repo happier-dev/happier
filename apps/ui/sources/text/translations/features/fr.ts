@@ -24339,6 +24339,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         workspaceUnavailable: "Le dossier sélectionné est introuvable ou inaccessible sur cette machine. Choisissez un dossier accessible.",
         workspaceConflict: "Le dossier sélectionné ne correspond plus à cet espace de travail. Sélectionnez à nouveau l’espace de travail.",
         committedRevisionUnavailable: "Ce workflow nécessite une révision enregistrée dans le dépôt. Créez un commit du projet ou choisissez un dépôt contenant un commit.",
+        outsideReplayRequiresPerson: 'Un événement externe a lancé cette exécution. Une personne doit la relancer.',
         waitSelfDependency: 'Cela laisserait le flux de travail en attente de la conversation qui l’a lancé.',
         updateRequired: 'La machine qui exécute ceci a besoin d’un Happier plus récent pour accepter cette étape.',
         ineligible: 'Cette exécution a avancé, ce n’est donc plus possible.',

@@ -23761,6 +23761,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         workspaceUnavailable: "Der ausgewählte Ordner fehlt oder ist auf diesem Rechner nicht zugänglich. Wähle einen zugänglichen Ordner.",
         workspaceConflict: "Der ausgewählte Ordner entspricht diesem Arbeitsbereich nicht mehr. Wähle den Arbeitsbereich erneut aus.",
         committedRevisionUnavailable: "Dieser Workflow benötigt einen Commit im Repository. Erstelle einen Commit des Projekts oder wähle ein Repository mit einem Commit.",
+        outsideReplayRequiresPerson: 'Dieser Lauf wurde durch ein externes Ereignis gestartet. Eine Person muss ihn erneut starten.',
         waitSelfDependency: 'Damit würde der Workflow auf die Unterhaltung warten, die ihn gestartet hat.',
         updateRequired: 'Der Rechner, der das ausführt, braucht ein neueres Happier, bevor er diesen Schritt annehmen kann.',
         ineligible: 'Dieser Lauf ist weitergelaufen, deshalb ist das nicht mehr möglich.',

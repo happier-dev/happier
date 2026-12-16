@@ -787,6 +787,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
       ...(input.roleOverrides === undefined ? {} : { roleOverrides: input.roleOverrides }),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+      ...(input.approvalProfileId === undefined ? {} : { approvalProfileChosen: true }),
       ...(input.visibleTeamId === undefined ? {} : { visibleTeamId: input.visibleTeamId }),
       ...(input.postSummaryToSource === undefined ? {} : { postSummaryToSource: input.postSummaryToSource }),
       ...(input.onComplete === undefined ? {} : { onComplete: input.onComplete }),
@@ -974,14 +975,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       sourceUnavailable?: boolean;
       missedSchedules?: WorkflowTriggerSetV1['missedSchedules'];
       resolveWorkflow?: WorkflowTriggerActionsDependencies['resolveWorkflow'];
+      openedEvent?: Readonly<{ triggerId: string; read: () => Promise<{ definition: AutomationEventTriggerDefinitionStoredPayloadV1 }> }>;
     }>): Promise<Readonly<{ set: WorkflowTriggerSetV1; definition?: WorkflowDefinitionV1;
       children?: ReadonlyMap<string, WorkflowDefinitionV1> }>> => {
     const triggers: WorkflowTriggerSetV1['triggers'] = [];
     const scheduleOccurrences = new Map(row.scheduleOccurrences?.map(occurrence => [occurrence.triggerId, occurrence]));
     for (const trigger of row.triggers) {
-      const readSubject = trigger.kind !== 'pluginEvent' ? null
-        : isDeploymentReceiptEventSourceV1(trigger) ? readDeploymentReceiptEventSubjectV1
-        : isMachineHealthCheckEventSourceV1(trigger) ? readHealthCheckEventSubjectV1 : null;
       if (trigger.kind === 'sessionLifecycle') {
         if (!deps.openSessionLifecycleTrigger) refuse('target_unavailable');
         const definition = await deps.openSessionLifecycleTrigger(row, trigger);
@@ -1002,15 +1001,21 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         triggers.push(occurrence?.runState !== undefined && occurrence.triggerRevision === trigger.revision
           && occurrence.scheduledFor === trigger.schedule.scheduledAt
           ? { ...trigger, spentOnceRun: { runState: occurrence.runState, startedAt: occurrence.startedAt } } : trigger);
-      } else if (trigger.kind === 'pluginEvent' && readSubject && deps.openPluginEventTrigger) {
-        let subject: ReturnType<typeof readHealthCheckEventSubjectV1> = null;
+      } else if (trigger.kind === 'pluginEvent') {
         try {
-          subject = readSubject((await deps.openPluginEventTrigger(row, trigger)).sourceConfig);
+          if (!deps.openPluginEventTrigger) refuse('source_unavailable');
+          const definition = options?.openedEvent?.triggerId === trigger.id
+            ? (await options.openedEvent.read()).definition : await deps.openPluginEventTrigger(row, trigger);
+          const subject = isDeploymentReceiptEventSourceV1(trigger) ? readDeploymentReceiptEventSubjectV1(definition.sourceConfig)
+            : isMachineHealthCheckEventSourceV1(trigger) ? readHealthCheckEventSubjectV1(definition.sourceConfig) : null;
+          triggers.push({ ...trigger, ...(subject ? { subject } : {}),
+            ...(definition.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: definition.defaultApprovalProfileId }),
+          });
         } catch (error) {
           const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
           if (code !== 'content_unavailable' && code !== 'source_unavailable') throw error;
+          triggers.push({ ...trigger, approvalProfileUnavailable: true });
         }
-        triggers.push({ ...trigger, ...(subject ? { subject } : {}) });
       } else triggers.push(trigger);
     }
     const base = { ...triggerSetReceipt(row, options?.missedSchedules), triggers };
@@ -1113,9 +1118,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const receipt = { ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
       ...(managedSep3415Webhook ? { managedSep3415Webhook } : {}),
       ...(triggerId ? { triggerId } : {}), ...(trigger ? { triggerRevision: trigger.revision } : {}) };
+    let eventRead: ReturnType<typeof eventDefinition> | undefined;
+    const readEvent = includeEventDefinition && triggerId
+      ? { triggerId, read: () => (eventRead ??= eventDefinition(row, triggerId)) } : undefined;
     let set: WorkflowTriggerSetV1;
     try {
-      set = await projection(row, undefined, prepared);
+      set = await projection(row, undefined, prepared, { openedEvent: readEvent });
     } catch (cause) {
       return withPostWriteFailure({ ...receipt, set: { ...triggerSetReceipt(row), health: 'source_unavailable', triggers: [] } },
         cause, 'workflow.trigger.projection');
@@ -1124,9 +1132,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return withPostWriteFailure({ ...receipt, set },
         { code: managedSep3415Webhook.code }, 'workflow.trigger.mcp_webhook');
     }
-    if (!includeEventDefinition || !triggerId) return { ...receipt, set };
+    if (!readEvent) return { ...receipt, set };
     try {
-      return { ...receipt, set, triggerDefinition: await eventDefinition(row, triggerId) };
+      return { ...receipt, set, triggerDefinition: await readEvent.read() };
     } catch (cause) {
       return withPostWriteFailure({ ...receipt, set }, cause, 'workflow.trigger.eventDefinition');
     }
@@ -1190,6 +1198,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? { automationId: row.id, triggerId: firing.triggerId, lifetimeSessionId: firing.sessionId } : undefined;
       return { workflowTriggerMutationAdmission: { actionId: args.actionId, row,
         ...(exactFiringCleanup === undefined ? {} : { exactFiringCleanup }), changesProfile: incumbentProfile
+        || update?.patch.approvalProfileChoice !== undefined
         || next !== undefined && 'subject' in next && next.subject?.kind === 'approvalProfile' } };
     },
     readActorConsent: async (input: Parameters<WorkflowTriggerActions['readActorConsent']>[0], caller: Caller): ReturnType<WorkflowTriggerActions['readActorConsent']> => {
@@ -1427,7 +1436,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       if ('triggerId' in input) {
         const row = await read(input.automationId);
-        return { sets: [await projection(row)], triggerDefinition: await eventDefinition(row, input.triggerId) };
+        const triggerDefinition = await eventDefinition(row, input.triggerId);
+        const set = await projection(row, undefined, undefined, {
+          openedEvent: { triggerId: input.triggerId, read: async () => triggerDefinition },
+        });
+        return { sets: [set], triggerDefinition };
       }
       if ('review' in input) {
         const row = await read(input.automationId);
@@ -1663,7 +1676,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...(input.executionTarget === undefined ? {} : { executionTarget: input.executionTarget }),
           ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
           ...(input.visibleTeamId === undefined ? {} : { visibleTeamId: input.visibleTeamId }),
-          ...(input.approvalProfileId === undefined ? {} : { approvalProfileId: input.approvalProfileId }),
+          ...(input.approvalProfileId === undefined ? {} : { approvalProfileId: input.approvalProfileId, approvalProfileChosen: true }),
           ...(input.postSummaryToSource === undefined ? {} : { postSummaryToSource: input.postSummaryToSource }),
           ...(input.roleOverrides === undefined ? {} : { roleOverrides: input.roleOverrides }) });
         if (mergedContext.postSummaryToSource === true && !supportsWorkflowTriggerPostSummaryV1([...row.triggers, input.trigger])) {
@@ -1733,9 +1746,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const row = await read(input.automationId, scope?.sessionId, caller);
       if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
       if (input.triggerId && !row.triggers.some((item) => item.id === input.triggerId)) refuse('content_unavailable');
+      const { approvalProfileId: echoedProfile, approvalProfileChosen: _echoedChoice,
+        approvalProfileChoice, ...patch } = input.patch;
       if (row.observationOnly) {
-        const { cloudDataView, enabled, trigger, intervalStartsAt, ...otherChanges } = input.patch;
-        if (scope || Object.keys(otherChanges).length > 0
+        if (echoedProfile !== undefined) refuseInput('trigger_approval_profile_choice_required');
+        const { cloudDataView, enabled, trigger, intervalStartsAt, ...otherChanges } = patch;
+        if (scope || Object.keys(otherChanges).length > 0 || approvalProfileChoice !== undefined
           || (cloudDataView === undefined && trigger !== undefined && trigger.kind !== 'pluginEvent')) refuse('invalid_input');
         const enablingDisabledSet = input.triggerId !== undefined && enabled === true && !row.enabled;
         const triggers = retainedTriggers(row).map((item, index) => item.triggerId === input.triggerId
@@ -1760,9 +1776,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const sessionId = readAutomationTemplateStoredEnvelopeV1(row.templateCiphertext)?.legacyExistingSessionId;
         if (!sessionId || !deps.resolveSession) refuse('source_unavailable');
         reviewedProject = (await deps.resolveSession(sessionId, caller)).project;
-        current = { target: input.patch.target, context: triggerContext(input.patch, input.patch.target, input.patch.project) };
+        current = { target: input.patch.target, context: triggerContext(patch, input.patch.target, input.patch.project) };
       } else current = await opened(row, false, caller);
-      const { target: nextTarget, project: nextProject, cloudDataView: _cloudDataView, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, ...contextPatch } = input.patch;
+      if (echoedProfile !== undefined && echoedProfile !== current.context.approvalProfileId) {
+        refuseInput('trigger_approval_profile_choice_required');
+      }
+      const { target: nextTarget, project: nextProject, cloudDataView: _cloudDataView, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, ...contextPatch } = patch;
       const previousArm = current.context.privateProvisionArm;
       if (previousArm && input.armingIssuer !== 'private_provision_broker'
         && (enabled !== false || (input.triggerId !== undefined && input.triggerId !== previousArm.triggerId))) {
@@ -1814,7 +1833,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         && scope?.onComplete === undefined
         && !current.context.actionApprovals?.some(approval => input.triggerId === undefined
           || approval.triggerId === input.triggerId || disabledSiblings.has(approval.triggerId))
-        && Object.keys(contextPatch).length === 0
+        && Object.keys(contextPatch).length === 0 && approvalProfileChoice === undefined
         && nextTarget === undefined && nextProject === undefined && deployment === undefined
         && actionApproval === undefined && registrationRepository === undefined && cloudGrowth === undefined) {
         const placement = !usesInvocationPlacement && row.assignments.length === 1 && current.context.workspace
@@ -1853,13 +1872,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const { machineId: _machineId, ...workspace } = targetProject ?? {};
       const { inlineDefinition: _inlineDefinition, ...previous } = current.context;
       const context = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...previous, ...contextPatch, ...(targetProject && { workspace }),
+        ...(approvalProfileChoice === undefined ? {} : { approvalProfileId: approvalProfileChoice, approvalProfileChosen: true }),
         ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }),
         ...(target.kind === 'inline' ? { inlineDefinition: target.definition } : {}) });
       const resultingTriggers = row.triggers.map(item => item.id === input.triggerId && trigger !== undefined ? trigger : item);
       if (context.postSummaryToSource === true && !supportsWorkflowTriggerPostSummaryV1(resultingTriggers)) {
         refuseInput('post_summary_source_unsupported');
       }
-      if (Object.keys(contextPatch).length || nextTarget || nextProject || deployment !== undefined) withoutTriggerApprovals(context);
+      if (Object.keys(contextPatch).length || approvalProfileChoice !== undefined || nextTarget || nextProject || deployment !== undefined) withoutTriggerApprovals(context);
       const previousTrigger = row.triggers.find(item => item.id === input.triggerId);
       if (trigger !== undefined && (trigger.kind === 'schedule' || previousTrigger?.kind === 'schedule')
         && !(trigger.kind === 'schedule' && previousTrigger?.kind === 'schedule'

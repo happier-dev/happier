@@ -7,6 +7,11 @@ import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automa
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { bindWorkflowApprovedOperationSteps, WorkflowApprovedOperationStepV1Schema } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { materializeWorkflowTriggerActionDefinition } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readTriggerApprovedOperationForRun } from '@/daemon/workflows/workflowApprovedOperation';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -76,6 +81,11 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
     const contributes = createResolvedContributionRegistry({ ...projected,
         occurrenceIdsByPluginId: { [manifest.id]: createPluginRuntimeOccurrenceId(manifest.id),
             [machineManifest.id]: createPluginRuntimeOccurrenceId(machineManifest.id) } });
+    const readActionContract = async (id: string) => {
+        const ref = parseQualifiedPluginActionId(id);
+        const action = ref && readResolvedActionContribution(contributes, ref);
+        return action ? freezeWorkflowActionContractV1({ ...action.definition, outputSchema: action.definition.outputSchema ?? {} }) : null;
+    };
     const environment = createDeploymentEnvironmentDetailV1();
     environment.environment.revision = 3;
     if (statusJourney) environment.environment.id = 'preview-template';
@@ -198,11 +208,7 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
         },
         nativeAccount: { accountId: reviewer, serverId, isCurrent: async () => true },
         resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true,
-            readActionContract: async id => {
-                const ref = parseQualifiedPluginActionId(id);
-                const action = ref && readResolvedActionContribution(contributes, ref);
-                return action ? freezeWorkflowActionContractV1({ ...action.definition, outputSchema: action.definition.outputSchema ?? {} }) : null;
-            } } }),
+            readActionContract } }),
     });
     async function save(enabled: boolean | null, afterPrepare?: () => Promise<void>, previewWatcher?: typeof connectedOptions[number]['value']) {
         const input = { environmentId: environment.environment.id, previewWatcher,
@@ -258,7 +264,7 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
             target: { kind: 'account', account: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId } } }] }));
     }
     const clearSetupAccount = () => selected.store.update(current => ({ ...current, bindings: [] }));
-    return { app, calls, responses, saved, environment, enrollment, save, selectSetupAccount, clearSetupAccount, connectedOptions };
+    return { app, calls, responses, saved, environment, enrollment, save, selectSetupAccount, clearSetupAccount, connectedOptions, readActionContract };
 }
 
 it('leaves a read-only fork eligibility preview without future enrollment effects', async () => {
@@ -585,8 +591,8 @@ it.each([
                 deploymentId: { kind: 'trigger_event', event, path: ['deploymentId'] },
             } },
         }]);
-        expect(readTriggerApprovedOperationForRun(status.context?.actionApprovals, receipt.id, 'preview-reviewer'))
-            .toEqual(approval.operation);
+        const storedOperation = readTriggerApprovedOperationForRun(status.context?.actionApprovals, receipt.id, 'preview-reviewer');
+        expect(storedOperation).toEqual(approval.operation);
         expect(readTriggerApprovedOperationForRun(status.context?.actionApprovals, receipt.id, 'other-account'))
             .toBeUndefined();
         const definition = status.target.definition;
@@ -607,6 +613,26 @@ it.each([
             [name, await resolveWorkflowActionFieldBinding(binding, runtime)])));
         const action = parseQualifiedPluginActionId(leaf.actionId);
         if (!action || action.pluginId !== PLUGIN_MANIFEST.id) throw new Error('Expected the qualified Forge status Action');
+        if (publicationStatus === 'pending') {
+            if (!storedOperation || !status.project) throw new Error('Expected the retained approval and project');
+            const { materialized } = await materializeWorkflowTriggerActionDefinition({
+                definition, inputs: {}, project: status.project, deferTargetAvailability: true,
+                materializer: { effects: { readActionContract: f.readActionContract, resolveTargetAvailability: async () => true } },
+                async resolveWorkflow() { throw new Error('The saved Workflow is inline'); },
+            });
+            if (!materialized.ok) throw new Error(materialized.error.code);
+            const approvedOperation = bindWorkflowApprovedOperationSteps({ operation: storedOperation,
+                steps: [WorkflowApprovedOperationStepV1Schema.parse({ actionId: leaf.actionId, input: operand })],
+                materializedLeaves: materialized.materializedLeaves });
+            const route = resolveActionApprovalRouting({
+                actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: leaf.actionId,
+                spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1), input: operand, contributedActionWrites: true, defaultConfirmation: true,
+                settings: normalizeActionsSettingsV1(undefined), approvedOperation,
+                context: { surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'preview-run' },
+                    newSessionApprovalProfileId: 'builtin:external_restricted', authority: 'account_automation' },
+            });
+            expect(route.required).toBe(false);
+        }
         expect(await plugin.invokeAction(action.localId, operand)).toMatchObject({ kind: 'applied', publication: {
             environmentId: 'preview-child', status: publicationStatus, targetUrl } });
         const posts = () => transport.requests.filter(request => request.method === 'POST'

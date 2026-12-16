@@ -24135,6 +24135,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         workspaceUnavailable: "所选文件夹在此机器上不存在或无法访问。请选择可访问的文件夹。",
         workspaceConflict: "所选文件夹已不再匹配此工作区。请重新选择工作区。",
         committedRevisionUnavailable: "此工作流需要已提交的仓库版本。请提交项目，或选择已有提交的仓库。",
+        outsideReplayRequiresPerson: '此次运行由外部事件启动。必须由用户再次运行。',
         waitSelfDependency: '这会让工作流等待启动它的那个对话。',
         updateRequired: '运行它的机器需要更新的 Happier 才能接受这一步。',
         ineligible: '该运行已经继续往下走了，所以这一步不再可行。',

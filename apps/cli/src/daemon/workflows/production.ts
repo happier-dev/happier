@@ -21,8 +21,7 @@ import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } f
 import { parseActionExecuteFailure, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
-  resolveDefaultSessionApprovalProfileIdForSource,
-  type SessionOriginSourceKindV1,
+  resolveWorkflowApprovalProfileSelectionV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import type { WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -2534,21 +2533,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           if (parsedProfileId.success) triggerDefaultApprovalProfileId = parsedProfileId.data;
         }
       }
-      const admissionSourceKind: SessionOriginSourceKindV1 = claim.automationCause.kind === 'trigger'
-        ? claim.automationCause.triggerKind === 'pluginEvent'
-          ? 'plugin_event'
-          : claim.automationCause.triggerKind === 'schedule'
-            ? 'schedule'
-            : 'interactive'
-        : claim.automationCause.kind === 'conversation'
-          ? 'external_channel'
-          : 'interactive';
-      const explicitSourceApprovalProfileId = storedDefinition.data.approvalProfileId !== undefined
-        ? storedDefinition.data.approvalProfileId
-        : triggerDefaultApprovalProfileId;
-      const newSessionApprovalProfileId = explicitSourceApprovalProfileId === undefined
-        ? resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: admissionSourceKind }) ?? undefined
-        : undefined;
+      const approvalSelection = resolveWorkflowApprovalProfileSelectionV1({
+        automationCause: claim.automationCause,
+        triggerSet: storedDefinition.data,
+        trigger: triggerDefaultApprovalProfileId,
+      });
       try {
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition: source.definition,
@@ -2577,10 +2566,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               requester: { serverId: params.execution.serverIdentityId ?? params.execution.serverId, accountId: params.accountId },
             },
               ...(originSessionId ? { originSessionId } : {}),
-              ...(newSessionApprovalProfileId === undefined ? {} : { newSessionApprovalProfileId }),
-              ...(explicitSourceApprovalProfileId === undefined ? {} : { actionPolicy: {
-                authority: 'account_automation', approvalProfileId: explicitSourceApprovalProfileId,
-              } }),
+              ...(approvalSelection.outsideStartSourceKind === undefined ? {} : {
+                outsideStartSourceKind: approvalSelection.outsideStartSourceKind,
+              }),
+              ...(approvalSelection.from === 'outside_start' && typeof approvalSelection.profileId === 'string'
+                ? { newSessionApprovalProfileId: approvalSelection.profileId }
+                : approvalSelection.profileId === undefined ? {} : { actionPolicy: {
+                  authority: 'account_automation', approvalProfileId: approvalSelection.profileId,
+                  ...(approvalSelection.from === 'trigger' ? { approvalProfileSource: 'trigger' as const } : {}),
+                } }),
             },
             ...(storedDefinition.data.onComplete?.kind === 'originating_session' && originSessionId ? {
               resultDelivery: { kind: 'originating_session', originSessionId, reportPolicy },

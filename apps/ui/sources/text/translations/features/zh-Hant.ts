@@ -24155,6 +24155,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         workspaceUnavailable: "所選資料夾在此機器上不存在或無法存取。請選擇可存取的資料夾。",
         workspaceConflict: "所選資料夾已不再符合此工作區。請重新選擇工作區。",
         committedRevisionUnavailable: "此工作流程需要已提交的儲存庫版本。請提交專案，或選擇已有提交的儲存庫。",
+        outsideReplayRequiresPerson: '此次執行由外部事件啟動。必須由使用者再次執行。',
         waitSelfDependency: '這會讓工作流程等待啟動它的那個對話。',
         updateRequired: '執行它的機器需要更新版的 Happier 才能接受這一步。',
         ineligible: '該執行已經往下走了，所以這一步不再可行。',

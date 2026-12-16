@@ -24195,6 +24195,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         workspaceUnavailable: "選択したフォルダがこのマシンに存在しないか、アクセスできません。アクセスできるフォルダを選んでください。",
         workspaceConflict: "選択したフォルダはこのワークスペースと一致しなくなりました。ワークスペースを選び直してください。",
         committedRevisionUnavailable: "このワークフローにはコミット済みのリポジトリのリビジョンが必要です。プロジェクトをコミットするか、コミットのあるリポジトリを選んでください。",
+        outsideReplayRequiresPerson: 'この実行は外部イベントによって開始されました。もう一度実行するには、人が操作する必要があります。',
         waitSelfDependency: 'これではワークフローが、自分を開始した会話を待つことになります。',
         updateRequired: 'これを実行しているマシンがこのステップを受け付けるには、新しい Happier が必要です。',
         ineligible: 'この実行は先に進んだため、それはもうできません。',

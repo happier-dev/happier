@@ -446,7 +446,9 @@ function AccountTriggerPopover(props: Readonly<{
                     ...(needsReview ? { confirmLegacyConversion: true } : {}),
                     patch: {
                         ...(set.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, onComplete: _onComplete,
-                            actionApprovals: _actionApprovals, deploymentTriggers: _deploymentTriggers, ...context }) => context)(set.context) : {}),
+                            actionApprovals: _actionApprovals, deploymentTriggers: _deploymentTriggers,
+                            approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
+                            ...context }) => context)(set.context) : {}),
                         ...(deploymentTrigger ? { actionApproval: actionApproval ?? savedActionApproval } : {}),
                         ...(managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId }),
                         ...(deploymentTrigger && branch !== (deploymentTrigger.branch ?? '')

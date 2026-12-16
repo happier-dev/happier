@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
-  admitAgentStartV1, AutomationStoredWorkflowDefinitionV2Schema,
+  admitAgentStartV1, AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationStoredWorkflowDefinitionV2Schema,
   AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema, deriveAutomationOccurrenceKeyV1, PluginJsonValueV2Schema,
   materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
@@ -41,7 +41,20 @@ import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { resolvePreviewWorkflowForHost } from '@/deployments/previewWorkflowForHost';
 import { ScmHostingPullRequestLifecycleV1Schema } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
+import {
+  AutomationDefinitionDetailSchema, AutomationTriggerDetailSchema,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import { createWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { AutomationScheduleTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -108,6 +121,10 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     ...(resolveDeploymentPreviewWorkflow ? { resolveDeploymentPreviewWorkflow } : {}),
     resolveMaterializationHost: async ({ runId: id, workDepth, directory }) => ({
       effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async actionId => {
+          const parsed = ActionIdSchema.safeParse(actionId);
+          return parsed.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data))) : null;
+        },
         resolveSessionTarget: async (value) => typeof value === 'string'
           ? { address: { serverId: 'server-1', sessionId: value }, machineId }
           : value && typeof value === 'object' && 'sessionId' in value && 'serverId' in value && typeof value.sessionId === 'string' && value.serverId === 'server-1'
@@ -942,55 +959,185 @@ describe('scoped workflow claim admission', () => {
       occurredAt: base.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: base }),
       evidence: { eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId },
     };
-    const storedProfile = (defaultApprovalProfileId: string | null, triggerRevision = 1) => JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+    const storedProfile = (defaultApprovalProfileId: string | null | undefined, triggerRevision = 1) => JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
       mode: 'plain',
       binding: {
         v: 1, automationId: 'automation-1', triggerId, triggerRevision, triggerKind: 'pluginEvent',
         eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
       },
       definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub push', filter: null, maximumObservationAgeMs: 60_000,
-        sourceConfig: {}, defaultApprovalProfileId },
+        sourceConfig: {}, ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }) },
     }));
 
-    const configureCase = (triggerDefinitionEnvelope: string | null) => {
+    const spawnInput = { executionTarget: { serverId: 'server-1', machineId }, directory: { kind: 'path', path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } };
+    const configureCase = (triggerDefinitionEnvelope: string | null, profile: Readonly<{
+      workflow?: string | null;
+      step?: string | null;
+      manual?: true;
+    }> = {}) => {
       const harness = admissionHarness(input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
         env: { NODE_ENV: 'test', HOME: '/home/reviewer' }, platform: 'linux', pathIsDirectory: async () => true,
         inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }),
       }));
       const request: WorkflowClaimForCoordination = {
-        ...claim({ ...definition, blocks: [
+        ...claim({ ...definition, defaults: { ...definition.defaults,
+          ...(profile.workflow === undefined ? {} : { approvalProfileId: profile.workflow }) }, blocks: [
           { kind: 'step', id: 'retain', execution: { conversation: { kind: 'origin_session' } },
             document: { text: 'Read this event', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+          { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+            executionTarget: { kind: 'literal', value: spawnInput.executionTarget },
+            directory: { kind: 'literal', value: spawnInput.directory },
+            agentTarget: { kind: 'literal', value: spawnInput.agentTarget },
+          }, ...(profile.step === undefined ? {} : { execution: { approvalProfileId: profile.step } }) },
           ...definition.blocks,
         ] }),
-        automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
-        automationCause: pluginCause,
+        ...(profile.manual ? {} : { automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }), automationCause: pluginCause }),
         triggerDefinitionEnvelope,
       };
       return { harness, request };
     };
-    const runCase = async (triggerDefinitionEnvelope: string | null) => {
-      const { harness, request } = configureCase(triggerDefinitionEnvelope);
+    const runCase = async (triggerDefinitionEnvelope: string | null, profile?: Parameters<typeof configureCase>[1]) => {
+      const { harness, request } = configureCase(triggerDefinitionEnvelope, profile);
       await expect(harness.coordinate(request)).rejects.toBe(captured);
-      return harness.snapshots[0] as WorkflowAcceptedSnapshotV1;
+      return { snapshot: harness.snapshots[0] as WorkflowAcceptedSnapshotV1, envelope: harness.acceptedEnvelopes[0]! };
+    };
+    const approval = (snapshot: WorkflowAcceptedSnapshotV1, actionId: ActionId, input: unknown) => {
+      const step = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        ? snapshot.materializedLeaves.find(leaf => leaf.blockId === 'spawn') : undefined;
+      return resolveActionApprovalRouting({ actionId, input, spec: getActionSpec(actionId),
+        settings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+          [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'], [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['agent'],
+        } }),
+        context: buildWorkflowActionContext({ runId, authorization: snapshot.authorization, origin: snapshot.origin,
+          approvalProfileId: step?.selection.approvalProfileId, workflowApprovalProfileSource: step?.approvalProfileSource }),
+      });
     };
 
     // Custom trigger defaultApprovalProfileId is selected at admission.
-    const customSnapshot = await runCase(storedProfile('custom:github-triage'));
+    const { snapshot: customSnapshot } = await runCase(storedProfile('custom:github-triage'));
     expect(customSnapshot.origin?.actionPolicy?.approvalProfileId).toBe('custom:github-triage');
 
     // Explicit null opt-out selects Account default (null) instead of builtin:external_restricted.
-    const optOutSnapshot = await runCase(storedProfile(null));
+    const { snapshot: optOutSnapshot } = await runCase(storedProfile(null));
     expect(optOutSnapshot.origin?.actionPolicy?.approvalProfileId).toBeNull();
+    expect(approval(optOutSnapshot, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
 
-    // The creation default belongs to the accepted Run and cannot leak into a delivery or Action recipe.
-    const defaultExternalSnapshot = await runCase(null);
+    const triggerChoice = storedProfile('builtin:apply-safe');
+    const { snapshot: stepAccount } = await runCase(triggerChoice, {
+      workflow: 'builtin:external_restricted', step: null,
+    });
+    expect(approval(stepAccount, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
+
+    const { snapshot: manualSnapshot } = await runCase(null, { manual: true });
+    expect(approval(manualSnapshot, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
+
+    // The admitted source default holds changing Actions while preserving existing Session delivery and reads.
+    const { snapshot: defaultExternalSnapshot, envelope } = await runCase(null);
     expect(defaultExternalSnapshot.origin?.newSessionApprovalProfileId).toBe('builtin:external_restricted');
     expect(defaultExternalSnapshot.origin?.actionPolicy).toBeUndefined();
     expect(defaultExternalSnapshot.materializedLeaves.find(leaf => leaf.blockId === 'retain')?.selection)
       .toMatchObject({ conversation: { kind: 'origin_session' } });
     expect(defaultExternalSnapshot.materializedLeaves.find(leaf => leaf.blockId === 'retain')?.selection.approvalProfileId)
       .toBeUndefined();
+    const edited = configureCase(storedProfile(undefined));
+    const inherited = AutomationStoredWorkflowDefinitionV2Schema.parse({
+      ...JSON.parse(edited.request.definitionEnvelope!).v, approvalProfileId: 'builtin:full-trust',
+    });
+    const scheduleId = AutomationTriggerIdSchema.parse('review-push-schedule');
+    const schedule = { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null };
+    let savedSet = AutomationDefinitionDetailSchema.parse({
+      id: edited.request.automationId, name: 'Process changes', description: null, enabled: true,
+      targetType: null, existingSessionId: null, workflowDefinitionId: null, scopeSessionId: null,
+      lastRunAt: null, createdAt: 1, updatedAt: 1, templateVersion: 1,
+      assignments: [{ machineId, enabled: true, priority: 0, updatedAt: 1 }],
+      triggers: [
+        { kind: 'schedule', id: scheduleId, enabled: true, revision: 1,
+          createdAt: 1, updatedAt: 1, nextRunAt: null, schedule, triggerDefinitionEnvelope: null },
+        { kind: 'pluginEvent', id: triggerId, enabled: true, revision: pluginCause.triggerRevision,
+          createdAt: 1, updatedAt: 1, eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
+          sourceContractVersion: 1, observation: { kind: 'durablePush', webhookEndpointId: 'repository-push',
+            observationStartsAt: 1, endpointMaterializationRef: null },
+          sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: edited.request.triggerDefinitionEnvelope },
+      ],
+      executionRecipe: { v: 2, templateVersion: 1, workflow: { t: 'plain', v: inherited }, triggerEvidence: null },
+    });
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected trigger storage operation'); };
+    const autos = createWorkflowTriggerActions({
+      automations: { list: unexpected, listDetails: unexpected, create: unexpected, delete: unexpected,
+        get: async () => savedSet,
+        reconcile: async (_id, write) => {
+          expect(write.expectedTemplateVersion).toBe(savedSet.templateVersion);
+          const retained = savedSet.triggers[0]!;
+          const selected = write.triggers.find(item => item.triggerId === scheduleId);
+          savedSet = AutomationDefinitionDetailSchema.parse({
+            ...savedSet, name: write.name, description: write.description, templateVersion: savedSet.templateVersion + 1,
+            executionRecipe: write.executionRecipe ?? savedSet.executionRecipe,
+            triggers: [selected?.trigger?.kind === 'schedule' ? AutomationTriggerDetailSchema.parse({
+              ...retained, schedule: selected.trigger.schedule, revision: retained.revision + 1,
+            }) : retained, ...savedSet.triggers.slice(1)],
+          });
+          return savedSet;
+        },
+      },
+      newId: () => { throw new Error('The saved triggers keep their identities'); },
+      openContext: async row => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain'
+        ? row.executionRecipe.workflow.v : null,
+      sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+        v: 2, templateVersion, workflow: { t: 'plain', v: context }, triggerEvidence: null,
+      }),
+      resolveWorkflow: unexpected,
+    });
+    const updatedSchedule = AutomationScheduleTriggerSchema.parse({
+      kind: 'schedule', schedule: { ...schedule, everyMs: 120_000 },
+    });
+    const scheduled = await autos.update({ automationId: savedSet.id, triggerId: scheduleId, expectedRevision: savedSet.templateVersion,
+      patch: { trigger: updatedSchedule, approvalProfileId: inherited.approvalProfileId } });
+    expect(scheduled.set.revision).toBe(2);
+    expect(savedSet.triggers[0]).toMatchObject({ schedule: { everyMs: 120_000 } });
+    const renamed = await autos.update({ automationId: savedSet.id, expectedRevision: scheduled.set.revision,
+      patch: { display: { name: 'Process repository changes', description: null },
+        approvalProfileId: inherited.approvalProfileId, approvalProfileChosen: true } });
+    expect(renamed.set.revision).toBe(3);
+    const savedRecipe = savedSet.executionRecipe;
+    if (savedRecipe?.v !== 2) throw new Error('Expected the edited trigger recipe');
+    const webhook = savedSet.triggers.find(item => item.id === triggerId);
+    if (webhook?.kind !== 'pluginEvent') throw new Error('Expected the retained webhook');
+    await expect(edited.harness.coordinate({ ...edited.request, definitionEnvelope: JSON.stringify(savedRecipe.workflow),
+      triggerDefinitionEnvelope: webhook.triggerDefinitionEnvelope })).rejects.toBe(captured);
+    expect(approval(edited.harness.snapshots[0] as WorkflowAcceptedSnapshotV1, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput))
+      .toMatchObject({ required: true, profile: { requestedId: 'builtin:external_restricted' } });
+    expect(approval(defaultExternalSnapshot, SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+      sessionId: 'origin-session', message: 'Workflow event arrived',
+    }).required).toBe(false);
+
+    const original = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'succeeded',
+      origin: { kind: 'automation', automationId: 'automation-1', cause: pluginCause }, acceptedEnvelope: envelope });
+    const replay = createWorkflowRunStorageTestkit({ runId: previousRunId, accountId, machineId, origin: { kind: 'direct' } });
+    const owner = createWorkflowAccountRunActionOwner({
+      resolveAccountId: async () => accountId,
+      storage: { execute: (operation, options) => 'runId' in operation && operation.runId === runId
+        ? original.execute(operation, options) : replay.execute(operation, options) },
+      definitions: { get: async () => { throw new Error('Run Again uses the accepted definition'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness }),
+      normalizeAbsolutePath: path => path,
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      randomBytes: getRandomBytes,
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.start',
+      input: WorkflowRunStartRequestV1Schema.parse({ runId: previousRunId,
+        source: { kind: 'inline', definition: defaultExternalSnapshot.authoredDefinition, replay: { runId } } }),
+      context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId, project } },
+    })).resolves.toMatchObject({ admission: 'created' });
+    const replaySnapshot = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: previousRunId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(replay.acceptedEnvelope()!),
+    });
+    if (replaySnapshot.kind !== 'available') throw new Error('Run Again did not produce an accepted snapshot');
+    expect(approval(replaySnapshot.content, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput)).toMatchObject({
+      required: true, approvalProfileSource: 'outside_start',
+    });
 
     const stale = configureCase(storedProfile(null, 2));
     await expect(stale.harness.coordinate(stale.request)).resolves.toMatchObject({

@@ -1,5 +1,8 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { artifactKindListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -60,12 +63,16 @@ import { resolveWorkflowSessionConversation, createWorkflowInvocationRecoveryObs
 import { createCredentialedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
 import { createWorkflowActionContextResolver } from './workflowActionContext';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import * as cliActionExecutorHarness from '@/session/actions/createCliActionExecutorHarness';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionProjectFilesV1Schema, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListRequestV1Schema,
+  ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1130,8 +1137,26 @@ describe('workflow Session step executor', () => {
     { name: 'reviewed parent covers Agent install before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'approve', readiness: 'install' },
     { name: 'same selection', approvalProfileId: 'builtin:full-trust', review: 'none' },
     { name: 'omitted selection', approvalProfileId: undefined, review: 'none' },
-    { name: 'GitHub webhook launches a restricted Session and delivers into its existing origin', approvalProfileId: undefined,
+    { name: 'GitHub webhook delivers to its existing Session and holds a direct changing Action', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true },
+    { name: 'GitHub webhook preserves the outside hold in Run Again', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, replay: 'outside_start' },
+    { name: 'GitHub webhook preserves its trigger choice in Run Again', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, replay: 'trigger' },
+    { name: 'GitHub webhook refuses agent replay even with a trigger choice that allows the Action', approvalProfileId: undefined,
+      review: 'none', fromWebhook: true, replay: 'trigger', allowingTrigger: true },
+    { name: 'manual Workflow repeats under its step profile', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, replay: 'step', startCause: 'manual',
+      profiles: { step: 'builtin:external_restricted', workflow: 'builtin:full-trust', trigger: undefined } },
+    { name: 'scheduled Workflow repeats under its Workflow profile', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, replay: 'workflow', startCause: 'schedule',
+      profiles: { workflow: 'builtin:external_restricted', trigger: undefined } },
+    { name: 'GitHub webhook holds a changing Action in a child Workflow', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, childWorkflow: true },
+    { name: 'GitHub webhook changing Action uses the Step profile over Workflow and trigger', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, profiles: { step: 'builtin:external_restricted', workflow: 'builtin:full-trust', trigger: 'builtin:apply-safe' } },
+    { name: 'GitHub webhook changing Action uses the Workflow profile over trigger', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, profiles: { workflow: 'builtin:external_restricted', trigger: 'builtin:full-trust' } },
     { name: 'explicit account default overrides external Session creation default', approvalProfileId: null, review: 'none', human: true,
       newSessionApprovalProfileId: 'builtin:external_restricted' },
     { name: 'direct human selection', approvalProfileId: 'builtin:full-trust', review: 'none', human: true },
@@ -1144,10 +1169,31 @@ describe('workflow Session step executor', () => {
     { name: 'skipped optional update status review does not hold Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'none', human: true, readiness: 'update-status' },
   ] as const)('admits native Workflow Session profile selection: $name', async testCase => {
     const { approvalProfileId, review } = testCase;
+    const explicitProfiles = 'profiles' in testCase ? testCase.profiles : undefined;
+    const explicitStepProfile = explicitProfiles && 'step' in explicitProfiles ? explicitProfiles.step : undefined;
+    const replaySource = 'replay' in testCase ? testCase.replay : undefined;
+    const startCause = 'startCause' in testCase ? testCase.startCause : undefined;
+    const allowingTrigger = 'allowingTrigger' in testCase;
+    let triggerProfile = replaySource === 'trigger' ? 'builtin:external_restricted' : explicitProfiles?.trigger;
+    const artifactProfiles = allowingTrigger ? await import('@happier-dev/protocol/actions/approvalProfileArtifactV1') : undefined;
+    const replayDefinitionId = 'c443aa51-af47-454c-b437-326c096e36d5';
     const readinessEvents: string[] = [];
     const launches = installSessionCreationTransport(readinessEvents, 'readiness' in testCase
       && (testCase.readiness === 'install' || testCase.readiness === 'refused'),
       'readiness' in testCase && (testCase.readiness === 'update' || testCase.readiness === 'update-status'));
+    if (allowingTrigger) {
+      // Home reports that this disposable Account has no saved Projects.
+      const post = readiness.post.getMockImplementation()!;
+      readiness.post.mockImplementation(async (url: string, body: unknown) => {
+        if (url.endsWith(PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list')) {
+          ProjectAccountRowListRequestV1Schema.parse(body);
+          return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({
+            status: 'listed', rows: [], coverage: 'complete',
+          }) };
+        }
+        return post(url, body);
+      });
+    }
     if ('readiness' in testCase && testCase.readiness === 'refused') {
       const originalRpc = readiness.callMachineRpc.getMockImplementation()!;
       readiness.callMachineRpc.mockImplementation(async request => request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ
@@ -1158,6 +1204,19 @@ describe('workflow Session step executor', () => {
     const artifacts = new Map<string, { id: string } & Record<string, unknown>>();
     let publish!: (artifactId: string) => void;
     const published = new Promise<string>(resolve => { publish = resolve; });
+    const actionReviews: string[] = [];
+    let reviewWaiting: ((id: string) => void) | undefined;
+    const publishActionReview = (artifactId: string) => {
+      if (!reviewWaiting) { actionReviews.push(artifactId); return; }
+      const resolve = reviewWaiting;
+      reviewWaiting = undefined;
+      resolve(artifactId);
+    };
+    const waitForActionReview = () => {
+      const queued = actionReviews.shift();
+      return queued === undefined ? new Promise<string>(resolve => { reviewWaiting = resolve; }) : Promise.resolve(queued);
+    };
+    const webhookRunId = 'c073014f-f1aa-4694-b412-0ab83addd79d';
     const originalRead = readiness.get.getMockImplementation()!;
     const originalWrite = readiness.post.getMockImplementation()!;
     // Home's real versioned Artifact transport is the review boundary. The
@@ -1195,7 +1254,10 @@ describe('workflow Session step executor', () => {
         const id = String(body.id);
         artifacts.set(id, { ...body, id, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain',
           headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
-        publish(id);
+        if (id !== replayDefinitionId && (!artifactProfiles || body.kind !== artifactProfiles.APPROVAL_PROFILE_ARTIFACT_KIND_V1)) {
+          if (!replaySource && artifacts.size === 1) publish(id);
+          else publishActionReview(id);
+        }
         return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
       }
       if (url.includes('/v1/artifacts/')) {
@@ -1221,26 +1283,83 @@ describe('workflow Session step executor', () => {
       String(url).includes('/features') ? features : { id: 'account-1' }), { status: 200 })));
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
     const settings = accountSettingsParse({ actionsSettingsV1: { v: 1,
-      actions: 'readiness' in testCase && testCase.readiness === 'update-status'
+      actions: allowingTrigger ? { [SESSION_SPAWN_NEW_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } }
+        : 'readiness' in testCase && testCase.readiness === 'update-status'
         ? { 'machines.agents.install.status': { approvalRequiredSurfaces: ['agent'] } }
         : { 'machines.agents.install': { approvalRequiredSurfaces: ['agent'] } },
-      approvalWaivedSurfaces: { 'session.spawn_new': ['agent'],
+      approvalWaivedSurfaces: { ...(allowingTrigger ? {} : { [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'] }),
         ...('readiness' in testCase && testCase.readiness === 'update-status'
           ? { 'machines.agents.install': ['agent'] } : {}) } } });
     setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network', settings,
       rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: Date.now(),
+      ...(artifactProfiles ? { approvalProfileCatalog: [] } : {}),
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
+    if (artifactProfiles) {
+      const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+      const { publishApprovalProfileArtifactChange } = await import('@/settings/profiles/hydrateProfileCatalog');
+      const store = createAccountArtifactStore({ credentials, resolveServerFeaturesSnapshot: async () => features,
+        getAccountEncryptionMode: async () => 'plain' });
+      const choice = await artifactProfiles.executeApprovalProfileArtifactChangeV1(store, { kind: 'create', profile: {
+        name: 'Allow Session creation and Review starts', actions: {}, approvalWaivedSurfaces: {
+          [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'], 'review.start': ['agent'], 'review.new_round': ['agent'], 'workflow.run.start': ['agent'],
+        },
+      } });
+      if (!choice.ok) throw new Error(choice.errorCode);
+      triggerProfile = choice.result.profileChange.id;
+      await publishApprovalProfileArtifactChange({ credentials, id: triggerProfile, profile: choice.profile });
+    }
     const machineId = 'machine-1';
     const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'account-1' });
-    const { executor, deps: actionDeps } = createCliActionExecutorHarness({ credentials, token: credentials.token, sessionId: 'origin-session',
-      serverId: 'server-1', serverIdentityId: 'server-1', serverHttpBaseUrl: resolveServerHttpBaseUrl(), mode: 'plain', ctx: null });
+    const isApprovalExecutionOriginCurrent = 'fromWebhook' in testCase
+      ? createDaemonApprovalExecutionOriginCurrentness({
+        accountId: 'account-1', machineId, serverId: 'server-1',
+        // These ports read the authenticated Home identity and Account state.
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'server-1' }),
+        isAccountCurrent: async () => true,
+        listAccountApiTokens: async () => { throw new Error('The Workflow has no API token'); },
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+        // The modeled requester stays active with its original permission mode.
+        // Production obtains these facts from the daemon's Session tracker.
+        isSessionCallerCurrent: async ({ caller }) => caller.sessionId === 'origin-session',
+        resolveCurrentPermissionMode: async origin => origin.caller.kind === 'session'
+          && origin.caller.sessionId === 'origin-session' ? 'default' : null,
+        resolveCurrentSessionAgentSpawnPolicyV1: async () =>
+          getActiveAccountSettingsSnapshot()?.settings.sessionAgentSpawnPolicyV1 ?? null,
+      }) : undefined;
+    const { executor, deps: actionDeps, observeRecordedApprovalExecution } = createCliActionExecutorHarness({ credentials, token: credentials.token, sessionId: 'origin-session',
+      serverId: 'server-1', serverIdentityId: 'server-1', serverHttpBaseUrl: resolveServerHttpBaseUrl(), mode: 'plain', ctx: null,
+      ...('fromWebhook' in testCase ? {
+        sessionSpawnDirectTargetTransport: {
+          machineId,
+          readMachineMetadataSnapshot: () => ({ status: 'ready' as const, metadataVersion: 1, metadata: {} }),
+          prepare: (request, options) => prepareSessionCreationTarget({ request, signal: options?.signal }),
+          spawnedSession: {
+            spawn: async request => readiness.callMachineRpc({ method: RPC_METHODS.SPAWN_HAPPY_SESSION, request }),
+            resolveSpawnSessionByNonce: async () => ({ status: 'not_found' as const }),
+          },
+        },
+        machineActionDirectTargetTransport: { machineId, invoke: async (method, request, options) => {
+          if (method === RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE || method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+            return await prepareSessionCreationTarget({ request: SessionCreationTargetPreparationRequestV1Schema.parse(request),
+              signal: options?.signal });
+          }
+          return await readiness.callMachineRpc({ method, request });
+        } },
+      } : {}),
+    }, isApprovalExecutionOriginCurrent ? { isApprovalExecutionOriginCurrent } : undefined);
     const action: WorkflowActionExecutor = { executor, buildContext: async execution => ({ ...buildWorkflowActionContext(execution),
       ...(review === 'unavailable' ? { interactivePresentation: 'unavailable' as const } : {}),
       sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
       agentStartContext: { caller: { kind: 'originless', runId: execution.runId, runDepth: 0 },
         baseline: { machineId, directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [],
         callerPermissionCeiling: 'default', workDepthLimit: 4 },
-    }), observeRun: async () => { throw new Error('Session creation must not start an Execution Run'); } };
+    }), ...('fromWebhook' in testCase ? {
+      observeApproval: ({ artifactId, actionRequestId, actionId, signal, workflowTarget }) =>
+        observeRecordedApprovalExecution({ artifactId, signal,
+          ...(workflowTarget ? { workflowTarget } : {}),
+          expectedOrigin: { actionId: actionId ?? SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: actionRequestId,
+            accountId: 'account-1', serverIdentityId: 'server-1', machineId } }),
+    } : {}), observeRun: async () => { throw new Error('Session creation must not start an Execution Run'); } };
     const startup: WorkflowSessionStartup = input => runUnadmittedObservedWorkflowSessionStartup(input, {
         serverId: 'server-1', machineId, observeExecution: operations.observeExecution, rpcContext: {},
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
@@ -1255,6 +1374,7 @@ describe('workflow Session step executor', () => {
       workDepth: 0, originRunId: 'run-profile', machineAdmissionTransport: vi.fn(), action, sessionStartup: startup });
     const originOffers: unknown[] = [];
     let readWebhookProgress: (() => unknown) | undefined;
+    let replayWebhookRun: (() => Promise<void>) | undefined;
     const pending = 'fromWebhook' in testCase ? (async () => {
       const event = normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
         ref: 'refs/heads/main', before: 'a'.repeat(40), after: 'b'.repeat(40), repository: { id: 77, full_name: 'acme/widgets' },
@@ -1267,9 +1387,12 @@ describe('workflow Session step executor', () => {
       const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ ...occurrence, sourceInstanceId: event.sourceInstanceId,
         sourceContractVersion: 1, observationReceivedAt: 1, filter: { version: null, result: 'matched' } });
       const triggerId = AutomationTriggerIdSchema.parse('webhook-startup');
-      const runId = 'c073014f-f1aa-4694-b412-0ab83addd79d';
+      const runId = webhookRunId;
       const automationId = 'automation-1';
-      const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent',
+      const automationCause = AutomationRunCauseSchema.parse(startCause === 'manual' ? { kind: 'manual', invokedAt: 1 }
+        : startCause === 'schedule' ? { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: 1,
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+          evidence: { scheduledFor: 1 } } : { kind: 'trigger', triggerKind: 'pluginEvent',
         triggerId, triggerRevision: 1, occurredAt: evidence.occurredAt,
         occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
         evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
@@ -1288,13 +1411,333 @@ describe('workflow Session step executor', () => {
       const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
       const defineStep = { kind: 'step' as const, document: { text: 'Read this event', references: [], attachments: [] },
         input: [], result: { kind: 'text' as const } };
-      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget }, blocks: [
+      const spawn: WorkflowActionLeafV1 = { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+        executionTarget: { kind: 'literal', value: { serverId: 'server-1', machineId } },
+        directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
+        agentTarget: { kind: 'literal', value: agentTarget },
+      }, ...(explicitStepProfile ? { execution: { approvalProfileId: explicitStepProfile } } : {}) };
+      const childId = '8814db8b-c9df-4083-a0e3-cdfafd6dc29e';
+      const definition: WorkflowDefinitionV1 = { version: 1,
+        inputs: replaySource === 'outside_start' ? [{ name: 'previousRoundContext', valueType: 'json', required: false }] : [],
+        defaults: { agentTarget, ...(explicitProfiles ? { approvalProfileId: explicitProfiles.workflow } : {}) }, blocks: replaySource ? [spawn] : [
         { ...defineStep, id: 'launch', inputMode: 'none', document: { text: '', references: [], attachments: [] },
-          execution: { conversation: { kind: 'fresh' } } },
-        { ...defineStep, id: 'deliver', execution: { conversation: { kind: 'origin_session' } } },
+          execution: { conversation: { kind: 'fresh' }, ...(explicitProfiles ? { approvalProfileId: 'builtin:external_restricted' } : {}) } },
+        ...(explicitProfiles || triggerProfile ? [] : [{ ...defineStep, id: 'deliver', execution: { conversation: { kind: 'origin_session' as const } } }]),
+        ...('childWorkflow' in testCase || explicitProfiles ? [] : [{
+          kind: 'action' as const, id: 'read-action', actionId: 'action.spec.get',
+          input: { id: { kind: 'literal' as const, value: SESSION_SPAWN_NEW_ACTION_ID_V1 } },
+        }]),
+        'childWorkflow' in testCase ? { kind: 'workflow', id: 'child', workflowRef: childId, input: {} } : spawn,
       ] };
-      const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId: 'account-1', machineId,
-        storage,
+      const definitions = await (async () => {
+        if (!replaySource) return;
+        const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+        const { createWorkflowDefinitionActions } = await import('@/session/actions/workflowDefinitions');
+        const definitions = createWorkflowDefinitionActions({ artifactStore: createAccountArtifactStore({ credentials,
+          resolveServerFeaturesSnapshot: async () => features, getAccountEncryptionMode: async () => 'plain',
+        }) });
+        await definitions.create({ definitionId: replayDefinitionId, definition, metadata: { title: 'Webhook replay' } },
+          undefined, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+        return definitions;
+      })();
+      if (replaySource && definitions) replayWebhookRun = async () => {
+        const { randomUUID } = await import('node:crypto');
+        const { createWorkflowRunActionOwner } = await import('@/session/actions/workflowRunActions');
+        const { createWorkflowActionExecutor } = await import('@/session/actions/workflowActionExecutor');
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const { openWorkflowAcceptedSnapshotStoredEnvelopeV1 }
+          = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+        const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+        const { createInMemoryReviewRecordPortV1 } = await import('../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit');
+        const findAttempt = (sourceId: string, runStorage: typeof storage) => {
+          const attempt = runStorage.rows().find(({ index, contentEnvelope }) => {
+            const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
+              v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId: sourceId, recordId: index.id,
+              sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt,
+            }, envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope) });
+            return progress.kind === 'available' && progress.content.invocationPath.blockId === 'spawn'
+              && progress.content.attempt === '0';
+          });
+          if (!attempt) throw new Error('Coordinator did not persist the changing Action attempt');
+          return attempt.index.id;
+        };
+        const open = (id: string, stored: typeof storage) => {
+          const outcome = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id },
+            envelope: parseWorkflowStoredContentEnvelopeV1(stored.acceptedEnvelope()),
+          });
+          if (outcome.kind !== 'available') throw new Error(`No accepted snapshot for ${id}: ${outcome.kind}`);
+          return outcome.content;
+        };
+        const original = open(runId, storage);
+        const stores = new Map([[runId, storage]]);
+        const agentStartContext = {
+          caller: { kind: 'session' as const, sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
+          baseline: { machineId, directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [],
+          callerPermissionCeiling: 'default' as const, workDepthLimit: 4,
+        };
+        const owner = createWorkflowRunActionOwner({
+          resolveAccountId: async () => 'account-1',
+          nativeAccount: { serverId: 'server-1', accountId: 'account-1', isCurrent: async () => true },
+          serverIdentityId: 'server-1', hostExecutionTarget: { machineId, installationId: 'installation-1' },
+          storage: { execute: async (operation, options) => {
+            if (!('runId' in operation)) throw new Error('Expected addressed Run storage');
+            let stored = stores.get(operation.runId);
+            if (!stored) {
+              // Review start and new round choose their Run IDs in the actual owners.
+              stored = createWorkflowRunStorageTestkit({ accountId: 'account-1', runId: operation.runId, machineId, origin: { kind: 'direct' } });
+              stores.set(operation.runId, stored);
+            }
+            return stored.execute(operation, options);
+          } },
+          definitions,
+          resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+          prepareWorkspace: async () => ({ ok: true, workspaceTarget: original.workspaceTarget }),
+          resolveRunReportPolicy: async () => ({ preset: 'important' }),
+          resolveAgentStartContext: async () => agentStartContext,
+          resolveMaterializationContext: async () => ({ effects: {
+            resolveTargetAvailability: async () => true,
+            resolveSessionTarget: async () => ({ address: { serverId: 'server-1', sessionId: 'origin-session' }, machineId }),
+            readActionContract: async actionId => {
+              const parsed = ActionIdSchema.safeParse(actionId);
+              return parsed.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data))) : null;
+            },
+          } }),
+        });
+        const actionId = 'workflow.run.start';
+        const workflowAction = createWorkflowActionExecutor({ definitions, isWorkflowFeatureEnabled: () => true, runs: owner });
+        const reviewRecords = createInMemoryReviewRecordPortV1();
+        const replayExecutor = createActionExecutor({
+          ...actionDeps, workflowAction, reviewRecords: () => reviewRecords,
+          prepareHostReviewedChildren: async request => request.actionId === actionId
+            ? workflowAction.prepareStartApproval({ actionId,
+              input: WorkflowRunStartRequestV1Schema.parse(request.input), context: request.context }, actionDeps)
+            : await actionDeps.prepareHostReviewedChildren?.(request) ?? null,
+        });
+        const target = { kind: 'machine' as const, machineId,
+          project: { machineId, directory: original.workspaceTarget.project.directory } };
+        const occurrencePath = { scope: [], blockId: 'spawn' };
+        const signedPerson = (surface: 'ui' | 'cli', rootActionId: typeof actionId | 'review.new_round',
+          requestId: string): ActionExecutorContext => ({
+          surface, authority: 'present_user', callerPermissionMode: 'default',
+          serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1', runtimeActionMachineId: machineId,
+          actionRequestId: requestId, actionCaller: { kind: 'host' }, externalActionTarget: target,
+          externalActionExecutionAuthorization: { v: 1, token: 'admitted-person-start', binding: {
+            serverIdentityId: 'server-1', accountId: 'account-1', custodianAccountId: 'account-1',
+            authentication: { kind: surface === 'cli' ? 'terminal' : 'account', tokenEpoch: 0 }, machineId, installationId: 'installation-1',
+            actionId: rootActionId, requestId, requestEnvelopeDigest: 'd'.repeat(43), target,
+          }, requesterAccountProjection: { accountId: 'account-1', serverId: 'server-1', accountEncryptionMode: 'plain',
+            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) }),
+            isCurrent: async () => true, readArtifact: async () => null,
+          } },
+        });
+        const replay = async (sourceId: string, mode: 'whole' | 'chosen' | 'test_step' | 'another_round', caller: 'person' | 'cli' | 'agent' | 'board') => {
+          const person = caller !== 'agent';
+          const sourceStore = stores.get(sourceId)!;
+          const source = open(sourceId, sourceStore);
+          const nextId = randomUUID();
+          const next = createWorkflowRunStorageTestkit({ accountId: 'account-1', runId: nextId, machineId, origin: { kind: 'direct' } });
+          stores.set(nextId, next);
+          const requestId = `start:${nextId}`;
+          const edited = mode === 'chosen' || mode === 'test_step';
+          const sourceAttemptId = edited ? findAttempt(sourceId, sourceStore) : undefined;
+          const title = `Edited Session ${nextId}`;
+          const nextDefinition: WorkflowDefinitionV1 = { ...source.authoredDefinition, blocks: source.authoredDefinition.blocks.map(block =>
+            block.id === 'spawn' && block.kind === 'action'
+              ? { ...block, input: { ...block.input, title: { kind: 'literal', value: title } } } : block) };
+          const input = WorkflowRunStartRequestV1Schema.parse({ runId: nextId, source: {
+            kind: 'inline', definition: edited ? nextDefinition : source.authoredDefinition,
+            ...(edited ? { sourceArtifactId: replayDefinitionId } : {}),
+            ...(mode === 'test_step' ? { testStep: { fromOccurrencePath: occurrencePath,
+              seed: { seededFromRunId: sourceId, sourceAttemptId } } }
+              : { replay: mode === 'chosen' ? { intent: 'from_occurrence', runId: sourceId, sourceAttemptId, fromOccurrencePath: occurrencePath }
+                : { runId: sourceId, ...(mode === 'another_round' ? { intent: mode } : {}) } }),
+          } });
+          const context: ActionExecutorContext = person ? signedPerson(caller === 'cli' ? 'cli' : 'ui', actionId, requestId) : {
+            surface: 'agent', authority: 'account_automation', callerPermissionMode: 'default',
+            serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1', runtimeActionMachineId: machineId,
+            actionRequestId: requestId, externalActionTarget: target,
+            actionCaller: agentStartContext.caller, defaultSessionId: 'origin-session', defaultSessionMachineId: machineId,
+            agentStartContext, sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+            approvalProfileId: 'builtin:full-trust',
+          };
+          const before = { launches: launches.length, artifacts: artifacts.size };
+          const execute = () => replayExecutor.execute(actionId, input, context);
+          const result = caller === 'board' ? await (async () => {
+            const [{ act, renderHook }, { useSessionBoardHostActionBindings }] = await Promise.all([
+              import('../../../../ui/sources/dev/testkit/hooks/renderHook'),
+              import('../../../../ui/sources/components/sessions/board/useSessionBoardHostActionBindings'),
+            ]);
+            let admission: ReturnType<typeof execute> | undefined;
+            const board = await renderHook(() => useSessionBoardHostActionBindings({
+              serverId: 'server-1', sessionId: 'origin-session', enabled: true,
+              // Exercise the refusal where the Board's host context reaches the owner.
+              // The App's private Machine invocation currently drops this stamp.
+              execute: (buttonAction, buttonInput, buttonContext) => {
+                admission = replayExecutor.execute(buttonAction, buttonInput, { ...context, ...buttonContext,
+                  externalActionExecutionAuthorization: undefined });
+                return admission;
+              },
+            }));
+            try {
+              await act(async () => {
+                board.getCurrent()('run-again').invoke({ actionId, input });
+                await admission;
+              });
+              if (!admission) throw new Error('The Board button did not reach Run admission');
+              return await admission;
+            } finally { await board.unmount(); }
+          })() : await execute();
+          const explanation = `${caller}, ${mode}, source ${sourceId}: ${result.ok ? 'ok' : result.errorCode}`;
+          if ((caller === 'agent' || caller === 'board') && !startCause) {
+            expect.soft(result, explanation).toMatchObject({ ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false });
+            expect.soft(next.acceptedEnvelope(), explanation).toBeNull();
+            expect.soft(artifacts.size, explanation).toBe(before.artifacts);
+            expect.soft(launches.length, explanation).toBe(before.launches);
+            return null;
+          }
+          if (caller === 'cli' && !result.ok) {
+            expect.soft(result, explanation).toMatchObject({ ok: true, result: { admission: 'created' } });
+            return null;
+          }
+          expect(result, explanation).toMatchObject({ ok: true, result: { admission: 'created' } });
+          expect(artifacts.size, explanation).toBe(before.artifacts);
+          const snapshot = open(nextId, next);
+          if (!startCause) expect.soft(snapshot.origin, explanation).toMatchObject({ outsideStartSourceKind: 'plugin_event' });
+          const selected = snapshot.materializedLeaves.find(leaf => leaf.blockId === 'spawn');
+          if (selected?.kind !== 'action') throw new Error('Replay lost the changing Action');
+          if (replaySource === 'trigger') {
+            expect.soft(selected, explanation).toMatchObject({ approvalProfileSource: 'trigger', selection: { approvalProfileId: triggerProfile } });
+          }
+          return { nextId, next, title, before };
+        };
+
+        // The daemon must actually dispatch each person's replay so the next
+        // seed references an attempt minted by the coordinator, not a fixture.
+        const finishReplay = async (replayed: NonNullable<Awaited<ReturnType<typeof replay>>>, mode: 'whole' | 'chosen' | 'test_step') => {
+          const { nextId, next, before, title } = replayed;
+          const run = readRecord(await next.execute({ operation: 'get', runId: nextId })).run;
+          const revision = readRecord(run).revision;
+          if (typeof revision !== 'number') throw new Error('Storage did not project a Run revision');
+          const pendingReplay = createCoordinator(next, nextId)({
+            runId: nextId, attempt: 0, expectedRevision: revision, causeWorkDepth: 0,
+            accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+          });
+          if (!allowingTrigger) {
+            const held = await Promise.race([waitForActionReview(), pendingReplay]);
+            if (typeof held !== 'string') throw new Error(`Replay did not wait for approval: ${JSON.stringify(held)}`);
+            expect(launches).toHaveLength(before.launches);
+            await expect(actionDeps.approvalsGet!({ artifactId: held, serverId: 'server-1' })).resolves.toMatchObject({
+              status: 'open', executionOriginV1: { approvalProfileSource: replaySource, caller: { kind: 'workflowRun', runId: nextId } },
+            });
+            await expect(executor.execute('approval.request.decide', { artifactId: held, decision: 'approve' }, {
+              surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
+            })).resolves.toMatchObject({ ok: true });
+          }
+          await expect(pendingReplay).resolves.toMatchObject({ state: 'succeeded' });
+          expect(launches).toHaveLength(before.launches + 1);
+          if (mode !== 'whole') expect(launches.at(-1)).toMatchObject({ initialTitle: title });
+        };
+
+        if (startCause) {
+          expect(await replay(runId, 'whole', 'agent')).not.toBeNull();
+          expect(await replay(runId, 'whole', 'person')).not.toBeNull();
+          const parentLeaf = original.materializedLeaves.find(leaf => leaf.blockId === 'spawn');
+          if (parentLeaf?.kind !== 'action') throw new Error('Parent Run did not admit its changing Action');
+          const childId = randomUUID();
+          const child = createWorkflowRunStorageTestkit({ accountId: 'account-1', runId: childId, machineId, origin: { kind: 'direct' } });
+          stores.set(childId, child);
+          const childContext = await action.buildContext({ ...original, runId, workspace: original.workspaceTarget.project,
+            approvalProfileId: parentLeaf.selection.approvalProfileId, workflowApprovalProfileSource: parentLeaf.approvalProfileSource });
+          const { execution: _execution, ...childBlock } = spawn;
+          const childDefinition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget },
+            blocks: [childBlock] };
+          // This control exercises the Run owner's accepted profile source. The
+          // profile can hold the separate Action asking to start this child.
+          await expect(workflowAction({ actionId, input: { runId: childId, source: { kind: 'inline', definition: childDefinition } },
+            context: { ...childContext, externalActionTarget: target, serverId: 'server-1', serverIdentityId: 'server-1',
+              runtimeAccountId: 'account-1', runtimeActionMachineId: machineId, actionRequestId: `start:${childId}` },
+          })).resolves.toMatchObject({ admission: 'created' });
+          expect(open(childId, child).materializedLeaves).toContainEqual(expect.objectContaining({ blockId: 'spawn',
+            approvalProfileSource: replaySource, selection: expect.objectContaining({ approvalProfileId: 'builtin:external_restricted' }) }));
+          return;
+        }
+        if (replaySource === 'outside_start') {
+          await replay(runId, 'whole', 'board');
+          await replay(runId, 'another_round', 'agent');
+          const agentContext: ActionExecutorContext = { ...signedPerson('ui', actionId, 'outside-second-round'),
+            surface: 'agent', authority: 'account_automation', actionCaller: agentStartContext.caller, agentStartContext,
+            externalActionExecutionAuthorization: undefined, approvalProfileId: 'builtin:full-trust',
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+              'review.new_round': ['agent'], 'workflow.run.start': ['agent'],
+            } }),
+          };
+          const beforeRound = [...stores.values()].filter(store => store.acceptedEnvelope() !== null).length;
+          await expect.soft(replayExecutor.execute('review.new_round', { runId }, agentContext))
+            .resolves.toMatchObject({ ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false });
+          expect.soft([...stores.values()].filter(store => store.acceptedEnvelope() !== null)).toHaveLength(beforeRound);
+
+          const terminalReplay = await replay(runId, 'whole', 'cli');
+          if (terminalReplay) {
+            expect(open(terminalReplay.nextId, terminalReplay.next).origin?.authenticatedStarterV1).toMatchObject({
+              requestRef: 'start:' + terminalReplay.nextId,
+            });
+          }
+
+          const signedRound = await replayExecutor.execute('review.new_round', { runId }, {
+            ...signedPerson('cli', 'review.new_round', 'signed-cli-new-round'),
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+              'review.new_round': ['cli'], 'workflow.run.start': ['cli'],
+            } }),
+          });
+          expect.soft(signedRound, JSON.stringify(signedRound)).toMatchObject({ ok: true, result: { admission: 'created' } });
+          if (signedRound.ok) {
+            const signedRoundId = readRecord(readRecord(signedRound.result).run).id;
+            if (typeof signedRoundId !== 'string') throw new Error('Review round did not identify its admitted Run');
+            expect(open(signedRoundId, stores.get(signedRoundId)!).origin).toMatchObject({
+              outsideStartSourceKind: 'plugin_event',
+              authenticatedStarterV1: { requestRef: 'signed-cli-new-round' },
+            });
+          }
+
+        }
+        if (allowingTrigger) {
+          // The outside Workflow chose this profile when setting up its trigger.
+          const context: ActionExecutorContext = { ...await action.buildContext({ ...original, runId,
+            workspace: original.workspaceTarget.project }), externalActionTarget: target,
+            serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1', runtimeActionMachineId: machineId };
+          const child = await replayExecutor.execute('review.start', {
+            target: { kind: 'detached' }, cwd: '/repo', scope: 'repository',
+            instructions: 'Review without modifying files.', reviewers: [
+              { kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' },
+            ],
+          }, { ...context, actionRequestId: 'outside-starts-review' });
+          expect(child, JSON.stringify(child)).toMatchObject({ ok: true });
+          const childId = child.ok ? readRecord(readRecord(child.result).run).id : undefined;
+          if (typeof childId !== 'string') throw new Error('Review start did not admit its child Run');
+          const childStorage = stores.get(childId)!;
+          expect(open(childId, childStorage).origin).not.toHaveProperty('outsideStartSourceKind');
+          // Home stores the Review's terminal state. The accepted Review bytes were written by the real start owner.
+          childStorage.requestControl('cancelled');
+          const nextRound = await replayExecutor.execute('review.new_round', { runId: childId },
+            { ...context, actionRequestId: 'ordinary-review-child-new-round' });
+          expect(nextRound, JSON.stringify(nextRound)).toMatchObject({ ok: true, result: { admission: 'created' } });
+        }
+        for (const mode of ['whole', 'chosen', 'test_step'] as const) {
+          await replay(runId, mode, 'agent');
+          const first = await replay(runId, mode, 'person');
+          if (!first) throw new Error('Present person could not replay');
+          await finishReplay(first, mode);
+          if (mode === 'test_step') continue;
+          await replay(first.nextId, mode, 'agent');
+          const second = await replay(first.nextId, mode, 'person');
+          if (!second) throw new Error('Present person could not replay the replay');
+          await finishReplay(second, mode);
+        }
+      };
+      const createCoordinator = (runStorage: typeof storage, executingRunId: string) => createProductionWorkflowRunCoordinator({
+        token: credentials.token, accountId: 'account-1', machineId, storage: runStorage,
         onCommittedTransition: () => {},
         resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
@@ -1305,6 +1748,12 @@ describe('workflow Session step executor', () => {
         resolveMaterializationHost: async ({ directory, workDepth }) => ({ effects: {
           resolveTargetAvailability: async () => true,
           resolveSessionTarget: async () => ({ address: { serverId: 'server-1', sessionId: 'origin-session' }, machineId }),
+          readActionContract: async actionId => {
+            const parsed = ActionIdSchema.safeParse(actionId);
+            return parsed.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data))) : null;
+          },
+          readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
+            ? { sourceKey: childId, definition: { version: 1, inputs: [], defaults: { agentTarget }, blocks: [spawn] } } : null,
         }, admitLeaf: async (leaf, facts) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, {
           caller: { kind: 'originless', runId, runDepth: workDepth }, baseline: { machineId, directory },
           ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling,
@@ -1316,11 +1765,11 @@ describe('workflow Session step executor', () => {
           sessionInput: {
             enqueue: async () => { throw new Error('The active origin pulls its offer from Workflow storage'); },
             observe: async ({ sessionId, localId, onInputMaterialized }) => {
-              const row = storage.rows().find(({ index }) => index.lifecycle === 'admitting');
+              const row = runStorage.rows().find(({ index }) => index.lifecycle === 'admitting');
               if (!row) throw new Error('Missing durable origin offer');
               const { id: recordId, sequence, parentRecordId, memberOrdinal, attempt } = row.index;
               originOffers.push(openWorkflowProgressStoredEnvelopeV1({
-                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId: executingRunId,
                   recordId, sequence, parentRecordId, memberOrdinal, attempt },
                 envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
               }));
@@ -1330,11 +1779,18 @@ describe('workflow Session step executor', () => {
           },
         },
       });
-      return coordinate({ runId, attempt: 0, expectedRevision: 0, automationId, scopeSessionId: 'origin-session', causeWorkDepth: 0,
+      return createCoordinator(storage, runId)({ runId, attempt: 0, expectedRevision: 0, automationId, scopeSessionId: 'origin-session', causeWorkDepth: 0,
         accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
         automationCause,
-        automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
-        definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
+        ...(startCause ? {} : { automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }) }),
+        ...(triggerProfile ? { triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent',
+            eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+          definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub push', filter: null,
+            maximumObservationAgeMs: 60_000, sourceConfig: {}, defaultApprovalProfileId: triggerProfile },
+        })) } : {}),
+        ...(replaySource ? { workflowDefinitionId: replayDefinitionId } : {}),
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: { ...(replaySource ? {} : { inlineDefinition: definition }),
           workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } }),
       });
     })() : create({ creationKey: `workflow:profile:${testCase.name}`,
@@ -1368,7 +1824,7 @@ describe('workflow Session step executor', () => {
       expect(launches).toHaveLength(0);
       return;
     }
-    if (review === 'approve') {
+    if (review === 'approve' && !replaySource) {
       const first = await Promise.race([published, pending]);
       if (typeof first !== 'string') {
         throw new Error(`Startup escaped review: ${JSON.stringify({ result: first, progress: readWebhookProgress?.(), readinessEvents })}`);
@@ -1412,18 +1868,47 @@ describe('workflow Session step executor', () => {
       return;
     }
     if ('fromWebhook' in testCase) {
+      if (allowingTrigger) {
+        await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
+        expect(launches).toHaveLength(1);
+        expect(artifacts.has(replayDefinitionId)).toBe(true);
+        expect(artifacts.has(triggerProfile!)).toBe(true);
+        expect(artifacts.size).toBe(2);
+        await replayWebhookRun?.();
+        return;
+      }
+      const actionReview = await Promise.race([waitForActionReview(), pending]);
+      if (typeof actionReview !== 'string') {
+        throw new Error(`Changing Action escaped approval: ${JSON.stringify({ result: actionReview, progress: readWebhookProgress?.(), launches: launches.length })}`);
+      }
+      await expect(actionDeps.approvalsGet!({ artifactId: actionReview, serverId: 'server-1' })).resolves.toMatchObject({
+        status: 'open', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        executionOriginV1: { approvalProfileSource: explicitStepProfile ? 'step' : explicitProfiles ? 'workflow' : replaySource ?? 'outside_start',
+          caller: { kind: 'workflowRun', runId: webhookRunId } },
+      });
+      expect(launches).toHaveLength(replaySource ? 0 : 1);
+      if (!replaySource && !('childWorkflow' in testCase) && !explicitProfiles) {
+        expect(readWebhookProgress?.()).toContainEqual(expect.objectContaining({ block: 'read-action', lifecycle: 'completed' }));
+      }
+      const decision = await executor.execute('approval.request.decide', { artifactId: actionReview, decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
+      });
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
       await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
-      expect(originOffers).toMatchObject([{ kind: 'available', content: {
+      if (!replaySource && !explicitProfiles) expect(originOffers).toMatchObject([{ kind: 'available', content: {
         execution: { kind: 'session', sessionId: 'origin-session' },
         input: { renderedText: expect.stringContaining('Read this event') },
       } }]);
+      expect(launches.at(-1)?.sessionCreationCorrespondence?.recipe.approvalProfileId).toBe('builtin:external_restricted');
+      await replayWebhookRun?.();
     } else {
       await expect(pending).resolves.toMatchObject({ sessionId: 'new-session' });
     }
-    expect(launches).toHaveLength(1);
+    if (replaySource) return;
+    expect(launches).toHaveLength('fromWebhook' in testCase ? 2 : 1);
     expect(launches[0]?.approvalProfileId).toBe(approvalProfileId !== undefined ? approvalProfileId
       : 'fromWebhook' in testCase ? 'builtin:external_restricted' : 'builtin:full-trust');
-    expect(artifacts.size).toBe(review === 'approve' ? 1 : 0);
+    expect(artifacts.size).toBe('fromWebhook' in testCase ? 2 : review === 'approve' ? 1 : 0);
     if ('readiness' in testCase && (testCase.readiness === 'update' || testCase.readiness === 'update-status')) {
       expect(readiness.callMachineRpc.mock.calls.filter(([request]) =>
         request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START || request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ)).toHaveLength(0);

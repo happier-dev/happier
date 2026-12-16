@@ -331,8 +331,10 @@ function openBoundAccountTrigger(binding: AutomationTriggerDefinitionBindingV1, 
 const openEvent = (binding: AutomationTriggerDefinitionBindingV1, envelope: unknown, current: AvailableAutomationAccountEncryptionV1,
   storedRead = false, predecessorHistory?: RecoverySelectedResealHistory) => {
     const definition = openBoundAccountTrigger(binding, envelope, current, predecessorHistory);
-    return (storedRead ? createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema)
-      : AutomationEventTriggerDefinitionStoredPayloadV1Schema).parse(definition);
+    if (!storedRead) return AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(definition);
+    const parsed = createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema).safeParse(definition);
+    if (!parsed.success) unavailable();
+    return parsed.data;
   };
 export const readAccountStoredPluginEventTriggerV1 = (row: AutomationDefinitionDetail, triggerId: string,
   current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory) => {

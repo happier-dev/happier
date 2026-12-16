@@ -345,6 +345,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/externalActionTargetSelectors',
     '@happier-dev/protocol/actions/externalLinkActionFamily',
     '@happier-dev/protocol/actions/externalLinkActionIdsV1',
+    '@happier-dev/protocol/actions/externalRestrictedActions',
     '@happier-dev/protocol/actions/fileSaveActionFamily',
     '@happier-dev/protocol/actions/filesystemActionFamily',
     '@happier-dev/protocol/actions/filesystemActionIdsV1',

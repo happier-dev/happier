@@ -11900,13 +11900,37 @@ accept the new receipt. The enablement Action keeps its existing result shape.
 ## Workflow Session and background agent approval profiles (unreleased 0.3)
 
 A newly accepted external Workflow records its implicit approval profile in
-the optional `origin.newSessionApprovalProfileId` field. New Sessions and
-background agents consume that admitted default, including when a parent Workflow
-starts a child. When an Action requires approval, its private execution origin
-retains the admitted default for continuation. Contained Actions keep their own
-approval policy. Delivery to an existing Session keeps that Session's settings.
-A profile explicitly selected on the source or Workflow takes precedence and
-reports a typed refusal if it conflicts with the existing Session.
+the optional `origin.newSessionApprovalProfileId` field. New Sessions,
+background agents and direct Workflow Actions consume that admitted default,
+including in child Workflows. External / Restricted asks before changing state
+or reading sensitive data. Exact saved step approvals answer the implicit
+default. A selected approval profile takes precedence in step, Workflow, trigger
+order, and its own Require still applies. Delivery to an existing Session keeps
+that Session's settings.
+
+Workflow trigger-set updates send the profile control's explicit selection as
+`patch.approvalProfileChoice`, with `null` selecting Account settings. The trigger
+writer sets the persisted `approvalProfileChosen` marker from that choice. Older
+clients may echo the saved `approvalProfileId` and `approvalProfileChosen` in an
+ordinary edit. A different legacy profile value returns `invalid_input` with
+`trigger_approval_profile_choice_required`. When the implicit default requires
+approval, `executionOriginV1.approvalProfileSource` is `outside_start` and the
+existing Run cause supplies the originating event for display.
+
+Admission records the source kind in `origin.outsideStartSourceKind`. Run Again
+and Test Step copy that source when using an admitted Run. A present person can
+replay it under the applicable step, Workflow or trigger profile, or External /
+Restricted when no profile was chosen. An agent receives
+`workflow_outside_replay_requires_person` before a new Run is created. An
+unchanged Review round can continue through the existing round admission.
+App-hosted plugin writes that need Workflow approval are refused when the app
+cannot answer it.
+
+The saved Event in a trigger set can carry `defaultApprovalProfileId`, with
+`null` selecting Account settings. If the private Event definition is unreadable,
+the trigger set keeps that Event and reports `approvalProfileUnavailable: true`.
+An older response can omit both fields. The new response fields require matching
+strict readers during 0.3 development.
 
 Earlier accepted Runs keep their admitted policy and remain readable. Use
 matching 0.3 daemon, UI and Protocol readers for newly accepted Runs and

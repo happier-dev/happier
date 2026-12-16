@@ -53,7 +53,7 @@ import { ExecutableParticipantSelectionV1Schema } from '../discussions/executabl
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
+import { ApprovalProfileIdV1Schema, OutsideWorkflowStartSourceKindV1Schema, WorkflowApprovalProfileSourceV1Schema } from '../actions/approvalProfileIdV1.js';
 import { ActionRequiredAuthoritySchema, ActionSurfaceSchema } from '../actions/metadata.js';
 import { WorkflowDiscussionOriginV1Schema, WorkflowResultDeliveryV1Schema } from './workflowDestinationsV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ReviewedActionChildHttpProofV1Schema,
@@ -179,6 +179,7 @@ export const WorkflowAcceptedParticipantV1Schema = lazyZodSchema(() => z.discrim
 export type WorkflowAcceptedParticipantV1 = z.infer<typeof WorkflowAcceptedParticipantV1Schema>;
 
 export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObject({
+  approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   sourceKey: z.string().check(z.minLength(1)), blockId: z.string().check(z.minLength(1)),
   kind: z.enum(['step', 'action', 'workflow', 'wait', 'code', 'finish']),
   selection: WorkflowStepExecutionSelectionSchema,
@@ -294,7 +295,8 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
     requestRef: ActionRequestAttributionV1Schema.shape.requestRef,
     requester: ActionRequestRequesterV1Schema,
   })),
-  /** Source default admitted for new Sessions and background agents, independent of delivery or contained Action policy. */
+  outsideStartSourceKind: z.optional(OutsideWorkflowStartSourceKindV1Schema),
+  /** Admitted source default for new Sessions, background agents, and contained Actions. Existing Session delivery keeps its own policy. */
   newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),
   /** Invoking policy for contained effects, never a durable present-person grant. */
   actionPolicy: z.optional(z.strictObject({
@@ -302,6 +304,7 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
     authority: ActionRequiredAuthoritySchema,
     actionsSettings: z.optional(ActionsSettingsV1Schema),
     approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+    approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
     approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   })),
 }));

@@ -123,6 +123,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     workflow_workspace_restore_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_workspace_restore_failed: { repair: 'retry', accessibilitySemantics: 'alert' },
     workflow_step_preparation_failed: { repair: 'none', accessibilitySemantics: 'alert' },
+    workflow_outside_replay_requires_person: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_wait_self_dependency: { repair: 'none', accessibilitySemantics: 'alert' },
     ineligible_state: { repair: 'refresh', accessibilitySemantics: 'status' },
     custody_pending: { repair: 'refresh', accessibilitySemantics: 'status' },

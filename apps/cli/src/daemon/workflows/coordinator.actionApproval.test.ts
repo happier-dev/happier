@@ -21,6 +21,38 @@ import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalPro
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 
 describe('workflow built-in Action approval holds', () => {
+  it('lets an explicit Account choice on a Code step override its Workflow profile before launch', async () => {
+    const workspace = { machineId: 'machine', directory: process.cwd(), checkoutRootPath: process.cwd() };
+    const profile = ApprovalProfileV1Schema.parse({ id: 'ask-command', name: 'Ask before commands',
+      actions: { 'machines.command.run': { approvalRequiredSurfaces: ['agent'] } } });
+    let approval: ApprovalRequestV2 | undefined;
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      readApprovalProfile: id => bindApprovalProfileV1([{ id: profile.id, profile,
+        access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } }], id),
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'code-approval' }; },
+    });
+    const coordinator = createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async input => ({ ...buildWorkflowActionContext(input),
+        serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['agent'] } }),
+      }), observeRun: async () => { throw new Error('Authored Code owns its local execution'); } },
+    });
+    const result = await coordinator.run({ runId: 'code-account-choice', inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      origin: { kind: 'direct', authenticatedStarterV1: {
+        requestRef: 'code-account-choice', requester: { serverId: 'home', accountId: 'account' },
+      } },
+      definition: { version: 1, inputs: [], defaults: { approvalProfileId: profile.id }, blocks: [{
+        kind: 'code', id: 'answer', execution: { approvalProfileId: null },
+        code: 'return { outcome: "continue", data: 42 };', timeoutMs: 10_000, input: [],
+      }], finalOutput: { kind: 'result', producer: { blockId: 'answer', scope: { kind: 'current' } }, path: [] } },
+    });
+    expect(approval).toBeUndefined();
+    expect(result).toMatchObject({ state: 'succeeded', finalOutput: { outcome: 'continue', data: 42 } });
+  });
+
   it.each([
     { placement: 'root', selected: undefined, native: false, waived: false, held: false },
     { placement: 'root', selected: 'builtin:apply-safe', native: false, waived: false, held: false },

@@ -24277,6 +24277,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         workspaceUnavailable: "La carpeta seleccionada no existeix o no és accessible en aquesta màquina. Tria una carpeta accessible.",
         workspaceConflict: "La carpeta seleccionada ja no correspon a aquest espai de treball. Torna a seleccionar l’espai de treball.",
         committedRevisionUnavailable: "Aquest flux necessita una revisió confirmada del repositori. Crea un commit del projecte o tria un repositori amb un commit.",
+        outsideReplayRequiresPerson: 'Un esdeveniment extern ha iniciat aquesta execució. Una persona l’ha de tornar a iniciar.',
         waitSelfDependency: 'Això deixaria el flux de treball esperant la conversa que el va iniciar.',
         updateRequired: 'La màquina que ho executa necessita un Happier més nou per acceptar aquest pas.',
         ineligible: 'Aquesta execució ha avançat, així que ja no és possible.',

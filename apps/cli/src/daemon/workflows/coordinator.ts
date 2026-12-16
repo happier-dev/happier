@@ -361,6 +361,7 @@ export type WorkflowActionExecutor = Readonly<{
     origin?: WorkflowAcceptedOriginV1;
     automationCause?: AutomationRunCause;
     approvalProfileId?: string | null;
+    workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
     role?: WorkflowMaterializedLeafV1['role'];
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
   observeRun: (run: ActionCompletionRun, params: Readonly<{ workspace: WorkflowWorkspaceDescriptorV1;
@@ -2638,9 +2639,7 @@ async function executeCodeBlock(
   const selectedLeaf = frozenLeaf
     ? resolveWorkflowAcceptedStepSelectionV1(frozenLeaf, frame.item?.value, context.inputs)
     : undefined;
-  const approvalProfileId = selectedLeaf?.selection.approvalProfileId
-    ?? context.authoredDefinition.defaults.approvalProfileId
-    ?? context.origin?.actionPolicy?.approvalProfileId;
+  const approvalProfileId = selectedLeaf?.selection.approvalProfileId;
   const frozenRole = selectedLeaf?.role;
 
   let actionContext: WorkflowActionApprovalContext | undefined;
@@ -2661,6 +2660,7 @@ async function executeCodeBlock(
       ...(context.origin ? { origin: context.origin } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+      ...(frozenLeaf?.approvalProfileSource ? { workflowApprovalProfileSource: frozenLeaf.approvalProfileSource } : {}),
       ...(frozenRole ? { role: frozenRole } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     }));
@@ -3164,6 +3164,7 @@ async function executeActionBlock(
       ...(context.origin ? { origin: context.origin } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }),
+      ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
       ...(selected.role ? { role: selected.role } : {}),
       ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),

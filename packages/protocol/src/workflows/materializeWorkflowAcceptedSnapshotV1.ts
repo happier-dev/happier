@@ -1,4 +1,5 @@
 import { isWorkflowSessionContentReadActionIdV1 } from '../actions/actionIds.js';
+import { resolveWorkflowApprovalProfileSelectionV1 } from '../actions/approvalProfiles.js';
 import { sealWorkflowTriggerEventValuesV1, type WorkflowTriggerEventOccurrenceV1 } from './workflowTriggerEventReferenceV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
@@ -1081,10 +1082,14 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         }
         throw error;
       }
-      if (!frozen) {
-        const approvalProfileId = leaf.execution?.approvalProfileId !== undefined ? leaf.execution.approvalProfileId
-          : definition.defaults.approvalProfileId !== undefined ? definition.defaults.approvalProfileId
-          : input.context.origin?.actionPolicy?.approvalProfileId;
+      const approvalPolicy = input.context.origin?.actionPolicy;
+      const approvalSelection = frozen ? undefined : resolveWorkflowApprovalProfileSelectionV1({
+        step: leaf.execution?.approvalProfileId,
+        workflow: definition.defaults.approvalProfileId,
+        admitted: { profileId: approvalPolicy?.approvalProfileId, from: approvalPolicy?.approvalProfileSource ?? 'none' },
+      });
+      if (approvalSelection) {
+        const approvalProfileId = approvalSelection.profileId;
         if (approvalProfileId !== undefined) {
           resolved = { ...resolved, selection: { ...resolved.selection, approvalProfileId } };
           for (const choice of boundEngines?.selections ?? []) choice.selection = { ...choice.selection, approvalProfileId };
@@ -1121,7 +1126,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const parsedSelection = WorkflowStepExecutionSelectionSchema.safeParse(selection);
       if (!parsedSelection.success) return invalidInput(leaf.id);
       selection = parsedSelection.data;
+      const approvalProfileSource = frozen?.approvalProfileSource
+        ?? (approvalSelection?.from === 'none' ? undefined : approvalSelection?.from);
       const sidecar: WorkflowMaterializedLeafV1 = { sourceKey, blockId: leaf.id, kind: leaf.kind, selection, executionTarget,
+        ...(approvalProfileSource === undefined ? {} : { approvalProfileSource }),
         ...(boundParticipants?.selections[0] ? { participant: boundParticipants.selections[0].participant } : frozen?.participant
           ? { participant: frozen.participant } : {}),
         authoredWorkspace: frozen?.authoredWorkspace ?? leaf.execution?.workspace ?? { kind: 'inherit' },

@@ -24252,6 +24252,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         workspaceUnavailable: "La cartella selezionata non esiste o non è accessibile su questa macchina. Scegli una cartella accessibile.",
         workspaceConflict: "La cartella selezionata non corrisponde più a questo spazio di lavoro. Seleziona di nuovo lo spazio di lavoro.",
         committedRevisionUnavailable: "Questo workflow richiede una revisione del repository con un commit. Crea un commit del progetto o scegli un repository che ne contenga uno.",
+        outsideReplayRequiresPerson: 'Un evento esterno ha avviato questa esecuzione. Una persona deve avviarla di nuovo.',
         waitSelfDependency: 'Così il flusso di lavoro resterebbe in attesa della conversazione che lo ha avviato.',
         updateRequired: 'La macchina che lo esegue ha bisogno di un Happier più recente per accettare questo passaggio.',
         ineligible: 'Questa esecuzione è andata avanti, quindi non è più possibile.',

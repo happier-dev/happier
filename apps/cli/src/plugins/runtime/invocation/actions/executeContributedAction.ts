@@ -14,11 +14,13 @@ import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/age
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
-import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationIsReadOnlyForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionsSettingsV1, ApprovalExecutionOriginV1, JsonValue, MessageActionAvailableSnapshotV1, MessageActionReferenceV1, PluginMachineExecutionOriginV1, RehydratedPluginContributionPointOperationV1, TargetActionApprovalReplayPlacementV1, UiContributedActionExecuteRequestV1 } from '@happier-dev/protocol';
 import { UiContributedActionExecuteRequestV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
+import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineExecutionRoutingV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -33,8 +35,10 @@ import type { PluginActionHandlerInvocation } from '@happier-dev/plugin-sdk/acti
 
 import type {
   ResolvedActionContribution,
+  ResolvedActionDefinition,
   ResolvedContributionRegistry,
 } from '@/plugins/projection/registry/types';
+import { toActionDefinition } from '@/plugins/projection/registry/normalize/registry';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
 import { resolveActionContribution } from '@/plugins/projection/registry/actions';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
@@ -97,7 +101,9 @@ export type PluginActionExecutionAttempt = Readonly<
 
 export type ClientContributedActionExecutor = (
   request: UiContributedActionExecuteRequestV1,
-  options: Readonly<{ signal?: AbortSignal; clientId?: string; principalAccountId?: string; selectAccountClientCustody?: true }>,
+  options: Readonly<{ signal?: AbortSignal; clientId?: string; principalAccountId?: string; selectAccountClientCustody?: true;
+    /** Origin policy runs after the existing Account/client occurrence selection, before sending. */
+    checkOriginApproval?: (accountDeclaration: PluginActionContributionV2 | undefined) => Extract<PluginActionExecutorResult, { ok: false }> | null }>,
 ) => Promise<PluginActionExecutorResult>;
 
 type PluginActionExecutionRegistry = ResolvedContributionRegistry | ResolvedExecutablePluginRuntimeRegistry;
@@ -628,6 +634,59 @@ export async function executeContributedAction(params: Readonly<{
       actionsSettings: profiledActionsSettings }) : null);
   if (settingsUnavailable) return { matched: true, result: settingsUnavailable };
 
+  // Native consent answers review only. The target's original context still
+  // admits its Session, availability and host-access policy below.
+  const reviewContext = params.reviewedChild
+    ? { ...params.approvalContext, hostReviewedChild: params.reviewedChild }
+    : params.approvalContext;
+  const admittedReviewOperation = params.reviewedChild && contributedActionSettingsId !== null
+    ? readHostReviewedChildOperationV1(reviewContext, contributedActionSettingsId, reviewedInput)
+    : reviewedOperation;
+  const reviewAdmitted = params.reviewedChild && contributedActionSettingsId !== null
+    ? isHostAdmittedReviewedChildPolicyV1(admittedReviewOperation, contributedActionSettingsId, reviewedInput)
+    : hasAdmittedReview;
+  const declarationCaller = params.approvalContext?.actionCaller;
+  const mountedOwnUiAction = invocationSurface === 'ui'
+    && params.approvalContext?.mountedHostedUiAction
+    && declarationCaller?.kind === 'plugin' && declarationCaller.pluginId === pluginId;
+  const declarationAuthority = accountTarget && mountedOwnUiAction
+    ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
+  const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
+  const resolveContributedApproval = contributedActionSettingsId !== null && accountActionsSettings && profiledActionsSettings
+    ? (definition: ResolvedActionDefinition, manifestDefault: boolean, actionInput: unknown,
+        contributedActionWrites: boolean,
+        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1,
+        includeOriginProfile = true) => {
+        const context = { ...reviewContext, surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface : actionSurface };
+        if (!includeOriginProfile) {
+          context.approvalProfileId = undefined;
+          context.approvalProfile = undefined;
+          context.approvalProfileTeamOrGroupDerived = undefined;
+          context.newSessionApprovalProfileId = undefined;
+          context.workflowApprovalProfileSource = undefined;
+          context.sessionApprovalConsents = undefined;
+        }
+        const routing = resolveActionApprovalRouting({ actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: contributedActionSettingsId,
+          contributedActionWrites,
+          spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1), settings: accountActionsSettings,
+          approvalScope: environmentAdmission?.scope ?? undefined,
+          ...(environmentAdmission?.targetApproval ? { targetApproval: environmentAdmission.targetApproval } : {}),
+          defaultSafety: definition.safety, input: admittedReviewOperation ? reviewedInput : actionInput,
+          defaultUiConfirmation: manifestDefault,
+          defaultConfirmation: manifestDefault || sharedRequester && definition.dangerLevel === 'writesRemote'
+            && pluginActionDeclarationRequiresConfirmationForInput(definition, invocationSurface, actionInput, declarationAuthority),
+          reviewAdmitted,
+          approvedOperation: admittedReviewOperation,
+          context,
+        });
+        // The person also chose Ask for this Action's plugin callers; it asks them too.
+        const pluginAsk = ownPressChild && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId,
+          includeOriginProfile ? profiledActionsSettings : accountActionsSettings,
+          { ...context, surface: 'plugin' }, environmentAdmission?.scope ?? undefined) === true;
+        return { routing, required: routing.deciderRequirement ?? (routing.required || routing.uiConfirmationRequired === true || pluginAsk) };
+      }
+    : undefined;
+
   const runtimeRegistry = isExecutablePluginRuntimeRegistry(registry)
     ? registry
     : null;
@@ -708,7 +767,30 @@ export async function executeContributedAction(params: Readonly<{
     // The host-stamped admission names the acting Account; the daemon's client transport
     // reaches only its own Account's Apps, whichever host route invoked this Action.
     const principalAccountId = readActionPrincipalAccountId(params.approvalContext);
+    // The answering app applies its ordinary Account policy. This request carries
+    // no origin profile, and the reverse route cannot replay a required approval.
+    const hasOriginProfile = params.approvalContext?.approvalProfileId != null
+      || params.approvalContext?.approvalProfile?.profile != null
+      || params.approvalContext?.newSessionApprovalProfileId !== undefined;
     return { matched: true, result: await runtimeRegistry.executeClientAction(request.data, {
+      ...(hasOriginProfile && resolveContributedApproval ? {
+        checkOriginApproval: (accountDeclaration: PluginActionContributionV2 | undefined) => {
+          const definition = accountDeclaration ? toActionDefinition(accountDeclaration) : action.definition;
+          const actionInput = request.data.input;
+          // The App's executable parser runs after dispatch. Only a declaration
+          // that is read-only for every input proves this hop cannot change anything.
+          const writes = projectPluginActionReadOnlySideEffectClass(definition.readOnly) !== 'read';
+          const manifestDefault = pluginActionRequiresPresentUserIntent(definition, invocationSurface, actionInput, declarationAuthority);
+          const approval = resolveContributedApproval(definition, manifestDefault, actionInput, writes);
+          if (!approval.required || approval.routing.profile?.status !== 'available') return null;
+          // A conditional confirmation can change after the App parses the input.
+          const appManifestConfirmation = definition.confirmationWhen === undefined && manifestDefault;
+          const appApproval = resolveContributedApproval(definition, appManifestConfirmation, actionInput, writes, undefined, false);
+          return !appApproval.required
+            ? actionHandlerNotStartedFailure('plugin_action_current_intent_unavailable', 'Client Action requires approval on its invoking host')
+            : null;
+        },
+      } : {}),
       ...(expectedContributorOccurrenceId === undefined ? { selectAccountClientCustody: true } : {}),
       ...(params.context.signal ? { signal: params.context.signal } : {}),
       ...(principalAccountId ? { principalAccountId } : {}),
@@ -887,7 +969,6 @@ export async function executeContributedAction(params: Readonly<{
         })
       : params.context.caller;
     const replayPlacement = params.expectedApprovalReplayPlacement;
-    const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
     // Agent and MCP callers get the operation receipt at admission. A live-only Ask
     // then waits inside that operation, held by this daemon (F10, ruling B).
     const admissionResponse = actionSurface !== 'plugin' && (invocationSurface === 'agent' || invocationSurface === 'mcp')
@@ -899,6 +980,7 @@ export async function executeContributedAction(params: Readonly<{
       && (invocationSurface === 'cli' || invocationSurface === 'api')
       ? params.approvalContext?.operationOwnerUpdate : undefined;
     let waitedForApproval = false;
+    let approvalProfileSource: ReturnType<typeof resolveActionApprovalRouting>['approvalProfileSource'];
     // The pressing person reviews in their own UI: the parent carries its review
     // back for a digest-bound re-press. Never a self-approval Artifact.
     const requestCurrentIntent = ownPressChild
@@ -1046,7 +1128,8 @@ export async function executeContributedAction(params: Readonly<{
             ...currentIntentRequest,
             ...(liveOnly ? { approvalInputCustody: 'live_only' } : {}),
             ...(placement ? { replayPlacement: placement } : {}),
-            ...(executionOriginV1 ? { executionOriginV1 } : {}),
+            ...(executionOriginV1 ? { executionOriginV1: approvalProfileSource
+              ? { ...executionOriginV1, approvalProfileSource } : executionOriginV1 } : {}),
             ...(requesterConfirmation ? { requesterConfirmation } : {}),
           });
           return result;
@@ -1063,23 +1146,6 @@ export async function executeContributedAction(params: Readonly<{
         ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
         ?? params.context.operationRpcContext?.callerInputAuthorization,
     )?.savedSecretOperationContext;
-    // Native consent answers review only. The target's original context still
-    // admits its Session, availability and host-access policy below.
-    const reviewContext = params.reviewedChild
-      ? { ...params.approvalContext, hostReviewedChild: params.reviewedChild }
-      : params.approvalContext;
-    const admittedReviewOperation = params.reviewedChild && contributedActionSettingsId !== null
-      ? readHostReviewedChildOperationV1(reviewContext, contributedActionSettingsId, reviewedInput)
-      : reviewedOperation;
-    const reviewAdmitted = params.reviewedChild && contributedActionSettingsId !== null
-      ? isHostAdmittedReviewedChildPolicyV1(admittedReviewOperation, contributedActionSettingsId, reviewedInput)
-      : hasAdmittedReview;
-    const declarationCaller = params.approvalContext?.actionCaller;
-    const mountedOwnUiAction = invocationSurface === 'ui'
-      && params.approvalContext?.mountedHostedUiAction
-      && declarationCaller?.kind === 'plugin' && declarationCaller.pluginId === pluginId;
-    const declarationAuthority = accountTarget && mountedOwnUiAction
-      ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
     const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
     const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
       && binding.accountId === binding.custodianAccountId;
@@ -1181,33 +1247,17 @@ export async function executeContributedAction(params: Readonly<{
       ...(params.expectedApprovalReplayPlacement === undefined
         ? {}
         : { requireCurrentIntent: true as const, approvedEnvironmentScope: params.approvedEnvironmentScope }),
-      ...(contributedActionSettingsId === null || !accountActionsSettings || !profiledActionsSettings
-        ? {}
-        : {
+      ...(resolveContributedApproval ? {
           isApprovalRequiredByActionSettings: (manifestDefault: boolean, parsedInput?: unknown,
-            environmentAdmission?: import('@happier-dev/protocol/actions/actionApprovalPolicy').ActionEnvironmentApprovalScopeAdmissionV1) => {
+            environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => {
             // The target owner parsed this invocation before asking policy.
             // Consent binds its semantic operand, not schema-produced defaults.
-            const routing = resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: contributedActionSettingsId,
-              spec: getActionSpec('action.invoke'), settings: accountActionsSettings,
-              approvalScope: environmentAdmission?.scope ?? undefined,
-              ...(environmentAdmission?.targetApproval ? { targetApproval: environmentAdmission.targetApproval } : {}),
-              defaultSafety: action.definition.safety, input: admittedReviewOperation ? reviewedInput : parsedInput,
-              defaultUiConfirmation: manifestDefault,
-              defaultConfirmation: manifestDefault || sharedRequester && action.definition.dangerLevel === 'writesRemote'
-                && pluginActionDeclarationRequiresConfirmationForInput(action.definition, invocationSurface, parsedInput, declarationAuthority),
-              reviewAdmitted,
-              approvedOperation: admittedReviewOperation,
-              context: { ...reviewContext,
-                surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface : actionSurface,
-              },
-            });
-            // The person also chose Ask for this Action's plugin callers; it asks them too.
-            const pluginAsk = ownPressChild && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId, profiledActionsSettings,
-              { ...reviewContext, surface: 'plugin' }, environmentAdmission?.scope ?? undefined) === true;
-            return routing.deciderRequirement ?? (routing.required || routing.uiConfirmationRequired === true || pluginAsk);
+            const writes = !pluginActionDeclarationIsReadOnlyForInput(action.definition, parsedInput);
+            const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, writes, environmentAdmission);
+            approvalProfileSource = approval.routing.approvalProfileSource;
+            return approval.required;
           },
-        }),
+        } : {}),
       ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
     } as const;
     const projectTargetResult = async (targetResult: Awaited<ReturnType<

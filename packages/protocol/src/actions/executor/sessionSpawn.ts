@@ -11,6 +11,7 @@ import { isAgentCaller } from './callerContext.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { SessionCreationDirectoryApprovalV1Schema, type SessionCreationDirectoryApprovalV1 } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
 import {
+  resolveAutomationRunSourceKindV1,
   resolveDefaultSessionApprovalProfileIdForSource,
   resolveInheritedApprovalProfileIdV1,
   type SessionOriginSourceKindV1,
@@ -130,13 +131,9 @@ function resolveSessionSpawnSourceKind(ctx: ActionExecutorContext): SessionOrigi
   const cause = ctx.actionCaller?.kind === 'automationRun'
     ? ctx.actionCaller.cause
     : ctx.workflowAutomationCause;
-  if (cause?.kind === 'trigger') {
-    if (cause.triggerKind === 'pluginEvent') return 'plugin_event';
-    if (cause.triggerKind === 'schedule') return 'schedule';
-  }
-  if (cause?.kind === 'conversation') return 'external_channel';
-  if (ctx.surface === 'plugin' && ctx.actionCaller?.kind === 'plugin') return 'external_channel';
-  return 'interactive';
+  const sourceKind = resolveAutomationRunSourceKindV1(cause);
+  if (sourceKind === 'interactive' && ctx.surface === 'plugin' && ctx.actionCaller?.kind === 'plugin') return 'external_channel';
+  return sourceKind;
 }
 
 export function buildSessionSpawnNewArgs(
