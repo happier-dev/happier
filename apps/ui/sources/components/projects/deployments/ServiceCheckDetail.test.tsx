@@ -509,17 +509,41 @@ it('lists Check now, Edit and Delete as worded rows of the one phone menu', asyn
   }
 });
 
-it('derives nowMs from observation time instead of calling Date.now() per render in ServiceCheckDetail', async () => {
-  const { row, checkId } = await restoreSavedHttpCheck();
-  const dateNowSpy = vi.spyOn(Date, 'now');
-  const screen = await renderScreen(<ServiceCheckDetail row={row} checkId={checkId} />);
+it('uses current Date.now() instead of stale observation time when nowMs prop is omitted', async () => {
+  const DAY = 86_400_000;
+  const today = Math.floor(NOW / DAY) * DAY;
+  const yesterday = today - DAY;
+  const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  const row = {
+    kind: 'configuredCheck',
+    key: 'check-yesterday',
+    scope: { serverId: 'server-1', accountId: 'account-1' },
+    automationId: 'automation-yesterday',
+    triggerId: 'trigger-yesterday',
+    native: { name: 'acme-api availability', templateVersion: 1, enabled: true, triggers: [] },
+    definitionFacts: { kind: 'loading' },
+    lastResults: {
+      kind: 'available',
+      checks: [
+        {
+          checkId: 'c1',
+          result: { status: 'up', observedAt: yesterday + 60_000, latencyMs: 4, evidence: { kind: 'none' } },
+          history: {
+            lastObservedAt: yesterday + 60_000,
+            uptimePercent: 100,
+            days: [{ dayStartAt: yesterday, up: 10, down: 0, degraded: 0, unknown: 0, uptimePercent: 100 }],
+          },
+        },
+      ],
+    },
+  } as never;
+
+  const screen = await renderScreen(<ItemList><ServiceCheckDetail row={row} /></ItemList>);
   try {
-    await vi.waitFor(() => expect(screen.findByTestId('services.check.settings.address')).not.toBeNull());
-    dateNowSpy.mockClear();
-    for (let i = 0; i < 5; i += 1) {
-      await screen.update(<ServiceCheckDetail row={row} checkId={checkId} />);
-    }
-    expect(dateNowSpy).not.toHaveBeenCalled();
+    const text = screen.getTextContent();
+    // Current day is Nov 15 (Date.now() === NOW), so the 30-day strip starts on Oct 17, not Oct 16 (yesterday's window).
+    expect(text).toContain('Oct 17');
+    expect(text).not.toContain('Oct 16');
   } finally {
     dateNowSpy.mockRestore();
     await screen.unmount();

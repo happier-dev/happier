@@ -225,11 +225,7 @@ export function ServiceCheckDetail(
   const checkNow = useCheckNow(settings?.run ?? null, settings?.observerMachineId ?? null, row.scope);
   const facts = checkNow.latest ? readServiceCheckFacts(row.lastResults, checkNow.latest) : retained;
   const shown = facts.checks.find((check) => check.checkId === (retainedCheckId ?? checkNow.latest?.checkId)) ?? null;
-  const observedAt = shown?.result.observedAt
-    ?? facts.checks.reduce<number | null>((latest, check) =>
-      latest === null || check.result.observedAt > latest ? check.result.observedAt : latest, null);
-  const mountNowRef = React.useRef<number | null>(null);
-  const nowMs = props.nowMs ?? observedAt ?? (mountNowRef.current ??= Date.now());
+  const nowMs = props.nowMs ?? Date.now();
   const shownCheckId = shown?.checkId ?? null;
   const selectedCheckId = props.checkId ?? shownCheckId;
   const serverIdForSubject = row.scope.serverId;
