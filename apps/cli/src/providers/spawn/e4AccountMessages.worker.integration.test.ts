@@ -29,7 +29,7 @@ import { ClaudeSdkQuery } from '../../../../../packages/plugins/claude/src/agent
 import { createClaudeNativeSdkQueryContext } from '../../../../../packages/plugins/claude/src/agent/sdk/nativeExec';
 import * as pinnedHttp from '@/network/pinnedHttp';
 import * as dnsPromises from 'node:dns/promises';
-import { bindAccountMessagesLoopback } from './e4-loopback-destination.mjs';
+import { bindAccountMessagesLoopback } from './e4-loopback-destination';
 
 const input = vi.hoisted(() => ({ mapUrl: undefined as ((url: string) => string) | undefined }));
 vi.mock('@/network/pinnedHttp', async importOriginal => {
@@ -173,6 +173,7 @@ it('uses one version segment in installed Claude and direct background Messages 
       savedSecretCatalogState: 'ready' as const, savedSecretResources: [secretResource],
     });
     const homeOrigin = home.origin;
+    if (!fixture.registry.acquireAgentCatalogEntry) throw new Error('E4 requires the admitted Agent catalog');
     await fixture.registry.acquireAgentCatalogEntry(agentId);
     const models = createRuntimeProviderModelManagementServices({ machineId,
       runtimeStore: createProviderRuntimeStateStore({ happyHomeDir: fixture.happyHomeDir, machineId }),
@@ -197,7 +198,7 @@ it('uses one version segment in installed Claude and direct background Messages 
       const scope = { kind: 'session' as const, sessionId };
       const secretContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: snapshot(),
         serverHttpBaseUrl: homeOrigin, isCurrent: async () => !abort.signal.aborted });
-      return prepareDirectProviderLaunch({ signal: abort.signal, selection, backendTarget, machineId, agentId, scope,
+      return prepareDirectProviderLaunch<never>({ signal: abort.signal, selection, backendTarget, machineId, agentId, scope,
         previousBinding: null, confirmation: null, connectedServices: null, featureEnabled: true, backgroundTaskDirect,
       }, {
         resolvePrerequisites: async () => ({ ok: true }),
@@ -219,7 +220,7 @@ it('uses one version segment in installed Claude and direct background Messages 
         const mapNativeUrl = bindAccountMessagesLoopback(admittedUrl, receiver.origin);
         input.mapUrl = mapNativeUrl;
         expect(() => pinnedHttp.openPinnedHttpStream({ url: 'https://unexpected.invalid/v1/messages',
-          validatedAddresses: ['1.1.1.1'], method: 'POST' })).toThrow('E4 refused');
+          validatedAddresses: ['1.1.1.1'], headers: {}, method: 'POST', signal: abort.signal })).toThrow('E4 refused');
         expect(receiver.captures).toEqual([]);
         const execEnvironment = {
           PATH: process.env.PATH ?? '', HOME: fixture.happyHomeDir, CLAUDE_CONFIG_DIR: fixture.happyHomeDir,

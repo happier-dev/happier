@@ -1,6 +1,5 @@
 // Worker fixture only. Invoke at native Exec or final HTTP dial, after Provider admission.
-/** @param {string} admittedBaseUrl @param {string} listenerUrl @returns {(url: string) => string} */
-export function bindAccountMessagesLoopback(admittedBaseUrl, listenerUrl) {
+export function bindAccountMessagesLoopback(admittedBaseUrl: string, listenerUrl: string): (url: string) => string {
     const base = new URL(admittedBaseUrl);
     const listener = new URL(listenerUrl);
     if (base.origin !== 'https://api.cloudflare.com' || base.username || base.password
