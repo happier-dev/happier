@@ -84,6 +84,7 @@ export const DATABASE_WORKBENCH_SCALE = Object.freeze({ rows: 1_200_000, stateme
 /** Owns only its returned Docker container; never accepts an existing database URL. */
 export async function startDatabaseWorkbenchPostgres(options: Readonly<{
   preloadStatistics?: boolean;
+  image?: string;
   tls?: Pick<EphemeralTlsServerFixture, 'leafCertificatePath' | 'privateKeyPath'>;
 }> = {}) {
   const plan = buildDbContainerPlan({ db: 'postgres', name: `dbw-qa-${randomUUID()}` });
@@ -92,7 +93,7 @@ export async function startDatabaseWorkbenchPostgres(options: Readonly<{
     '--label', `${EXTENDED_DB_OWNER_LABEL}=${extendedDbOwnerToken()}`,
     '--name', plan.name, '--publish', plan.ports.publishSpec,
     ...Object.entries(plan.env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
-    plan.image, ...(options.preloadStatistics === false ? [] : ['-c', 'shared_preload_libraries=pg_stat_statements'])], { env });
+    options.image ?? plan.image, ...(options.preloadStatistics === false ? [] : ['-c', 'shared_preload_libraries=pg_stat_statements'])], { env });
   const containerId = stdout.trim();
   const stop = async () => { await execute('docker', ['stop', containerId], { env }); };
 

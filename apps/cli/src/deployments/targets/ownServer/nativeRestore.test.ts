@@ -749,9 +749,10 @@ describe('native restore adapter', () => {
                             : [mode === 'healthFailure' || mode === 'cancelPublication' ? destination.stagingDatabase : destination.database]);
                     if (mode === 'success' || mode === 'amcheckMissing') {
                         const integrityProbes = events.filter(row => row.argv?.[0] === 'psql'
-                            && row.argv.at(-1) === "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'amcheck')");
+                            && row.argv.at(-1) === "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'amcheck')");
                         expect(integrityProbes.map(row => row.argv.find((arg: string) => arg.startsWith('--dbname='))))
-                            .toEqual(["--dbname=dbname='restore-stage'", "--dbname=dbname='live\\\\db\\'=literal'"]);
+                            .toEqual(["--dbname=dbname='live\\\\db\\'=literal'", "--dbname=dbname='restore-stage'",
+                                "--dbname=dbname='live\\\\db\\'=literal'"]);
                     }
                     expect(events.some(row => row.argv?.includes('--install-missing'))).toBe(false);
                     expect(events.some(row => row.argv?.[0] === 'pg_amcheck' && !row.argv.includes('--version')

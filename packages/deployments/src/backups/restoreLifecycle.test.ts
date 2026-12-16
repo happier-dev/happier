@@ -82,6 +82,7 @@ function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boole
             : { ...complete(), exitCode: options.integrityFails ? 1 : 0 };
         const sql = argv.at(-1) ?? '';
         if (sql.startsWith('SELECT current_user =')) return complete('t');
+        if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension')) return complete('f');
         if (sql.startsWith('SELECT')) return options.unknownObservation && names.has('restore_old') ? { kind: 'outcome_unknown' }
             : complete(JSON.stringify([...names]));
         const match = /ALTER DATABASE "([^"]+)" RENAME TO "([^"]+)"/u.exec(sql);

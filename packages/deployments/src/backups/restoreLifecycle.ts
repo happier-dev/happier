@@ -198,8 +198,23 @@ function literal(value: string) { return `'${value.replaceAll("'", "''")}'`; }
 function service(destination: DeploymentRestoreDatabaseDestinationV1, argv: readonly string[]): DeploymentRestoreNativeRequestV1 {
     return { kind: 'service', service: destination.service, mode: 'exec', argv };
 }
+/** libpq conninfo selects one literal database, including names with spaces or quotes. */
+export function formatPostgresDatabaseConninfo(database: string): string {
+    const escaped = database.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+    return `dbname='${escaped}'`;
+}
+
+export function buildPostgresAmcheckInstallationProbeArgv(database: string): readonly string[] {
+    return postgresSqlArgv(`--dbname=${formatPostgresDatabaseConninfo(database)}`,
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'amcheck')");
+}
+
+function postgresSqlArgv(databaseArgument: string, statement: string): readonly string[] {
+    return ['psql', '-X', '-v', 'ON_ERROR_STOP=1', databaseArgument, '-At', '-c', statement];
+}
+
 function sql(destination: DeploymentRestoreDatabaseDestinationV1, statement: string) {
-    return service(destination, ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '--dbname=postgres', '-At', '-c', statement]);
+    return service(destination, postgresSqlArgv('--dbname=postgres', statement));
 }
 function rename(destination: DeploymentRestoreDatabaseDestinationV1, from: string, to: string) {
     return sql(destination, `ALTER DATABASE ${identifier(from)} RENAME TO ${identifier(to)}`);
@@ -667,6 +682,21 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         try {
             completed(await execute(service(destination, ['createdb', '--maintenance-db=postgres', '--template=template0',
                 `--owner=${role}`, '--', destination.stagingDatabase])));
+            const completeStageImport = (result: DeploymentRestoreNativeResultV1) => completed(result,
+                result.kind === 'completed' && result.exitCode !== 0
+                    && /\bERROR:[ \t]+permission denied to create extension "amcheck"[ \t]*(?:\r?\n|$)/.test(result.stderr ?? '')
+                    ? { phase: 'restore.import', errorClass: 'Error', errorCode: 'restore_failed', httpStatus: null,
+                        nativeErrorReason: DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1 } : undefined);
+            let preinstalledAmcheck = false;
+            if (destination.databaseExists && input.sourceFormat === 'postgresCustom') {
+                const installed = completed(await execute(service(destination,
+                    buildPostgresAmcheckInstallationProbeArgv(destination.database))));
+                if (installed.stdoutTruncated || !['t', 'f'].includes(installed.stdout.trim())) refuse('outcome_unknown');
+                preinstalledAmcheck = installed.stdout.trim() === 't';
+                if (preinstalledAmcheck) completeStageImport(await execute(service(destination, postgresSqlArgv(
+                    `--dbname=${formatPostgresDatabaseConninfo(destination.stagingDatabase)}`,
+                    'CREATE EXTENSION IF NOT EXISTS amcheck'))));
+            }
             const authority = completed(await execute({ kind: 'service', mode: 'exec', service: destination.service,
                 argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--username=${role}`, `--dbname=${destination.stagingDatabase}`, '-At', '-c',
                     `SELECT current_user = ${literal(role)} AND ${postgresqlBoundedLoginAuthoritySql} FROM pg_catalog.pg_roles WHERE rolname = current_user`],
@@ -675,19 +705,16 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             const consumer = { mode: 'exec' as const, service: destination.service, environmentOverrides,
                 argv: [input.sourceFormat === 'postgresSql' ? 'psql' : 'pg_restore', `--username=${role}`,
                     ...(input.sourceFormat === 'postgresSql' ? ['-X', '-v', 'ON_ERROR_STOP=1', '--single-transaction']
-                        : ['--no-owner', '--no-acl', '--clean', '--if-exists', '--exit-on-error', '--single-transaction']),
+                        // Preserve the admin-owned extension across the cleanup and comment passes.
+                        : ['--no-owner', '--no-acl', ...(preinstalledAmcheck ? ['--no-comments'] : ['--clean', '--if-exists']),
+                            '--exit-on-error', '--single-transaction']),
                     `--dbname=${destination.stagingDatabase}`] };
             const imported = await execute(input.source.kind === 'upload'
                 ? { kind: 'restoreUpload', source: input.source, consumer }
                 : { kind: 'restoreStream', producer: buildResticRequestV1({ environmentId: input.source.environmentId,
                     access: input.access ?? refuse('backup_required'), command: { kind: 'dump', snapshotId: input.source.snapshot.snapshotId,
                         path: path ?? refuse('backup_integrity_failed') } }), consumer });
-            const amcheckCreateDenied = imported.kind === 'completed' && imported.exitCode !== 0
-                && /\bERROR:[ \t]+permission denied to create extension "amcheck"[ \t]*(?:\r?\n|$)/.test(imported.stderr ?? '');
-            const restored = completed(imported, amcheckCreateDenied ? {
-                phase: 'restore.import', errorClass: 'Error', errorCode: 'restore_failed', httpStatus: null,
-                nativeErrorReason: DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1,
-            } : undefined);
+            const restored = completeStageImport(imported);
             if (input.source.kind !== 'upload' && (restored.producer?.exitCode !== 0
                 || restored.producer.checksumSha256 !== input.source.producerChecksumSha256
                 || restored.producer.bytes !== input.source.totalBytesProcessed)) refuse('backup_integrity_failed');

@@ -679,6 +679,13 @@ both Environments would use the same data. To create a separate Environment,
 start from a copy of the Compose file and give it its own volume. Changing the
 volume in the source Compose file can detach the source's existing data.
 
+For an own-server PostgreSQL restore from a custom archive, Happier checks
+whether the current database already uses `amcheck`. When it does, Happier
+installs `amcheck` in the fresh staging database and verifies the restored
+data before activation. The archive runs with restricted permissions. If an
+archive requires an extension the restore role cannot install, the current
+database stays active and Happier reports the extension refusal.
+
 ### Back up a managed PostgreSQL database
 
 In unreleased 0.3 development, you can back up one linked managed PostgreSQL

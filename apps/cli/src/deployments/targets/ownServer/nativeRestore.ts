@@ -5,7 +5,7 @@ import type { DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
 import type { DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentRestoreUploadFormatV1, DeploymentRestoreUploadSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { prepareDeploymentRestoreV1, confirmDeploymentRestoreV1, recoverDeploymentRestoreV1, runDeploymentBackupV1, resolveDeploymentRestoreCaptureV1,
-    deploymentRestoreStepProgressV1,
+    deploymentRestoreStepProgressV1, buildPostgresAmcheckInstallationProbeArgv, formatPostgresDatabaseConninfo,
     type DeploymentRestorePrepareInputV1, type DeploymentRestoreConfirmInputV1,
     type DeploymentRestorePrepareReceiptV1, type DeploymentRestoreResultV1,
     type DeploymentRestoreNativeRequestV1, type DeploymentRestoreNativeResultV1,
@@ -92,12 +92,8 @@ const completedControl = { kind: 'completed' as const, exitCode: 0, stdout: '', 
  * Positional conninfo selects ONE literal database, unlike --database patterns.
  * https://www.postgresql.org/docs/15/libpq-connect.html#LIBPQ-CONNSTRING
  */
-function databaseConninfo(database: string): string {
-    const escaped = database.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
-    return `dbname='${escaped}'`;
-}
 function integrityCommand(database: string): readonly string[] {
-    return ['pg_amcheck', '--no-password', databaseConninfo(database)];
+    return ['pg_amcheck', '--no-password', formatPostgresDatabaseConninfo(database)];
 }
 
 type NativeRestoreServiceInput = Pick<OwnServerNativeRestoreInput, 'project' | 'activation' | 'io' | 'render' | 'context' | 'readDatabaseUsername'>;
@@ -332,8 +328,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                     }));
                     case 'integrity': {
                         const installed = await executeAdmittedServiceCommand(await admitService(request.service,
-                            ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${databaseConninfo(request.database)}`, '-At', '-c',
-                                "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'amcheck')"]));
+                            buildPostgresAmcheckInstallationProbeArgv(request.database)));
                         if (installed.kind !== 'completed' || installed.exitCode !== 0) return installed;
                         if (installed.stdout.trim() === 'f' && !installed.stdoutTruncated) return { kind: 'unavailable',
                             reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' } satisfies DeploymentRestoreNativeResultV1;
@@ -496,7 +491,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                 }
                 return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({
                     producer: await admitService(source.service,
-                        ['pg_dump', '-Fc', '--no-owner', '--no-acl', databaseConninfo(selected.database)]),
+                        ['pg_dump', '-Fc', '--no-owner', '--no-acl', formatPostgresDatabaseConninfo(selected.database)]),
                     consumer: await admitRestic(request),
                 }));
             });
@@ -714,7 +709,7 @@ export async function executeOwnServerNativeRestore(factory: OwnServerNativeRest
                 // Rollback has yet to reactivate the retained application. Confirm the
                 // restored database directly while the failed release is still installed.
                 const probe = await native.execute({ kind: 'service', mode: 'exec', service: request.service,
-                    argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${databaseConninfo(destination.database)}`, '-At', '-c', 'SELECT 1'] });
+                    argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${formatPostgresDatabaseConninfo(destination.database)}`, '-At', '-c', 'SELECT 1'] });
                 return { kind: 'health', status: probe.kind !== 'completed' || probe.stdoutTruncated ? 'unknown'
                     : probe.exitCode !== 0 ? 'unhealthy' : probe.stdout.trim() === '1' ? 'healthy' : 'unknown' };
             } });

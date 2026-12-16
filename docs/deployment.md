@@ -4993,8 +4993,11 @@ restore producers, and leaves deployment receipts and the active code pointer
 unchanged. Its signed native admission admits the Source/deployer once and scopes
 capture/current-generation reads and installed-secret acquisition to that job.
 PostgreSQL integrity uses the engine's `pg_amcheck` default corruption checks
-when the amcheck extension is already installed; it never installs extensions or
-elevates the restore operator. Its supported object scope
+when the amcheck extension is already installed. An own-server custom archive
+restore into a destination that already uses amcheck installs amcheck on the fresh
+staging database using the native administration connection before importing.
+PostgreSQL imports the archive under the restricted staging role and skips archive
+comments to preserve the admin-owned extension. Its supported object scope
 is documented by [PostgreSQL](https://www.postgresql.org/docs/15/app-pgamcheck.html).
 An absent extension returns `kind: restored`, `verified: false`, and
 `integrity: { kind: unavailable, reason: amcheck_extension_missing,
