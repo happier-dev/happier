@@ -466,7 +466,9 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
             actorUserId: owner.id, sessionId: session.id, localId: automaticLocalId,
             ciphertext: "automatic-steer", requestedAction: { v: 1, kind: "steer_if_active" },
         })).resolves.toMatchObject({ ok: true });
-        await claimWithAcceptance([localId]);
+        await expect(claimWithAcceptance([localId])).resolves.toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: "waiting_for_predecessor",
+        });
         await expect(db.sessionPendingMessage.findUniqueOrThrow({
             where: { sessionId_localId: { sessionId: session.id, localId: automaticLocalId } },
         })).resolves.toMatchObject({ status: "queued", deliveryState: null });
