@@ -64,7 +64,7 @@ function openShell({
       .toLowerCase(),
     themeColor: [...document.querySelectorAll('meta[name="theme-color"]')]
       .filter(applies)
-      .map((meta) => meta.getAttribute('content')),
+      .map((meta) => meta.getAttribute('content')?.toLowerCase()),
     poster: [...document.querySelectorAll('link[rel="preload"][as="image"]')]
       .filter(applies)
       .map((link) => link.getAttribute('href')),
@@ -95,8 +95,7 @@ describe('the launch shell’s first frame', () => {
       systemDark: false,
     });
     expect(shell.canvas).toBe(canvas.dark);
-    expect(shell.themeColor).toHaveLength(1);
-    expect(shell.themeColor[0]?.toLowerCase()).not.toBe('#f5f5f5');
+    expect(shell.themeColor).toEqual([canvas.dark]);
   });
 
   it('is light when the device prefers light on a dark system', () => {
@@ -106,7 +105,7 @@ describe('the launch shell’s first frame', () => {
     });
     expect(shell.canvas).toBe(canvas.light);
     expect(openShell({ stored: { themePreference: 'light' }, systemDark: true, reducedMotion: true }).poster).toEqual(['/launch-planet-light.png']);
-    expect(shell.themeColor).toEqual(['#F5F5F5']);
+    expect(shell.themeColor).toEqual([canvas.light]);
   });
 
   it('follows the system when the preference is adaptive, unset or unreadable', () => {

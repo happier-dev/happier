@@ -20,6 +20,8 @@ import { deriveHoverInk, deriveSelectionFocusInk, deriveTabInk } from './selecti
 import { deriveTraySurface, deriveWarmSurface } from './warmSurface';
 import { DEFAULT_THEME_STYLE_SCALES } from './themeStyleScales';
 import { createVerticalGradient } from './verticalGradient';
+// Read before any app code runs too: the launch page (tools/launch/buildLaunchShellTheme.mjs).
+import navigationCanvas from './navigationCanvas.json';
 
 // The opt-in glass composer is a large surface, so its top inner-shadow reads a
 // touch stronger than on the small floating chrome (tab bar / jump-to-bottom).
@@ -130,7 +132,7 @@ const lightThemeBase = {
             },
         },
         background: {
-            canvas: '#F8F8F7',
+            canvas: navigationCanvas.light,
         },
         surface: {
             base: HAPPIER_DEFAULT_SURFACE_COLORS.light.background,
@@ -552,7 +554,7 @@ const darkThemeBase = {
         // Dark is layered, not inverted: the navigation plane (canvas) < the page (base) < cards < the composer < floating
         // surfaces, so the page stands above the plane as it does on light (owner 2026-12-12), each a small step of light up (cards and floating fills derive in `raisedEdge.ts`).
         background: {
-            canvas: '#171716',
+            canvas: navigationCanvas.dark,
         },
         surface: {
             base: HAPPIER_DEFAULT_SURFACE_COLORS.dark.background,
