@@ -215,6 +215,58 @@ it('keeps the step-2 name in round 2 and says why it did not finish (U8 R5 P7, r
   } finally { await screen.unmount(); }
 });
 
+it('says Stopped once for every reviewer a stopped round withdrew, and keeps the cause of one that had failed', async () => {
+  const { createReviewRecordPortV1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+  const { ReviewReviewerOutcomeV1Schema } = await import('@happier-dev/protocol/reviews/reviewPublicationEvidence');
+  const reviewId = 'stopped-round';
+  // The real record port in memory settles the round as the stopped Workflow does.
+  let row: Awaited<ReturnType<Parameters<typeof createReviewRecordPortV1>[0]['read']>> = null;
+  const records = createReviewRecordPortV1({ read: async () => row,
+    create: async input => (row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }),
+    update: async input => {
+      row = { ...row!, header: input.header, body: input.body, revision: { headerVersion: 2, bodyVersion: row!.revision.bodyVersion + 1 } };
+      return { ok: true, revision: row.revision };
+    } });
+  const { reviewRound } = await records.start({ reviewId, title: 'Code review', subjectKind: 'repository', sourceKind: 'workflow',
+    reviewerIds: ['agent', 'engine', 'failed'], reviewerDisplayNames: { agent: 'claude', engine: 'codex', failed: 'opencode' }, startedAt: 1 });
+  // What the daemon's `collectWorkflowReviewRoundOutcomes` returns on a whole-round Stop: an Agent's withdrawn input
+  // carries `session_input_cancelled`, a review engine carries no code. That module is daemon-only, so these are supplied.
+  await records.settle({ ...reviewRound, outcome: 'cancelled', finishedAt: 9, runs: [], reviewerOutcomes: [
+    { key: 'agent', outcome: 'cancelled', errorCode: 'session_input_cancelled' },
+    { key: 'engine', outcome: 'cancelled' },
+    { key: 'failed', outcome: 'failed', errorCode: 'provider_model_not_found' },
+  ].map(outcome => ReviewReviewerOutcomeV1Schema.parse(outcome)) });
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://stopped-round.test', request: async url =>
+    new URL(String(url)).pathname === '/v1/reviews/comments' ? Response.json({ items: [], cursor: null }) : Response.json({}, { status: 404 }) });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Code review', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Code review' }, body: JSON.stringify({ v: 1, rounds: (await records.read(reviewId))!.rounds }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const textOf = (id: string) => screen.findByTestId(id)?.findAll(node => typeof node.type === 'string')
+    .flatMap(node => node.children).filter((child): child is string => typeof child === 'string').join(' ') ?? '';
+  const stopped = t('reviewWalkthrough.collection.stateCancelled');
+  const errorCodes = (id: string) => screen.findByTestId(`review-detail:run:${id}`)?.findAllByType(SurfaceStateCard)
+    .map(card => card.props.diagnosticCode);
+  try {
+    await vi.waitFor(() => expect(textOf('review-detail:participant:agent')).toContain(stopped));
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
+    expect(textOf('review-detail:run:failed')).toContain(t('settingsProviders.errors.modelNotFoundTitle'));
+    expect(errorCodes('failed')).toEqual(['provider_model_not_found']);
+    // The outcome is the whole story: no error card for the withdrawn input, and the word once.
+    for (const id of ['agent', 'engine']) {
+      expect.soft(textOf(`review-detail:run:${id}`)).toContain(stopped);
+      expect.soft(textOf(`review-detail:run:${id}`)).not.toContain(joinHappierFacts(stopped, stopped));
+      expect.soft(errorCodes(id)).toEqual([]);
+    }
+  } finally { await screen.unmount(); }
+});
+
 it('lets a running Review be stopped through its run, lists its running reviewer with a way to its run, and says nothing was found yet (U8 R6 RN1, RN2)', async () => {
   const reviewId = 'running-review';
   const runId = '33333333-3333-4333-8333-333333333333';

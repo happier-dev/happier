@@ -70,6 +70,8 @@ type ReviewerReason = ReviewRoundReviewerOutcomeV1['reason'];
  */
 export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefined): string | null {
   if (!reason) return null;
+  // Stopping a round withdraws its reviewers' own work, so the code saved beside it is how, not a cause.
+  if (reason.run === 'cancelled') return t('reviewWalkthrough.detail.reasonStopped');
   if (reason.errorCode) {
     const message = resolveActionExecutionFailureMessage({ ...reason, ok: false,
       errorCode: reason.errorCode, error: reason.error ?? reason.errorCode }, '');
@@ -82,7 +84,6 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
     ...(issue ? { runtimeIssueV1: issue } : {}) }) : null;
   if (failure?.summary) return failure.summary;
   if (reason.run === 'launch_failed') return t('reviewWalkthrough.detail.reasonLaunchFailed');
-  if (reason.run === 'cancelled') return t('reviewWalkthrough.detail.reasonStopped');
   if (reason.materialization) return t('reviewWalkthrough.detail.reasonFindingsNotSaved');
   if (reason.reviewOutcome === 'partial') return t('reviewWalkthrough.detail.reasonStoppedEarly');
   if (reason.reviewOutcome === 'failed' || reason.reviewOutcome === 'unavailable') return t('reviewWalkthrough.detail.reasonNoResult');
@@ -289,9 +290,10 @@ export function projectReviewRoundReviewers(
       reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds, reviewerOutcomes: round.reviewerOutcomes }]);
     return round.reviewerOutcomes.map(reviewer => ({
       reviewerId: reviewer.reviewerId, ...reviewRoundReviewerIdentity(named, reviewer.reviewerId, roster ?? named),
-      outcome: reviewer.outcome, reason: reviewRoundReviewerReasonWords(reviewer.reason),
+      // A stopped reviewer's outcome already says so; it has no further cause and no failure.
+      outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason),
       // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details, unless it names the same code.
-      ...(reviewer.reason?.errorCode ? { failure: readActionFailureEnvelope({ ...reviewer.reason, ok: false,
+      ...(reviewer.reason?.errorCode && reviewer.reason.run !== 'cancelled' ? { failure: readActionFailureEnvelope({ ...reviewer.reason, ok: false,
         ...(reviewer.reason.runtimeIssue && reviewer.reason.runtimeIssue.code !== reviewer.reason.errorCode ? { details: {
           ...(typeof reviewer.reason.details === 'object' && reviewer.reason.details !== null ? reviewer.reason.details : {}),
           errorCode: reviewer.reason.runtimeIssue.code } } : {}) }) ?? undefined } : {}),
