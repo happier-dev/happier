@@ -1302,8 +1302,6 @@ jobs:
       - promote_cli_binaries
       - verify_candidates
     if: needs.trusted_decisions.result == 'success' && always() && inputs.dry_run != true && needs.plan.outputs.publish_homebrew_tap_needed == 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && (needs.promote_cli_binaries.result == 'success' || needs.plan.outputs.resume_cli_rolling_complete == 'true') && (needs.publish_cli_binaries.outputs.version || needs.plan.outputs.resume_cli_version) != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
