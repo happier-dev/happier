@@ -19,7 +19,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { fetchSessionRetentionSummary, type SessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
-import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { useAccountPlan, useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -34,6 +34,8 @@ const DAY_MS = 86_400_000;
 const RIBBON_GUIDE_DAYS = 30;
 
 const selectData = (entry: AccountPlanEntry) => entry.data;
+/** The read settled with no plan to show (refused or failed before any success): no card is coming. */
+const selectSettledWithoutPlan = (entry: AccountPlanEntry) => entry.data === null && (entry.status === 'unavailable' || entry.status === 'error');
 
 /** Export is one sheet; this section opens it on "everything", with the history's session count for its bar. */
 function exportEverything(totalSessions: number | null): void {
@@ -61,23 +63,25 @@ function useRetentionSummaryOnOpen(enabled: boolean): SummaryState {
 
 /**
  * Settings › Storage: your history on this server (plan 04 U3, moved from Plans by plans-system r2). The stats, the
- * ribbon of sessions against this plan's period and what leaves next; the way out (export, local history) is the group under it. Mounted
- * only where the `plans` bit is on, so a default server issues no plan read from Storage.
+ * ribbon of sessions against this plan's period and what leaves next, then the way out (export, local history), all one
+ * section under one heading. The plan read runs only where the `plans` bit is on, so a default server issues no plan read
+ * from Storage.
  */
 export function PlanHistorySection() {
     const visibility = usePlanSurfaceVisibility();
-    return visibility.plans ? <PlanHistoryBody /> : <YourHistoryGroup totalSessions={null} />;
+    return visibility.plans ? <PlanHistoryBody /> : <YourHistoryGroup title={t('planSurface.yourHistoryTitle')} totalSessions={null} />;
 }
 
 /**
- * The way out, on every server: export everything, and the agent logs kept on your machines. Under the history card it
- * continues that section, so the page never shows "Your history" beside "Your history on this server".
+ * The history section: the plan's card when there is one, then the way out on every server (export everything, and the
+ * agent logs kept on your machines) as its rows.
  */
-function YourHistoryGroup(props: Readonly<{ totalSessions: number | null; continuesHistory?: boolean }>) {
+function YourHistoryGroup(props: Readonly<{ title: string; totalSessions: number | null; children?: React.ReactNode }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
     return (
-        <ItemGroup testID="plan-your-history" {...(props.continuesHistory ? { header: 'none' as const } : { title: t('planSurface.yourHistoryTitle') })}>
+        <ItemGroup testID="plan-your-history" title={props.title}>
+            {props.children}
             <Item
                 testID="plan-export-everything"
                 title={t('planSurface.exportEverything')}
@@ -100,21 +104,23 @@ function YourHistoryGroup(props: Readonly<{ totalSessions: number | null; contin
 export function PlanHistoryBody() {
     const { theme } = useUnistyles();
     const data = useAccountPlan(selectData);
+    const settledWithoutPlan = useAccountPlanValue(selectSettledWithoutPlan);
     const { serverUrl } = useActiveServerSnapshot();
     const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
     const compact = useDeviceType() === 'phone';
     const showRetention = data !== null && (isOfficialCloud || data.limits.sessionRetentionDays !== null);
     const summaryState = useRetentionSummaryOnOpen(showRetention);
-    if (!data) return <YourHistoryGroup totalSessions={null} />;
+    // The server's history heading leads while the plan reads, so the common case (a card) never retitles on arrival.
+    const serverTitle = t(isOfficialCloud ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle');
+    if (!data) return <YourHistoryGroup title={settledWithoutPlan ? t('planSurface.yourHistoryTitle') : serverTitle} totalSessions={null} />;
     const summary = showRetention ? summaryState.summary : null;
     const { sessionRetentionDays: sessionsPeriod, pinnedSessions: pinLimit } = data.limits;
     // Stored files are not history: the page's Artifact limit row above states them against the same limit.
     const showHistory = showRetention || pinLimit !== null;
     return (
-        <>
-        {showHistory ? (
-        <LeavingSessionsProvider enabled={showRetention}>
-        <ItemGroup title={t(isOfficialCloud ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle')}>
+        <YourHistoryGroup title={showHistory ? serverTitle : t('planSurface.yourHistoryTitle')} totalSessions={summary?.sessions ?? null}>
+            {showHistory ? (
+            <LeavingSessionsProvider enabled={showRetention}>
             <View style={[styles.historyTop, compact ? styles.historyTopCompact : null]} testID="plan-history-stats">
                 {summary ? (
                     <View style={styles.stat}>
@@ -173,11 +179,9 @@ export function PlanHistoryBody() {
             </View>
             </>
             ) : null}
-        </ItemGroup>
-        </LeavingSessionsProvider>
-        ) : null}
-        <YourHistoryGroup totalSessions={summary?.sessions ?? null} continuesHistory={showHistory} />
-        </>
+            </LeavingSessionsProvider>
+            ) : null}
+        </YourHistoryGroup>
     );
 }
 

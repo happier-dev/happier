@@ -114,7 +114,7 @@ function publishPlansFeatures(serverId: string, paid: boolean, supporter = true)
 }
 
 describe('PlanSupporterScreen', () => {
-    let respond: () => Response;
+    let respond: () => Response | Promise<Response>;
     let leaving: () => Response;
     let summary: () => Response;
     let planReads = 0;
@@ -753,6 +753,50 @@ describe('PlanSupporterScreen', () => {
         expect(screen.root.findAllByProps({ testID: 'plan-export-everything' }).length).toBeGreaterThan(0);
         expect(texts(screen.root as never)).not.toContain('Your history on this server');
         expect(texts(screen.root as never).split(' | ')).toContain('Your history');
+    });
+
+    const planWith = (planLimits: AccountPlanResponseV1['limits'], usage: AccountPlanResponseV1['usage']) => () =>
+        Response.json({ ...freeOnCloud([]), limits: planLimits, usage });
+    it.each([
+        ['pins only', planWith(limits(null, null, 5), { pinnedSessions: 0, artifactStorageBytes: null }), 'planSurface.selfHistoryTitle'],
+        ['a history period', planWith(limits(60, 7, 50), { pinnedSessions: 3, artifactStorageBytes: null }), 'planSurface.selfHistoryTitle'],
+        ['files only', planWith({ ...limits(null, null, null), artifactStorageBytes: 65_536 }, { pinnedSessions: 0, artifactStorageBytes: 4_880 }), 'planSurface.yourHistoryTitle'],
+        ['a failed first read', () => new Response('down', { status: 503 }), 'planSurface.yourHistoryTitle'],
+    ] as const)('puts Storage history facts and export in one titled section with %s', async (_state, read, heading) => {
+        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
+        respond = read;
+        summary = () => Response.json({ rule: null, windowDays: 90, sessions: 12, ticks: [], pinnedOlderThanCutoff: 0 });
+        const screen = await renderScreen(<PlanHistoryBody />);
+        await vi.waitFor(() => expect(planReads).toBeGreaterThan(0));
+        await flush();
+
+        const headings = [t('planSurface.selfHistoryTitle'), t('planSurface.yourHistoryTitle')];
+        const shown = screen.root.findAll((node) => node.type === 'Text')
+            .map((node) => [node.props.children].flat(Infinity).filter((value) => typeof value === 'string').join(''))
+            .filter((text) => headings.includes(text));
+        expect(shown).toEqual([t(heading)]);
+        const section = screen.root.findAll((node) => node.props.testID === 'plan-your-history')[0]!;
+        const inSection = (testID: string) => section.findAll((node) => node.props.testID === testID).length > 0;
+        expect(screen.findAllHostsByTestId('plan-history-stats')).toHaveLength(heading === 'planSurface.selfHistoryTitle' ? 1 : 0);
+        expect(inSection('plan-history-stats')).toBe(heading === 'planSurface.selfHistoryTitle');
+        expect(inSection('plan-export-everything')).toBe(true);
+        await screen.unmount();
+    });
+
+    it('keeps the same Storage history title while the plan is read and after its card arrives', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
+        let answer!: (response: Response) => void;
+        respond = () => new Promise<Response>((resolve) => { answer = resolve; });
+        const screen = await renderScreen(<PlanHistoryBody />);
+        await vi.waitFor(() => expect(planReads).toBe(1));
+        expect(screen.findAllHostsByTestId('plan-history-stats')).toHaveLength(0);
+        expect(texts(screen.root as never).split(' | ')).toContain(t('planSurface.selfHistoryTitle'));
+
+        await act(async () => { answer(planWith(limits(null, null, 5), { pinnedSessions: 0, artifactStorageBytes: null })()); });
+        await flush();
+        expect(screen.findAllHostsByTestId('plan-history-stats')).toHaveLength(1);
+        expect(texts(screen.root as never).split(' | ')).toContain(t('planSurface.selfHistoryTitle'));
+        await screen.unmount();
     });
 
     it('marks the Supporter Pack included for a supporter on Cloud, and links the leaving batch on Storage to Keep or let go', async () => {
