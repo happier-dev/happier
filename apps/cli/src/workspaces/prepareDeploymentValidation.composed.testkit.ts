@@ -6,7 +6,7 @@ import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/prot
 import { computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { EnvironmentSecretLaunchAdmissionResultV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import type { StoredCredentials } from '@/persistence';
 import * as persistence from '@/persistence';

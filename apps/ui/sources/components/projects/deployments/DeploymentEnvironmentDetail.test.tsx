@@ -10,12 +10,8 @@ import {
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import {
-  createDeploymentEnvironmentHeaderV1,
-  createDeploymentReceiptHeaderV1,
-  createDeploymentSecretVariableBindingV1,
-  type MachineBackedDeploymentEnvironmentHeaderFixtureV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1, type MachineBackedDeploymentEnvironmentHeaderFixtureV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 
 function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
   const header = createDeploymentReceiptHeaderV1(overrides);

@@ -211,7 +211,7 @@ it('keeps the entered replacement when a backup cannot be identified and explain
 });
 
 it('re-keys the named backup through its controller before retrying the entered replacement', async () => {
-    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
     const { DeploymentBackupConfigurationV1Schema } = await import('@happier-dev/deployments/contracts/v1');
     const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectDeploymentHealthAggregateV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 const routerPush = vi.hoisted(() => vi.fn());

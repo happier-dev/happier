@@ -3271,6 +3271,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/terminal/stream': () => require('@happier-dev/protocol/terminal/stream'),
     '@happier-dev/protocol/terminal/workspace': () => require('@happier-dev/protocol/terminal/workspace'),
     '@happier-dev/protocol/testing/accountScopedCipherFixtures': () => require('@happier-dev/protocol/testing/accountScopedCipherFixtures'),
+    '@happier-dev/protocol/testing/deploymentHeaderFixturesV1': () => require('@happier-dev/protocol/testing/deploymentHeaderFixturesV1'),
     '@happier-dev/protocol/testing/pluginInstallationReviewFixture': () => require('@happier-dev/protocol/testing/pluginInstallationReviewFixture'),
     '@happier-dev/protocol/testing/usageHistoryConversionFixture': () => require('@happier-dev/protocol/testing/usageHistoryConversionFixture'),
     '@happier-dev/protocol/themeCssLaunch': () => require('@happier-dev/protocol/themeCssLaunch'),

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1, createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DEPLOYMENT_PROMOTE_ACTION_ID_V1 as actionId } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentPromoteIntentInputV1Schema, type DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';

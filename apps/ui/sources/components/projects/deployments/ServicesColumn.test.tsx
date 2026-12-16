@@ -7,7 +7,7 @@ import {
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
 import {
   act,
@@ -544,7 +544,7 @@ describe('readServicesColumnSelection', () => {
 
 describe('Services column draws the one Environment row (UI refinements 2026-11-15 08:57Z)', () => {
   it('ends a failed Environment with the shared Status mark, lets it open onto what it runs, and says the trouble once on its folded Project', async () => {
-    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const failed = {
       ...environment('env-shop-staging', 'source-shop', 'Staging', 'storefront'),
       currentDeployment: createDeploymentReceiptHeaderV1({ id: 'receipt-1', environmentId: 'env-shop-staging', state: 'failed' }),

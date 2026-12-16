@@ -4,7 +4,7 @@ import { createDeploymentTargetV1, createDeploymentV1, createDeploymentEnvironme
 import { DeploymentPendingDeployV1Schema, DeploymentSourceIntentV1Schema, DeploymentV1Schema } from '../artifacts/deploymentReceiptRecord.js';
 import { DeploymentTargetV1Schema } from '../targets/deploymentTargetContracts.js';
 import { DeploymentDeployAdmissionInputV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentDeployIntentInputV1Schema } from '@happier-dev/protocol';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentEnvironmentV1Schema } from '../artifacts/deploymentEnvironmentContent.js';
 
 describe('protected pending transport', () => {

@@ -33,7 +33,7 @@ import { createSavedHealthChecksHost, type SavedMachineServiceHealthResult } fro
 import { publishSavedServiceHealthResult } from './publishServiceHealth';
 import { readAdoptedHealthCheckBatch } from './readAdoptedHealthCheckBatch';
 import { createCurrentDomainEdgeObservation } from './currentDomainEdgeObservation';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createPluginHttpService } from '@/plugins/runtime/fetch/service';
 import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';

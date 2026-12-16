@@ -9,7 +9,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import {
   createDeploymentEnvironmentHeaderV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
+} from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
   DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,

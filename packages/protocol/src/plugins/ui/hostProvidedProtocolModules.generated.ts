@@ -3272,6 +3272,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/terminal/stream': () => import('../../terminal/stream.js'),
     '@happier-dev/protocol/terminal/workspace': () => import('../../terminal/workspace.js'),
     '@happier-dev/protocol/testing/accountScopedCipherFixtures': () => import('../../testing/accountScopedCipherFixtures.js'),
+    '@happier-dev/protocol/testing/deploymentHeaderFixturesV1': () => import('../../testing/deploymentHeaderFixturesV1.js'),
     '@happier-dev/protocol/testing/pluginInstallationReviewFixture': () => import('../../testing/pluginInstallationReviewFixture.js'),
     '@happier-dev/protocol/testing/usageHistoryConversionFixture': () => import('../../testing/usageHistoryConversionFixture.js'),
     '@happier-dev/protocol/themeCssLaunch': () => import('../../themeCssLaunch.js'),

@@ -3,7 +3,7 @@ import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/pl
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createElement } from 'react';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';

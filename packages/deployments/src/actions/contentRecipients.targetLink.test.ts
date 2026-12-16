@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentTargetLinkHeaderV1 } from '../testing/v1.js';
 import { withDeploymentEnvironmentRecipientDeliveryV1, type DeploymentContentRecipientPortsV1 } from './contentRecipients.js';
 

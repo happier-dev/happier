@@ -10,7 +10,7 @@ import { SessionSurfaceItemV1Schema } from '../sessions/board/item.js';
 import { AutomationV3RunMutationResponseSchema } from '../automations/automationApiV3.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../deployments/deploymentApprovalScopeV1.js';
 import { DeploymentEnvironmentGetResultV1Schema } from '../deployments/deploymentActionsV1.js';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { executeActionOperationActionV1 } from './executor/actionOperationActions.js';
 import { ActionOperationGetV2RequestSchema } from './operations/v1.js';
 

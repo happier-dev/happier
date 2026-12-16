@@ -24,7 +24,7 @@ import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnec
     sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import * as supabase from '../../../../../packages/plugins/deployment-supabase/src/index';
 import * as neon from '../../../../../packages/plugins/deployment-neon/src/index';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';

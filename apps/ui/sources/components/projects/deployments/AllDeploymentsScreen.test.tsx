@@ -7,7 +7,7 @@ import {
   type DeploymentReadTransportV1,
   type DeploymentReadResultV1,
 } from '@happier-dev/deployments';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
 import {
@@ -240,7 +240,7 @@ describe('Projects → All deployments', () => {
   it('shows the same stopped service and Environment health in Services and its Project rail', async () => {
     const { projectDeploymentHealthFactsV1 } = await import('@happier-dev/deployments');
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
-    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const { DeploymentEnvironmentCollection } = await import('./DeploymentEnvironmentCollection');
     const { ServicesColumnView } = await import('./ServicesColumn');
     const base = createDeploymentEnvironmentDetailV1();
@@ -354,7 +354,7 @@ describe('Projects → All deployments', () => {
   });
 
   it('says on line 2 the commit subject of the latest deploy and who asked for it (lab envRow)', async () => {
-    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const shipped = { ...environment('env-shop', 'source-shop', 'Production', { projectSourceName: 'storefront' }),
       currentDeployment: { ...createDeploymentReceiptHeaderV1({ id: 'receipt-1', environmentId: 'env-shop', state: 'succeeded' }),
         title: 'Deploy main', commitSubject: 'fix(invoices): round VAT per line' } };
@@ -546,7 +546,7 @@ describe('Projects → All deployments', () => {
   });
 
   it('says which version is live beside when it was deployed (lab envRow "ver · age", owner D4)', async () => {
-    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const { deploymentRevisionLabelV1 } = await import('@happier-dev/deployments');
     const source = { kind: 'repository' as const, sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678' };
     const deployed = {
@@ -563,7 +563,7 @@ describe('Projects → All deployments', () => {
   });
 
   it('says Last deploy from the latest deploy itself, never from the Environment\'s own updates (QA-WAVE-1115)', async () => {
-    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const now = Date.now();
     const twoDaysAgo = now - 2 * 24 * 60 * 60 * 1000;
     const threeHoursAgo = now - 3 * 60 * 60 * 1000;
@@ -631,7 +631,7 @@ describe('Projects → All deployments', () => {
     const { storage } = await import('@/sync/domains/state/storage');
     const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
-    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     // The active Home's Machine inventory, as discovery publishes it.
     storage.getState().applyMachines([createMachineFixture({
       id: 'machine-a', installationId: 'installation-a', metadata: createMachineMetadataFixture({ displayName: 'Studio' }),
@@ -691,7 +691,7 @@ describe('Projects → All deployments', () => {
   });
 
   it('renders flat "{project} · {environment}" rows with no column header row, deploying step dots + caption, and non-shrinking state cell (Fix 11)', async () => {
-    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const deploying = {
       ...environment('env-shop-prod', 'source-shop', 'Production', { projectSourceName: 'storefront' }),
       currentDeployment: {

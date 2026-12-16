@@ -954,7 +954,7 @@ describe('Environment draft Machine Home', () => {
       accountId: 'alice', serverIdentityId: `srv_${'d'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
-    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const base = createDeploymentEnvironmentDetailV1({
       environment: createDeploymentEnvironmentHeaderV1({ serverId: account.accountLifetime.scope.serverId, projectSourceId: 'source-app' }),
     });
@@ -1562,7 +1562,7 @@ describe('Environment draft Machine Home', () => {
           committed = DeploymentEnvironmentCreateInputV1Schema.parse(input) as Record<string, unknown>;
           return { ok: true, environmentId: 'platform-environment', revision: 1 };
         } });
-      const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+      const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
       homes.answer(serverId, 'GET /v1/deployments/environments/platform-environment', { body: { ok: true,
         environment: createDeploymentEnvironmentHeaderV1({ id: 'platform-environment', projectSourceId: 'source-app',
           serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime' }), targetLinks: [] } });
@@ -1757,7 +1757,7 @@ describe('Environment draft Machine Home', () => {
           committed = true;
           return { ok: true, environmentId: 'created-environment', revision: 1 };
         } });
-      const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+      const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
       homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: { ok: true,
         environment: createDeploymentEnvironmentHeaderV1({ id: 'created-environment', projectSourceId: 'source-app',
           serverId: `srv_${'e'.repeat(32)}`, controllerMachineId: 'runtime' }), targetLinks: [] } });
@@ -1930,7 +1930,7 @@ describe('Environment draft Machine Home', () => {
           creates++;
           return { ok: true, environmentId: 'created-environment', revision: 1 };
         } });
-      const { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+      const { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
       const existing = createDeploymentEnvironmentHeaderV1({ id: 'existing-environment', projectSourceId: 'source-app',
         serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime', protection: 'production',
         runtimeTargetLinkId: repeat?.startsWith('unlinked') ? undefined : 'existing-link',

@@ -4,7 +4,7 @@ import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/pr
 import { AutomationSourceSelectorIdV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema, type AutomationPluginEventRef } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PluginJsonValueV2Schema, WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';

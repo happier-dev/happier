@@ -4,7 +4,7 @@ import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automa
 import { randomBytes } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentHealthAggregateLeaseV1, type DeploymentHealthObservationV1 } from '@happier-dev/deployments';
 import { readOwnedNoticeArtifactV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';

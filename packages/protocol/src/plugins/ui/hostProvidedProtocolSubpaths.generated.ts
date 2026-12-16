@@ -3270,6 +3270,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/terminal/stream',
     '@happier-dev/protocol/terminal/workspace',
     '@happier-dev/protocol/testing/accountScopedCipherFixtures',
+    '@happier-dev/protocol/testing/deploymentHeaderFixturesV1',
     '@happier-dev/protocol/testing/pluginInstallationReviewFixture',
     '@happier-dev/protocol/testing/usageHistoryConversionFixture',
     '@happier-dev/protocol/themeCssLaunch',

@@ -15,7 +15,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm';
 import {
   createDeploymentEnvironmentHeaderV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
+} from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import {
   act,
   createDeferred,

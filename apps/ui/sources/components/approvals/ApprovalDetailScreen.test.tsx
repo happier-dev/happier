@@ -319,7 +319,7 @@ async function createBuiltInApprovalArtifact(
       ? (input.actionArgs as { environmentId: string }).environmentId : null;
     if (environmentId) {
       const { DeploymentEnvironmentGetResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
-      const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+      const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
       // Approval creation reads the Environment header to resolve its approval scope.
       homes.answer(account.serverId, `GET /v1/deployments/environments/${environmentId}`, {
         body: DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, targetLinks: [],

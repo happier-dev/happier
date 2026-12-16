@@ -12,7 +12,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import {
   createDeploymentEnvironmentHeaderV1,
   createDeploymentReceiptHeaderV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
+} from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ProjectDeploymentsView } from '@/components/projects/deployments/ProjectDeploymentsBody';

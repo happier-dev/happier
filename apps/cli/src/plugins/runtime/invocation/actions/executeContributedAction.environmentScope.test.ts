@@ -5,7 +5,7 @@ import { buildQualifiedPluginContributionKey, createPluginContributionIdentity }
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { configuration } from '@/configuration';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';

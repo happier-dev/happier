@@ -329,7 +329,7 @@ it('keeps a native failed-family reason and recovery beside retained rows and no
 });
 
 it('moves the App family by its native pages and keeps each Environment home reachable', async () => {
-    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1} = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const identity = 'srv_installed_page_app_pages';

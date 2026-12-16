@@ -12,7 +12,7 @@ import {
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { standardCleanup } from '@/dev/testkit';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);

@@ -187,7 +187,7 @@ describe('declared setting Action writer', () => {
             const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');
             const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
             const { createServiceColumnSource } = await import('../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source');
-            const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+            const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
             const manifest = PluginManifestV2Schema.parse(createServiceColumnSource().manifest);
             const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined, {
                 id: manifest.id, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), version: manifest.version, enabled: true,

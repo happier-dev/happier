@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, type OwnServerDeploymentSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { configuration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import * as installationStore from '@/daemon/identity/store';

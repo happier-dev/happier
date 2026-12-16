@@ -8,7 +8,7 @@ import { OwnServerDeploymentInputBasisV1Schema, DeploymentOwnServerContentV1Sche
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import { RESTIC_RUNTIME_V1, buildResticRequestV1, runDeploymentBackupV1, type DeploymentBackupRunInputV1,
     type ResticAccessV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createDeploymentEnvironmentDetailV1, createDeploymentV1, createDeploymentTargetLinkV1 } from '../testing/v1.js';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentHeaderV1Schema, EnvironmentSecretBindingV1Schema,
     createOwnServerEnvironmentConfigurationV1, applyOwnServerEnvironmentConfigurationPatchV1, resolveDeploymentStoredDefinitionRevisionV1,
     readRetainedOperationalEnvironmentBindingGrantsV1 } from '../artifacts/deploymentEnvironmentContent.js';

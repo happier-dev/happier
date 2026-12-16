@@ -5,7 +5,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } 
 import {
   createDeploymentEnvironmentHeaderV1,
   createDeploymentReceiptHeaderV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
+} from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { t } from '@/text';
 

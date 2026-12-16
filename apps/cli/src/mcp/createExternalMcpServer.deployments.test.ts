@@ -8,7 +8,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparationAdmissionV1, projectExternalActionDeploymentMetadataEnvironmentIdV1, projectExternalActionDeploymentNativeEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DeploymentMoveToRepositoryInputV1Schema, DeploymentTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { ed25519 } from '@noble/curves/ed25519';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';

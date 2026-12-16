@@ -618,7 +618,7 @@ it.each([
             const { SectionActionButton } = await import('@/components/ui/lists/SectionActionButton');
             const { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1 } = await import('@happier-dev/deployments');
             const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
-            const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+            const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
             const { createDeploymentReadTransport } = await import('@/components/projects/deployments/deploymentReadTransport');
             const { createDeploymentActions } = await import('@/components/projects/deployments/deploymentActions');
             const { ItemList } = await import('@/components/ui/lists/ItemList');
@@ -1921,7 +1921,7 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
                 const { ServiceCheckPage } = await import('@/components/projects/deployments/ServiceCheckPage');
                 const { createDeploymentReadControllerV1 } = await import('@happier-dev/deployments');
                 const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
-                const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+                const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
                 const { createDeploymentReadTransport } = await import('@/components/projects/deployments/deploymentReadTransport');
                 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
                 const { createRealAppRouteElement } = await import('@/dev/testkit/render/renderRealAppRoute');

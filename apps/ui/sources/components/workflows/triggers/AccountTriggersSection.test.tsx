@@ -286,7 +286,7 @@ function writtenContext(input: ReturnType<typeof AutomationDefinitionReconcileRe
 describe('Account Workflow Library and settings', () => {
     it('opens the owning Environment controller of an observation without offering a placement picker', async () => {
         const { deploymentEnvironmentRoute } = await import('@/components/projects/deployments/deploymentNavigation');
-        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
         const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentReceiptEventsV1');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const environment = { serverId, projectSourceId: 'production-source', environmentId: 'production-environment' };
@@ -354,7 +354,7 @@ describe('Account Workflow Library and settings', () => {
 
     it('updates the controller of an open Environment trigger without editing its saved assignment', async () => {
         const { deploymentEnvironmentRoute } = await import('@/components/projects/deployments/deploymentNavigation');
-        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
         const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentReceiptEventsV1');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const environment = { serverId, projectSourceId: 'production-source', environmentId: 'production-environment' };

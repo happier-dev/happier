@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createDeploymentEnvironmentDetailV1, createDeploymentEnvironmentV1, createDeploymentTargetLinkHeaderV1, createDeploymentTargetLinkV1, createDeploymentTargetLinksListResultV1, createDeploymentTargetV1, createDeploymentV1 } from '../testing/v1.js';
-import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentV1Schema, EnvironmentSecretBindingV1Schema } from '../artifacts/deploymentEnvironmentContent.js';
 import { DeploymentSourceIntentV1Schema, DeploymentStateV1Schema, DeploymentV1Schema, canTransitionDeploymentV1, isDeploymentSettledV1 } from '../artifacts/deploymentReceiptRecord.js';
 import { DeploymentOwnServerTargetLinkContentV1Schema, DeploymentTargetLinkContentV1Schema, DeploymentTargetLinkV1Schema, DeploymentTargetLinksListResultV1Schema, DeploymentTargetV1Schema } from '../targets/deploymentTargetContracts.js';

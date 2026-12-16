@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { ProjectReadinessReadResultV1 } from '@happier-dev/protocol/projects/readinessV1';
 import { planVisibleBackupReadiness, projectBackupCoverage } from './deploymentBackupCoverage';
 const headers = Array.from({ length: 120 }, (_, index) => createDeploymentEnvironmentHeaderV1({ id: 'env-' + index,

@@ -95,7 +95,7 @@ describe('Team platform Home operation binding', () => {
                 actorAccountId: custodian.id, machineId: 'controller', principal: { kind: 'account', accountId: actorAccountId }, level: 'admin' })))
                 .toMatchObject({ kind: 'saved' });
             const { DeploymentReceiptResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
-            const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+            const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
             const pluginId = vercel.manifest.id;
             const fixture = createDeploymentTargetRoleAdmissionFixture('deploy');
             const environment = fixture.state.environment;

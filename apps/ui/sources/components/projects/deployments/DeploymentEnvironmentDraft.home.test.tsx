@@ -93,7 +93,7 @@ async function openDraft(machines: readonly string[]) {
     linked.push(payload);
     return { body: { ok: true, environmentId: 'home-env', revision: 2, targetLinkId: 'home-link', targetLinkRevision: 1 } };
   } });
-  const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+  const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
   homes.answer(serverId, 'GET /v1/deployments/environments/home-env', { body: { ok: true, targetLinks: [],
     environment: { ...createDeploymentEnvironmentHeaderV1({ id: 'home-env', projectSourceId: 'source-app', serverId: `srv_${'7'.repeat(32)}`,
       owner: { kind: 'account', accountId: 'alice' } }), controllerMachineId: null } } });

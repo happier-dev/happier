@@ -6,7 +6,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, c
 import {
   createDeploymentEnvironmentHeaderV1,
   createDeploymentReceiptHeaderV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
+} from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentOwnServerContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, readDeploymentActionOperationRequestIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';

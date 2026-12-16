@@ -39,7 +39,7 @@ afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); r
 
 it('lists configured Backups through the shared App page in Installed and Machine Overview, including never-run configuration', async () => {
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
-    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
     const { buildDeploymentEnvironmentHref } = await import('@/components/projects/deployments/deploymentNavigation');

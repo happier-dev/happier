@@ -12,7 +12,7 @@ import { readPreviewDomainForHost } from '../../previewDomainForHost';
 import type { OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import type { ServerProfile } from '@/server/serverProfiles';
 import { EnvironmentVariableBindingV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import * as installationStore from '@/daemon/identity/store';
 import type { OwnServerDeploymentRuntimeRequest } from './ownServerDeploymentTarget';
 import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHostRuntime';

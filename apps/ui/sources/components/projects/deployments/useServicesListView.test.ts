@@ -3,7 +3,7 @@ import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments
 import {
   createDeploymentEnvironmentHeaderV1,
   createDeploymentReceiptHeaderV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
+} from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { compileDeploymentEnvironmentListFilterV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentListFilterV1';
 
 import { deploymentEnvironmentListFilterFacts } from './useServicesListView';

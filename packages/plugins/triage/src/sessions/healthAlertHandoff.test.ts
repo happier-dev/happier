@@ -4,7 +4,7 @@ import { readOwnedNoticeArtifactV1 } from '@happier-dev/plugin-sdk/protocol';
 import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, type DeploymentContentV1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { readTriageHealthAlertHandoffV1 } from './healthAlertHandoff.js';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { readDeploymentReceiptActionFactsV1 } from '@happier-dev/deployments/contracts/v1';

@@ -7,7 +7,7 @@ import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployment
 import {
   createDeploymentEnvironmentHeaderV1,
   createDeploymentReceiptHeaderV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
+} from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { AllDeploymentsView } from '@/components/projects/deployments/AllDeploymentsScreen';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';

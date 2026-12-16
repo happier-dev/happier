@@ -19,7 +19,7 @@ import { waitForSessionAwarenessV1 } from '../sessions/awareness/waitV1.js';
 import { CurrentUiContextSnapshotV1Schema } from '../plugins/ui/currentUiContext.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../deployments/deploymentApprovalScopeV1.js';
 import { DeploymentEnvironmentGetResultV1Schema } from '../deployments/deploymentActionsV1.js';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceStartApprovalReviewV1Schema } from '../local/services/launcher/v1.js';
 
 function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {

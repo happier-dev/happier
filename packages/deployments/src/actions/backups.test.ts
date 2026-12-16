@@ -6,7 +6,7 @@ import { DeploymentBackupConfigurationV1Schema, DeploymentContentV1Schema, OwnSe
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentReceiptArtifactHeaderV1 } from '../artifacts/deploymentArtifacts.js';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentBackupRestoreCaptureV1Schema } from '../backups/deploymentBackupContracts.js';
 
 const environmentId = 'environment-a';
