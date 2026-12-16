@@ -116,7 +116,6 @@ it('keeps three changing process and storage publications at their leaves while 
 
 // machine-surfaces-1204 b1: Alerts is one line in the vitals sheet's foot, not a card of its own after More from.
 it('says the alert state in the vitals sheet foot and opens Alerts from its Edit', async () => {
-    const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
     const { describeMachineAlertsFoot } = await import('./machineAlertsPresentation');
     const serverId = 'srv_vitals_alerts_foot';
     await home.addHome({ name: 'Foot Home', serverUrl: 'https://vitals-foot.test', serverIdentityId: serverId, accountId: 'owner', currentAccount: true });
