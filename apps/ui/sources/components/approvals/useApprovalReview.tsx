@@ -528,14 +528,17 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             const refreshed = await refreshArtifact(skip ? { fresh: true } : undefined);
             if (refreshed && triggerConsent && (skip || isStaleDecision)) {
               // The shared check can be skipped while the Action still waits for its own approval.
-              const stored = approvalArtifactBodyMatchesHeaderV1(refreshed.header ?? {}, refreshed.body)?.request;
-              if (skip && stored && 'automaticChecks' in stored) {
+              const stored = approvalArtifactBodyMatchesHeaderV1(refreshed.header ?? {}, refreshed.body);
+              const automaticChecks = stored?.family === 'target_action' || (stored?.family === 'built_in' && stored.request.v === 2)
+                ? stored.request.automaticChecks
+                : undefined;
+              if (skip && automaticChecks) {
                 const key = actionAutomationTriggerKeyV1(skip);
-                if (stored.automaticChecks?.consents.some(
+                if (automaticChecks.consents.some(
                   consent => consent.decision === 'skip' && actionAutomationTriggerKeyV1(consent) === key,
                 )) return;
               }
-              if (isStaleDecision && stored?.status === 'open') {
+              if (isStaleDecision && stored?.request.status === 'open') {
                 alertApprovalFailure(err);
                 return;
               }
