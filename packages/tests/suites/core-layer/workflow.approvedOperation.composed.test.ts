@@ -2565,7 +2565,7 @@ async function walkDeploymentWorkflow(fixtureRun: Awaited<ReturnType<typeof fixt
             if (askOperands.has(operands)) throw new Error(`Second Approval Request for ${approval.actionId}`);
             askOperands.add(operands);
             const result = await fixtureRun.invokeDeploymentWalkAction(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
-                { artifactId, decision }, approval.executionOriginV1?.machineId ?? host.id);
+                { artifactId, decision }, (approval.v === 2 ? approval.executionOriginV1.machineId : undefined) ?? host.id);
             expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true });
             const settled = await fixtureRun.approvalsGet({ artifactId });
             if (!settled) throw new Error(`No durable approval settlement for ${approval.actionId}`);
