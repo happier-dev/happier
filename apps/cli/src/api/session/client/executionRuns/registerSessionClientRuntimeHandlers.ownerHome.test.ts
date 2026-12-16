@@ -296,13 +296,22 @@ describe('Session RPC owner Home Settings custody', () => {
       expect(focused.requests).toEqual([]);
     } finally { await registration.dispose(); await parent.close(); }
   });
-  it.each(['invocation', 'retirement'] as const)('cancels an issued Team visibility mutation on %s and preserves uncertainty', async lifetime => {
+  it.each(['refused', 'invocation', 'retirement'] as const)('settles an attached Run start when the Team visibility grant is %s', async scenario => {
     vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
     let accepted!: () => void;
     const mutationAccepted = new Promise<void>(resolve => { accepted = resolve; });
     let mutationIssued = false;
     const credentials = { token: accountToken('team-owner'), encryption: null } as const;
-    const owner = await home(11, {}, false, undefined, () => { mutationIssued = true; accepted(); });
+    const refusal = { error: 'session_team_credential_binding_rejected', reason: 'access_removed' };
+    const owner = await home(11, {}, false, undefined,
+      scenario === 'refused' ? undefined : () => { mutationIssued = true; accepted(); },
+      (request, response) => {
+        if (scenario !== 'refused' || request.method !== 'POST' || request.url !== '/v2/sessions/access-grants/set') return false;
+        response.statusCode = 409;
+        response.end(JSON.stringify(refusal));
+        return true;
+      });
+    const observeExecutionRun = vi.fn();
     const sessionId = 'team-owner-session';
     const metadata = createTestMetadata({});
     const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
@@ -316,6 +325,7 @@ describe('Session RPC owner Home Settings custody', () => {
       sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
       getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
       persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+      observeExecutionRunPublicState: observeExecutionRun,
     });
     const controller = new AbortController();
     const selection = { kind: 'team_credential_provider_model' as const, resourceId: 'resource', teamId: 'team',
@@ -331,8 +341,18 @@ describe('Session RPC owner Home Settings custody', () => {
     }, { signal: controller.signal, verifiedPeerAuthority: 'present_user' });
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (scenario === 'refused') {
+        const result = await pending;
+        expect(owner.requests).toContainEqual({ method: 'POST', path: '/v2/sessions/access-grants/set',
+          authorization: `Bearer ${credentials.token}` });
+        expect(result).toMatchObject({ ok: false, errorCode: refusal.error,
+          failureCause: { errorCode: refusal.error, httpStatus: 409, nativeErrorReason: refusal.reason },
+          details: { reason: refusal.reason, executionRunStart: { runCreation: 'noRunCreated' } } });
+        expect(observeExecutionRun).not.toHaveBeenCalled();
+        return;
+      }
       const result = await Promise.race([pending, mutationAccepted.then(async () => {
-        if (lifetime === 'invocation') controller.abort();
+        if (scenario === 'invocation') controller.abort();
         else void registration.dispose();
         return await pending;
       }), new Promise<never>((_, reject) => {

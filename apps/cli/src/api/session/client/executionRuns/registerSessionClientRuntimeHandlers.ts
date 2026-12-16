@@ -1,3 +1,4 @@
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readHostedSessionScope, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { mapSessionUpdatePostRpcRequest } from '@/session/services/cliMetadataActionDeps';
@@ -1350,19 +1351,7 @@ export function registerSessionClientRuntimeHandlers(
                     context: {},
                     signal,
                 });
-                const failure = result && typeof result === 'object' && 'ok' in result && result.ok === false
-                    ? result as Readonly<{ errorCode?: unknown }>
-                    : null;
-                if (!failure) return { ok: true };
-                return {
-                    ok: false,
-                    error: 'The Session could not be made visible to the selected Team',
-                    // Run-start's strict detail projection cannot retain a nested
-                    // Action failure. Keep issued-mutation uncertainty in its code.
-                    errorCode: failure.errorCode === 'outcome_unknown'
-                        ? 'outcome_unknown' : 'execution_run_team_session_binding_rejected',
-                    details: failure,
-                };
+                return isActionExecuteFailure(result) ? result : { ok: true };
             } catch (error) {
                 return {
                     ok: false,

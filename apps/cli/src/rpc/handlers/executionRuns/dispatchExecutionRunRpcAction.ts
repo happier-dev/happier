@@ -587,7 +587,16 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             errorCode: 'execution_run_team_session_binding_rejected',
           }, error);
         }
-        if (!granted.ok) return beforeStart(granted);
+        if (!granted.ok) {
+          const cause = granted.failureCause;
+          const refusal = readTeamCredentialRefusal({
+            code: granted.errorCode,
+            reason: cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined,
+          });
+          return beforeStart(refusal ? carryActionFailureDiagnostic({
+            ...granted, details: { ...readRecord(granted.details), reason: refusal.reason },
+          }, granted) : granted);
+        }
       }
       const {
         teamCredentialSessionBindingConsent: _teamCredentialSessionBindingConsent,
