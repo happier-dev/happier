@@ -23,7 +23,6 @@ const install = `
         cleanup_result jsonb,
         cleanup_check_id uuid
     );
-    ALTER TABLE broker_repair_binding DROP COLUMN IF EXISTS repair_private_key;
     /* A withdrawal does not create a new occurrence namespace. */
     CREATE UNIQUE INDEX IF NOT EXISTS broker_repair_scope_binding
         ON broker_repair_binding (broker_id, home_id, account_id, machine_id);

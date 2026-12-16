@@ -98,17 +98,21 @@ describe('private repair broker family', () => {
             await expect(store.read(scope.bindingId)).resolves.toMatchObject({
                 enrollment, activated: false, withdrawn: false,
             });
-            // Exercise a retained Broker database from before the public-pin-only schema.
-            await storage.database.exec('ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS repair_private_key text');
-            await storage.database.query('UPDATE broker_repair_binding SET repair_private_key = $1 WHERE binding_id = $2',
-                [repair.privateKey, scope.bindingId]);
             const occurrence = await storage.database.query(`INSERT INTO broker_repair_operation
                 (binding_id, occurrence_start_date, operation_id, digest) VALUES ($1, $2, $3, $4) RETURNING operation_id`,
             [scope.bindingId, '2026-12-13', randomUUID(), 'retained-occurrence']);
-            await expect(installPrivateRepairBrokerFamily(app, {
-                pool, brokerId: scope.brokerId, env,
-                authenticatedHome: request => request.headers['x-private-home'] === scope.homeId ? scope.homeId : undefined,
-            })).resolves.toBe(true);
+            const bootstrapQueries = vi.spyOn(pool, 'query');
+            try {
+                await expect(installPrivateRepairBrokerFamily(app, {
+                    pool, brokerId: scope.brokerId, env,
+                    authenticatedHome: request => request.headers['x-private-home'] === scope.homeId ? scope.homeId : undefined,
+                })).resolves.toBe(true);
+                const schemaAlters = bootstrapQueries.mock.calls.filter(([statement]) =>
+                    typeof statement === 'string' && /(?:^|;)\s*ALTER TABLE\b/iu.test(statement));
+                expect.soft(schemaAlters.length, 'opening the installed Repair store issues no ALTER TABLE').toBe(0);
+            } finally {
+                bootstrapQueries.mockRestore();
+            }
             await expect(store.read(scope.bindingId)).resolves.toMatchObject({ enrollment, activated: false, withdrawn: false });
             const privateColumn = await storage.database.query(`SELECT column_name FROM information_schema.columns
                 WHERE table_name = 'broker_repair_binding' AND column_name = 'repair_private_key'`);
