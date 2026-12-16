@@ -10,6 +10,7 @@ export type WorkflowTriggersCopy = typeof en;
 
 export const en = {
     composerSentence: {
+        rejoinRun: 'Rejoin Run',
         runThisPrompt: 'Run this prompt',
         followUp: 'Follow up',
         at: 'at',

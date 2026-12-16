@@ -22320,6 +22320,7 @@ const en = Shared_workflowTriggersTranslations.en;
 
 const zhHant: WorkflowTriggersCopy = {
     composerSentence: {
+        rejoinRun: '重新加入執行',
         runThisPrompt: '執行此提示',
         followUp: '跟進',
         at: '於',

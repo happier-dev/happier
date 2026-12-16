@@ -21926,6 +21926,7 @@ const en = Shared_workflowTriggersTranslations.en;
 
 const de: WorkflowTriggersCopy = {
     composerSentence: {
+        rejoinRun: 'Ausführung wieder aufnehmen',
         runThisPrompt: 'Diesen Prompt ausführen',
         followUp: 'Nachfassen',
         at: 'um',

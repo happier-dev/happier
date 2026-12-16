@@ -22463,6 +22463,7 @@ const en = Shared_workflowTriggersTranslations.en;
 
 const ru: WorkflowTriggersCopy = {
     composerSentence: {
+        rejoinRun: 'Вернуться к запуску',
         runThisPrompt: 'Запускать этот промпт',
         followUp: 'Продолжать',
         at: 'в',

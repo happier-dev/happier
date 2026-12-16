@@ -191,6 +191,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const status = confirmation
         ? { kind: 'created' as const, when: formatTriggerSetSummary(confirmation.triggers.map(({ definition }) => definition), { form: 'clause' }) }
         : automationSubmit && failure ? { kind: 'failed' as const, message: failure } : null;
-    return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: runNow.pendingRunId !== null,
+    return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: runNow.pendingRunId !== null && runNow.isPending(runNow.pendingRunId),
+        runRejoin: runNow.retainedRequest?.unresolved === true,
         dismissStatus: () => { setCreated(null); setFailure(null); } };
 }

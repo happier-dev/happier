@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,8 +24,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
@@ -489,6 +489,98 @@ describe('useWorkflowRunNowController', () => {
     storage.setState({ workflowRunsById: {} });
     await standardCleanup();
     await homes.reset();
+  });
+
+  async function mountScheduledComposer() {
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { buildNewSessionAuthoringDraftFromTempData } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { createNewSessionPromptStore } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
+    const { useNewSessionComposerDocument } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument');
+    const { useNewSessionAutomationCreation } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAutomationCreation');
+    const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+    const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const scope = { serverId: homeA, accountId: 'account-a' };
+    await prepareSessionDraftPersistenceStorage();
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the signed-in composer scope');
+    const automationHome = createWorkflowAutomationHttpBoundary();
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    homes.answer(homeA, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-1', status: 'found',
+      machine: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' }) }] } });
+    for (const endpoint of ['POST /v3/automations', 'POST /v3/automations/query', 'GET /v3/automations']) {
+      homes.answer(homeA, endpoint, { select: async (_input, request) => {
+        const response = await automationHome.handle(new URL(request.url), request.init);
+        if (!response) throw new Error('Expected the Home Automation persistence boundary');
+        return { status: response.status, body: await response.json() as unknown };
+      } });
+    }
+    const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
+    const trigger = { kind: 'schedule', enabled: true,
+      schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } } as const;
+    const initial = { pendingAutomationId: definitionId, creationMode: 'composer', name: '', description: '',
+      enabled: true, triggers: [{ clientId: '7dc5735c-2924-4a63-ae9a-bd025ab40fdd', definition: trigger }] } as const;
+    const draftId = 'new-scheduled-draft';
+    const promptStore = createNewSessionPromptStore('Original review');
+    writeNewSessionDraft({ scope, draftId, patch: { text: promptStore.getPrompt() }, materializationIntent: 'userEdit' });
+    const authoring = buildNewSessionAuthoringDraftFromTempData({ prompt: promptStore.getPrompt(), directory: '/repo',
+      executionTarget: { kind: 'machine', target: { machineId: 'machine-1', serverId: homeA } },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
+    const router = { push: vi.fn() };
+    const canSubmitRef = { current: true };
+    const attachments = [] as const;
+    const attachmentEntries = {};
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => {
+      const [draft, setDraft] = React.useState<import('@/sync/domains/automations/automationDraft').NewSessionAutomationDraft>(initial);
+      const composerDocument = useNewSessionComposerDocument({ draftId, draftScope: scope, scopeKey: scope.accountId, promptStore,
+        persistedAttachments: attachments, composerAttachmentEntriesById: attachmentEntries, canSubmitRef, isSubmitting: false });
+      const composer = useNewSessionAutomationCreation({ availability: 'available', draft, setDraft, accountLifetime,
+        buildAuthoringDraft: () => authoring, readComposer: composerDocument.readCurrentDocumentSnapshot, composerDocument, router });
+      const owner = useWorkflowRunNowController(accountLifetime, definitionId);
+      return { ...composer, observedRun: owner.retainedRequest, observedRefusal: owner.refusal };
+    });
+    return { hook, definitionId, router };
+  }
+
+  it('re-enables composer Run now and rejoins the same admission after unresolved settlement', async () => {
+    const composer = await mountScheduledComposer();
+    try {
+      await act(async () => { await composer.hook.getCurrent().automationSubmit?.submit(); });
+      expect(composer.hook.getCurrent().status?.kind).toBe('created');
+      homes.answer(homeA, '/v3/automations/runs/workflow-storage', { status: 404, body: { error: 'run_not_found' } });
+      const accepted = new Map<string, ReturnType<typeof createWorkflowRunSummaryFixture>>();
+      const rejoinReply = createDeferred<never>();
+      let lostReplies = 0;
+      executeMock.mockImplementation(async ({ input }) => {
+        const { runId } = WorkflowRunStartRequestV1Schema.parse(input);
+        if (!accepted.has(runId)) accepted.set(runId, createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'account-a' }));
+        if (lostReplies++ === 0) throw new Error('Start response lost');
+        if (lostReplies === 2) return rejoinReply.promise;
+        return { admission: 'existing', run: accepted.get(runId) };
+      });
+      let pending: Promise<void> | undefined;
+      await act(async () => { pending = composer.hook.getCurrent().runCreated(); });
+      await waitForHomeGovernance(() => expect(executeMock).toHaveBeenCalledTimes(2));
+      const original = startInput();
+      expect(startInput(1)).toEqual(original);
+      expect(composer.hook.getCurrent().runPending).toBe(true);
+      await act(async () => {
+        rejoinReply.reject(new Error('Rejoin response lost'));
+        await pending;
+      });
+      expect(composer.hook.getCurrent().observedRun).toMatchObject({ input: original, unresolved: true });
+      expect(composer.hook.getCurrent().observedRefusal?.code).toBe('workflow_outcome_unresolved');
+      expect(composer.router.push).not.toHaveBeenCalled();
+      expect(composer.hook.getCurrent()).toMatchObject({ runPending: false, runRejoin: true });
+      await act(async () => { await composer.hook.getCurrent().runCreated(); });
+      expect(startInput(executeMock.mock.calls.length - 1)).toEqual(original);
+      expect(accepted.size).toBe(1);
+      expect(composer.router.push.mock.lastCall?.[0]).toContain(`/workflows/runs/${original.runId}`);
+    } finally {
+      await composer.hook.unmount();
+    }
   });
 
   it('returns the exact admitted handle and stores that Run by its own runId', async () => {

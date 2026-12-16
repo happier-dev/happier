@@ -22360,6 +22360,7 @@ const en = Shared_workflowTriggersTranslations.en;
 
 const ja: WorkflowTriggersCopy = {
     composerSentence: {
+        rejoinRun: '実行に再接続',
         runThisPrompt: 'このプロンプトを実行',
         followUp: 'フォローアップ',
         at: '',

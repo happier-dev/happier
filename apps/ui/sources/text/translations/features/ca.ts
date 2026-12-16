@@ -22442,6 +22442,7 @@ const en = Shared_workflowTriggersTranslations.en;
 
 const ca: WorkflowTriggersCopy = {
     composerSentence: {
+        rejoinRun: 'Reprèn l’execució',
         runThisPrompt: 'Executa aquest prompt',
         followUp: 'Fes un seguiment',
         at: 'a les',

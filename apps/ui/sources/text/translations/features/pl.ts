@@ -22452,6 +22452,7 @@ const en = Shared_workflowTriggersTranslations.en;
 
 const pl: WorkflowTriggersCopy = {
     composerSentence: {
+        rejoinRun: 'Dołącz ponownie do uruchomienia',
         runThisPrompt: 'Uruchom ten prompt',
         followUp: 'Kontynuuj',
         at: 'o',

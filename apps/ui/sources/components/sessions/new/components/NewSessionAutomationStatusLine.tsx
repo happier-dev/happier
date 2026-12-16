@@ -20,6 +20,7 @@ export type NewSessionAutomationStatusLineProps = Readonly<{
     onOpen?: () => void;
     onRunNow?: () => void;
     runNowPending?: boolean;
+    runNowRejoin?: boolean;
     onRetry?: () => void;
     onDismiss?: () => void;
 }>;
@@ -44,7 +45,7 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
                 {status.kind === 'created' && props.onOpen ? <RoundButton size="small" display="inverted"
                     testID="new-session-automation-open" title={t('workflows.triggers.composerSentence.open')} onPress={props.onOpen} /> : null}
                 {status.kind === 'created' && props.onRunNow ? <RoundButton size="small" display="secondary"
-                    testID="new-session-automation-run-now" title={t('workflows.editor.runNow')}
+                    testID="new-session-automation-run-now" title={t(props.runNowRejoin ? 'workflows.triggers.composerSentence.rejoinRun' : 'workflows.editor.runNow')}
                     loading={props.runNowPending === true} onPress={props.onRunNow} /> : null}
                 {failed && props.onRetry ? <RoundButton size="small" display="secondary" testID="new-session-automation-retry"
                     title={t('workflows.triggers.composerSentence.tryAgain')} onPress={props.onRetry} /> : null}

@@ -5206,9 +5206,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     </> : suppliedComposerTopContent, [draftScope, input?.draftConflict, linkedTargetRows, newSessionComposerDocument.ref,
         promptLinkBanner.collapsed, promptLinkBanner.dismiss, promptLinkBanner.entryRevision, promptLinkBanner.offer,
         promptLinkBanner.toggle, suppliedComposerTopContent]);
-    const { status, openCreated, runCreated, runPending, dismissStatus } = newSessionAutomation;
+    const { status, openCreated, runCreated, runPending, runRejoin, dismissStatus } = newSessionAutomation;
     const automationStatus = status === null ? undefined : {
-        status, onOpen: openCreated, onRunNow: () => void runCreated(), runNowPending: runPending, onDismiss: dismissStatus,
+        status, onOpen: openCreated, onRunNow: () => void runCreated(), runNowPending: runPending, runNowRejoin: runRejoin, onDismiss: dismissStatus,
     };
 
     const {
