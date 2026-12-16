@@ -893,7 +893,7 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
   for (const [environment, profile, uiExpoAction, installs] of [
     ['production', 'stable', 'native_submit', ['mobile:submit-android', 'mobile:submit-ios']],
     ['dev', 'integrated', 'full', ['mobile:publish-ota']],
-  ]) await t.test(`${environment} ${uiExpoAction} dispatches keep APK signing available and mobile installs secret-free`, async () => {
+  ]) await t.test(`${environment} ${uiExpoAction} dispatches scope signing and Sentry credentials`, async () => {
     const dispatched = [];
     const version = '1.2.3';
     await runRelease({
@@ -934,9 +934,11 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
         assert.equal(credentials.MINISIGN_PASSPHRASE, secrets.MINISIGN_PASSPHRASE, group);
       }
       if (ids.some((id) => installs.includes(id) || id === 'mobile:dev-ios')) {
-        assert.deepEqual(credentials, { MINISIGN_SECRET_KEY: '', MINISIGN_PASSPHRASE: '', SENTRY_AUTH_TOKEN: '' }, group);
+        assert.equal(credentials.MINISIGN_SECRET_KEY, '', group);
+        assert.equal(credentials.MINISIGN_PASSPHRASE, '', group);
       }
-      if (ids.includes('release-notes:publish')) assert.deepEqual(credentials, secrets, group);
+      const uploadsSourceMaps = ids.includes('ui-web:publish') || ids.includes('mobile:publish-ota');
+      assert.equal(credentials.SENTRY_AUTH_TOKEN, uploadsSourceMaps ? secrets.SENTRY_AUTH_TOKEN : '', group);
     }
   });
 });

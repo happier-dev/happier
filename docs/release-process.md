@@ -568,7 +568,11 @@ branch promotion, GitHub Latest, and stable issue labels wait for npm.
 
 For a local dev release, `--deploy-targets ui` includes web, mobile and desktop
 when no UI phase options are supplied. To release only web, add
-`--ui-expo-action none --desktop-mode none`. For a local dev OTA-only release, use
+`--ui-expo-action none --desktop-mode none`. Web release builds pass a private
+source-map archive to the trusted publisher for Sentry. The public web archive
+contains the bundles with their debug IDs. OTA release exports also generate
+source maps. Failed Sentry uploads emit a warning and publication can proceed.
+For a local dev OTA-only release, use
 `--deploy-targets ui --ui-expo-action ota --desktop-mode none`. For desktop-only
 publication, use `--deploy-targets ui --ui-expo-action none --desktop-mode build_and_publish`.
 Local OTA and desktop operations can use an approved hotfix intent with web

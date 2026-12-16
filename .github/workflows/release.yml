@@ -547,7 +547,7 @@ jobs:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           MINISIGN_SECRET_KEY: ${{ steps.admit.outputs.shared_signing_secrets_allowed == 'true' && secrets.MINISIGN_SECRET_KEY || '' }}
           MINISIGN_PASSPHRASE: ${{ steps.admit.outputs.shared_signing_secrets_allowed == 'true' && secrets.MINISIGN_PASSPHRASE || '' }}
-          SENTRY_AUTH_TOKEN: ${{ steps.admit.outputs.shared_signing_secrets_allowed == 'true' && secrets.SENTRY_AUTH_TOKEN || '' }}
+          SENTRY_AUTH_TOKEN: ${{ steps.admit.outputs.sentry_source_maps == 'true' && secrets.SENTRY_AUTH_TOKEN || '' }}
           EXPO_TOKEN: ${{ steps.admit.outputs.expo == 'true' && secrets.EXPO_TOKEN || '' }}
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ steps.admit.outputs.google_play == 'true' && secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '' }}
           APPLE_API_PRIVATE_KEY: ${{ steps.admit.outputs.apple_store == 'true' && secrets.APPLE_API_PRIVATE_KEY || '' }}

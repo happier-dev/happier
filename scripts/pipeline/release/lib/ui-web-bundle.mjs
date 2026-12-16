@@ -1,6 +1,6 @@
 // @ts-check
 
-import { chmod, copyFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import {
@@ -13,23 +13,36 @@ import {
 import { precompressUiWebAssets } from './precompress-ui-web-assets.mjs';
 
 export const UI_WEB_PRODUCT = 'happier-ui-web';
+export const UI_WEB_SOURCEMAPS_DIR = 'sentry';
+export const UI_WEB_SOURCEMAPS_ARCHIVE = 'ui-web-sourcemaps.tar.gz';
 export const UI_WEB_TARGET = Object.freeze({ os: 'web', arch: 'any' });
 
-async function copyDirContents(sourceDir, destDir) {
-  await mkdir(destDir, { recursive: true });
+async function stageWebDist(sourceDir, publicDir, sourceMapsDir) {
+  await mkdir(publicDir, { recursive: true });
   const entries = await readdir(sourceDir, { withFileTypes: true });
+  const localFiles = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
   for (const entry of entries) {
     const sourcePath = join(sourceDir, entry.name);
-    const destPath = join(destDir, entry.name);
+    const publicPath = join(publicDir, entry.name);
     if (entry.isDirectory()) {
-      await copyDirContents(sourcePath, destPath);
+      await stageWebDist(sourcePath, publicPath, sourceMapsDir && join(sourceMapsDir, entry.name));
       continue;
     }
-    if (entry.isFile()) {
-      await mkdir(dirname(destPath), { recursive: true });
-      await copyFile(sourcePath, destPath);
-      await chmod(destPath, 0o644).catch(() => {});
+    if (!entry.isFile() || /\.map(?:\.(?:gz|br))?$/u.test(entry.name)) continue;
+    const hasMap = entry.name.endsWith('.js') && localFiles.has(`${entry.name}.map`);
+    if (hasMap) {
+      if (sourceMapsDir) {
+        await mkdir(sourceMapsDir, { recursive: true });
+        const privatePath = join(sourceMapsDir, entry.name);
+        await Promise.all([copyFile(sourcePath, privatePath), copyFile(`${sourcePath}.map`, `${privatePath}.map`)]);
+      }
+      const bundle = await readFile(sourcePath, 'utf8');
+      // Keep debug IDs for Sentry. Browsers should not request the private maps.
+      await writeFile(publicPath, bundle.replace(/^\/\/[#@] sourceMappingURL=[^\r\n]*(?:\r?\n|$)/gmu, ''));
+    } else {
+      await copyFile(sourcePath, publicPath);
     }
+    await chmod(publicPath, 0o644).catch(() => {});
   }
 }
 
@@ -106,7 +119,7 @@ async function readJsonFile(path, label) {
   }
 }
 
-export async function createUiWebReleaseArtifacts({ version, distDir, outDir }) {
+export async function createUiWebReleaseArtifacts({ version, distDir, outDir, includeSourceMaps = false }) {
   const v = String(version ?? '').trim();
   if (!v) throw new Error('[release] ui web bundle requires a version');
   const source = String(distDir ?? '').trim();
@@ -127,7 +140,18 @@ export async function createUiWebReleaseArtifacts({ version, distDir, outDir }) 
   try {
     const bundleRootPath = join(stageRoot, bundleRootName);
     await ensureCleanDir(bundleRootPath);
-    await copyDirContents(source, bundleRootPath);
+    const sourceMapsDir = includeSourceMaps ? join(stageRoot, UI_WEB_SOURCEMAPS_DIR) : undefined;
+    await stageWebDist(source, bundleRootPath, sourceMapsDir);
+    if (sourceMapsDir && await stat(sourceMapsDir).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    })) {
+      await createDeterministicArchive({
+        artifactPath: join(dest, UI_WEB_SOURCEMAPS_ARCHIVE),
+        sourcePath: stageRoot,
+        sourceName: UI_WEB_SOURCEMAPS_DIR,
+      });
+    }
     await precompressUiWebAssets({ dir: bundleRootPath });
 
     await createDeterministicArchive({

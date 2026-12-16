@@ -677,6 +677,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
       desktop_darwin: placement === 'darwin' && selected.some(({ id }) => id.startsWith('desktop:finalize-')),
       docker_hub: publishesDocker || has('docker:hosted-ui'),
       shared_signing_secrets_allowed: placement === 'linux-release-shared' && !selected.some((node) => node.withholdSharedSigningSecrets),
+      sentry_source_maps: has('ui-web:publish') || has('mobile:publish-ota'),
       expo: selected.some(({ id }) => id.startsWith('mobile:')),
       google_play: admitted.environment === 'production' && (has('mobile:submit-android') || resolved.storeSubmit.includes('mobile:build-android')),
       apple_store: has('mobile:submit-ios') || placement === 'mobile-reconcile',

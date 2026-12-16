@@ -41,13 +41,15 @@ function createStubBin(root) {
     '  exit 0',
     'fi',
     'if [[ " $* " == *" expo export "* ]]; then',
-    '  out=""',
+    '  out=""; maps=0',
     '  while [[ $# -gt 0 ]]; do',
+    '    if [[ "$1" == "--source-maps" ]]; then maps=1; fi',
     '    if [[ "$1" == "--output-dir" ]]; then out="$2"; shift 2; else shift; fi',
     '  done',
     '  mkdir -p "$out/assets"',
     '  printf "%s\n" "prepared bundle" > "$out/bundle.js"',
     '  printf "%s\n" "prepared asset" > "$out/assets/a.txt"',
+    '  if [[ "$maps" == 1 ]]; then printf "{}\n" > "$out/bundle.js.map"; fi',
     'fi',
     '',
   ].join('\n'));
@@ -86,7 +88,7 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
     assert.equal(prepared.sourceSha, sourceSha);
     assert.equal(prepared.environment, 'internalpreview');
     assert.equal(prepared.platform, 'android');
-    assert.ok(Array.isArray(prepared.files) && prepared.files.length >= 2);
+    assert.ok(prepared.files.some(({ path }) => path === 'bundle.js.map'));
     const message = 'release $(touch /tmp/happier-ota-message-injection) `id`';
     run(['--phase', 'publish', '--environment', 'internalpreview', '--platform', 'android', '--message', message, '--expected-source-sha', sourceSha, '--input-dir', preparedDir, '--interactive', 'false'], publishEnv);
     const log = fs.readFileSync(stub.logPath, 'utf8');
