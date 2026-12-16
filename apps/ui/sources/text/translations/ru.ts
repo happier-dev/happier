@@ -9336,6 +9336,8 @@ export const ru: TranslationStructure = {
             costEstimated: ({ amount }: { amount: string }) => `≈ ${amount}`,
             archived: 'В архиве',
             archiveEmpty: 'Нет архивных сессий',
+            noMatch: 'Нет подходящих сессий',
+            noMatchReason: ({ narrowing }: { narrowing: string }) => `Ничего не подходит под условия: ${narrowing}.`,
             noActiveSessions: 'Нет активных сессий',
             showAll: 'Показать все',
             count: ({ count }: { count: number }) => `${count}`,

@@ -52,7 +52,7 @@ import { readSessionListStartedByV1 } from '@happier-dev/protocol/sessions/listF
 import { useSessionsLibraryRows, type SessionsLibraryRow } from './sessionsLibraryRows';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { toStoredSessionListFilter } from '../shell/search/storedSessionListFilter';
-import { composeSessionsLibraryScene, type SessionsLibraryTab } from './sessionsLibraryState';
+import { composeSessionsLibraryScene, readSessionsLibraryNarrowing, type SessionsLibraryTab } from './sessionsLibraryState';
 import { SESSIONS_LIBRARY_VIEW, useSessionsLibraryCoverage } from './useSessionsLibraryCoverage';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { SessionsLibraryUsage } from './SessionsLibraryUsage';
@@ -322,7 +322,10 @@ export function SessionsLibrary() {
     const base = useSessionsLibraryCoverage(active);
     const { scene, showCreate } = composeSessionsLibraryScene({ tab, rows: visibleWorkCount, pending, hasNext, narrowed, base,
         incomplete: presentation?.kind !== 'ready' || !presentation.complete });
-    const state = scene === 'noMatch' ? <SurfaceStateCard kind="empty" scene={scene} title={t('common.noMatches')}
+    const narrowing = scene === 'noMatch'
+        ? readSessionsLibraryNarrowing({ conditions: chrome.conditionWords, searchQuery: filters.filters.searchQuery }) : [];
+    const state = scene === 'noMatch' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.library.noMatch')}
+        reason={narrowing.length ? t('sessionsList.library.noMatchReason', { narrowing: narrowing.join(' · ') }) : undefined}
         action={{ label: t('usage.board.page.clearFiltersLabel'), onPress: filters.resetFilters, testID: 'sessions-library:clear-filters' }} testID="sessions-library:no-match" />
         : scene === 'archiveEmpty' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.library.archiveEmpty')} testID="sessions-library:archive-empty" />
         : scene === 'agentFinished' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.library.noActiveSessions')} testID="sessions-library:active-empty"

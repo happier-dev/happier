@@ -12177,6 +12177,8 @@ const enSessionsList = {
     costEstimated: ({ amount }: { amount: string }) => `${amount} est.`,
     archived: 'Archived',
     archiveEmpty: 'No archived sessions',
+    noMatch: 'No sessions match',
+    noMatchReason: ({ narrowing }: { narrowing: string }) => `Nothing matches ${narrowing}.`,
     noActiveSessions: 'No active sessions',
     showAll: 'Show all sessions',
     count: ({ count }: { count: number }) => `${count}`,

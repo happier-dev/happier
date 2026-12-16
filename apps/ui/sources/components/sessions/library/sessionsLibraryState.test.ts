@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { composeSessionsLibraryScene } from './sessionsLibraryState';
+import { composeSessionsLibraryScene, readSessionsLibraryNarrowing } from './sessionsLibraryState';
 import { buildSessionListFilterQueryHomes, resolveSessionListViewContextDefaults } from '../shell/search/sessionListViewFilters';
 import { SESSIONS_LIBRARY_VIEW, resolveSessionsLibraryCoverage } from './useSessionsLibraryCoverage';
 
@@ -46,4 +46,10 @@ describe('Sessions library empty scenes', () => {
         expect(composeSessionsLibraryScene({ ...active, tab: 'archived', base }).scene).toBe('archiveEmpty');
         expect(composeSessionsLibraryScene({ ...active, tab: 'archived', base, narrowed: true }).scene).toBe('noMatch');
     });
+});
+
+it('names what filtered the page to nothing: each condition, then the searched words', () => {
+    expect(readSessionsLibraryNarrowing({ conditions: ['Build box', 'Started by Tom'], searchQuery: ' wishlist ' }))
+        .toEqual(['Build box', 'Started by Tom', '“wishlist”']);
+    expect(readSessionsLibraryNarrowing({ conditions: [], searchQuery: '' })).toEqual([]);
 });

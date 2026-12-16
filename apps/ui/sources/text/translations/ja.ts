@@ -11471,6 +11471,8 @@ localTailscale: {
             costEstimated: ({ amount }: { amount: string }) => `約 ${amount}`,
             archived: 'アーカイブ済み',
             archiveEmpty: 'アーカイブ済みのセッションはありません',
+            noMatch: '一致するセッションはありません',
+            noMatchReason: ({ narrowing }: { narrowing: string }) => `${narrowing} に一致するものはありません。`,
             noActiveSessions: 'アクティブなセッションはありません',
             showAll: 'すべて表示',
             count: ({ count }: { count: number }) => `${count}`,

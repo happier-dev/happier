@@ -10835,6 +10835,8 @@ export const zhHans: TranslationStructure = {
             costEstimated: ({ amount }: { amount: string }) => `约 ${amount}`,
             archived: '已归档',
             archiveEmpty: '没有已归档的会话',
+            noMatch: '没有匹配的会话',
+            noMatchReason: ({ narrowing }: { narrowing: string }) => `没有符合 ${narrowing} 的内容。`,
             noActiveSessions: '没有活跃的会话',
             showAll: '显示全部',
             count: ({ count }: { count: number }) => `${count}`,

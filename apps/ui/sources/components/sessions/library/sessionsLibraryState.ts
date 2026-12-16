@@ -27,3 +27,9 @@ export function composeSessionsLibraryScene(input: Parameters<typeof resolveSess
     const scene = resolveSessionsLibraryScene(input);
     return { scene, showCreate: scene !== 'firstRun' };
 }
+
+/** What a filtered-to-nothing page names (lab noMatch): each condition beyond the space, then the searched words. */
+export function readSessionsLibraryNarrowing(input: Readonly<{ conditions: readonly string[]; searchQuery: string }>): readonly string[] {
+    const query = input.searchQuery.trim();
+    return query ? [...input.conditions, `“${query}”`] : input.conditions;
+}
