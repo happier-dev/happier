@@ -1014,8 +1014,8 @@ with no recorded duration use the existing head-reservation rules.
 The broker evaluates a compiler's minimum host headroom against physical memory
 and its job reservation against the jobs slice. For a managed compiler, physical
 headroom must cover its budget plus the larger of the configured host reserve
-and the growth still reserved for active jobs. The jobs slice retains the full
-compiler charge through exit. While either memory check fails, the compiler
+and the growth still reserved for active jobs. The jobs slice uses the measured charge below
+when an admitted scope becomes observable. While either memory check fails, the compiler
 keeps its arrival but lets fitting work pass. A host headroom request above
 physical RAM receives a capacity refusal. Before recording the compiler grant,
 the broker rechecks host headroom. If headroom fell after the offer, a waiting
@@ -1510,10 +1510,16 @@ and any other program is identified by its name alone, so `pnpm exec vitest run
 Working-set sample windows live in the broker root's
 `identity-kernel-peaks.json`. Old scalar lifetime peaks are ignored. The host
 operator can archive that reconstructible file beside the original when migrating
-to this policy. On broker succession, an attributable scope's current working
-set replaces the old reservation, rounded to 0.5 GiB. The live client re-advertises
-its identity so the successor can also apply the recorded estimate when it is
-higher. A slot without an attributable current reading retains its old floor.
+to this policy. An offered job keeps its reservation through launcher setup.
+The client reports payload start on its existing slot connection. Older
+clients that cannot report start keep the estimate on a new admission.
+A successor measures already-running scopes when it adopts them. The broker charges the larger of the observed
+working-set peak and the scope's lifetime `memory.peak`, including on broker
+succession. The latter can include file cache and stays out of identity
+history. Resident pages count once. Missing current scope data retains the
+grant or any higher observed peak. Before each subsequent fitting offer, the
+broker samples memory and pressure again. Waiters that cannot fit still
+share the same observation.
 
 Load policy and broker catalog changes together when adding a class: an already-running broker caches its disk owner and can refuse an unfamiliar class before payload start. Use the identity-checked broker reload owner, which preserves active slots. Changing only a numeric memory floor does not need that reload because each admission request supplies its floor.
 
@@ -1791,8 +1797,8 @@ the heavyweight broker request before the payload starts.
 The broker's published `unreservedMemoryKiB` deducts the pledge, so AUTO and
 read-only checks see capacity available without a duration-qualified backfill.
 Full commit-coherence comparisons rank their existing worker pool by the
-coherence compiler's admission class. Each admitted comparison holds its full
-memory reservation through exit and credits the working set already resident.
+coherence compiler's admission class. Admitted comparisons use the same measured
+scope charge as other running jobs and credit the resident working set once.
 Before starting another full comparison, the broker includes potential
 growth of running comparisons. An older client can send a combined physical
 floor. Only the amount above its compiler ceiling counts as host reserve

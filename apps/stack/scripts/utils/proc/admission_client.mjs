@@ -405,6 +405,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   let resources, slotServer, control, priorityScope;
   const slotConnections = new Set();
   let payload, payloadStarted = false, payloadSettled = false;
+  const signalPayloadStart = socket => socket.write('{"kind":"slot-started"}\n');
   const reportProgress = settleStalledPayload ? () => {
     for (const socket of slotConnections) socket.write('{"kind":"slot-progress"}\n');
   } : undefined;
@@ -427,6 +428,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   };
   const run = (acquiredEnv, onProgress) => Promise.resolve().then(() => {
     payloadStarted = true;
+    for (const socket of slotConnections) signalPayloadStart(socket);
     return action(acquiredEnv, cancellation.signal, onProgress);
   });
   const runInherited = async inheritedEnv => {
@@ -630,6 +632,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               slotConnections.add(socket);
               socket.once('close', () => slotConnections.delete(socket));
               socket.on('error', () => socket.destroy());
+              if (payloadStarted) signalPayloadStart(socket);
               if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
               if (response.diskReservations) socket.write(JSON.stringify({
                 kind: 'slot-disk-reservations', reservations: response.diskReservations,

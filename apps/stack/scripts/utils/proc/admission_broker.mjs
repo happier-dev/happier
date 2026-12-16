@@ -133,10 +133,10 @@ const retainsCompilerMemoryFloor = item =>
   isFullCoherence(item) || item.compilerMemoryMeasurement === true || Boolean(item.compilerBudget);
 
 function slotMemoryChargeKiB(slot) {
-  // A measured compiler can reach its peak in a late stage. Credit the
-  // memory already resident without releasing the rest of the reservation.
-  return retainsCompilerMemoryFloor(slot) ? Math.max(slot.floorKiB, slot.peakWorkingSetKiB ?? 0)
-    : slot.workingSetKiB ?? slot.floorKiB;
+  // The estimate buys the initial offer. A running scope can return to
+  // its peak, but its resident pages already count against free memory.
+  const peakKiB = Math.max(slot.peakWorkingSetKiB ?? 0, slot.scopePeakKiB ?? 0);
+  return slot.workingSetKiB === undefined ? Math.max(slot.floorKiB, peakKiB) : peakKiB;
 }
 
 const EPHEMERAL_REPO_ANCHOR = /(?:^|\/)((?:apps|packages|scripts|node_modules)\/.+)$/;
@@ -461,9 +461,6 @@ export function createAdmissionBroker({ root,
   }
   // A caller's run estimate takes precedence. Only the identity fallback changes while queued.
   const projectedDuration = item => item.p99DurationMs === undefined && item.identityDuration ? item.identityDuration : item;
-  function recordedMemoryWarmupMs(key) {
-    return key === null ? undefined : nearestRank(recordedIdentityDurations().get(key) ?? [], 0.5);
-  }
   const roundPeak = peakKiB => Math.ceil(peakKiB / IDENTITY_FLOOR_ROUNDING_KIB) * IDENTITY_FLOOR_ROUNDING_KIB;
   function recordedIdentityPeakKiB(item) {
     const key = identityKey(item);
@@ -1240,19 +1237,21 @@ export function createAdmissionBroker({ root,
   async function observe() {
     const now = Date.now();
     const memorySlots = [...slots.values()].map(slot => {
-      const warmupMs = slot.memoryWarmupMs ?? slot.p99DurationMs;
-      const warmed = warmupMs > 0 && now - slot.admittedAt > warmupMs;
-      const retainsFloor = retainsCompilerMemoryFloor(slot);
-      const hasPayload = Boolean(slot.admitted || slot.recovered);
+      // READY precedes the client's scope setup. Existing jobs adopted by
+      // a successor can already be measured, including pre-signal clients.
+      const hasPayload = Boolean(slot.payloadStarted || slot.recovered);
       const measured = hasPayload ? readSlotWorkingSetKiB(slot.pid) : null;
       const workingSetKiB = Number.isSafeInteger(measured) && measured > 0 ? measured : undefined;
       if (workingSetKiB !== undefined) {
         slot.peakWorkingSetKiB = Math.max(slot.peakWorkingSetKiB ?? 0, workingSetKiB);
       }
-      // Protect the expected peak through the identity's median run time.
-      // Without identity history, use the request's p99, if available. After
-      // warm-up only a measured working set can replace the original charge.
-      slot.workingSetKiB = warmed || retainsFloor ? workingSetKiB : undefined;
+      // The kernel retains the scope peak across broker succession. Keep
+      // this cache-inclusive bound out of per-command working-set history.
+      slot.workingSetKiB = workingSetKiB;
+      if (workingSetKiB !== undefined) {
+        const peakBytes = readSlotMemoryPeakBytes(slot.pid);
+        if (peakBytes > 0) slot.scopePeakKiB = Math.max(slot.scopePeakKiB ?? 0, Math.ceil(peakBytes / 1024));
+      }
       return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
         scopeWorkingSetKiB: workingSetKiB, hasPayload, reservedMemoryKiB: slotMemoryChargeKiB(slot) };
     });
@@ -1679,15 +1678,16 @@ export function createAdmissionBroker({ root,
     let heldCores = 0;
     for (const slot of slots.values()) {
       const residentKiB = slot.workingSetKiB ?? sampledResidentByRoot?.get(slot.pid) ?? 0;
-      const unusedKiB = Math.max(0, Math.max(slot.floorKiB, slotMemoryChargeKiB(slot)) - residentKiB);
+      const chargeKiB = slotMemoryChargeKiB(slot);
+      const unusedKiB = slotGrowthKiB(slot, chargeKiB);
       growthKiB += unusedKiB;
       heldCores += slot.cpuCores;
       // Credit a release only if its hard commitment alone would still block
       // the head after every other slot left. Keep all other grants, including
       // earlier surplus backfills, charged at their envelopes.
       if (!requiredRelease && retainsCompilerMemoryFloor(slot) && (remainingSlotTimeMs(slot, now) ?? 0) <= 0
-        && (headFloorKiB + slot.floorKiB > sample.achievableMemoryKiB
-          || !hostMemoryFloorFits(head, { availableKiB: hostAchievableKiB - Math.min(slot.floorKiB, residentKiB), activeSlots: [slot] }))) {
+        && (headFloorKiB + chargeKiB > sample.achievableMemoryKiB
+          || !hostMemoryFloorFits(head, { availableKiB: hostAchievableKiB - Math.min(chargeKiB, residentKiB), activeSlots: [slot] }))) {
         requiredRelease = { residentKiB, unusedKiB, cpuCores: slot.cpuCores };
       }
     }
@@ -2019,8 +2019,7 @@ export function createAdmissionBroker({ root,
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
         slotId, noWait: item.noWait, durationClass, p99DurationMs, identityKey: key,
         compilerMemoryMeasurement: item.compilerMemoryMeasurement, compilerBudget: Boolean(item.compilerBudget),
-        identityDuration: item.identityDuration,
-        memoryWarmupMs: recordedMemoryWarmupMs(key), pressureExempt,
+        identityDuration: item.identityDuration, pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment };
       if (holdsDisk) {
         slot.diskReservations = disk.filesystems.map(({ device }) => ({ device, bytes: disk.requiredAdditionalBytes }));
@@ -2041,6 +2040,9 @@ export function createAdmissionBroker({ root,
         ...(slot.diskReservations ? { diskReservations: slot.diskReservations,
           ...(slot.resourceClass === 'gate-entry-loads' && slot.diskRequest.diskScratch ? { diskPhase: true } : {}) } : {}),
         ...(backfill ? { backfill } : {}) });
+      // Reuse the normal pre-offer observation for the next fitting job.
+      // Refused waiters still share this pass without a census per arrival.
+      memoryObserved = false;
     }
     publishCapacityOfferWatches(item => {
       const order = offerOrder(item, projectedDuration(item).p99DurationMs);
@@ -2126,6 +2128,10 @@ export function createAdmissionBroker({ root,
         });
         return;
       }
+      if (metadata.kind === 'slot-started') {
+        slot.payloadStarted = true;
+        return;
+      }
       if (metadata.kind === 'slot-progress') {
         if (slot.canSettleStall && !slot.judgmentFinished) slot.lastOutputAt = Date.now();
         return;
@@ -2146,7 +2152,6 @@ export function createAdmissionBroker({ root,
             slot.projects = metadata.projects;
             slot.compilerMemoryMeasurement = metadata.compilerMemoryMeasurement === true;
             slot.compilerBudget = metadata.compilerBudget === true;
-            slot.memoryWarmupMs = recordedMemoryWarmupMs(key);
             slot.identityDuration = recordedIdentityDuration(key);
           }
           const peaks = recordedIdentityPeaks().get(key);
@@ -2578,8 +2583,7 @@ export function createAdmissionBroker({ root,
             }
             try {
               await connectSlot(slot);
-              // The socket carries the granted peak through succession. Keep it
-              // until this client supplies its age and passes the same warm-up check.
+              // The socket carries the grant until the scope can be measured.
               slots.set(slot.address, slot);
             }
             catch (error) {
