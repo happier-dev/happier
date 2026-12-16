@@ -81,7 +81,10 @@ const LINUX_EXACT_GIT_WORKERS = [...LINUX_GIT_WORKERS, 'windows1-linux'];
 const CHANGED_TESTS_LANE = 'changed-tests';
 const COHERENCE_LANE = 'coherence';
 const EXACT_TESTS_LANE = 'exact-tests';
-const EXACT_TURN_LANES = new Set([RUNTIME_ENTRY_LANE, COHERENCE_LANE, EXACT_TESTS_LANE]);
+const EXACT_TURN_LANES = new Set([
+  RUNTIME_ENTRY_LANE, COHERENCE_LANE, EXACT_TESTS_LANE, 'replay',
+  ...ROLLING_APP_SCOPES.map(scope => `replay-${scope.slice('apps/'.length)}`),
+]);
 
 function exactWorkerTurnRef(ref, lane) {
   const match = /^rolling-([a-z-]+)-turn\/([a-f0-9-]{36})$/u.exec(ref ?? '');
@@ -2498,7 +2501,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       try {
         const controllerTree = toolingTree ?? (transport ? undefined : git(['rev-parse', 'HEAD^{tree}']).trim());
         // In-flight packets may still archive a runner from before turn refs.
-        const isolated = Boolean(granted) || (controllerTree && EXACT_TURN_LANES.has(lane) && spawnSync('git', [
+        const isolated = Boolean(granted) || (controllerTree && EXACT_TURN_LANES.has(refSuffix) && spawnSync('git', [
           'grep', '-q', '-F', 'function exactWorkerTurnRef(', controllerTree, '--', 'scripts/workspaces/commitPackageTypecheck.mjs',
         ], { cwd: repo, env: gitEnv() }).status === 0);
         // Use a sibling namespace because deployed workers already have refs/heads/rolling-<lane>.
@@ -2537,7 +2540,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           }
           return push;
         };
-        const retire = () => exactTests && isolated ? io.retire?.(ssh, `refs/heads/${turnRef}`, commit) : undefined;
+        const retire = () => isolated && (exactTests || lane === 'replay') ? io.retire?.(ssh, `refs/heads/${turnRef}`, commit) : undefined;
         // Serialize controller-side Git packing by worker across lanes and repositories.
         // Release the transfer lock before the remote command can wait for admission.
         const transferLock = join(homedir(), '.happier-stack', 'cache', 'commit-typecheck', 'source-transfers', `${worker}.lock`);

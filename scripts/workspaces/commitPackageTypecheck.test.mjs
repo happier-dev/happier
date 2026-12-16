@@ -2539,9 +2539,9 @@ if (project !== 'tsconfig.json') {
   return { repo, state, workerHome, bin, sha, treeId, write, git, source, admissionLog, script, result };
 }
 
-test('manual replay preserves priority and arrival through selection, dependency preparation and each compiler', { skip: process.platform === 'win32' }, async t => {
-  const { repo, state, bin, write, git, source, admissionLog } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
-  const log = join(state, 'replay.log');
+async function replayWorkerFixture(t) {
+  const fixture = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  const { write, git, source } = fixture;
   await write('pnpm-workspace.yaml', 'packages:\n  - apps/cli\n  - packages/leaf\n');
   await write('apps/cli/package.json', JSON.stringify({ name: '@fixture/cli', scripts: {
     'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json',
@@ -2555,6 +2555,65 @@ test('manual replay preserves priority and arrival through selection, dependency
   git('commit', '-qam', 'prepare app and package compiler fixture');
   await write('packages/leaf/src/index.ts', 'export const value = 42;');
   git('commit', '-qam', 'change leaf');
+  return fixture;
+}
+
+test('concurrent manual replays keep each tree reachable until its own dispatch finishes', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, workerHome, git } = await replayWorkerFixture(t);
+  const scope = 'apps/cli';
+  const firstTree = git('rev-parse', 'HEAD^^{tree}');
+  const nextTree = git('rev-parse', 'HEAD^{tree}');
+  const workerRepo = join(workerHome, '.happier-stack/cache/commit-typecheck-worker/typecheck-state/repo.git');
+  const refs = () => git('--git-dir', workerRepo, 'for-each-ref', '--format=%(refname:short) %(tree)', 'refs/heads');
+  const searchPath = process.env.PATH;
+  process.env.PATH = `${bin}:${searchPath}`;
+  t.after(() => { process.env.PATH = searchPath; });
+  const run = (tree, lane = 'replay') => workerTreeRows({ repo, state, scope, lane })(tree, [scope], 'head');
+
+  // Stall the first SSH dispatch after the real push. A second controller
+  // can now publish to the same worker before the first opens its worktree.
+  const held = Promise.withResolvers();
+  const launch = childProcess.spawn;
+  let hold = true;
+  let disconnect = false;
+  const ssh = t.mock.method(childProcess, 'spawn', (file, args, options) => {
+    if (file === 'ssh' && args.at(-1).includes('--worker-rows')) {
+      if (disconnect) return launch('sh', ['-c', 'exit 255'], options);
+      if (hold) {
+        hold = false;
+        const child = launch('sh', ['-c', 'read -r go && exec ssh "$@"', 'sh', ...args], options);
+        held.resolve(child.stdin);
+        return child;
+      }
+    }
+    return launch(file, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { ssh.mock.restore(); syncBuiltinESMExports(); });
+  const first = run(firstTree);
+  const pipe = await Promise.race([held.promise, first.then(() => assert.fail('first replay did not reach SSH dispatch'))]);
+  try {
+    const active = refs();
+    assert.ok(active.endsWith(firstTree), active);
+    assert.deepEqual((await run(nextTree)).get(scope), []);
+    assert.equal(refs(), active, 'completed replay displaced the live replay');
+    disconnect = true;
+    assert.equal((await run(nextTree)).failures.get(scope), 'worker-no-rows');
+    assert.equal(refs(), active, 'lost SSH dispatch left a ref or retired its peer');
+  } finally {
+    pipe.write('go\n');
+    await first;
+  }
+  assert.deepEqual((await first).get(scope), []);
+  assert.equal(refs(), '');
+  disconnect = false;
+  assert.deepEqual((await run(nextTree, '')).get(scope), []);
+  assert.equal(refs(), `rolling-cli ${nextTree}`);
+});
+
+test('manual replay preserves priority and arrival through selection, dependency preparation and each compiler', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, source, admissionLog } = await replayWorkerFixture(t);
+  const log = join(state, 'replay.log');
   const entry = join(source, 'scripts/workspaces/commitPackageTypecheck.mjs');
   const replay = (args, name, arrival) => {
     fs.writeFileSync(log, '');
