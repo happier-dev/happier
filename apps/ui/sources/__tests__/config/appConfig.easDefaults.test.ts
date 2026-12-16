@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { PUSH_NOTIFICATION_BUNDLED_SOUND_FILES } from '@happier-dev/protocol/push/pushNotificationActions';
+
 const DEFAULT_EAS_PROJECT_ID = '2a550bd7-e4d2-4f59-ab47-dcb778775cee';
 const DEFAULT_UPDATES_URL = `https://u.expo.dev/${DEFAULT_EAS_PROJECT_ID}`;
 
@@ -686,14 +688,15 @@ describe('app.config.js', () => {
         const exp = withCleanEnv(() => getPublicConfig());
         const uiDir = getUiDir();
 
+        const catalogSounds = Object.values(PUSH_NOTIFICATION_BUNDLED_SOUND_FILES)
+            .map(({ expoSoundName }) => `./sources/assets/sounds/${expoSoundName}`)
+            .sort();
+
         const plugin = (exp.plugins ?? []).find((entry: any) => Array.isArray(entry) && entry[0] === 'expo-notifications');
         expect(plugin).toEqual([
             'expo-notifications',
             expect.objectContaining({
-                sounds: [
-                    './sources/assets/sounds/happier_soft.wav',
-                    './sources/assets/sounds/happier_urgent.wav',
-                ],
+                sounds: catalogSounds,
             }),
         ]);
         expect(plugin).toEqual([
@@ -703,8 +706,9 @@ describe('app.config.js', () => {
             }),
         ]);
         expect(exp.extra?.app?.iosBackgroundWakeNotificationsEnabled).toBe(true);
-        expect(existsSync(join(uiDir, 'sources/assets/sounds/happier_soft.wav'))).toBe(true);
-        expect(existsSync(join(uiDir, 'sources/assets/sounds/happier_urgent.wav'))).toBe(true);
+        for (const sound of catalogSounds) {
+            expect(existsSync(join(uiDir, sound))).toBe(true);
+        }
     });
 
     it('does not enable OTA-native debug development-client launch overrides by default', () => {
