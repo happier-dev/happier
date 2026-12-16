@@ -312,6 +312,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             messageCount: toolMessages.length,
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
+            toolFinished: props.tool.state !== 'running',
         });
 
     const effectiveDetailLevel = effectiveIsExpanded ? (findBodyReveal ? 'full' : expandedDetailLevel) : collapsedDetailLevel;

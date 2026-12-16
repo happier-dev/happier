@@ -320,6 +320,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             messageCount: props.messages?.length ?? 0,
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
+            toolFinished: toolForRendering.state !== 'running',
         });
 
     const { density: timelineDensity, iconSize } = deriveToolTimelineDensity(effectiveDetailLevel);

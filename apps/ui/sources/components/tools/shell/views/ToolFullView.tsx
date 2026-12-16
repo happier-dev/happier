@@ -159,6 +159,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             messageCount: messages.length,
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
+            toolFinished: toolForRendering.state !== 'running',
         });
 
     // Check if there's a specialized content view for this tool.

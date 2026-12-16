@@ -10422,6 +10422,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           },
           details: {
             unavailable: "Esta transcrição do agente não está mais disponível.",
+            empty: "Não há mensagens deste agente para mostrar. Podem ter expirado ou nenhuma foi salva.",
           },
           kind: {
             execution_run: "Execução",

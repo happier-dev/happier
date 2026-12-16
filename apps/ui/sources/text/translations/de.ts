@@ -10354,6 +10354,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
             details: {
                 unavailable: 'Dieses Agent-Transkript ist nicht mehr verfügbar.',
+                empty: 'Keine Nachrichten dieses Agenten. Sie sind vielleicht abgelaufen oder wurden nie gespeichert.',
             },
             kind: {
                 execution_run: 'Subagent',

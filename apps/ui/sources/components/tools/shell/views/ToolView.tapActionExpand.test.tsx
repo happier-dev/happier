@@ -180,7 +180,7 @@ describe('ToolView (tap action: expand)', () => {
         expect(ensureSidechainMessagesLoadedMock).toHaveBeenCalledWith('s1', 'tool_task_1');
     });
 
-    it('shows sidechain loading only while an expanded Task transcript request is in flight', async () => {
+    it('shows sidechain loading only while an expanded running Task transcript request is in flight', async () => {
         pushSpy.mockReset();
         navigateWithBlurOnWebSpy.mockClear();
         renderedToolViewSpy.mockReset();
@@ -194,6 +194,7 @@ describe('ToolView (tap action: expand)', () => {
             name: 'Task',
             input: { operation: 'run', description: 'Do stuff' },
             result: null,
+            state: 'running',
         });
 
         const screen = await renderWithSessionTranscriptSource(
@@ -213,6 +214,32 @@ describe('ToolView (tap action: expand)', () => {
         await flushHookEffects();
 
         expect(screen.findByTestId('tool-view-sidechain-hydration-status')).toBeNull();
+    });
+
+    it('says a finished Task loaded no subagent messages instead of showing nothing', async () => {
+        pushSpy.mockReset();
+        navigateWithBlurOnWebSpy.mockClear();
+        renderedToolViewSpy.mockReset();
+        ensureSidechainMessagesLoadedMock.mockReset();
+        ensureSidechainMessagesLoadedMock.mockResolvedValue('loaded');
+        const tool = makeToolCall({
+            id: 'tool_task_1',
+            name: 'Task',
+            input: { operation: 'run', description: 'Do stuff' },
+            result: null,
+            state: 'completed',
+        });
+
+        const screen = await renderWithSessionTranscriptSource(
+            React.createElement(ToolView, { tool, metadata: null, sessionId: 's1', messageId: 'm1', messages: [] }), createTestSessionTranscriptSource({ navigate: pushSpy, loadSidechain: (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }),);
+
+        await act(async () => {
+            screen.pressByTestId('tool-view-header-primary');
+        });
+        await flushHookEffects();
+
+        expect(screen.findByTestId('tool-view-sidechain-hydration-status')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('session.subagents.details.empty');
     });
 
     it('surfaces an unavailable affordance (not a perpetual spinner) when expanded sidechain hydration fails terminally', async () => {

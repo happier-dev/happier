@@ -10156,6 +10156,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
             },
             details: {
               unavailable: "Ce transcript d’agent n’est plus disponible.",
+              empty: "Aucun message de cet agent à afficher. Ils ont peut-être expiré, ou aucun n’a été enregistré.",
             },
             kind: {
               execution_run: "Sous-agent",

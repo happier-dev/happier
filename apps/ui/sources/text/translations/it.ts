@@ -10545,6 +10545,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             },
             details: {
               unavailable: "Questa trascrizione dell'agente non è più disponibile.",
+              empty: "Nessun messaggio di questo agente da mostrare. Potrebbero essere scaduti o non essere mai stati salvati.",
             },
             kind: {
               execution_run: "Esecuzione",

@@ -10626,6 +10626,7 @@ localTailscale: {
           },
           details: {
             unavailable: "このエージェントの文字起こしはもう利用できません。",
+            empty: "このエージェントのメッセージはありません。期限切れになったか、保存されなかった可能性があります。",
           },
           kind: {
             execution_run: "実行",

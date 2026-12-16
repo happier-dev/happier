@@ -10156,6 +10156,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           },
           details: {
             unavailable: "Ten zapis agenta nie jest już dostępny.",
+            empty: "Brak wiadomości tego agenta do wyświetlenia. Mogły wygasnąć albo żadna nie została zapisana.",
           },
           kind: {
             execution_run: "Uruchomienie",
