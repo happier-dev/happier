@@ -31,7 +31,7 @@ import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEnc
 import { renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -173,10 +173,11 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     answerHostedEscrow(serverId, { body: { enabled: true } });
     const settings = storeAccountSettings(serverId, accountEncryptionMode, recoverySecret, { hostedWorkflowCustodyAllowed: true });
 
-    // The trigger save retains requester custody on each assigned Machine; this person's own Machine needs none.
+    // This person's own Full Machine keeps requester custody local.
     harness.answer(serverId, 'POST /v1/machines/read-batch', { select: raw => ({ body: MachineReadBatchResponseV1Schema.parse({
         results: (raw as { machineIds: string[] }).machineIds.map(machineId => ({ machineId, status: 'found',
-            machine: createPlainMachineRowFixture({ id: machineId, accountId }) })) }) }) });
+            machine: createPlainMachineRowFixture({ id: machineId, accountId,
+                machine: createMachineFixture({ id: machineId, accessClass: 'full', activeAt: Date.now() }) }) })) }) }) });
 
     // Automation persistence goes through the canonical Automation HTTP boundary; the save's raw bodies are kept.
     const automations = createWorkflowAutomationHttpBoundary();
@@ -509,6 +510,24 @@ describe('letting this Home read and keep encrypted Workflows', () => {
 });
 
 describe('saving an unattended trigger held by Happier', () => {
+    it('shares one cold Account Settings baseline within Home-sealed trigger preparation', async () => {
+        const home = await createArmingHome();
+        try {
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const before = harness.requestsFor(accountSettingsPath).length;
+            await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule });
+            expect(home.writes.map(write => write.method)).toEqual(['POST']);
+            expect(readHostedArm(home.writes[0]!.input).grant).toMatchObject({ homeId, templateVersion: 1 });
+            // UI preset selection and the trigger Action each have their own admission.
+            // Within the trigger Action, feature resolution, consent and arm material share one baseline.
+            expect(harness.requestsFor(accountSettingsPath).slice(before)).toHaveLength(3);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('arms every revision of a set on the person\'s own preset', async () => {
         const home = await createArmingHome();
         try {

@@ -18,6 +18,7 @@ import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/featur
 import type { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
 import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
 import { prepareHostedWorkflowAutomationArmV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import { readHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -36,25 +37,33 @@ function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hoste
  * again when it stores the arm.
  */
 async function requireHeldByHappierAllowed(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
-    const choice = await readHostedWorkflowCustody(account, signal).catch((error: unknown) => {
-        signal?.throwIfAborted();
-        account.assertCurrent();
-        // A refusal the Home already typed (signed out, for one) keeps its own code.
-        if (error instanceof AutomationApiError && isWorkflowOperationErrorCode(error.code ?? null)) throw error;
-        return refuse('automation_hosted_escrow_unavailable', error);
-    });
+    const choice = await readHostedWorkflowCustody(account, signal)
+        .catch(error => rejectCustodyRead(account, signal, error));
     if (choice !== 'on') refuse('automation_hosted_escrow_not_enabled');
 }
 
+function rejectCustodyRead(account: LazyActionAccountContext, signal: AbortSignal | undefined, error: unknown): never {
+    signal?.throwIfAborted();
+    account.assertCurrent();
+    // A refusal the Home already typed (signed out, for one) keeps its own code.
+    if (error instanceof AutomationApiError && isWorkflowOperationErrorCode(error.code ?? null)) throw error;
+    return refuse('automation_hosted_escrow_unavailable', error);
+}
+
 /** A Home-sealed arm also needs a Home that can seal it, then the same Allow. */
-async function requireHostedEscrowOptIn(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
-    // A Home without a storage keyring publishes `workflows.hostedEscrow` off; nothing is read or sent to it.
-    const [snapshot, settings] = await Promise.all([getServerFeaturesSnapshot({ serverId: account.serverId }), account.readSettings()]);
+async function readHomeSealedArmingSettings(account: LazyActionAccountContext, signal: AbortSignal | undefined) {
+    // The local feature policy, the person's Allow, and material all read the same opened settings.
+    const [snapshot, raw] = await Promise.all([
+        getServerFeaturesSnapshot({ serverId: account.serverId }),
+        account.readRawSettings().catch(error => rejectCustodyRead(account, signal, error)),
+    ]);
+    const settings = settingsParse(raw);
     account.assertCurrent();
     const hostedEscrow = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'workflows.hostedEscrow', settings, snapshot });
     if (hostedEscrow?.state === 'unknown' && isServerFeaturesProbeRetryable(snapshot)) refuse('storage_unavailable');
     if (hostedEscrow?.state !== 'enabled') refuse('automation_hosted_escrow_not_supported');
-    await requireHeldByHappierAllowed(account, signal);
+    await requireHeldByHappierAllowed({ ...account, readRawSettings: async () => raw }, signal);
+    return settings;
 }
 
 /**
@@ -114,11 +123,11 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         }
         const { homeId, presetId } = input.presetTarget;
         if (homeId !== account.serverIdentityId) return null;
-        if (input.armingCustody === 'hosted') await requireHostedEscrowOptIn(account, signal);
+        const hostedSettings = input.armingCustody === 'hosted' ? await readHomeSealedArmingSettings(account, signal) : null;
         const [found, settings, census] = await Promise.all([
             createMachinePresetActionClient({ request: account.request })
                 .execute('machines.presets.get', { homeId, id: presetId }, { signal }),
-            account.readSettings(),
+            hostedSettings ?? account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null,
                 visibleTeamId: input.context.visibleTeamId ?? null }, signal ? { signal } : undefined),
         ]);
