@@ -24,6 +24,7 @@ import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { forwardWebOverlayTab } from '@/keyboard/webOverlayFocusContainment';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { TextGrowthCapContext } from './textGrowthCap';
 import { scaleTextStyle } from './uiFontScale';
 
 const WEB_FONT_SCALING_DISABLED_PROPS = { 'data-happier-ui-font-scaling': 'disabled' } as const;
@@ -94,11 +95,13 @@ export const Text = React.memo(
             disableUiFontScaling = false,
             selectable,
             allowFontScaling,
+            maxFontSizeMultiplier,
             ...props
         },
         ref
     ) {
         const uiFontScaleSetting = useLocalSetting('uiFontScale');
+        const growthCap = React.useContext(TextGrowthCapContext);
         const { theme } = useUnistyles();
         const themeFontFamily = Platform.OS === 'web' ? null : theme.typography.fontFamily;
         const uiFontScale = disableUiFontScaling ? 1 : uiFontScaleSetting;
@@ -135,6 +138,7 @@ export const Text = React.memo(
                 {...props}
                 {...(Platform.OS === 'web' && disableUiFontScaling ? WEB_FONT_SCALING_DISABLED_PROPS : null)}
                 allowFontScaling={allowFontScaling ?? presentation.allowHostFontScaling}
+                maxFontSizeMultiplier={maxFontSizeMultiplier ?? growthCap}
             />
         );
     })

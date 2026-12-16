@@ -166,6 +166,14 @@ export const EYEBROW_TYPOGRAPHY: Readonly<Pick<TextStyle, 'fontFamily' | 'fontSi
     textTransform: 'uppercase',
 });
 
+/**
+ * Bar chrome (a header band, a tab-bar badge) stops growing with the system text size where iOS bars do: at the largest
+ * size before the accessibility sizes. 1.353 is React Native's own multiplier for that size (xxxLarge;
+ * `RCTAccessibilityManager.mm`), so the cap is the same step on iOS and Android. Body text, rows and the composer
+ * keep growing past it; only a host that draws bar chrome applies it.
+ */
+export const BAR_CHROME_MAX_FONT_SCALE = 1.353;
+
 export const Typography = {
     variant: variantTypography,
     // Default font styles (Inter on every platform)

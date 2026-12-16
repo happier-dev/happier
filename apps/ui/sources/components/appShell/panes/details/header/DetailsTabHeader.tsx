@@ -11,7 +11,8 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { BAR_CHROME_MAX_FONT_SCALE, Typography } from '@/constants/Typography';
+import { TextGrowthCapContext } from '@/components/ui/text/textGrowthCap';
 
 import { DETAILS_TAB_HEADER_METRICS } from './detailsTabHeaderMetrics';
 import { PhoneDetailsStartContext } from '../PhoneDetailsStartSheet';
@@ -414,30 +415,32 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
                 setEntityFit((current) => current.root === width ? current : { ...current, root: width });
             }
         }} style={[styles.root, { backgroundColor: onNavigationPlane ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') }]}>
-            <PaneHeader
-                testID={testID}
-                title={props.title}
-                leading={props.leading}
-                titleControl={props.titleControl}
-                titleTextStyle={props.titleTextStyle}
-                overline={props.overline}
-                navigation={props.navigation}
-                shade={false}
-                titleNumberOfLines={largeTitle ? undefined : 1}
-                onTitleNaturalWidth={largeTitle ? undefined : setTitleNeed}
-                lineTrailing={props.actionsFit !== 'compact' && !phone && !controlsBelow ? controls : undefined}
-                lineEnd={props.metaTrailing}
-                line={segments.length > 0 || props.metaLeading ? {
-                    segments,
-                    leading: props.metaLeading ? <View style={styles.liveFacts} onLayout={phone ? undefined : measureLeading}>
-                        <DetailsTabHeaderActionsCompactContext.Provider value={actionsCompact}>{props.metaLeading}</DetailsTabHeaderActionsCompactContext.Provider>
-                    </View> : undefined,
-                    leadingSeparated: leadingWords,
-                } : null}
-                actions={props.actionsFit === 'compact' ? entityActions ?? undefined : bandActions}
-                size={largeTitle ? 'large' : 'band'}
-                columnMaxWidthPx={props.columnMaxWidthPx}
-            />
+            <TextGrowthCapContext.Provider value={BAR_CHROME_MAX_FONT_SCALE}>
+                <PaneHeader
+                    testID={testID}
+                    title={props.title}
+                    leading={props.leading}
+                    titleControl={props.titleControl}
+                    titleTextStyle={props.titleTextStyle}
+                    overline={props.overline}
+                    navigation={props.navigation}
+                    shade={false}
+                    titleNumberOfLines={largeTitle ? undefined : 1}
+                    onTitleNaturalWidth={largeTitle ? undefined : setTitleNeed}
+                    lineTrailing={props.actionsFit !== 'compact' && !phone && !controlsBelow ? controls : undefined}
+                    lineEnd={props.metaTrailing}
+                    line={segments.length > 0 || props.metaLeading ? {
+                        segments,
+                        leading: props.metaLeading ? <View style={styles.liveFacts} onLayout={phone ? undefined : measureLeading}>
+                            <DetailsTabHeaderActionsCompactContext.Provider value={actionsCompact}>{props.metaLeading}</DetailsTabHeaderActionsCompactContext.Provider>
+                        </View> : undefined,
+                        leadingSeparated: leadingWords,
+                    } : null}
+                    actions={props.actionsFit === 'compact' ? entityActions ?? undefined : bandActions}
+                    size={largeTitle ? 'large' : 'band'}
+                    columnMaxWidthPx={props.columnMaxWidthPx}
+                />
+            </TextGrowthCapContext.Provider>
             {props.body || phoneToolbar ? (
                 <View style={[styles.below, { paddingLeft: metrics.paddingStartPx, paddingRight: metrics.paddingEndPx }, belowColumn]}>
                     {phoneToolbar}
@@ -449,7 +452,8 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
                 </View>
             ) : null}
             {belowColumn && props.notice ? <View style={belowColumn}>{props.notice}</View> : props.notice ?? null}
-            {lineMeasure}
+            {/* The line's natural width is measured at the band's own capped text size. */}
+            {lineMeasure ? <TextGrowthCapContext.Provider value={BAR_CHROME_MAX_FONT_SCALE}>{lineMeasure}</TextGrowthCapContext.Provider> : null}
             {/* One shade under the whole header stack: band, controls row, body and notice. */}
             <PaneHeaderShade />
         </View>

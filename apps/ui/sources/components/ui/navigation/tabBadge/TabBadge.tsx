@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { BAR_CHROME_MAX_FONT_SCALE, Typography } from '@/constants/Typography';
 
 import { formatBadgeCount } from './tabBadgeModel';
 
@@ -19,14 +19,15 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.state.attention.foreground,
         borderRadius: 6.5,
         minWidth: 13,
-        height: 13,
+        // Grows with its (capped) count rather than cutting it.
+        minHeight: 13,
         paddingHorizontal: 3,
         justifyContent: 'center',
         alignItems: 'center',
     },
     countBadgeCompact: {
         minWidth: 8,
-        height: 8,
+        minHeight: 8,
         borderRadius: 4,
         paddingHorizontal: theme.space.s2,
         right: -6,
@@ -36,7 +37,7 @@ const styles = StyleSheet.create((theme) => ({
         lineHeight: 8,
     },
     diffChipCompact: {
-        height: 8,
+        minHeight: 8,
         paddingHorizontal: theme.space.s2,
         gap: 1,
     },
@@ -81,7 +82,7 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s2,
-        height: 12,
+        minHeight: 12,
         paddingHorizontal: 3,
         borderRadius: 6,
         backgroundColor: theme.colors.surface.base,
@@ -143,6 +144,8 @@ type TabBadgeProps =
  */
 export function TabBadge(props: TabBadgeProps): React.ReactElement {
     const { theme } = useUnistyles();
+    // Over a tab or rail glyph the badge is bar chrome and stops growing at the bar cap; in a row it grows with the row.
+    const maxFontSizeMultiplier = props.variant !== 'dot' && props.variant !== 'diff' && props.inline ? undefined : BAR_CHROME_MAX_FONT_SCALE;
     const paintColor = useHappierMaterialColorResolver();
     if (props.variant === 'dot') {
         return (
@@ -172,7 +175,7 @@ export function TabBadge(props: TabBadgeProps): React.ReactElement {
                     props.style ?? null,
                 ]}
             >
-                <Text style={[styles.countText, props.size === 'compact' ? styles.compactText : null, props.size === 'compact' && props.tone === 'neutral' ? styles.countTextNeutralCompact : null]}>{props.text ?? formatBadgeCount(props.value, props.max)}</Text>
+                <Text maxFontSizeMultiplier={maxFontSizeMultiplier} style={[styles.countText, props.size === 'compact' ? styles.compactText : null, props.size === 'compact' && props.tone === 'neutral' ? styles.countTextNeutralCompact : null]}>{props.text ?? formatBadgeCount(props.value, props.max)}</Text>
             </View>
         );
     }
@@ -190,14 +193,14 @@ export function TabBadge(props: TabBadgeProps): React.ReactElement {
             {showLines ? (
                 <>
                     {props.added > 0 ? (
-                        <Text style={[styles.diffAdded, props.size === 'compact' ? styles.compactText : null]}>{`+${formatBadgeCount(props.added, max)}`}</Text>
+                        <Text maxFontSizeMultiplier={maxFontSizeMultiplier} style={[styles.diffAdded, props.size === 'compact' ? styles.compactText : null]}>{`+${formatBadgeCount(props.added, max)}`}</Text>
                     ) : null}
                     {props.removed > 0 ? (
-                        <Text style={[styles.diffRemoved, props.size === 'compact' ? styles.compactText : null]}>{`−${formatBadgeCount(props.removed, max)}`}</Text>
+                        <Text maxFontSizeMultiplier={maxFontSizeMultiplier} style={[styles.diffRemoved, props.size === 'compact' ? styles.compactText : null]}>{`−${formatBadgeCount(props.removed, max)}`}</Text>
                     ) : null}
                 </>
             ) : (
-                <Text style={[styles.diffModified, props.size === 'compact' ? styles.compactText : null]}>{formatBadgeCount(props.changedFileCount, max)}</Text>
+                <Text maxFontSizeMultiplier={maxFontSizeMultiplier} style={[styles.diffModified, props.size === 'compact' ? styles.compactText : null]}>{formatBadgeCount(props.changedFileCount, max)}</Text>
             )}
         </View>
     );

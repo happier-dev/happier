@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/layout/headerBand';
 import { pageTitleTypography, usePageTitleMaxLines } from '@/components/ui/layout/pageTitleTypography';
 import { Text } from '@/components/ui/text/Text';
+import { capHostFontScale, TextGrowthCapContext } from '@/components/ui/text/textGrowthCap';
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -77,7 +78,7 @@ const LARGE_FACTS_LINES = 2;
 function useFactsLine(large: boolean, probeStyle: StyleProp<TextStyle>): Readonly<{ lineHeight: number; probe: React.ReactNode }> {
     const uiFontScale = useLocalSetting('uiFontScale');
     const { metricScale } = useHappierTextPresentation({ textScale: uiFontScale });
-    const fontScale = usePresentationWindowFontScale();
+    const fontScale = capHostFontScale(usePresentationWindowFontScale(), React.useContext(TextGrowthCapContext));
     const hostScale = Platform.OS === 'web' ? 1 : fontScale;
     const estimate = (large ? happierPageTextMetrics('pageDescription').lineHeight : HEADER_BAND_SUBTITLE_TEXT.lineHeight) * metricScale * hostScale;
     const [measured, setMeasured] = React.useState<number | null>(null);
@@ -365,7 +366,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     // The name's readable room beside a large header's controls, at the reader's text size.
     const uiFontScale = useLocalSetting('uiFontScale');
     const { metricScale } = useHappierTextPresentation({ textScale: uiFontScale });
-    const fontScale = usePresentationWindowFontScale();
+    // A host drawing bar chrome caps the system text size its words take; the band's room follows the same cap.
+    const fontScale = capHostFontScale(usePresentationWindowFontScale(), React.useContext(TextGrowthCapContext));
     const textGrowth = metricScale * (Platform.OS === 'web' ? 1 : fontScale);
     const nameRoomPx = HAPPIER_PAGE_METRICS.sectionTextMinWidthPx * textGrowth;
     const line = props.line ?? (props.subtitle ? { segments: [props.subtitle] } : null);
