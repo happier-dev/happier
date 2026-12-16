@@ -1,0 +1,122 @@
+[
+  {
+    "itemId": "h34-board",
+    "expectedItemRevision": null,
+    "item": {
+      "v": 1,
+      "title": "H3 H4 fixture",
+      "frame": "card",
+      "height": {
+        "mode": "auto",
+        "fallback": "regular"
+      },
+      "source": {
+        "kind": "declarative",
+        "document": {
+          "version": 1,
+          "root": {
+            "kind": "stack",
+            "gap": "small",
+            "children": [
+              {
+                "kind": "action",
+                "hostAction": "session.permission.respond",
+                "label": "Approve from Board",
+                "input": {
+                  "sessionId": "fixture-sessionId",
+                  "decision": "allow",
+                  "requestId": "fixture-requestId",
+                  "turnId": "fixture-turnId"
+                }
+              },
+              {
+                "kind": "action",
+                "hostAction": "session.user_action.answer",
+                "label": "Answer Red from Board",
+                "input": {
+                  "sessionId": "fixture-sessionId",
+                  "requestId": "fixture-requestId",
+                  "turnId": "fixture-turnId",
+                  "answers": [
+                    {
+                      "question": "Which color?",
+                      "values": [
+                        "Red"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "kind": "action",
+                "hostAction": "session.message.send",
+                "label": "Send hello from Board",
+                "input": {
+                  "text": "Say only: board hello"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "destination": "both",
+    "placement": {},
+    "expectedLayoutRevision": null
+  },
+  {
+    "sessionId": "fixture-sessionId",
+    "itemId": "h3-fixture-b",
+    "expectedItemRevision": null,
+    "item": {
+      "v": 1,
+      "title": "H3 fixture",
+      "frame": "card",
+      "height": {
+        "mode": "auto",
+        "fallback": "regular"
+      },
+      "source": {
+        "kind": "declarative",
+        "document": {
+          "version": 1,
+          "root": {
+            "kind": "stack",
+            "gap": "small",
+            "children": [
+              {
+                "kind": "markdown",
+                "text": "Board buttons for H3 live QA."
+              },
+              {
+                "kind": "action",
+                "hostAction": "session.permission.respond",
+                "label": "Approve from Board",
+                "input": {
+                  "decision": "allow",
+                  "requestId": "fixture-requestId",
+                  "turnId": "fixture-turnId",
+                  "sessionId": "fixture-sessionId"
+                }
+              },
+              {
+                "kind": "action",
+                "hostAction": "session.message.send",
+                "label": "Send hello from Board",
+                "input": {
+                  "text": "Say only: board hello"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "destination": "board",
+    "placement": {
+      "tabTitle": "Main",
+      "width": "full"
+    },
+    "expectedLayoutRevision": null
+  }
+]

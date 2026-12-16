@@ -34,6 +34,8 @@ import {
   projectSessionBoardGetResultV1,
 } from './actions.js';
 import { SessionBoardMutationV1Schema } from './mutations.js';
+import { applySessionBoardItemPlacementV1, resolveSessionBoardItemPlacementDestinationV1 } from './layoutOperations.js';
+import firstPlacementActionInputs from './__fixtures__/firstPlacementActionInputs.json';
 import {
   SessionBoardErrorV1Schema,
   projectSessionBoardFeatureDecisionFailureV1,
@@ -123,6 +125,22 @@ describe('Session Board Action contracts', () => {
     expect(SessionBoardItemUpsertInputV1Schema.safeParse({ ...copy, copySource: { ...copy.copySource, sessionId: 'destination-session' } }).success).toBe(false);
     expect(SessionBoardItemUpsertInputV1Schema.safeParse({ ...copy, copySource: { ...copy.copySource, url: 'https://example.com/visual' } }).success).toBe(false);
   });
+  // The Both input is from the agent's stored tool call for receipt 8ee7dfe7.
+  // The Board input is from the QA CLI fixture with a title but no view id.
+  it.each(firstPlacementActionInputs)('commits a captured $destination Action placement onto the first view of an empty Board', raw => {
+    const { itemId, placement } = SessionBoardItemUpsertInputV1Schema.parse(raw);
+    if (!placement) throw new Error('Captured Board Action must carry a placement');
+    const empty = { v: 1 as const, tabs: [] };
+    const operands = { itemId, placement };
+    const placed = applySessionBoardItemPlacementV1(empty, operands);
+    expect(placed.ok, JSON.stringify(placed)).toBe(true);
+    if (!placed.ok) return;
+    expect(placed.layout.tabs).toMatchObject([{ id: 'overview', title: placement.tabTitle ?? '', items: [{ itemId }] }]);
+    expect(resolveSessionBoardItemPlacementDestinationV1(placed.layout, operands)).toMatchObject({
+      tabId: 'overview', width: placement.width ?? 'medium',
+    });
+  });
+
   it('defaults visual creation to transcript and requires placement only for explicit Board destinations', () => {
     const create = { itemId: 'note', expectedItemRevision: null, item };
     expect(SessionBoardItemUpsertInputV1Schema.parse(create)).toMatchObject({ destination: 'transcript' });

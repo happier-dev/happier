@@ -18,6 +18,7 @@ import { t } from '@/text';
 import { restoreFocusToBestTarget, type FocusReturnRef } from '@/keyboard/focusReturn';
 import type { SessionBoardViewProjection } from '@/sync/domains/session/board';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { resolveSessionBoardViewTitle } from './sessionBoardViewTitle';
 
 /**
  * The inner Board organization selector.
@@ -68,12 +69,6 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 export function sessionBoardViewTabNativeId(tabIdPrefix: string, viewId: string): string {
     return `${tabIdPrefix}-${encodeURIComponent(viewId)}`;
-}
-
-export function resolveSessionBoardViewTitle(view: SessionBoardViewProjection): string {
-    if (view.title === null) return t('sessionBoard.views.overview');
-    const trimmed = view.title.trim();
-    return trimmed.length > 0 ? trimmed : t('sessionBoard.views.overview');
 }
 
 export function SessionBoardViewStrip(props: Readonly<{

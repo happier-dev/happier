@@ -1799,23 +1799,42 @@ describe('CLI Board Action family', () => {
     })).resolves.toEqual({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     expect(writes).toBe(0);
   });
-  it('creates one atomic first placement through host V1 reads with keyless Plain credentials', async () => {
+  it('commits the CLI’s implicit first placement with an absent layout and keyless Plain credentials', async () => {
     const requests: unknown[] = [];
+    let layoutRevision: string | null = null;
     app.get('/v2/sessions/session-one/system-records/record', async (request) => {
       expect(request.headers).not.toHaveProperty('x-happier-plugin-id');
       expect(request.query).toMatchObject({ owner: 'host', namespace: 'surface' });
       return { record: null };
     });
-    app.put('/v2/sessions/session-one/board', async (request) => {
-      requests.push(request.body);
+    app.put('/v2/sessions/session-one/board', async (request, reply) => {
+      const mutation = SessionBoardMutationV1Schema.parse(request.body);
+      if (mutation.operation !== 'upsert_item' || !mutation.placement) {
+        throw new Error('Expected the atomic item and layout mutation');
+      }
+      if (mutation.placement.expectedLayoutRevision !== layoutRevision) {
+        return reply.code(409).send({ error: 'session_board_revision_conflict', currentLayoutRevision: layoutRevision });
+      }
+      requests.push(mutation);
+      layoutRevision = revision;
       return { operation: 'upsert_item', itemId: 'note', outcome: 'created', itemRevision: revision, layoutRevision: revision };
     });
+    const command = findCompiledActionCliCommand(['session', 'board', 'item', 'set']);
+    if (!command) throw new Error('Missing public Session visual command');
+    const parsed = parseActionCliCommandInput(command, [...command.path, 'session-one', 'note',
+      '--destination', 'board', '--item-json', JSON.stringify(item), '--placement-json', '{}']);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const bound = composeActionCliInput({ parsed, canonicalSchema: command.spec.inputSchema,
+      wholeInputSchema: command.wholeInputSchema, callerSchema: command.callerSchema,
+      bindInput: command.spec.cli?.bindInput,
+      context: { actionId: command.actionId, invocationId: 'first-board-placement', commandPath: command.path } });
+    if (!bound.ok) throw new Error(bound.message);
     const deps = createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null }, serverId: 'home-a', serverHttpBaseUrl: 'http://board.test' });
-    await expect(deps.sessionBoardAction!({ actionId: 'session.board.item.upsert', context: { defaultSessionId: 'session-one' }, input: {
-      itemId: 'note', item, expectedItemRevision: null, placement: { tabId: 'overview', tabTitle: 'Overview' },
-    } })).resolves.toMatchObject({ serverId: 'home-a', sessionId: 'session-one', result: { outcome: 'created' } });
+    await expect(deps.sessionBoardAction!({ actionId: 'session.board.item.upsert', context: {}, input: bound.input }))
+      .resolves.toMatchObject({ serverId: 'home-a', sessionId: 'session-one', result: { outcome: 'created' },
+        destination: { tabId: 'overview', width: 'medium' } });
     expect(requests).toEqual([{ operation: 'upsert_item', itemId: 'note', expectedItemRevision: null, destination: 'board', itemContent: { t: 'plain', v: item },
-      placement: { expectedLayoutRevision: null, layoutContent: { t: 'plain', v: { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'note', width: 'medium' }] }] } } },
+      placement: { expectedLayoutRevision: null, layoutContent: { t: 'plain', v: { v: 1, tabs: [{ id: 'overview', title: '', items: [{ itemId: 'note', width: 'medium' }] }] } } },
     }]);
   });
 

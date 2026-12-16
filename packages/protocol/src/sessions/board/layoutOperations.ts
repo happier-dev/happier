@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { getWidgetSizeFootprintV1, WIDGET_SIZE_POLICY_V1 } from '../../widgets/widgetPresentationV1.js';
 
 import { SessionBoardErrorCodeSchema, type SessionBoardErrorCode } from './errors.js';
-import { SessionBoardTabIdSchema, SessionSurfaceItemIdSchema } from './ids.js';
+import { SESSION_BOARD_OVERVIEW_VIEW_ID, SessionBoardTabIdSchema, SessionSurfaceItemIdSchema } from './ids.js';
 import {
   SessionBoardItemWidthSchema,
   SessionBoardItemFrameStyleSchema,
@@ -281,11 +281,22 @@ export function applySessionBoardLayoutOperationV1(
   return seal(tabs);
 }
 
+/** An empty stored title lets each viewer see the default Overview in their language. */
+export const SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1 = '';
+
+/** An omitted view id targets the first view in layout order. */
+export function resolveSessionBoardPlacementViewV1<T extends Readonly<{ id: string }>>(
+  views: readonly T[],
+  tabId: string | undefined,
+): T | undefined {
+  return tabId === undefined ? views[0] : views.find((view) => view.id === tabId);
+}
+
 /**
  * The atomic first placement an item create requires, and the optional
- * placement change an item update may carry. A missing view is created only
- * when the caller supplies its title: the Board owner never invents user-facing
- * Board copy, and it never guesses a destination for an empty Board.
+ * placement change an item update may carry. An implicit placement on an empty
+ * Board creates Overview; an empty title lets readers localize its name.
+ * An explicitly named new view still needs its title.
  */
 export function applySessionBoardItemPlacementV1(
   layout: SessionBoardLayoutV1,
@@ -293,15 +304,12 @@ export function applySessionBoardItemPlacementV1(
 ): SessionBoardLayoutEditResultV1 {
   const tabs = draft(layout);
   const { placement } = args;
-  let index = placement.tabId === undefined ? 0 : tabs.findIndex((tab) => tab.id === placement.tabId);
-
-  if (index < 0) {
-    if (placement.tabId === undefined || placement.tabTitle === undefined) return INVALID;
-    tabs.push({ id: placement.tabId, title: placement.tabTitle, items: [] });
-    index = tabs.length - 1;
+  let tab = resolveSessionBoardPlacementViewV1(tabs, placement.tabId);
+  if (!tab) {
+    if (placement.tabId !== undefined && placement.tabTitle === undefined) return INVALID;
+    tab = { id: placement.tabId ?? SESSION_BOARD_OVERVIEW_VIEW_ID, title: placement.tabTitle ?? SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1, items: [] };
+    tabs.push(tab);
   }
-  const tab = tabs[index];
-  if (!tab) return INVALID;
 
   const existing = tab.items.find((item) => item.itemId === args.itemId);
   if (existing) {
@@ -348,9 +356,7 @@ export function resolveSessionBoardItemPlacementDestinationV1(
   args: Readonly<{ itemId: string; placement: SessionBoardItemPlacementV1 }>,
 ): Readonly<{ tabId: string; width: SessionBoardItemWidth; frameStyle?: SessionBoardItemFrameStyle }> | null {
   const { placement } = args;
-  const tab = placement.tabId === undefined
-    ? layout.tabs[0]
-    : layout.tabs.find((candidate) => candidate.id === placement.tabId);
+  const tab = resolveSessionBoardPlacementViewV1(layout.tabs, placement.tabId);
   const placed = tab?.items.find((entry) => entry.itemId === args.itemId);
   return tab && placed ? { tabId: tab.id, width: placed.width, ...(placed.frameStyle === undefined ? {} : { frameStyle: placed.frameStyle }) } : null;
 }

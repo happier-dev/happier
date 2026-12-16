@@ -4,6 +4,7 @@ import type {
     SessionBoardLayoutV1,
     SessionSurfaceItemV1,
 } from '@happier-dev/protocol/sessions/board';
+import { SESSION_BOARD_OVERVIEW_VIEW_ID } from '@happier-dev/protocol/sessions/board/ids';
 
 import {
     deriveSessionBoardItemState,
@@ -108,7 +109,7 @@ export type SessionBoardProjectionInput = Readonly<{
     incomplete: boolean;
 }>;
 
-export const SESSION_BOARD_OVERVIEW_VIEW_ID = 'overview';
+export { SESSION_BOARD_OVERVIEW_VIEW_ID };
 
 const NO_CAPABILITIES: SessionBoardCapabilities = Object.freeze({
     readTranscript: false,

@@ -869,7 +869,7 @@ describe('useSessionBoardController', () => {
         // The synthetic Overview must become a real layout row in the SAME mutation;
         // an undefined tabId is rejected by the aggregate.
         expect(draft?.placement?.tabId).toBe('overview');
-        expect(draft?.placement?.tabTitle).toBeTruthy();
+        expect(draft?.placement?.tabTitle).toBe('');
     });
 
     it('reports a refused mutation instead of dropping it', async () => {

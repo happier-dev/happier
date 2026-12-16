@@ -1,6 +1,5 @@
 import { randomUUID } from '@/platform/randomUUID';
-import { t } from '@/text';
-import { SESSION_BOARD_OVERVIEW_VIEW_ID } from '@/sync/domains/session/board';
+import { SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1, SESSION_BOARD_OVERVIEW_VIEW_ID } from '@happier-dev/protocol/sessions/board';
 import {
   copySessionBoardItemIntoSession,
   type SessionBoardActionOutcome,
@@ -33,7 +32,7 @@ export async function copySessionVisualToSession(
       itemId: (input.createItemId ?? randomUUID)(),
       expectedItemRevision: null,
       destination: 'board',
-      placement: { tabId: SESSION_BOARD_OVERVIEW_VIEW_ID, tabTitle: t('sessionBoard.views.overview') },
+      placement: { tabId: SESSION_BOARD_OVERVIEW_VIEW_ID, tabTitle: SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1 },
       copySource: {
         serverId: input.serverId,
         sessionId: input.source.sessionId,

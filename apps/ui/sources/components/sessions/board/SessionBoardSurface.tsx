@@ -55,11 +55,8 @@ import {
     resolveSessionBoardItemWidthPx,
 } from './sessionBoardGridLayout';
 import { resolveSessionBoardItemTitle } from './sessionBoardItemPresentation';
-import {
-    resolveSessionBoardViewTitle,
-    SessionBoardViewStrip,
-    sessionBoardViewTabNativeId,
-} from './SessionBoardViewStrip';
+import { SessionBoardViewStrip, sessionBoardViewTabNativeId } from './SessionBoardViewStrip';
+import { resolveSessionBoardViewTitle } from './sessionBoardViewTitle';
 import { createScrollViewNearViewportTracker, isSpanNearViewport } from '@/components/widgets/nearViewport';
 import { resolveSessionBoardAnchoredPointerDrop, type SessionBoardItemRect } from './sessionBoardMoveStrategy';
 import { useWidgetFrameSurfaceDefault } from '@/components/widgets/frame/useWidgetFrameStyle';
@@ -742,9 +739,12 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             listDestinations: () => (controller.snapshot?.views ?? []).filter(view => !view.synthetic).map(view => ({ destination: { viewId: view.id }, label: resolveSessionBoardViewTitle(view), group: t('sessionBoard.views.label') })),
             resolve: ({ item, destination }) => {
                 const parsed = SessionBoardViewDestinationSchema.safeParse(destination);
-                const viewId = parsed.success ? parsed.data.viewId : null;
-                return viewId ? resolveSessionBoardEntityDrop({ item, scope: dragScope.scope, address: dragAddress, board: controller.snapshot, viewId, widgetSourceRef: widgetMovement.sourceRef, blocked: moveBlockedReason(controller),
-                    preview: { verb: t('sessionBoard.item.moveTargetView', { title: controller.snapshot?.views.find(view => view.id === viewId)?.title ?? t('sessionBoard.views.label') }), target: controller.snapshot?.views.find(view => view.id === viewId)?.title ?? t('sessionBoard.views.label') } }) : sessionSurfaceDropRefused('target-gone');
+                if (!parsed.success) return sessionSurfaceDropRefused('target-gone');
+                const { viewId } = parsed.data;
+                const view = controller.snapshot?.views.find(candidate => candidate.id === viewId);
+                const title = view ? resolveSessionBoardViewTitle(view) : t('sessionBoard.views.label');
+                return resolveSessionBoardEntityDrop({ item, scope: dragScope.scope, address: dragAddress, board: controller.snapshot, viewId, widgetSourceRef: widgetMovement.sourceRef, blocked: moveBlockedReason(controller),
+                    preview: { verb: t('sessionBoard.item.moveTargetView', { title }), target: title } });
             },
             execute: effect => executeSessionBoardEntityDrop(controller, effect),
         },

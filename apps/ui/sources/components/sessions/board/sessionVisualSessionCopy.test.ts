@@ -59,7 +59,7 @@ describe('copySessionVisualToSession', () => {
         expect(outcome, JSON.stringify(outcome)).toMatchObject({ status: 'ok', value: { sessionId: 'session-b', result: { itemId: 'copy-1' } } });
         expect(writes).toEqual([expect.objectContaining({ itemContent: { t: 'plain', v: sourceItem },
             placement: { expectedLayoutRevision: null, layoutContent: { t: 'plain', v: { v: 1,
-                tabs: [{ id: 'overview', title: expect.any(String), items: [{ itemId: 'copy-1', width: 'medium' }] }] } } },
+                tabs: [{ id: 'overview', title: '', items: [{ itemId: 'copy-1', width: 'medium' }] }] } } },
         })]);
     });
     it('asks the destination Session for an independent copy of the exact source revision, placed on its Board', async () => {
@@ -77,7 +77,7 @@ describe('copySessionVisualToSession', () => {
             itemId: 'copy-1',
             expectedItemRevision: null,
             destination: 'board',
-            placement: { tabId: 'overview', tabTitle: expect.any(String) },
+            placement: { tabId: 'overview', tabTitle: '' },
             copySource: { serverId: 'home-a', sessionId: 'session-a', itemId: 'chart', expectedItemRevision: sourceRevision },
         }, { serverId: 'home-a', defaultSessionId: 'session-b', surface: 'ui' });
     });

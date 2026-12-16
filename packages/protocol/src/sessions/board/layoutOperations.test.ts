@@ -206,7 +206,7 @@ describe('Session Board semantic layout operations', () => {
     })).toEqual({ ok: false, error: 'session_board_invalid' });
   });
 
-  it('applies one atomic first placement for item creation and refuses to invent a Board view', () => {
+  it('places an item into the requested new view or the implicit first view', () => {
     const created = applySessionBoardItemPlacementV1(layout, {
       itemId: 'summary',
       placement: { tabId: 'planning', tabTitle: 'Planning' },
@@ -217,9 +217,6 @@ describe('Session Board semantic layout operations', () => {
 
     expect(applySessionBoardItemPlacementV1(layout, { itemId: 'summary', placement: { tabId: 'planning' } }))
       .toEqual({ ok: false, error: 'session_board_invalid' });
-    expect(applySessionBoardItemPlacementV1({ v: 1, tabs: [] }, { itemId: 'summary', placement: {} }))
-      .toEqual({ ok: false, error: 'session_board_invalid' });
-
     const defaulted = applySessionBoardItemPlacementV1(layout, { itemId: 'summary', placement: {} });
     expect(defaulted.ok && defaulted.layout.tabs[0]?.items.map((item) => item.itemId))
       .toEqual(['note', 'chart', 'summary']);

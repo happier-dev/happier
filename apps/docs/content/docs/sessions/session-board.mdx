@@ -120,8 +120,10 @@ loaded-platform validation are still being completed.
 The current 0.3 source contract lets an agent show a typed declarative document,
 an HTML bundle, or a live widget through `session.board.item.upsert`. New visuals
 default to the **transcript**, without a Board placement. A `board` or `both`
-destination requires a first placement; Board placement still depends on the
-Home's Board capability. Transcript-only creation does not enable the Board.
+destination requires a first placement. An empty placement targets the first
+view, creating Overview if the Board is empty. To create a specifically named
+view, provide its ID and title. Board placement requires the Home's Board
+capability. Transcript-only creation does not enable the Board.
 
 The transcript stores a small reference to the shared Session item, not its
 HTML or a second copy. Pin and Unpin change that same item's Board placements;

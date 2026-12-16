@@ -568,8 +568,8 @@ describe('SessionBoardSurface', () => {
         })).toBe(true);
         const screen = await renderScreen(<Harness serverId={serverId} snapshot={snapshot({
             layout: { v: 1, tabs: [
-                { id: 'overview', title: 'Overview', items: [{ itemId: 'note-1', width: 'medium' }] },
-                { id: 'research', title: 'Research', items: [] },
+                { id: 'research', title: 'Research', items: [{ itemId: 'note-1', width: 'medium' }] },
+                { id: 'overview', title: '', items: [] },
             ] }, items: [{ itemId: 'note-1', item: {
                 ...note('Plan'), source: { kind: 'widget', instance: {
                     v: 1, id: 'note-1', definition: { kind: 'builtin', id: 'machine_vitals' }, bindings: {},
@@ -587,14 +587,15 @@ describe('SessionBoardSurface', () => {
             await vi.waitFor(() => expect(screen.findHostByTestId('session-board-item-note-1-move-handle')).not.toBeNull());
             const drag = screen.tree.root.findByType(SessionSurfaceEntityDragHandle).props.drag as React.ComponentProps<typeof SessionSurfaceEntityDragHandle>['drag'];
             await act(async () => {
-                layoutViewTab(screen, 'overview', 0);
-                layoutViewTab(screen, 'research', 110);
+                layoutViewTab(screen, 'research', 0);
+                layoutViewTab(screen, 'overview', 110);
                 const carry = drag.runtime.begin(drag.sourceId, 'pointer');
                 expect(carry).not.toBeNull();
                 carry!.move({ x: 250, y: 120 });
             });
             expect(drag.runtime.getSnapshot().admission).toMatchObject({ status: 'allowed', effect: {
-                actionId: 'session.board.layout.update', input: { operation: { op: 'item.move', fromTabId: 'overview', toTabId: 'research' } },
+                preview: { target: t('sessionBoard.views.overview') },
+                actionId: 'session.board.layout.update', input: { operation: { op: 'item.move', fromTabId: 'research', toTabId: 'overview' } },
             } });
             await act(async () => { drag.runtime.cancel('test-end'); });
         } finally { await screen.unmount(); }

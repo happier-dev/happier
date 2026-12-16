@@ -12,7 +12,9 @@ import {
 import { editSessionBoardWidgetItemV1, getWidgetSizeFootprintV1, type WidgetDefinitionRefV1, type WidgetInputBindingsV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import {
     readSessionSurfaceNoteTextV1,
+    resolveSessionBoardPlacementViewV1,
     SESSION_BOARD_DEFAULT_ITEM_WIDTH_V1,
+    SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
     sessionBoardPlacedDestinationRetainsPlacementV1,
     SessionSurfaceItemV1Schema,
     SessionBoardItemWidthSchema,
@@ -46,6 +48,7 @@ import {
     type SessionBoardMutationApprovalRequest,
 } from './sessionBoardMutationApproval';
 import { resolveSessionBoardFailurePresentation } from './sessionBoardFailurePresentation';
+import { resolveSessionBoardViewTitle } from './sessionBoardViewTitle';
 import { readSessionBoardHostedHtmlItemText } from './hostedHtml/sessionBoardHostedHtmlItem';
 import { applySessionVisualNetworkChoice, type SessionVisualNetworkChoice } from './sessionBoardVisualNetwork';
 
@@ -378,12 +381,6 @@ function outcomeNotice(outcome: SessionBoardCommandOutcome): Readonly<{
     }
 }
 
-/** Board-view titles are shared author copy; only a synthetic Overview is localized. */
-function viewTitle(view: SessionBoardViewProjection | null | undefined): string {
-    const raw = view?.title?.trim();
-    return raw && raw.length > 0 ? raw : t('sessionBoard.views.overview');
-}
-
 function boardNoticeAddressKey(serverId: string | null | undefined, sessionId: string): string {
     const address = normalizeSessionAddress(serverId ?? null, sessionId);
     return address ? sessionAddressKey(address) : JSON.stringify([null, sessionId]);
@@ -458,7 +455,7 @@ function isRetainedSessionBoardMutationApplied(
         const placement = submission.input.placement;
         if (!placement) return true;
         if (snapshot.layoutRevision === retained.baselineSnapshot.layoutRevision) return false;
-        const view = snapshot.views.find((candidate) => candidate.id === (placement.tabId ?? SESSION_BOARD_OVERVIEW_VIEW_ID));
+        const view = resolveSessionBoardPlacementViewV1(snapshot.views, placement.tabId);
         const currentPlacement = view?.placements.find((candidate) => candidate.itemId === submission.input.itemId);
         return currentPlacement !== undefined
             && sessionBoardPlacedDestinationRetainsPlacementV1(currentPlacement, placement)
@@ -671,7 +668,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         if (reconciledFrom.current === requestedViewId) return;
         reconciledFrom.current = requestedViewId;
         setRequestedViewId(activeViewId);
-        setAnnouncement(t('sessionBoard.views.reconciled', { title: viewTitle(activeView) }));
+        setAnnouncement(t('sessionBoard.views.reconciled', { title: resolveSessionBoardViewTitle(activeView) }));
     }, [activeView, activeViewId, requestedViewId, snapshot]);
     React.useEffect(() => {
         if (snapshot) previousViewsRef.current = snapshot.views;
@@ -995,7 +992,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                         },
                         placement: {
                             tabId: view.synthetic ? SESSION_BOARD_OVERVIEW_VIEW_ID : view.id,
-                            tabTitle: viewTitle(view),
+                            tabTitle: view.title ?? SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
                             width: SESSION_BOARD_DEFAULT_ITEM_WIDTH_V1,
                         },
                     }));
@@ -1015,7 +1012,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                             initialHtml: '',
                             placement: {
                                 tabId: view.synthetic ? SESSION_BOARD_OVERVIEW_VIEW_ID : view.id,
-                                tabTitle: viewTitle(view),
+                                tabTitle: view.title ?? SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
                                 width: SESSION_BOARD_DEFAULT_ITEM_WIDTH_V1,
                             },
                         });
@@ -1039,7 +1036,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                         initialBody: '',
                         placement: {
                             tabId: view.synthetic ? SESSION_BOARD_OVERVIEW_VIEW_ID : view.id,
-                            tabTitle: viewTitle(view),
+                            tabTitle: view.title ?? SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
                             width: SESSION_BOARD_DEFAULT_ITEM_WIDTH_V1,
                         },
                     });
@@ -1076,7 +1073,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     },
                     placement: {
                         tabId: !target || target.synthetic ? SESSION_BOARD_OVERVIEW_VIEW_ID : target.id,
-                        tabTitle: viewTitle(target),
+                        tabTitle: target?.title ?? SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
                         // With no selection, creation admission supplies the declaration's default.
                         ...(footprint ? { width: SessionBoardItemWidthSchema.parse(footprint.width) } : {}),
                     },
@@ -1259,7 +1256,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                         ? t('sessionBoard.item.moved.reordered', { title: itemTitle })
                         : t('sessionBoard.item.moved.toView', {
                             title: itemTitle,
-                            view: viewTitle(destination),
+                            view: resolveSessionBoardViewTitle(destination),
                         }));
                 });
             }
@@ -1288,7 +1285,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     const itemTitle = itemState?.kind === 'ready' ? itemState.item.title : command.itemId;
                     announceAccessibilityMessage(t('sessionBoard.item.moved.toView', {
                         title: itemTitle,
-                        view: viewTitle(destination),
+                        view: resolveSessionBoardViewTitle(destination),
                     }));
                 });
             }
@@ -1309,8 +1306,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 }
                 // Removing the last Board view with the unpin disposition leaves
                 // a real layout with no views and every item in Recovered items.
-                // Supply the synthetic view title explicitly. Pin changes only
-                // layout; the item and its authoritative revision stay intact.
+                // Pin materializes the default Overview and changes only the layout.
                 const projected = live.itemsById.get(command.itemId);
                 if (!projected || projected.revision === null || projected.state.kind !== 'ready') {
                     present({ kind: 'failed', error: 'session_board_item_unreadable' }, command);
@@ -1323,7 +1319,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                         op: 'item.place',
                         itemId: command.itemId,
                         tabId: SESSION_BOARD_OVERVIEW_VIEW_ID,
-                        tabTitle: viewTitle(view),
+                        tabTitle: SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
                         width: SESSION_BOARD_DEFAULT_ITEM_WIDTH_V1,
                     },
                 }));
@@ -1469,7 +1465,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 const removedViewWasSelected = view.id === target.id;
                 const eligibleDestinations = live.views
                     .filter((candidate) => candidate.id !== command.viewId && !candidate.synthetic)
-                    .map((candidate) => ({ viewId: candidate.id, title: viewTitle(candidate) }));
+                    .map((candidate) => ({ viewId: candidate.id, title: resolveSessionBoardViewTitle(candidate) }));
                 // Removing an empty view has no item disposition to decide. A
                 // non-empty view fails closed until the person explicitly chooses
                 // one exact destination or explicitly unpins its placements.
@@ -1477,7 +1473,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     ? { kind: 'unpin' }
                     : current.chooseViewRemovalDisposition
                         ? await current.chooseViewRemovalDisposition({
-                            source: { viewId: target.id, title: viewTitle(target) },
+                            source: { viewId: target.id, title: resolveSessionBoardViewTitle(target) },
                             eligibleDestinations,
                         })
                         : null;
