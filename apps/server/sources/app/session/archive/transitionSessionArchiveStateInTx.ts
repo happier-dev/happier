@@ -1,4 +1,3 @@
-import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { deleteSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
 import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow/lifecycle";
@@ -9,10 +8,28 @@ import { admitSessionLifecycleAutomationRunsTx, type SessionLifecyclePoolSelecti
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
 
+const SESSION_ARCHIVE_TRANSITION_SELECT = {
+    id: true,
+    accountId: true,
+    active: true,
+    archivedAt: true,
+    meaningfulActivityAt: true,
+    updatedAt: true,
+    managedCreationId: true,
+    projectKey: true,
+    runtimeMachineTarget: true,
+    launchProfileDigest: true,
+    latestTurnId: true,
+    latestTurnStatus: true,
+    latestTurnStatusObservedAt: true,
+} as const;
+
 /** The canonical transactional Session archive-state write and its Follow lifecycle. */
 export async function transitionSessionArchiveStateInTx(params: Readonly<{
     tx: Tx;
     sessionId: string;
+    /** Owner Account already read by the caller in this transaction, avoiding a repeat Session SELECT. */
+    accountId?: string;
     wasArchived: boolean;
     archivedAt: Date | null;
     meaningfulActivityAt?: Date;
@@ -22,7 +39,10 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
 }>) {
     if (params.wasArchived === (params.archivedAt !== null) && params.meaningfulActivityAt === undefined) {
         return {
-            session: await params.tx.session.findUniqueOrThrow({ where: { id: params.sessionId } }).then(decodeSessionStoredContent),
+            session: await params.tx.session.findUniqueOrThrow({
+                where: { id: params.sessionId },
+                select: SESSION_ARCHIVE_TRANSITION_SELECT,
+            }),
             didWrite: false as const,
         };
     }
@@ -30,9 +50,9 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
         includeLifecyclePublications: !params.wasArchived && params.archivedAt !== null,
     });
     if (!params.wasArchived && params.archivedAt !== null) {
-        const { accountId } = await params.tx.session.findUniqueOrThrow({
+        const accountId = params.accountId ?? (await params.tx.session.findUniqueOrThrow({
             where: { id: params.sessionId }, select: { accountId: true },
-        });
+        })).accountId;
         await applySessionArchiveWaitingTurnsInTx({
             tx: params.tx, sessionId: params.sessionId, ownerAccountId: accountId, archivedAt: params.archivedAt,
         });
@@ -45,7 +65,8 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
                 ? { meaningfulActivityAt: params.meaningfulActivityAt }
                 : {}),
         },
-    }).then(decodeSessionStoredContent);
+        select: SESSION_ARCHIVE_TRANSITION_SELECT,
+    });
     await applySessionArchiveTransitionToFollowsInTx({
         tx: params.tx,
         sessionId: params.sessionId,

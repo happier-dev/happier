@@ -1,5 +1,3 @@
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-
 import { classifyMachineAvailabilityState, readMachineOnlineAvailabilityDiagnostic } from "@/app/machines/machineStateGuards";
 import { resolveSessionAccessForOperation, type SessionAccessOperationInput } from "@/app/session/access/sessionAccess";
 import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
@@ -48,7 +46,7 @@ export async function archiveAdmittedSession(input: Readonly<{
         })) return { ok: false as const, error: "unavailable" as const };
         const session = await tx.session.findUnique({
             where: { id: sessionId },
-            select: withSessionContentSelect({
+            select: {
                 id: true,
                 runtimeMachineTarget: true,
                 ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
@@ -58,8 +56,8 @@ export async function archiveAdmittedSession(input: Readonly<{
                 pendingUserActionRequestCount: true,
                 active: true,
                 archivedAt: true,
-            }),
-        }).then(decodeSessionStoredContent);
+            },
+        });
         if (!session) {
             return { ok: false as const, error: "not-found" as const };
         }
@@ -81,6 +79,7 @@ export async function archiveAdmittedSession(input: Readonly<{
         const updated = await transitionSessionArchiveStateInTx({
             tx,
             sessionId,
+            accountId: session.accountId,
             wasArchived: session.archivedAt !== null,
             archivedAt: new Date(),
             presetPoolSelections,

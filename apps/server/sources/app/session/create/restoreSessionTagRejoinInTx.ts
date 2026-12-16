@@ -30,13 +30,20 @@ export async function restoreSessionTagRejoinInTx(
     const meaningfulActivityAtDate = new Date();
     const meaningfulActivityAt = meaningfulActivityAtDate.getTime();
     const wasArchived = existing.archivedAt !== null;
-    const { session } = await transitionSessionArchiveStateInTx({
+    const { session: transitioned } = await transitionSessionArchiveStateInTx({
         tx,
         sessionId: existing.id,
+        accountId: existing.accountId,
         wasArchived,
         archivedAt: null,
         meaningfulActivityAt: meaningfulActivityAtDate,
     });
+    const session: CreatedSessionRow = {
+        ...existing,
+        archivedAt: transitioned.archivedAt,
+        meaningfulActivityAt: transitioned.meaningfulActivityAt,
+        updatedAt: transitioned.updatedAt,
+    };
     const projection = {
         sessionStart: true as const,
         meaningfulActivityAt,

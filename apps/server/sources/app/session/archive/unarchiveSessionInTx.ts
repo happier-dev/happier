@@ -5,7 +5,6 @@ import { resolveSessionAccountChangePublications } from '@/app/session/changeTra
 import { markSessionProjectionRecipientsChanged } from '@/app/session/changeTracking/markSessionProjectionRecipientsChanged';
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { Tx } from '@/storage/inTx';
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { log } from '@/utils/logging/log';
 
 import { resolveSessionArchiveAccessRefusal } from './archiveAdmittedSession';
@@ -23,7 +22,7 @@ export async function unarchiveSessionInTx(tx: Tx, input: Readonly<{
     const { sessionId, owner } = input;
     const session = await tx.session.findUnique({
         where: { id: sessionId, ...(owner ? { accountId: owner.accountId } : {}) },
-        select: withSessionContentSelect({
+        select: {
             id: true,
             ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
             pendingCount: true,
@@ -32,8 +31,8 @@ export async function unarchiveSessionInTx(tx: Tx, input: Readonly<{
             pendingUserActionRequestCount: true,
             active: true,
             archivedAt: true,
-        }),
-    }).then(decodeSessionStoredContent);
+        },
+    });
     if (!session) return { ok: false as const, error: 'session-not-found' as const };
     if (session.archivedAt === null) return { ok: true as const, didWrite: false as const };
 
@@ -41,7 +40,7 @@ export async function unarchiveSessionInTx(tx: Tx, input: Readonly<{
         const refusal = await resolveSessionArchiveAccessRefusal({ ...owner, sessionId }, tx);
         if (refusal) return { ok: false as const, error: refusal };
     }
-    await transitionSessionArchiveStateInTx({ tx, sessionId, wasArchived: true, archivedAt: null });
+    await transitionSessionArchiveStateInTx({ tx, sessionId, accountId: session.accountId, wasArchived: true, archivedAt: null });
     const recipientCursors = await markSessionProjectionRecipientsChanged({ tx, sessionId, hint: { archivedAt: null } });
     return {
         ok: true as const,
