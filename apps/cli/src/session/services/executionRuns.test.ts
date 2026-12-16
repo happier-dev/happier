@@ -3,6 +3,7 @@ import type { BackendTargetRefV2Input } from '@happier-dev/protocol';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client/rpc/socketRpcCodec';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { readFanoutStartError } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { projectExecutionRunChildChoiceV1, ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -1182,6 +1183,19 @@ describe('startExecutionRun', () => {
                 executionRunStart: { v: 1, runCreation: 'outcomeUnknown' },
             },
         });
+    });
+
+    it('retains the withheld Settings refusal from the attached Review Run RPC', async () => {
+        const code = 'requester_account_material_unavailable';
+        const failureCause = { phase: 'requester.settings', errorClass: 'Error', errorCode: code,
+            httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 };
+        const details = { executionRunStart: { v: 1, runCreation: 'noRunCreated' } };
+        callSessionRpc.mockResolvedValueOnce({ ok: false, errorCode: code, error: code,
+            effectAttempted: false, failureCause, details });
+
+        await expect(startExecutionRun({ token: 'token', sessionId: 'sess-1', mode: 'plain', ctx: null,
+            request: { intent: 'review' } })).resolves.toMatchObject({ ok: false, code,
+            effectAttempted: false, failureCause, details });
     });
 
     it('preserves strict child choices while dropping unknown start failure details', async () => {

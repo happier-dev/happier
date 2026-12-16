@@ -14,6 +14,7 @@ import { createActionExecuteFailureError, type ActionExecuteFailure } from '@hap
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import {
   getWorkflowStarterExamplesV1, materializeWorkflowAcceptedSnapshotV1,
   resolveBuiltinWorkflowDefinitionV1, type WorkflowDefinitionV1, type WorkflowAcceptedAuthorizationV1, type WorkflowStep,
@@ -137,6 +138,7 @@ type Fixtures = {
   reviewerFailureCode?: string;
   reviewerProvisioningRefusal?: 'retained' | 'first';
   reviewerStartRefusal?: 'agent_isolation_unavailable';
+  detachedReviewerStartFailure?: ActionExecuteFailure;
   reviewCatalogRefusal?: boolean;
   reviewPartial?: boolean;
   reviewLaunchFailure?: boolean;
@@ -317,6 +319,10 @@ function harness(fixtures: Fixtures = {}) {
     readActionsSettings: () => fixtures.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }),
     executionRunCheckProtocolV2: async () => ({ ok: true }),
     executionRunStart: async (sessionId, request, options) => {
+      if (request.intent === 'review' && fixtures.detachedReviewerStartFailure) {
+        expect(sessionId).toBeNull();
+        return fixtures.detachedReviewerStartFailure;
+      }
       if (request.intent === 'review' && fixtures.reviewerStartRefusal) {
         return { ok: false, code: fixtures.reviewerStartRefusal,
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
@@ -1153,6 +1159,31 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.readReviewMetadata(reviewRound.reviewId)?.state).toBe('failed');
     expect(h.store.list().some(row => row.blockId === 'fix')).toBe(false);
   });
+  it('retains the withheld Settings refusal through two detached Review leaves and settlement', async () => {
+    const code = 'requester_account_material_unavailable';
+    const failureCause = { phase: 'requester.settings', errorClass: 'Error', errorCode: code,
+      httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } as const;
+    const h = harness({ reviewCounts: { total: 0, needsDecision: 0 }, detachedReviewerStartFailure: {
+      ok: false, errorCode: code, error: code, effectAttempted: false, failureCause,
+      details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
+    } });
+    const snapshot = await accepted(builtin('review-and-converge'), { reviewers: [
+      { kind: 'engine', engineId: engine }, { kind: 'engine', engineId: otherEngine },
+    ] });
+
+    const run = await h.runAccepted(snapshot);
+    expect(run, JSON.stringify(h.store.list())).toMatchObject({ state: 'interrupted', reason: code });
+    expect(h.store.list().find(row => row.blockId === 'settle')).toMatchObject({ lifecycle: 'failed',
+      reason: code, failureCause });
+    const prepared = h.store.list().find(row => row.blockId === 'prepare')?.result as { reviewRound?: unknown } | undefined;
+    const round = ReviewRoundBindingV1Schema.parse(prepared?.reviewRound);
+    const saved = await h.readReview(round.reviewId);
+    expect(saved?.rounds[0]).toMatchObject({ state: 'failed', reviewerOutcomes: [
+      { reason: { run: 'launch_failed', errorCode: code, failureCause } },
+      { reason: { run: 'launch_failed', errorCode: code, failureCause } },
+    ] });
+  });
+
   it('READY311 interrupts before Fix when the acknowledged reviewer never executed', async () => {
     const h = harness({ reviewerProvisioningRefusal: 'retained', reviewCounts: { total: 0, needsDecision: 0 } });
     const reviewers = [{ kind: 'engine', engineId: engine }];

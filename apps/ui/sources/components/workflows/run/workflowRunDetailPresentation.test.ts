@@ -25,6 +25,7 @@ import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 
@@ -160,6 +161,36 @@ describe('managed workflow Run presentation', () => {
             code === 'agent_signed_out' ? 'session.collaboration.readiness.cause.agentSignIn' : 'session.collaboration.readiness.cause.agentNotInstalled',
             { agent: t('newSession.wizardSection.agent') }) });
         expect(recovery.canRunWithAnotherAgent).toBe(true);
+    });
+    it.each([
+        ['review.settle_round', true],
+        ['review.start', true],
+        ['session.message.send', false],
+    ] as const)("words a withheld-Settings refusal on a %s block with the approved Review sentence and its owner's Retry", (actionId, review) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', workflowCustodyState: 'settled' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        // The reason the coordinator records when the Run executor withholds an E2EE member's Settings on another person's Machine.
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'settle', scope: [] },
+            execution: { kind: 'action', actionId, actionRequestId: 'request-1', localInputId: 'input-1', input: {} },
+            reason: { code: 'requester_account_material_unavailable', failureCause: { phase: 'requester.settings',
+                errorClass: 'Error', errorCode: 'requester_account_material_unavailable', httpStatus: null,
+                nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } } });
+        const unavailable = { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const };
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null,
+            recoveryAvailability: { reattach: unavailable, restoreWorkspace: unavailable,
+                retry: { kind: 'available', causalInvocationIds: [invocation.id] },
+                continueSameConversation: { kind: 'available' }, continueFreshAgent: { kind: 'available' } } });
+        const sentence = t('workflows.problem.encryptedSharedMachineReviewUnavailable');
+        if (review) {
+            expect(recovery).toMatchObject({ failureCause: { kind: 'reported_failure', headline: sentence },
+                canRetry: false, canRetrySameConversation: false, canRetryFreshAgent: false });
+        } else {
+            expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure' });
+            expect(recovery.failureCause?.kind === 'reported_failure' && recovery.failureCause.headline).not.toBe(sentence);
+            expect(recovery).toMatchObject({ canRetry: true, canRetrySameConversation: true });
+        }
     });
     it('names the Machine a recorded unreachable-Machine failure could not reach, never "the daemon on this machine"', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });

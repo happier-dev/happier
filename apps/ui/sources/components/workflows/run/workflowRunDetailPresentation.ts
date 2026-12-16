@@ -25,7 +25,8 @@ import type { WorkStatusPresentation } from '@/components/work/status/resolveWor
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { hasSessionUsageLimitResetElapsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
-import { describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
@@ -287,7 +288,16 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             sourceInvocationRecordId: descriptor.sourceInvocation?.invocationRecordId ?? null,
         } satisfies WorkflowInvocationWorkspacePresentation;
     const invocation = params.invocation;
-    const retryable = params.recoveryAvailability?.retry.kind === 'available';
+    const execution = params.progress?.execution;
+    const reason = params.progress?.reason;
+    // Inside a Review block every reviewer start was refused, so the Review owner's start refusal is the cause.
+    const reviewBlock = execution?.kind === 'action'
+        && (execution.actionId === REVIEW_START_ACTION_ID_V1 || execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1);
+    const reviewSettingsRefusal = reviewBlock && reason
+        ? describeActionAccountSettingsRefusal({ errorCode: reason.code, details: reason.details,
+            failureCause: reason.failureCause, reviewStart: true })
+        : null;
+    const retryable = params.recoveryAvailability?.retry.kind === 'available' && reviewSettingsRefusal?.retry !== false;
     const retryCausalInvocationIds = params.recoveryAvailability?.retry.kind === 'available'
         ? params.recoveryAvailability.retry.causalInvocationIds
         : [];
@@ -331,8 +341,6 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     const reportedMessage = issue.message ?? params.progress?.reason?.message ?? null;
     const preparationFailure = params.progress?.reason?.code === WORKFLOW_STEP_PREPARATION_FAILED
         ? describeWorkflowOperationProblem(WORKFLOW_STEP_PREPARATION_FAILED).message : null;
-    const execution = params.progress?.execution;
-    const reason = params.progress?.reason;
     // Contributed Actions own the remedy that accompanies their typed refusal.
     const contributedRemedy = execution?.kind === 'action' && parseQualifiedPluginActionId(execution.actionId)
         ? reason?.code === 'observedHeadMoved' ? t('workflows.recovery.pullRequestHeadChanged')
@@ -344,7 +352,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         ? presentSessionStartupFailureRecovery([runtimeIssue?.code, reason?.failureCause?.errorCode, reason?.code, reason?.message])
         : null;
     const headline = failed && params.progress?.reason
-        ? preparationFailure ?? describeRecordedTransportFailure(params.progress.reason.code)
+        ? preparationFailure ?? (reviewSettingsRefusal ? t(reviewSettingsRefusal.messageKey) : null)
+            ?? describeRecordedTransportFailure(params.progress.reason.code)
             // A classified cause keeps the transport failure under its outer disposition (for example a reset Start).
             ?? describeRecordedTransportFailure(params.progress.reason.failureCause?.errorCode ?? '')
             ?? contributedRemedy

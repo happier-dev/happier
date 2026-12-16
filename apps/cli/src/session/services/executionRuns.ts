@@ -2,7 +2,7 @@ import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionR
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -446,6 +446,8 @@ export function normalizeExecutionRunRpcPayload<T>(
         const details = options.executionRunStart === true
             ? normalizeExecutionRunStartFailureDetails(payload.details)
             : normalizeExecutionRunFeatureBlockerDetails(payload.details);
+        // The runner's typed refusal passes through unchanged, as a confirmed forbidden reply does above.
+        const failureCause = ActionFailureCauseV1Schema.safeParse(payload.failureCause);
         return {
             ok: false,
             code:
@@ -460,6 +462,9 @@ export function normalizeExecutionRunRpcPayload<T>(
                   ? { message: payload.message }
                   : {}),
             ...(details ? { details } : {}),
+            ...(typeof payload.requestId === 'string' ? { requestId: payload.requestId } : {}),
+            ...(failureCause.success ? { failureCause: failureCause.data } : {}),
+            ...(typeof payload.effectAttempted === 'boolean' ? { effectAttempted: payload.effectAttempted } : {}),
         };
     }
 
