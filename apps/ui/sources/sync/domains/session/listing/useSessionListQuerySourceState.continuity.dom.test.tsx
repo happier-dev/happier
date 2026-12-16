@@ -104,8 +104,10 @@ const transport = vi.hoisted(() => ({
     requests: 0,
 }));
 
-vi.mock('./sessionListQueryRuntime', () => {
+vi.mock('./sessionListQueryRuntime', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./sessionListQueryRuntime')>();
     return {
+        ...actual,
         fetchSessionListQueryPageForHome: vi.fn(async (serverId: string) => {
             // Imported lazily: the store graph itself reaches this module.
             const { storage } = await import('@/sync/domains/state/storage');

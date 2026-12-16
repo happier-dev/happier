@@ -309,10 +309,18 @@ export function SessionsLibrary() {
     const recovery = presentation && (presentation.kind === 'error' || presentation.kind === 'partial'
         || presentation.kind === 'ready' && !presentation.complete)
         ? resolveSessionListViewEmptyState({
-            presentation, visibleSessionCount: projection.rows.length,
+            presentation, visibleSessionCount: visibleWorkCount, libraryTab: tab,
             filters: filters.filters, defaults: filters.defaultFilters, viewContext: filters.viewContext,
             includeInactive: true, hasHiddenInactiveSessions: false,
         }) : null;
+    const recoveryAction = recovery?.mode === 'none' ? null : recovery?.action;
+    const retry = recoveryAction === 'retry' ? () => commands.refresh(true) : undefined;
+    const continuePage = hasNext && !pending && (visibleWorkCount > 0 || !retry) ? commands.loadNext : undefined;
+    const continueAction = continuePage ? {
+        label: t(visibleWorkCount > 0 ? 'common.loadMore' : 'sessionsList.querySearchOlder'),
+        onPress: () => { void continuePage(); },
+        testID: 'sessions-library:continue',
+    } : undefined;
     const lifetime = useActiveServerAccountScopeLifetime(active);
     const mountedActionController: SessionListScopeActionController = {
         ...filters,
@@ -322,8 +330,8 @@ export function SessionsLibrary() {
             tab,
             selectTab: setTab,
             filtersForTab,
-            continue: hasNext ? commands.loadNext : undefined,
-            retry: recovery?.mode !== 'none' && recovery?.action === 'retry' ? () => commands.refresh(true) : undefined,
+            continue: continuePage,
+            retry,
         },
     };
     const actionController = React.useRef(mountedActionController);
@@ -380,15 +388,14 @@ export function SessionsLibrary() {
                         onColumnsFit={columnsFit.onColumnsFit} minListWidth={320} minDetailWidth={320} preferredListRatio={1} />}
                     </SessionListSurfaceDataActiveProvider>
                     {recovery && recovery.mode !== 'none' && recovery.titleKey !== 'sessionsList.querySpaceEmptyTitle'
-                        ? <SurfaceStateCard size="line" kind="warning" title={t(recovery.titleKey)}
+                        ? <SurfaceStateCard size="line" kind={presentation?.kind === 'ready' ? 'empty' : 'warning'} title={t(recovery.titleKey)}
                             reason={recovery.descriptionKey ? t(recovery.descriptionKey) : undefined}
-                            action={recovery.action === 'retry'
-                                ? { label: t('common.retry'), onPress: () => { void commands.refresh(true); }, testID: 'sessions-library:retry' }
-                                : recovery.action === 'clear_filters'
+                            action={retry
+                                ? { label: t('common.retry'), onPress: () => { void retry(); }, testID: 'sessions-library:retry' }
+                                : recoveryAction === 'clear_filters'
                                     ? { label: t('sessionsList.filtersClear'), onPress: filters.resetFilters, testID: 'sessions-library:clear-filters' }
-                                    : undefined} /> : null}
-                    {hasNext ? <ActionListSection actions={[{ id: 'next', testID: 'sessions-library:continue',
-                        label: t('common.loadMore'), onPress: () => { void commands.loadNext(); } }]} /> : null}
+                                    : continueAction}
+                            secondaryAction={retry || recoveryAction === 'clear_filters' ? continueAction : undefined} /> : null}
                 </CoreCollectionScope>
             </PageContentColumn>
         </ItemList>

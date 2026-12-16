@@ -80,8 +80,8 @@ export function projectSessionsLibraryRows(
     let groupKey = '';
     let projectTitle: string | null = null;
     // The row's own Project, as the column rows name it: the enclosing heading may be a Section or a folder.
-    const ownProjectTitle = (item: SessionsLibraryRow['item']) => item.type === 'session'
-        ? readSessionListProjectDisplay(item, projectDisplayByKey)?.title ?? undefined : undefined;
+    const projectTitleForRow = (item: SessionsLibraryRow['item'], groupTitle: string | null) => item.type === 'session'
+        ? readSessionListProjectDisplay(item, projectDisplayByKey)?.title ?? null : groupTitle;
     for (const item of items) {
         if (item.type === 'header') {
             // Section headers have no workspace. Project folders stay inside their Project group.
@@ -110,7 +110,7 @@ export function projectSessionsLibraryRows(
         const folder = folderProjection
             ? readSessionListFolderPlacement(folderProjection, item, readSessionManagerSessionIdV1(session)) : null;
         rows.push(rowFor(buildSessionListIndexNodeId(item), item.reportsParentNodeId ?? null,
-            groupKey, ownProjectTitle(item) ?? projectTitle, item, session, folder));
+            groupKey, projectTitleForRow(item, projectTitle), item, session, folder));
     }
     // A row whose folder heading this view does not draw stands on its Section's edge.
     const onSectionEdge = new Set<string>();
@@ -122,9 +122,9 @@ export function projectSessionsLibraryRows(
             const parent = foldersByHome.get(address.serverId)?.get(address.folderId);
             const effectiveGroup = row.folder?.effectiveGroup;
             if (parent) {
-                rows[index] = rowFor(row.key, parent.key, parent.groupKey, ownProjectTitle(row.item) ?? parent.projectTitle, row.item, row.session, row.folder);
+                rows[index] = rowFor(row.key, parent.key, parent.groupKey, projectTitleForRow(row.item, parent.projectTitle), row.item, row.session, row.folder);
             } else if (effectiveGroup?.kind === 'section' && groups.has(effectiveGroup.key)) {
-                rows[index] = rowFor(row.key, null, effectiveGroup.key, ownProjectTitle(row.item) ?? null, row.item, row.session, row.folder);
+                rows[index] = rowFor(row.key, null, effectiveGroup.key, projectTitleForRow(row.item, null), row.item, row.session, row.folder);
                 onSectionEdge.add(row.key);
             }
         }

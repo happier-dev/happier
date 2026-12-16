@@ -1,4 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { SessionsLibraryTab } from '@happier-dev/protocol/actions/scopeActionFamily';
 
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 
@@ -68,6 +69,8 @@ export type SessionListViewEmptyStateModel =
             | 'sessionsList.querySomeHomesUnavailableTitle'
             | 'sessionsList.queryIncompleteTitle'
             | 'sessionsList.queryRefreshFailedTitle'
+            | 'sessionsList.library.activeLoadFailed'
+            | 'sessionsList.library.loadFailed'
             | 'sessionsList.queryMoreAvailableTitle'
             | 'sessionsList.queryNoMatchesLoadedTitle'
             | 'sessionsList.queryNoMatchesTitle'
@@ -147,6 +150,7 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
     hasHiddenInactiveSessions: boolean;
     /** The selected non-default Space: its saved filter is the baseline, so an empty list is that Space being empty. */
     emptySpaceName?: string | null;
+    libraryTab?: SessionsLibraryTab;
 }>): SessionListViewEmptyStateModel {
     const hasRows = input.visibleSessionCount > 0;
     const hasSearch = input.filters.searchQuery.trim().length > 0;
@@ -157,10 +161,18 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
     if (input.presentation.kind === 'refreshing') {
         return { mode: 'status', titleKey: 'sessionsList.queryUpdatingTitle', descriptionKey: null, action: null };
     }
+    const recoverablePartial = input.presentation.kind === 'partial'
+        && input.presentation.unavailableHomes.some(home => home.reason === 'offline' || home.reason === 'error');
+    if (!hasRows && input.libraryTab && (input.presentation.kind === 'error' || recoverablePartial)) {
+        return {
+            mode: 'empty',
+            titleKey: input.libraryTab === 'active' ? 'sessionsList.library.activeLoadFailed' : 'sessionsList.library.loadFailed',
+            descriptionKey: null,
+            action: 'retry',
+        };
+    }
     if (input.presentation.kind === 'partial') {
-        const recoverable = input.presentation.unavailableHomes.some((home) => (
-            home.reason === 'offline' || home.reason === 'error'
-        ));
+        const recoverable = recoverablePartial;
         const filtered = hasSearch || hasChangedStructuralFacet(input.filters, input.defaults);
         const unsupported = input.presentation.unavailableHomes.some(home => home.reason === 'unsupported');
         return {

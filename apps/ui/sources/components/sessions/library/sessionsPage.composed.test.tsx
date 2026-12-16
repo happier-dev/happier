@@ -11,9 +11,12 @@ import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/se
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 import { createDeferred, measureMountedCollections, renderHook, standardCleanup } from '@/dev/testkit';
+import { encodeBase64 } from '@/encryption/base64';
+import { encryptSecretBox } from '@/encryption/libsodium';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createServedHomeAccountToken, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, installRealActionExecutorModuleLoader, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -33,6 +36,13 @@ await initializeRealAppRuntimeForTests();
 const cursor = encodeV2SessionListCursorV2({ sessionId: 'earlier', meaningfulActivityAt: 1 });
 const view = { kind: 'sessionsLibrary' } as const;
 const features = () => createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, filteredListing: { enabled: true } } } });
+
+function serveEmptyRunWindow(request: ServedHomeRequest, accountId: string): Response | undefined {
+    if (request.path !== WORKFLOW_RUN_STORAGE_HTTP_PATH || request.method !== 'POST') return undefined;
+    expect(request.accountId).toBe(accountId);
+    expect(request.body).toMatchObject({ operation: 'list' });
+    return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+}
 
 function record(id: string, active: boolean, manager?: { sessionId: string }) {
     return { ...createPlainSessionCurrentProjectionRecordFixture({
@@ -55,6 +65,8 @@ it('operates the real Sessions destination independently of My work, with qualif
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
                 return Response.json(features());
             }
+            const runPage = serveEmptyRunWindow(request, request.home);
+            if (runPage) return runPage;
             if (request.path !== '/v2/sessions/query') return createEmptyAccountBootstrapHttpResponse(
                 request.url.pathname + request.url.search, { method: request.method, headers: request.headers },
             ) ?? undefined;
@@ -62,7 +74,10 @@ it('operates the real Sessions destination independently of My work, with qualif
             const query = SessionListQueryV1Schema.parse(request.body);
             if (request.home === 'beta' && query.cursor && failBeta) return Response.json({ error: 'unavailable' }, { status: 503 });
             const sessions = query.storage === 'archived' ? []
-                : query.cursor && request.home === 'beta' ? [record('lead', true), record('report', true, { sessionId: 'lead' })]
+                : query.cursor && request.home === 'beta' ? [record('lead', true), record('report', true, { sessionId: 'lead' }),
+                    createPlainSessionCurrentProjectionRecordFixture({
+                        id: 'without-project', active: false, metadata: { name: 'No recorded folder', path: '', host: 'dev' },
+                    })]
                 : [record(request.home === 'beta' ? 'earlier' : 'retained-alpha', false)];
             const hasNext = query.storage === 'active' && request.home === 'beta' && !query.cursor;
             return Response.json(createSessionListSourceFixture({
@@ -165,6 +180,10 @@ it('operates the real Sessions destination independently of My work, with qualif
             });
             expect(screen.findHostByTestId('sessions-library:first-run')).toBeNull();
             expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+            expect.soft(screen.findAllHostsByTestId('sessions-library:retry')).toHaveLength(1);
+            expect.soft(screen.findHostByTestId('sessions-library:continue')).toBeNull();
+            expect.soft(screen.getTextContent()).toContain("Couldn't load your active sessions");
+            expect.soft(await get()).toMatchObject({ ok: true, result: { operations: ['retry'] } });
             await act(async () => { expect(await set({ tab: 'all' })).toMatchObject({ ok: true }); });
             await measureMountedCollections(screen);
             await expect.poll(() => renderedRow(beta.id, 'earlier')).not.toBeNull();
@@ -176,14 +195,15 @@ it('operates the real Sessions destination independently of My work, with qualif
             await act(async () => { expect(await set({ operation: 'retry' })).toMatchObject({ ok: true }); });
             await waitForHomeGovernance(() => {
                 expect(pages().slice(2)).toEqual([['beta', 'active', cursor], ['beta', 'active', cursor]]);
-                expect(screen.findHostByTestId('sessions-library:continue')).toBeNull();
             });
             const betaInitial = initialReads.find(read => read.home === 'beta');
             expect(reads().slice(2).map(read => read.query)).toEqual([betaInitial?.query, betaInitial?.query]);
             expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
 
-            await measureMountedCollections(screen);
-            await expect.poll(() => renderedRow(beta.id, 'lead')).not.toBeNull();
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen);
+                expect(renderedRow(beta.id, 'lead')).not.toBeNull();
+            });
             const leadNode = buildSessionListIndexNodeId({ type: 'session', serverId: beta.id, sessionId: 'lead' });
             const leadChoice = buildSessionListCollapseKey(buildSessionListBranchCollapseContextKey(beta.id, 'beta'), leadNode);
             const nextFold = () => reader?.readCurrentUiContext()?.commands.find(command => command.title.endsWith(' · lead'));
@@ -228,6 +248,13 @@ it('operates the real Sessions destination independently of My work, with qualif
                 await save();
                 expect(await settingsVersion()).toBe(previousVersion + 1);
             }
+
+            await act(async () => { expect(await set({ tab: 'all' })).toMatchObject({ ok: true }); });
+            await measureMountedCollections(screen);
+            await waitForHomeGovernance(() => {
+                expect(renderedRow(beta.id, 'without-project')).not.toBeNull();
+                expect(screen.getTextContent()).toContain('Other sessions');
+            });
 
             const beforeArchive = reads().length;
             await act(async () => { expect(await set({ tab: 'archived' })).toMatchObject({ ok: true }); });
@@ -434,11 +461,8 @@ it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'a
                     sessions,
                     hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
                 })));
-                if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
-                    expect(request.accountId).toBe(accountId);
-                    expect(request.body).toMatchObject({ operation: 'list' });
-                    return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
-                }
+                const runPage = serveEmptyRunWindow(request, accountId);
+                if (runPage) return runPage;
                 return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
                     { method: request.method, headers: request.headers }) ?? undefined;
             },
@@ -489,6 +513,104 @@ it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'a
         }
     },
 );
+
+it('hydrates title, agent and Project grouping for historical compact rows through the mounted query', async () => {
+    const secret = new Uint8Array(32).fill(13);
+    const accountId = 'historical-list';
+    const token = createServedHomeAccountToken(accountId, true);
+    const legacy = (id: string, name: string, path: string, active: boolean) => {
+        const { ownerMetadata: _ownerMetadata, ...facts } = record(id, active);
+        return {
+            ...facts,
+            encryptionMode: 'e2ee' as const,
+            metadataLayoutVersion: 0 as const,
+            metadataVersion: 0,
+            metadata: encodeBase64(encryptSecretBox({ name, path, host: 'dev', flavor: 'claude' }, secret)),
+        };
+    };
+    const lead = legacy('historical-lead', 'Library lead', '/work/library', false);
+    const later = legacy('historical-later', 'Active beyond the first page', '/work/active', true);
+    const historyCursor = encodeV2SessionListCursorV2({ sessionId: lead.id, meaningfulActivityAt: 1 });
+    const homes = await serveSessionActionHome({
+        homes: [{ key: 'history', serverUrl: 'https://sessions-historical.test', accountId, currentAccount: true,
+            accountMode: 'e2ee', credentials: { token, secret: encodeBase64(secret, 'base64url') },
+            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(features());
+            }
+            const runPage = serveEmptyRunWindow(request, accountId);
+            if (runPage) return runPage;
+            if (request.path === '/v2/sessions/query') {
+                const query = SessionListQueryV1Schema.parse(request.body);
+                expect(request.accountId).toBe(accountId);
+                const hasNext = !query.cursor;
+                return Response.json(createSessionListSourceFixture({
+                    sessions: hasNext ? [lead] : [later], hasNext, nextCursor: hasNext ? historyCursor : null,
+                    attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    const viewport = { width: 1440, height: 900, scale: 1, fontScale: 1 };
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue(viewport);
+    try {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const { SessionAgentCatalogIdentityIcon } = await import('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon');
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-history" ref={{ kind: 'sessionsLibrary', params: {} }}
+                pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId('sessions-library:continue')).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync('sessions-library:continue');
+            await waitForHomeGovernance(() => {
+                const pages = homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
+                    .map(request => SessionListQueryV1Schema.parse(request.body).cursor ?? null);
+                expect(pages).toEqual([null, historyCursor]);
+            });
+            await screen.pressByTestIdAsync('sessions-library:tab:all');
+            await measureMountedCollections(screen, viewport);
+            await waitForHomeGovernance(() => {
+                const projectHeaders = screen.root.findAll(node => node.children.includes(t('sessionsList.library.project')));
+                expect(projectHeaders.length, 'Project column in the desktop table').toBeGreaterThan(0);
+            });
+            const serverId = homes.homes.history!.id;
+            const rowFor = (sessionId: string) => screen.findHostByTestId('sessions-library-row:' +
+                buildSessionListIndexNodeId({ type: 'session', serverId, sessionId }));
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen, viewport);
+                expect(rowFor(lead.id)).not.toBeNull();
+                expect(rowFor(later.id)).not.toBeNull();
+            });
+            const icons = screen.findAllByType(SessionAgentCatalogIdentityIcon);
+            for (const [session, title, project] of [
+                [lead, 'Library lead', 'library'], [later, 'Active beyond the first page', 'active'],
+            ] as const) {
+                const host = rowFor(session.id)!;
+                expect.soft(host.findAll(node => node.children.includes(title)).length, title).toBeGreaterThan(0);
+                expect.soft(host.findAll(node => icons.includes(node)).map(node => node.props.agentId), title).toEqual(['claude']);
+                expect.soft(host.findAll(node => node.children.includes(project)).length, `Project for ${title}`).toBeGreaterThan(0);
+            }
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        dimensions.mockRestore();
+        standardCleanup();
+        await homes.dispose();
+    }
+});
 
 it('folds a Folder in the sidebar and unfolds the same Folder through the Sessions route', async () => {
     const { SESSION_ORGANIZATION_SNAPSHOT_VERSION } = await import('@happier-dev/protocol/sessions/organization/constants');

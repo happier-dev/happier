@@ -16,7 +16,6 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { computeVisibleSessionListProjection } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
-import { t } from '@/text';
 
 import { projectSessionsLibraryRows } from './sessionsLibraryRows';
 
@@ -79,7 +78,8 @@ describe('Sessions library Project labels', () => {
     it('uses the same project display title for the column and the group heading', () => {
         const listItems: readonly SessionListIndexItem[] = [
             { type: 'header', headerKind: 'project', groupKey: 'project', title: '~/code/Storefront' },
-            { type: 'session', sessionId: 'session', serverId: 'home' },
+            { type: 'session', sessionId: 'session', serverId: 'home',
+                fallbackGroupDisplay: { groupKey: 'project', title: 'Storefront' } },
         ];
         const headers = buildSessionListProjectHeaderViewModels({
             listItems,
@@ -134,7 +134,7 @@ describe('Sessions table facts', () => {
 
 describe('Sessions library groups', () => {
     // The store's real Project index (layout 'projects') feeds the pane projection and then the page projection.
-    it('gives a Session whose metadata names no folder its own group titled No folder, without naming its Project', () => {
+    it('gives a Session whose metadata names no folder an Other sessions group with a blank Project', () => {
         const row = (id: string, path: string, createdAt: number) => buildSessionListRenderableFromSession(createSessionFixture({
             id, serverId: 'home', createdAt, updatedAt: createdAt, metadata: { path, machineId: 'm1', host: 'm1', homeDir: '/work' } }));
         const sessions = { alpha: row('alpha', '/work/alpha', 3), loose: row('loose', '', 2), beta: row('beta', '/work/beta', 1) };
@@ -150,8 +150,10 @@ describe('Sessions library groups', () => {
 
         expect(new Set(['alpha', 'loose', 'beta'].map(groupOf)).size).toBe(3);
         for (const id of ['alpha', 'loose', 'beta']) expect(titleOf(id), id).toBeTruthy();
-        expect(titleOf('loose')).toBe(t('sessionsList.noFolder'));
-        // The group label states the missing folder; it never becomes the Session's own Project name.
+        expect(rows.filter(row => row.item.type === 'session').map(row => [row.item.sessionId, row.projectTitle]))
+            .toEqual(expect.arrayContaining([['alpha', 'alpha'], ['loose', null], ['beta', 'beta']]));
+        expect(titleOf('loose')).toBe('Other sessions');
+        // The group title does not supply a Project name to its Sessions.
         const looseItem = items?.find(item => item.type === 'session' && item.sessionId === 'loose');
         expect(looseItem?.type === 'session' ? looseItem.fallbackGroupDisplay : 'missing').toBeUndefined();
     });

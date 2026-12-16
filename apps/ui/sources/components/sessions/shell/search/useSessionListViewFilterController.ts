@@ -260,6 +260,9 @@ export function useSessionListViewFilterController(
             viewerAccountIdByServerId,
         }).map((home) => ({
             ...home,
+            // The Library groups every admitted row before the viewport is known.
+            // Settle missing display projections through the query's existing batched reader.
+            hydration: library ? 'required' as const : undefined,
             ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(displayFilters, home.query,
                 // On an already active mixed-Home query, keep the incumbent
                 // legacy corpus available across every Source value.

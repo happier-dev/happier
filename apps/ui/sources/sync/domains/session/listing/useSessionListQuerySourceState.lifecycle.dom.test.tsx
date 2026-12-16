@@ -146,6 +146,84 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
         }
     });
 
+    it('retains the active and archived queries across mounted storage changes until the Home changes', async () => {
+        const home = boundary.serverIds[0]!;
+        const active = homes(home);
+        const archived = [{ serverId: home, query: { ...QUERY, storage: 'archived' as const } }];
+        const screen = await mount(active);
+        const queries = () => boundary.queryRequests.filter(request => request.serverId === home);
+        try {
+            await screen.ready(home);
+            const firstActive = screen.state.current!.statesByServerId[home]!;
+            const initialCount = queries().length;
+            boundary.setRows(home, []);
+            await screen.render(archived);
+            await screen.ready(home);
+            const firstArchived = screen.state.current!.statesByServerId[home]!;
+            expect(firstArchived.appliedQueryKey).not.toBe(firstActive.appliedQueryKey);
+            expect(firstArchived.addresses).toEqual([]);
+            expect(queries()).toHaveLength(initialCount + 1);
+
+            await screen.render(active);
+            await screen.ready(home);
+            expect(queries(), 'requests when returning to the unchanged active query').toHaveLength(initialCount + 1);
+            expect(screen.state.current!.statesByServerId[home]!.addresses).toEqual(firstActive.addresses);
+            await screen.render(archived);
+            await screen.ready(home);
+            expect(queries(), 'requests when returning to the unchanged archived query').toHaveLength(initialCount + 1);
+            expect(screen.state.current!.statesByServerId[home]!.addresses).toEqual(firstArchived.addresses);
+
+            boundary.setRows(home, ['after-home-change']);
+            await act(async () => publishHomeAccountChange(home));
+            await screen.ready(home);
+            const afterWake = queries().length;
+            await screen.render(active);
+            await screen.ready(home);
+            expect(queries()).toHaveLength(afterWake + 1);
+            expect(screen.state.current!.statesByServerId[home]!.addresses).toEqual([
+                { serverId: home, sessionId: 'after-home-change' },
+            ]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('re-reads Active after a structural Session change while its corpus is parked', async () => {
+        const home = boundary.serverIds[0]!;
+        const active = homes(home);
+        const archived = [{ serverId: home, query: { ...QUERY, storage: 'archived' as const } }];
+        const screen = await mount(active);
+        const queries = () => boundary.queryRequests.filter(request => request.serverId === home);
+        try {
+            await screen.ready(home);
+            const [original] = screen.state.current!.statesByServerId[home]!.addresses;
+            expect(original).toBeDefined();
+
+            boundary.setRows(home, []);
+            await screen.render(archived);
+            await screen.ready(home);
+            expect(screen.state.current!.statesByServerId[home]!.addresses).toEqual([]);
+
+            await act(async () => publishHomeAccountChange(home, [original!.sessionId], {
+                changeKinds: ['session'],
+                sessionListQueryAffects: 'structural',
+                sessionListRowFacets: { attention: false, metadata: false, activity: true, organization: false },
+            }));
+            await screen.ready(home);
+
+            boundary.setRows(home, ['after-structural-change']);
+            const beforeReturn = queries().length;
+            await screen.render(active);
+            await screen.ready(home);
+            expect(queries()).toHaveLength(beforeReturn + 1);
+            expect(screen.state.current!.statesByServerId[home]!.addresses).toEqual([
+                { serverId: home, sessionId: 'after-structural-change' },
+            ]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('makes zero idle Session queries after the first page fails and reads once on a Home change', async () => {
         const home = boundary.serverIds[0]!;
         boundary.failQueries(home, 'all');

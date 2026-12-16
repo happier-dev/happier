@@ -18,7 +18,6 @@ import type { SessionListHomeObservation } from './sessionListHomeObservation';
 import { invalidateSessionListQueryHome, retireSessionListQueryAddress } from './sessionListQueryInvalidation';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { planSyncActionsFromChanges, plannedChangesAffectSessionListQuery } from '@/sync/runtime/orchestration/changesPlanner';
-import { setServerReachabilityNetworkAllowed } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { sync } from '@/sync/sync';
 
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -116,8 +115,7 @@ describe('session list query source: subscription locality', () => {
         } finally { await screen.unmount(); }
     });
     it('does no index renders across a hidden-tab pause and resume of the applied Home, and still reads a real socket loss', async () => {
-        // P03-JOURNEYS-3: the pause's own disconnect read as an offline applied Home, so every list row
-        // redrew on hide (~1.26k renders live) and again on show.
+        // An ordinary tab hide keeps the connected Home's push subscription alive.
         const serverId = boundary.focusedHome();
         const homes = [{ serverId, query: QUERY }];
         let renders = 0;
@@ -127,32 +125,28 @@ describe('session list query source: subscription locality', () => {
             renders += 1;
             return null;
         }
-        // The test platform has no document visibility or AppState source: drive Sync's own pause and resume
-        // steps (the routine teardown a hidden tab runs, and its foreground resume).
+        // Drive the same Sync entry points the platform visibility subscription calls.
         const pauseOwner = sync as unknown as Readonly<{
-            teardownRoutineConnectivity: (tag?: string) => void;
+            pauseForRoutineTransition: (tag?: string) => void;
             resumeAfterForegroundTransition: (tag: string) => void;
         }>;
         const screen = await mount(<Host />);
         try {
             await waitForSessionListQueryState(() => expect(state.current?.statesByServerId[serverId]?.phase).toBe('ready'));
             const settled = { renders, result: state.current };
-            const statuses: string[] = [];
-            const unsubscribe = storage.subscribe((next, previous) => {
-                if (next.socketStatus !== previous.socketStatus) statuses.push(next.socketStatus);
-            });
+            const requests = boundary.queryRequests.length;
+            await act(async () => { pauseOwner.pauseForRoutineTransition('test.hide'); });
             try {
-                await act(async () => { pauseOwner.teardownRoutineConnectivity('test.hide'); });
-                await waitForSessionListQueryState(() => expect(statuses.length).toBeGreaterThan(0));
-                await act(async () => {
-                    setServerReachabilityNetworkAllowed(true);
-                    pauseOwner.resumeAfterForegroundTransition('test.show');
-                });
-                await waitForSessionListQueryState(() => expect(storage.getState().socketStatus).toBe('connected'));
-            } finally { unsubscribe(); }
-            expect({ statuses, renders: renders - settled.renders }).toEqual({ statuses: ['paused', 'connected'], renders: 0 });
+                expect(storage.getState().socketStatus).toBe('connected');
+                expect(boundary.socket(serverId).connected).toBe(true);
+            } finally {
+                await act(async () => { pauseOwner.resumeAfterForegroundTransition('test.show'); });
+            }
+            expect(storage.getState().socketStatus).toBe('connected');
+            expect(renders - settled.renders).toBe(0);
             expect(state.current).toBe(settled.result);
-            boundary.loseTransport(serverId);
+            expect(boundary.queryRequests).toHaveLength(requests);
+            await act(async () => { boundary.loseTransport(serverId); });
             await waitForSessionListQueryState(() => expect(state.current).not.toBe(settled.result));
         } finally {
             await screen.unmount();
@@ -223,7 +217,7 @@ describe('session list query source: subscription locality', () => {
         }
     });
 
-    it('keeps the settled Session list through Machine and Connected Service wakes but re-reads Team access', async () => {
+    it('keeps the Session list through Machine, credential and Team roster wakes and re-reads addressed access changes', async () => {
         const serverId = boundary.focusedHome();
         const machines = Array.from({ length: 446 }, (_, index) => createMachineFixture({ id: `idle-machine-${index}` }));
         const sessions = Array.from({ length: 500 }, (_, index) => {
@@ -255,7 +249,7 @@ describe('session list query source: subscription locality', () => {
         }
         const screen = await mount(<Host />);
         let cursor = 0;
-        const publish = async (change: Readonly<{ kind: 'account' | 'machine'; entityId: string; hint?: unknown }>) => {
+        const publish = async (change: Readonly<{ kind: 'account' | 'machine' | 'session'; entityId: string; hint?: unknown }>) => {
             const seq = ++cursor;
             const planned = planSyncActionsFromChanges([{ ...change, cursor: seq, changedAt: seq }]);
             await act(async () => publishHomeAccountChange(serverId, [change.entityId], {
@@ -282,9 +276,12 @@ describe('session list query source: subscription locality', () => {
             await publish(credential);
             const credentialTraffic = { pageReads: pageReads - settled.pageReads, responseBytes: responseBytes - settled.responseBytes };
 
-            revokeFirstSession = true;
             const beforeTeam = totals();
             await publish({ kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+            expect(totals(), 'the Team roster wake').toEqual(beforeTeam);
+
+            revokeFirstSession = true;
+            await publish({ kind: 'session', entityId: sessions[0]!.id });
             await waitForSessionListQueryState(() => {
                 const ids = state.current?.statesByServerId[serverId]?.addresses.map(address => address.sessionId);
                 expect(ids).toHaveLength(sessions.length - 1);

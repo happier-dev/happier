@@ -414,7 +414,7 @@ type ParkedSessionListQueryController = Readonly<{
 }>;
 
 /**
- * Settled corpora a closed surface left behind, by Home, Account, query and read mode (P03 ORCH ruling 2026-12-01: a
+ * Settled corpora left by a closed surface or storage-view switch, by Home, Account, query and read mode (P03 ORCH ruling 2026-12-01: a
  * second open reads nothing unless something changed). A parked controller is covered, as when its Home is deselected:
  * no request, subscription or timer stays active. A reopening surface adopts it, and the controller's own cover check
  * decides at the next update; an unchanged corpus revision publishes it without a read, and any Account wake or list
@@ -491,19 +491,41 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     const [controllerRetirementsRef] = React.useState(() => ({ current: new Map<string, Readonly<{ dispose(): void }>>() }));
     const [controllerInputsRef] = React.useState(() => ({ current: new Map<string, Readonly<{ home: NormalizedQueryHome; input: ControllerUpdateInput }>>() }));
     const [controllerRevision, forceRender] = React.useReducer((value) => value + 1, 0);
+    const detachController = React.useCallback((serverId: string): void => {
+        controllerRetirementsRef.current.get(serverId)?.dispose();
+        controllerRetirementsRef.current.delete(serverId);
+        controllerAccountScopesRef.current.delete(serverId);
+        controllerInputsRef.current.delete(serverId);
+        controllersRef.current.delete(serverId);
+    }, []);
     const disposeController = React.useCallback((
         serverId: string,
         expected?: SessionListQueryHomeController,
     ): boolean => {
         const controller = controllersRef.current.get(serverId);
         if (!controller || (expected && controller !== expected)) return false;
-        controllerRetirementsRef.current.get(serverId)?.dispose();
-        controllerRetirementsRef.current.delete(serverId);
-        controllerAccountScopesRef.current.delete(serverId);
-        controllersRef.current.delete(serverId);
+        detachController(serverId);
         controller.dispose();
         return true;
-    }, []);
+    }, [detachController]);
+    const parkOrDisposeController = React.useCallback((serverId: string, controller: SessionListQueryHomeController): void => {
+        const last = controllerInputsRef.current.get(serverId);
+        const binding = controllerAccountScopesRef.current.get(serverId);
+        const parkingKey = last && binding ? sessionListQueryParkingKey(binding.accountId, last.home) : null;
+        const snapshot = controller.getSnapshot();
+        if (!parkingKey || !last || !binding?.isCurrent() || last.input.selected !== true || last.input.online !== true
+            || snapshot.phase !== 'ready' || snapshot.appliedQueryKey !== last.home.queryKey) {
+            disposeController(serverId, controller);
+            return;
+        }
+        detachController(serverId);
+        void controller.update({ ...last.input, selected: false });
+        releaseParkedSessionListQueryController(parkingKey)?.controller.dispose();
+        parkedSessionListQueryControllers.set(parkingKey, {
+            controller, serverId, accountId: binding.accountId, bindingRevision: binding.revision,
+        });
+        watchParkedSessionListQueryCredentials();
+    }, [detachController, disposeController]);
 
     React.useLayoutEffect(() => {
         // Controllers, their cursors, and their in-flight requests belong to the
@@ -532,6 +554,13 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             const binding = accountScopesByServerId.get(home.serverId);
             if (!binding?.isCurrent()) continue;
             let controller = controllersRef.current.get(home.serverId);
+            const previousHome = controllerInputsRef.current.get(home.serverId)?.home;
+            if (controller && previousHome && previousHome.query.storage !== home.query.storage) {
+                // Active and Archived are different views of the same selected Home.
+                // Keep the settled view while the new storage view owns the active controller.
+                parkOrDisposeController(home.serverId, controller);
+                controller = undefined;
+            }
             if (!controller) {
                 const accountId = binding.accountId;
                 const parkingKey = sessionListQueryParkingKey(accountId, home);
@@ -571,7 +600,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         return () => {
             for (const unsubscribe of unsubscribes) unsubscribe();
         };
-    }, [accountScopesByServerId, disposeController, homes, managedOrdinaryHomes]);
+    }, [accountScopesByServerId, disposeController, homes, managedOrdinaryHomes, parkOrDisposeController]);
 
     React.useEffect(() => (
         subscribeSessionListQueryHomeInvalidation(() => controllersRef.current)
@@ -614,29 +643,9 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
 
     React.useLayoutEffect(() => () => {
         for (const [serverId, controller] of [...controllersRef.current]) {
-            // A settled answer outlives the surface that read it; anything else is disposed.
-            const last = controllerInputsRef.current.get(serverId);
-            const binding = controllerAccountScopesRef.current.get(serverId);
-            const parkingKey = last && binding ? sessionListQueryParkingKey(binding.accountId, last.home) : null;
-            const snapshot = controller.getSnapshot();
-            if (!parkingKey || !last || !binding?.isCurrent() || last.input.selected !== true || last.input.online !== true
-                || snapshot.phase !== 'ready' || snapshot.appliedQueryKey !== last.home.queryKey) {
-                disposeController(serverId, controller);
-                continue;
-            }
-            controllerRetirementsRef.current.get(serverId)?.dispose();
-            controllerRetirementsRef.current.delete(serverId);
-            controllerAccountScopesRef.current.delete(serverId);
-            controllersRef.current.delete(serverId);
-            void controller.update({ ...last.input, selected: false });
-            releaseParkedSessionListQueryController(parkingKey)?.controller.dispose();
-            parkedSessionListQueryControllers.set(parkingKey, {
-                controller, serverId, accountId: binding.accountId, bindingRevision: binding.revision,
-            });
-            watchParkedSessionListQueryCredentials();
+            parkOrDisposeController(serverId, controller);
         }
-        controllerInputsRef.current.clear();
-    }, [disposeController]);
+    }, [parkOrDisposeController]);
 
     const readHomeState = React.useCallback((home: NormalizedQueryHome): SessionListQueryHomeState | undefined => {
         if (!managedOrdinaryHomes.has(home.serverId)) {

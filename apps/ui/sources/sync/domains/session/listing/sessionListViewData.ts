@@ -421,7 +421,7 @@ function pushProjectGroupsToList(params: Readonly<{
             section: params.section,
             groupKind: 'project',
             header: {
-                title: group.displayPath ?? t('sessionsList.noFolder'),
+                title: group.displayPath ?? t('sessionsList.otherSessions'),
                 headerKind: 'project',
                 groupKey,
                 workspaceKey,
