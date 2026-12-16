@@ -14,6 +14,7 @@ import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTrans
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema,
   DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -55,6 +56,8 @@ it.each([
   ['providers.connections.describe', 'Machine draft'],
   ['providers.connections.describe', 'Machine draft with withheld Settings'],
   ['providers.connections.describe', 'saved Machine connection'],
+  ['providers.connections.describe', 'saved Machine connection owned by custodian'],
+  ['providers.connections.describe', 'saved Machine connection absent on both Accounts'],
   ['providers.connections.describe', 'saved Machine connection with withheld Settings'],
   ['providers.connections.enabled.set', 'requester'],
   ['providers.connections.enabled.set', 'custodian only'],
@@ -70,7 +73,10 @@ it.each([
   ['session.runtime.refresh', 'exact Provider restart'],
 ] as const)('uses requester Account policy through the real daemon factory (%s, %s)', async (actionId, catalogOwner) => {
   const draft = catalogOwner === 'Machine draft' || catalogOwner === 'Machine draft with withheld Settings';
-  const saved = catalogOwner === 'saved Machine connection' || catalogOwner === 'saved Machine connection with withheld Settings';
+  const absentOnBothAccounts = catalogOwner === 'saved Machine connection absent on both Accounts';
+  const unavailableToRequester = absentOnBothAccounts || catalogOwner === 'saved Machine connection owned by custodian';
+  const saved = unavailableToRequester || catalogOwner === 'saved Machine connection'
+    || catalogOwner === 'saved Machine connection with withheld Settings';
   const withheld = catalogOwner === 'Machine draft with withheld Settings' || catalogOwner === 'saved Machine connection with withheld Settings';
   const exactRestart = actionId === 'session.runtime.refresh';
   const inventory = actionId === 'sessions.spawn.connected_services.list';
@@ -121,15 +127,18 @@ it.each([
   if (snapshot?.status !== 'ready') throw new Error('Expected fixture catalog');
   // A requester without this connection still owns a valid empty catalog. Do
   // not retain grants or other rows that reference the removed fixture row.
-  let requesterCatalog = catalogOwner === 'custodian only'
+  let requesterCatalog = unavailableToRequester || catalogOwner === 'custodian only'
     ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
     : { ...snapshot.catalog, machineGrants: enable || catalogOwner === 'withdrawn grant' ? [] : snapshot.catalog.machineGrants };
   let catalogRevision = 1;
-  const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
-    providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
+  const custodianCatalog = absentOnBothAccounts
+    ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
+    : splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
       ...fixture.providerSettings, connections: fixture.providerSettings.connections.map(connection => ({ ...connection,
         displayName: 'Private B source', displayNameMode: 'custom' })),
-    })).catalog } };
+    })).catalog;
+  const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
+    providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: custodianCatalog } };
   setActiveAccountSettingsSnapshot(ambient);
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
     const path = new URL(String(url)).pathname;
@@ -371,6 +380,14 @@ it.each([
         expect(requesterCatalogReads).toBe(0);
         expect(requesterSecretMaterialReads).toBe(0);
         expect(providerDispatches).toBe(0);
+      } else if (unavailableToRequester) {
+        expect(outcome.response).toEqual(expect.objectContaining({
+          execution: expect.objectContaining({ ok: true, result: {
+            status: 'error',
+            error: createProviderErrorV1('provider_connection_not_found', { connectionId, machineId: fixture.machineId }),
+          } }),
+        }));
+        expect(requesterCatalogReads).toBeGreaterThan(0);
       } else {
         expect(outcome.response).toMatchObject({ execution: { ok: true, result: { status: 'success',
           connections: [{ connectionId, authorized: true }],

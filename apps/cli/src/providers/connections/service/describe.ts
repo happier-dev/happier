@@ -8,6 +8,7 @@ import { projectAvailableProviderContributionsV1, projectProviderCredentialBindi
 import { describeAccountProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { projectProviderConnectionTombstoneV1 } from '@happier-dev/protocol/providers/connections/tombstoneV1';
 import type { ProviderErrorV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
+import type { DaemonProviderConnectionsDescribeRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
 import {
   getProviderContribution,
@@ -53,6 +54,7 @@ export async function describeProviderConnections(
   input: Readonly<{
     machineId: string;
     connectionId?: string;
+    authoringPreview?: DaemonProviderConnectionsDescribeRequestV1['authoringPreview'];
     registryProjection?: ProviderConnectionRegistryProjection;
     lifetime?: ProviderOperationLifetime;
     admitSavedSecrets?: boolean;
@@ -87,12 +89,21 @@ export async function describeProviderConnections(
     return { status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: input.machineId }) };
   }
   const settings = read.settings;
+  const connectionId = input.connectionId;
+  const selected = connectionId !== undefined
+    ? settings.connections.filter((connection) => connection.id === connectionId)
+    : settings.connections;
+  const deletedConnection = connectionId !== undefined
+    ? projectProviderConnectionTombstoneV1(settings.connectionTombstones, connectionId)
+    : undefined;
+  if (input.authoringPreview === undefined && connectionId !== undefined && selected.length === 0 && !deletedConnection) {
+    return { status: 'error', error: createProviderErrorV1('provider_connection_not_found', {
+      machineId: input.machineId, connectionId,
+    }) };
+  }
   const accountDefinitions = [...snapshot.registry.providersByContributionKey].map(([contributionKey, contribution]) => ({
     contributionKey, definition: contribution.definition, provenance: contribution.provenance,
   }));
-  const selected = input.connectionId
-    ? settings.connections.filter((connection) => connection.id === input.connectionId)
-    : settings.connections;
   let runtimeState: Promise<ProviderRuntimeStateFileV1> | undefined;
   const readRuntimeState = (read: () => Promise<ProviderRuntimeStateFileV1>) => runtimeState ??= read();
   // Compatibility is advisory presentation data. A broken plugin runtime must
@@ -408,8 +419,6 @@ export async function describeProviderConnections(
     diagnostics: read.diagnostics.map(redactProviderSettingsDiagnostic),
     diagnosticsTruncated: false,
     availableTruncated: false,
-    ...(input.connectionId !== undefined ? {
-      deletedConnection: projectProviderConnectionTombstoneV1(settings.connectionTombstones, input.connectionId),
-    } : {}),
+    ...(deletedConnection !== undefined ? { deletedConnection } : {}),
   };
 }

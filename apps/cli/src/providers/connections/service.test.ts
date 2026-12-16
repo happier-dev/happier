@@ -24,6 +24,7 @@ import {
 import { readRetainedProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createInMemoryAccountProviderActions } from './service/accountActions.testkit';
 import type { DaemonProviderAgentCompatibilitySummaryV1 } from '@happier-dev/protocol/rpc';
+import { DaemonProviderConnectionsDescribeRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -1568,17 +1569,25 @@ describe('provider connection service', () => {
     }
   });
 
-  it('previews exact normalized cloud destinations without writing settings', async () => {
+  it.each([
+    { selector: 'no saved selector', connectionId: undefined },
+    { selector: 'a matching saved selector', connectionId: 'pc_cloud_preview' },
+    { selector: 'a different saved selector', connectionId: 'pc_other_connection' },
+  ])('previews exact normalized cloud destinations with $selector without writing settings', async ({ connectionId }) => {
     const cloud = harness();
     const cloudBefore = structuredClone(cloud.getRaw());
-    await expect(cloud.service.describe({
+    const request = DaemonProviderConnectionsDescribeRequestV1Schema.parse({
       machineId: 'machine-a',
+      ...(connectionId !== undefined ? { connectionId } : {}),
       authoringPreview: {
-        connectionId: ProviderConnectionIdSchema.parse('pc_cloud_preview'), contributionKey, displayName: null,
-        selectedCandidateId: null,
+        connectionId: 'pc_cloud_preview', contributionKey, displayName: null, selectedCandidateId: null,
       },
-    })).resolves.toMatchObject({
+    });
+    const adapter = createProviderConnectionRpcAdapter(cloud.service);
+    await expect(adapter.describeConnections(request)).resolves.toMatchObject({
       status: 'success',
+      connections: [],
+      ...(connectionId !== undefined ? { deletedConnection: null } : {}),
       authoringPreview: {
         status: 'resolved', connectionId: 'pc_cloud_preview', created: true,
         candidateId: null,
@@ -3539,8 +3548,10 @@ describe('provider connection service', () => {
           connectionId: 'pc_gateway', contributionKey, lastDisplayName: 'Gateway', deletedAt: 100,
         },
       });
+    await expect(h.service.describe({ machineId: 'machine-a' }))
+      .resolves.toMatchObject({ status: 'success', connections: [], diagnostics: [] });
     await expect(h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_never') }))
-      .resolves.toMatchObject({ status: 'success', connections: [], diagnostics: [], deletedConnection: null });
+      .resolves.toMatchObject({ status: 'error', error: { code: 'provider_connection_not_found' } });
     const deletedDescription = await h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_gateway') });
     expect(JSON.stringify(deletedDescription)).not.toContain('secret_api');
     expect(JSON.stringify(deletedDescription.status === 'success'

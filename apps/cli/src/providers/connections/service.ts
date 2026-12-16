@@ -75,10 +75,9 @@ export function createProviderConnectionService(deps: ProviderConnectionServiceD
     describe: (input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal) =>
       normalizeMutationResult(input.connectionId ?? input.authoringPreview?.connectionId ?? '', async () => {
         const described = await context.describe({
-          machineId: input.machineId,
+          ...input,
           lifetime: createProviderOperationLifetime({ signal }),
           admitSavedSecrets: true,
-          ...(input.connectionId ? { connectionId: input.connectionId } : {}),
         });
         if (described.status === 'error' || !input.authoringPreview) return described;
         const preview = await previewCreateContribution({

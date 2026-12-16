@@ -4079,9 +4079,14 @@ In 0.3 development, `providers.models.list` reads current model metadata without
 refreshing a managed source. With `happier actions invoke`, `--machine-id` selects
 the Machine's observed catalog for `providers.connections.describe`,
 `providers.models.list`, and `providers.models.projection`. The app picker uses
-the same Machine projection. Without a Machine in the request, these Actions
-read the Account's declaration. The existing `providers.models.refresh` Action also
-accepts an exact connection operand to refresh its declared sources. That operand
+the same Machine projection. A Machine Describe for an exact saved connection
+returns `provider_connection_not_found` when the requester's admitted catalog
+has neither that connection nor its display tombstone. Enumeration can return
+an empty list. A request that includes an authoring preview can also return an
+empty saved connection list with the draft preview. Without a Machine in the
+request, these Actions read the Account's declaration. The existing
+`providers.models.refresh` Action also accepts an exact connection operand to
+refresh its declared sources. That operand
 can contact the Provider. Both the connection and Agent model-picker refresh
 operands use the shared dangerous-Action approval default for agents. Explicit
 approval preferences still apply. A connection without a
