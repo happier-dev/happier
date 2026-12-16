@@ -36,6 +36,8 @@ export async function applyClaudeSessionRetentionSettings(params: Readonly<{
   id: string;
   policy: ClaudeSessionRetentionPolicyV1 | null;
   extendOnly?: boolean;
+  /** The effective period the person saw; compared under the settings lock before any write. */
+  expectedCurrentDays?: number | null;
   signal?: AbortSignal;
 }>): Promise<RetentionTarget> {
   const result = (status: RetentionTarget['status'], currentDays: number | null, reason?: string): RetentionTarget => ({
@@ -56,6 +58,11 @@ export async function applyClaudeSessionRetentionSettings(params: Readonly<{
     }
     const currentDays = readClaudeCleanupPeriodDays(settings.cleanupPeriodDays) ?? null;
     if (settings.cleanupPeriodDays != null && currentDays === null) return result('error', null, 'invalid_settings');
+    if (params.expectedCurrentDays !== undefined
+      && (currentDays ?? CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS) !== params.expectedCurrentDays) {
+      // The Action's typed cause: the host reports it as the Local History code it already uses for a moved period.
+      return result('error', currentDays, 'local_history_policy_changed');
+    }
     if (!params.policy) return result('unmanaged', currentDays);
     if (params.policy.mode === 'providerDefault') {
       if (!Object.hasOwn(settings, 'cleanupPeriodDays')) return result('applied', null);
@@ -143,11 +150,12 @@ export async function writeClaudeLocalHistoryRetention(target: LocalHistoryReten
   if (current.blockedReason === 'unreadable') {
     return { ok: false, code: 'source_invalid', message: 'local_history_retention_unreadable' };
   }
-  if (target.days !== 'never') {
-    return { ok: false, code: 'unsupported', message: 'local_history_retention_safety_unavailable' };
-  }
+  // Claude removes logs older than this period at its next start, Kept ones too, and Happier deletes nothing itself.
+  // A numeric period is written only against the period the person saw, re-read under the settings lock; a shorter
+  // one reaches here only after the person approved the count of logs it would remove (the setRetention Action review).
   const updated = await applyClaudeSessionRetentionSettings({
-    configDir: target.configDir, id: 'local_history', policy: { mode: 'days', days }, extendOnly: true, signal: target.signal,
+    configDir: target.configDir, id: 'local_history', policy: { mode: 'days', days }, signal: target.signal,
+    ...(target.days === 'never' ? { extendOnly: true } : { expectedCurrentDays: target.expectedCurrentDays ?? null }),
   });
   return updated.status === 'applied'
     ? { ok: true, value: retentionValue(updated.currentDays) }

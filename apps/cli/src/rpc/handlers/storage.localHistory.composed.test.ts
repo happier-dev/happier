@@ -69,6 +69,8 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
     const project = join(claudeHome, 'projects', '-workspace');
     const remoteSessionId = '98dba36f-2c24-4aec-afee-00a51f1f867c';
     const logPath = join(project, remoteSessionId + '.jsonl');
+    const olderSessionId = '5b0c1d2e-3f40-4a51-8b62-7c83d94ea5f6';
+    const olderLogPath = join(project, olderSessionId + '.jsonl');
     const settingsPath = join(claudeHome, 'settings.json');
     const keptSessionsFile = join(root, 'agent-sessions-kept.json');
     const original = JSON.stringify({ type: 'user', sessionId: remoteSessionId, cwd: '/workspace',
@@ -96,9 +98,12 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
     try {
         await mkdir(project, { recursive: true });
         await writeFile(logPath, original);
+        await writeFile(olderLogPath, original.replaceAll(remoteSessionId, olderSessionId));
         await writeFile(settingsPath, '{"model":"sonnet","cleanupPeriodDays":365}');
         const previous = new Date(Date.now() - 5 * 86_400_000);
         await utimes(logPath, previous, previous);
+        const older = new Date(Date.now() - 10 * 86_400_000);
+        await utimes(olderLogPath, older, older);
         runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.agent.claude'], accountSettingsRecordAdapter: {
                 bindOperation: async () => ({
@@ -114,7 +119,8 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         expect(native?.retention).toMatchObject({ currentDays: 365, writable: true });
         const page = LocalHistorySessionsListResultV1Schema.parse(
             await handlers.get(LOCAL_HISTORY_ACTION.list)!({ ...request, source }, context()));
-        expect(page.rows).toMatchObject([{ remoteSessionId, sizeBytes: Buffer.byteLength(original), kept: false }]);
+        expect(page.rows.find(row => row.remoteSessionId === remoteSessionId))
+            .toMatchObject({ remoteSessionId, sizeBytes: Buffer.byteLength(original), kept: false });
         await expect(handlers.get(LOCAL_HISTORY_ACTION.keep)!({ ...request, items: [{ source, remoteSessionId }] }, context()))
             .resolves.toEqual({ changed: 1 });
         const keptAtMs = (await stat(logPath)).mtimeMs;
@@ -123,13 +129,30 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         if (process.platform !== 'win32') expect((await stat(keptSessionsFile)).mode & 0o777).toBe(0o600);
         const oldNotice = Math.floor(keptAtMs + (365 - LOCAL_HISTORY_NOTICE_DAYS) * dayMs);
         expect(published).toEqual([oldNotice]);
-        await expect(handlers.get(LOCAL_HISTORY_ACTION.status)!({ ...request, retentionPreview: { source, days: 1 } }, context()))
-            .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_safety_unavailable' });
+        // Shortening to 7 days would let Claude remove the 10-day-old log; the kept one was touched just now.
+        await expect(handlers.get(LOCAL_HISTORY_ACTION.status)!({ ...request, retentionPreview: { source, days: 7 } }, context()))
+            .resolves.toMatchObject({ retentionPreviewCount: 1 });
+        // Lengthening never needs the count.
+        await expect(handlers.get(LOCAL_HISTORY_ACTION.status)!({ ...request, retentionPreview: { source, days: 3650 } }, context()))
+            .resolves.not.toHaveProperty('retentionPreviewCount');
         const setRetention = handlers.get(LOCAL_HISTORY_ACTION.setRetention)!;
-        await expect(setRetention({ ...request, source, days: 1, expectedCurrentDays: 365 }, context()))
-            .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_safety_unavailable' });
+        await expect(setRetention({ ...request, source, days: 3650 }, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_review_required' });
+        // The person saw 30 days; Claude's settings say 365, so nothing is written.
+        await expect(setRetention({ ...request, source, days: 3650, expectedCurrentDays: 30 }, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_policy_changed' });
         expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 365 });
         expect(published).toEqual([oldNotice]);
+        await expect(setRetention({ ...request, source, days: 3650, expectedCurrentDays: 365 }, context()))
+            .resolves.toEqual({ currentDays: 3650, never: false });
+        expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 3650 });
+        await vi.waitFor(() => expect(published.at(-1)).toBe(Math.floor(keptAtMs + (3650 - LOCAL_HISTORY_NOTICE_DAYS) * dayMs)));
+        await expect(setRetention({ ...request, source, days: 365, expectedCurrentDays: 3650 }, context()))
+            .resolves.toEqual({ currentDays: 365, never: false });
+        expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 365 });
+        await vi.waitFor(() => expect(published.at(-1)).toBe(oldNotice));
+        expect(await readFile(logPath, 'utf8')).toBe(original);
+        expect(await readFile(olderLogPath, 'utf8')).toBe(original.replaceAll(remoteSessionId, olderSessionId));
         const cleanup = { ...request, agentId: 'codex', olderThanDays: 30 };
         await expect(handlers.get(LOCAL_HISTORY_ACTION.preview)!(cleanup, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_safety_unavailable' });
@@ -143,7 +166,7 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         await expect(handlers.get(LOCAL_HISTORY_ACTION.due)!(request, context())).resolves.toMatchObject({
             rows: [{ remoteSessionId, kept: true, leavesAtMs: Math.floor(keptAtMs + 30 * dayMs) }],
         });
-        expect(published).toEqual([oldNotice, newNotice]);
+        expect(published.at(-1)).toBe(newNotice);
 
         await expect(setRetention({ ...request, source, days: 'never' }, context()))
             .resolves.toMatchObject({ currentDays: 36500, never: true });

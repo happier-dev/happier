@@ -87,7 +87,7 @@ async function createTranscript(params: Readonly<{
 
 describe('Claude native External Sessions contribution', () => {
 
-    it('reports explicit Account policy as read-only and refuses local changes without writing settings', async () => {
+    it('reports explicit Account policy as read-only, and writes local changes only without one', async () => {
         const configDir = await mkdtemp(join(tmpdir(), 'claude-account-policy-'));
         roots.push(configDir);
         const settings = join(configDir, 'settings.json');
@@ -102,14 +102,15 @@ describe('Claude native External Sessions contribution', () => {
         await expect(retention.read(request)).resolves.toMatchObject({ ok: true, value: {
             currentDays: 90, writable: false, blockedReason: 'managed',
         } });
-        await expect(retention.write({ ...request, days: 365, expectedCurrentDays: 90 })).resolves.toMatchObject({ ok: false, code: 'not_authorized' });
+        await expect(retention.write({ ...request, days: 'never' })).resolves.toMatchObject({ ok: false, code: 'not_authorized' });
         expect(await readFile(settings, 'utf8')).toBe(contents);
 
         const unset = { ...request, readAccountSettings: async () => ({}) };
-        await expect(retention.read(unset)).resolves.toMatchObject({ ok: true, value: { currentDays: 90, writable: false } });
-        await expect(retention.write({ ...unset, days: 365, expectedCurrentDays: 90 })).resolves.toMatchObject({
-            ok: false, code: 'unsupported', message: 'local_history_retention_safety_unavailable',
+        await expect(retention.read(unset)).resolves.toMatchObject({ ok: true, value: { currentDays: 90, writable: true } });
+        await expect(retention.write({ ...unset, days: 365, expectedCurrentDays: 90 })).resolves.toEqual({
+            ok: true, value: { currentDays: 365, never: false },
         });
+        expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ cleanupPeriodDays: 365, includeCoAuthoredBy: false });
     });
 
     it('resolves exact Storage paths to owned Claude logs without a corpus walk', async () => {

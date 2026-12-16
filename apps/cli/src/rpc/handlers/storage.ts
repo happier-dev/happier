@@ -316,12 +316,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         return history;
     }
     registerOperation(LOCAL_HISTORY_ACTION.status, LocalHistoryStatusInputV1Schema,
-        async (service, request, { signal }) => {
-            if (request.retentionPreview) {
-                throw new RpcError('Agent retention changes are unavailable', 'local_history_retention_safety_unavailable');
-            }
-            return (await requireLocalHistory(service)).status(request, signal);
-        }, true);
+        async (service, request, { signal }) => (await requireLocalHistory(service)).status(request, signal), true);
     registerOperation(LOCAL_HISTORY_ACTION.due, LocalHistoryDueListInputV1Schema,
         async (service, request, { actor, signal }) =>
             projectLocalHistoryRows(await (await requireLocalHistory(service)).due(request, signal), actor), true);
@@ -343,13 +338,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         async (service, request, { signal }) => (await requireLocalHistory(service)).letGo(request, signal), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.setRetention, LocalHistoryRetentionSetInputV1Schema,
         async (service, request) => {
-            if (request.days === 'never') {
-                return (await requireLocalHistory(service)).setNever({ ...request, days: request.days });
-            }
-            if (request.expectedCurrentDays === undefined) {
+            if (request.days !== 'never' && request.expectedCurrentDays === undefined) {
                 throw new RpcError('Review the current retention period first', 'local_history_retention_review_required');
             }
-            throw new RpcError('Agent retention changes are unavailable', 'local_history_retention_safety_unavailable');
+            return (await requireLocalHistory(service)).setRetention(request);
         }, true, true);
 
     registerOperation(RPC_METHODS.DAEMON_STORAGE_PILE_GET, MachineStoragePileGetInputV1Schema,

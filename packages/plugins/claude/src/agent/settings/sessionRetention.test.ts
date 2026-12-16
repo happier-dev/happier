@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { applyClaudeSessionRetentionSettings, readClaudeLocalHistoryRetention, readClaudeSessionRetentionPolicy, writeClaudeLocalHistoryRetention } from './sessionRetention.js';
 
 describe('Claude persistent session retention', () => {
-  it('reads the provider default and refuses Local History writes without changing linked settings', async () => {
+  it('reads the provider default and writes Never through linked settings', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'claude-local-history-retention-'));
     try {
       const systemDir = join(configDir, 'system');
@@ -17,13 +17,13 @@ describe('Claude persistent session retention', () => {
       await symlink(settings, alias);
       const target = { configDir, systemDir };
 
-      await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({ currentDays: 30, writable: false });
-      const persisted = await readFile(settings, 'utf8');
-      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 'never', expectedCurrentDays: 30 })).resolves.toMatchObject({
-        ok: false, code: 'unsupported', message: 'local_history_retention_safety_unavailable',
+      await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({ currentDays: 30, writable: true });
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 'never', expectedCurrentDays: 30 })).resolves.toEqual({
+        ok: true, value: { currentDays: 36500, never: true },
       });
-      expect(await readFile(settings, 'utf8')).toBe(persisted);
+      expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ hooks: { Stop: [] }, model: 'sonnet', cleanupPeriodDays: 36500 });
       expect((await lstat(alias)).isSymbolicLink()).toBe(true);
+      const persisted = await readFile(settings, 'utf8');
       await expect(writeClaudeLocalHistoryRetention({ ...target, days: 0 })).resolves.toMatchObject({ ok: false });
 
       await writeFile(join(systemDir, 'managed-settings.json'), '{"cleanupPeriodDays":90}');
@@ -46,7 +46,7 @@ describe('Claude persistent session retention', () => {
     }
   });
 
-  it('refuses shortening native retention even with the current period confirmed', async () => {
+  it('writes a numeric period only against the period the person saw', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'claude-retention-review-'));
     try {
       const path = join(configDir, 'settings.json');
@@ -57,11 +57,23 @@ describe('Claude persistent session retention', () => {
       await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7 })).resolves.toMatchObject({
         ok: false, code: 'source_invalid', message: 'local_history_retention_review_required',
       });
-      expect(await readFile(path, 'utf8')).toBe(original);
-      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7, expectedCurrentDays: 30 })).resolves.toEqual({
-        ok: false, code: 'unsupported', message: 'local_history_retention_safety_unavailable',
+      // The person saw 90 days, but Claude's settings now say the default 30: nothing is written.
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 365, expectedCurrentDays: 90 })).resolves.toEqual({
+        ok: false, code: 'source_invalid', message: 'local_history_policy_changed',
       });
       expect(await readFile(path, 'utf8')).toBe(original);
+
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 365, expectedCurrentDays: 30 })).resolves.toEqual({
+        ok: true, value: { currentDays: 365, never: false },
+      });
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 365 });
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7, expectedCurrentDays: 30 })).resolves.toEqual({
+        ok: false, code: 'source_invalid', message: 'local_history_policy_changed',
+      });
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7, expectedCurrentDays: 365 })).resolves.toEqual({
+        ok: true, value: { currentDays: 7, never: false },
+      });
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 7 });
     } finally {
       await rm(configDir, { recursive: true, force: true });
     }

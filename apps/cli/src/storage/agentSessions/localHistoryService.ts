@@ -14,7 +14,7 @@ import { configuration } from '@/configuration';
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
-import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import { ExternalSessionProviderFailureError, isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { logger } from '@/ui/logger';
 import {
     createAgentSessionsInventory, localHistorySourceKey, readLocalHistorySource,
@@ -267,6 +267,21 @@ export function createLocalHistoryService(deps: Readonly<{
         const retentionRows = await Promise.all(sources.map(source =>
             readLocalHistorySource(source, () => readRetention(source, signal), signal)));
         const snapshot = input.includeTotals ? await inventory.readSnapshot(signal, sources) : [];
+        // How many logs the Agent would remove at its next cleanup after a shorter period, Kept ones whose touch is
+        // older included. A longer period removes none, so it has no count.
+        let retentionPreviewCount: number | undefined;
+        const preview = input.retentionPreview;
+        if (preview && preview.days !== 'never') {
+            const row = retentionRows.find(outcome => sameSource(outcome.source.key, preview.source));
+            if (!row) nativeFailure('not_found', 'Local History source could not be resolved');
+            if ('failure' in row) throw row.failure;
+            if (!row.value) nativeFailure('unsupported', 'This provider has no retention control');
+            const { never, currentDays } = row.value;
+            if (never || (currentDays !== null && preview.days < currentDays)) {
+                const cutoff = now() - preview.days * dayMs;
+                retentionPreviewCount = (await row.source.listMetadata(signal)).filter(candidate => candidate.updatedAtMs <= cutoff).length;
+            }
+        }
         const totals = new Map<string, { count: number; sizeBytes: number | null }>();
         for (const outcome of snapshot) {
             if ('failure' in outcome) continue;
@@ -299,6 +314,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 };
             }),
             keptDueAtMs: kept.dueAtMs(),
+            ...(retentionPreviewCount !== undefined && { retentionPreviewCount }),
             ...(leavingSoonCount !== undefined && { leavingSoonCount }),
         };
     }
@@ -359,19 +375,25 @@ export function createLocalHistoryService(deps: Readonly<{
         });
     }
 
-    async function setNever(input: Unrouted<LocalHistoryRetentionSetInputV1> & Readonly<{ days: 'never' }>, signal?: AbortSignal) {
+    async function setRetention(input: Unrouted<LocalHistoryRetentionSetInputV1>, signal?: AbortSignal) {
         const sources = await discover([input.source.agentId], signal);
         const source = sources.find(candidate => sameSource(candidate.key, input.source));
         if (!source) return nativeFailure('not_found', 'Local History source could not be resolved');
         if (!source.retention?.write) return nativeFailure('unsupported', 'This provider has no retention control');
-        const result = await source.retention.write(input, signal);
+        const result = await source.retention.write(input, signal).catch((error: unknown) => {
+            // The provider refused under its settings lock: the period moved since the person saw it.
+            if (isExternalSessionProviderFailureError(error) && error.message === 'local_history_policy_changed') {
+                throw Object.assign(new Error('Local History retention changed'), { code: 'local_history_policy_changed' });
+            }
+            throw error;
+        });
         await refreshKeptNotices().catch(() => {
             logger.debug('[localHistory] kept-session notice refresh unavailable after retention change');
         });
         return result;
     }
 
-    return { inventory, status, list, due: (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setNever, refreshKeptNotices,
+    return { inventory, status, list, due: (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setRetention, refreshKeptNotices,
         dispose() {
             lifetime.abort();
             for (const stop of watches.values()) stop();

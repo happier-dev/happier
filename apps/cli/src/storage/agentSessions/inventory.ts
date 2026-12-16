@@ -32,7 +32,7 @@ export type LocalHistorySource = Readonly<{
     }>;
     retention?: Readonly<{
         read(signal?: AbortSignal): ReturnType<NonNullable<ExternalSessionLocalHistoryOperations['retention']>['read']>;
-        write?(input: Readonly<{ days: 'never'; expectedCurrentDays?: number | null }>, signal?: AbortSignal):
+        write?(input: Readonly<{ days: number | 'never'; expectedCurrentDays?: number | null }>, signal?: AbortSignal):
             ReturnType<NonNullable<ExternalSessionLocalHistoryOperations['retention']>['write']>;
     }>;
     keep?(locator: CandidateLocator, signal?: AbortSignal): ReturnType<NonNullable<ExternalSessionLocalHistoryOperations['keep']>>;
