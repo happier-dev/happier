@@ -1672,6 +1672,79 @@ describe('createCliActionDeps workflow boundary', () => {
     }
   });
 
+  it('creates an armed Project schedule through the credentialed CLI Action without starting work', async () => {
+    const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
+    const triggerId = '7dc5735c-2924-4a63-ae9a-bd025ab40fdd';
+    const project = { machineId: 'schedule-machine', directory: '/workspace/reviews' };
+    const schedule = { kind: 'interval' as const, everyMs: 86_400_000, scheduleExpr: null, timezone: null };
+    const input = WorkflowActionInputSchemasV1['workflow.definition.create'].parse({
+      definitionId, metadata: { title: 'Scheduled review' },
+      definition: { version: 1,
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        blocks: [{ kind: 'step', id: 'review', document: { text: 'Review the changes', references: [], attachments: [] },
+          result: { kind: 'text' } }] },
+      schedule: { project, triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true, schedule } }] },
+    });
+    const app = Fastify();
+    const boundaryErrors: string[] = [];
+    app.addHook('onError', async (_request, _reply, error) => { boundaryErrors.push(error.message); });
+    onTestFinished(() => app.close());
+    registerAccountHomeHttp(app, { accountId: 'account-1', serverId: 'srv_composer' });
+    const artifacts = registerPlainArtifactRoutes(app, 'account-1');
+    app.get('/v1/machines/:machineId', async (request, reply) => {
+      if ((request.params as { machineId: string }).machineId !== project.machineId) {
+        return reply.code(404).send({ error: 'machine_not_found' });
+      }
+      return { machine: { id: project.machineId, kind: 'persistent', accessClass: 'full', active: true,
+        managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        access: { custodian: { accountId: 'account-1', displayName: 'Owner' },
+          role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+      } };
+    });
+    const armed = new Map<string, ReturnType<typeof AutomationDefinitionDetailSchema.parse>>();
+    app.post('/v3/automations', async request => {
+      const row = AutomationDefinitionCreateRequestSchema.parse(request.body);
+      if (!row.executionRecipe) throw new Error('Expected the sealed Workflow recipe');
+      expect(artifacts.read(definitionId)).toBeDefined();
+      expect(armed.has(row.automationId)).toBe(false);
+      const saved = AutomationDefinitionDetailSchema.parse({
+        id: row.automationId, workflowDefinitionId: row.workflowDefinitionId ?? null, scopeSessionId: row.scopeSessionId ?? null,
+        name: row.name, description: row.description ?? null, enabled: row.enabled, targetType: null, existingSessionId: null,
+        templateVersion: row.executionRecipe.templateVersion, lastRunAt: null, createdAt: 1, updatedAt: 1,
+        assignments: (row.assignments ?? []).map(assignment => ({ machineId: assignment.machineId,
+          enabled: assignment.enabled ?? true, priority: assignment.priority ?? 0, updatedAt: 1 })),
+        triggers: row.triggers.map(({ triggerId: id, trigger }) => ({
+          ...trigger, id, revision: 0, createdAt: 1, updatedAt: 1, nextRunAt: 86_400_001, triggerDefinitionEnvelope: null,
+        })),
+        executionRecipe: row.executionRecipe,
+      });
+      armed.set(saved.id, saved);
+      return saved;
+    });
+    const inject = async (method: 'GET' | 'POST', url: string, payload?: object) => {
+      const target = new URL(url);
+      const response = await app.inject({ method, url: target.pathname + target.search, ...(payload ? { payload } : {}) });
+      return { status: response.statusCode, data: response.json() };
+    };
+    http.get.mockImplementation((url: string) => inject('GET', url));
+    http.post.mockImplementation((url: string, data: object) => inject('POST', url, data));
+    http.request.mockImplementation(({ method, url, data }: { method: 'GET' | 'POST'; url: string; data?: object }) => inject(method, url, data));
+
+    const credentials = { token: workflowAccountPersonToken, encryption: null, credentialProvenance: 'stored_session' as const };
+    const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      resolveServerFeaturesSnapshot: () => enabledFeatures });
+    const execution = await createActionExecutor(deps).execute('workflow.definition.create', input,
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(boundaryErrors).toEqual([]);
+    expect(execution, execution.ok ? undefined : JSON.stringify(execution))
+        .toMatchObject({ ok: true, result: { definitionId, metadata: { title: 'Scheduled review' } } });
+    expect([...armed.values()]).toMatchObject([{ id: definitionId, workflowDefinitionId: definitionId, enabled: true,
+      lastRunAt: null, assignments: [{ machineId: project.machineId, enabled: true }],
+      triggers: [{ id: triggerId, kind: 'schedule', enabled: true, schedule, nextRunAt: 86_400_001 }] }]);
+    expect([...http.post.mock.calls.map(([url]) => url), ...http.request.mock.calls.map(([request]) => request.url)]
+      .filter(path => /\/runs(?:\/|$)/u.test(new URL(path).pathname))).toEqual([]);
+  });
+
   it.each([false, true])('carries definition page trigger selection through the real CLI Automation adapter (omitted-filter control: %s)', async omitFilter => {
     const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const requests: Readonly<{ method: string; path: string; status: number }>[] = [];
