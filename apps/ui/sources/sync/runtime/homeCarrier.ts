@@ -26,6 +26,8 @@ export type HomeCarrierWebSocketFactory = (
 ) => unknown;
 
 export class ServerScopedTransportUnavailableError extends Error {
+    readonly code = 'transport_unavailable';
+
     constructor() {
         super('No verified transport is available for the target Home');
         this.name = 'ServerScopedTransportUnavailableError';

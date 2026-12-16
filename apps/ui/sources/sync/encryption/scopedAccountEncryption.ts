@@ -175,7 +175,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     const pending = Promise.resolve().then(async () => {
         try {
             // Load after owner installation: the canonical identity reader also reaches Sync.
-            const { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionIdentity,
+            const { fetchAccountEncryptionIdentity,
                 subscribeAccountEncryptionModeCacheInvalidation } = await import('@/sync/api/account/apiAccountEncryptionMode');
             if (!isOwnerCurrent(owner)) {
                 throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
@@ -228,16 +228,11 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                     return identity;
                 } catch (error) {
                     if (onAdmission) {
-                        if (error instanceof AccountEncryptionCurrentnessReadinessError) {
-                            onAdmission.publish({ kind: 'refused', status: error.status,
-                                code: error.recipientEnvelopeReadiness.reason, retryable: false });
-                        } else {
-                            const failure = readHomeAdmissionRequestRejection(error);
-                            const refusal = rejectedResponse && (!failure || !failure.retryable)
-                                ? await readHomeAdmissionExplicitRefusal(rejectedResponse) : null;
-                            const verdict = refusal ?? failure;
-                            if (verdict) onAdmission.publish(verdict);
-                        }
+                        const failure = readHomeAdmissionRequestRejection(error);
+                        const refusal = rejectedResponse && (!failure || !failure.retryable)
+                            ? await readHomeAdmissionExplicitRefusal(rejectedResponse) : null;
+                        const verdict = refusal ?? failure;
+                        if (verdict) onAdmission.publish(verdict);
                     }
                     throw error;
                 }

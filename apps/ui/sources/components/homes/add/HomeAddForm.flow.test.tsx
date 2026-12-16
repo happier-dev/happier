@@ -176,7 +176,8 @@ describe('Add a Home as a flow sheet', () => {
     await screen.unmount();
   });
 
-  async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }> & Readonly<Record<string, unknown>>) {
+  async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }> & Readonly<Record<string, unknown>>,
+    overrides: Partial<Pick<ReturnType<typeof import('./useAddHomeFlow').useAddHomeFlow>, 'openConnectedHome'>> = {}) {
     const { HomeAddFlowSheet, useAddHomeSheetSlots } = await import('./HomeAddFlowSheet');
     const { useAddHomeFlow } = await import('./useAddHomeFlow');
     const saved = { ...profile, createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
@@ -185,7 +186,7 @@ describe('Add a Home as a flow sheet', () => {
       const flow = useAddHomeFlow({ serviceStatus: 'not_offered', serviceHostsHome: false, canSetUpServerHome: false });
       const slots = useAddHomeSheetSlots();
       return (
-        <HomeAddFlowSheet testID="add-home-sheet" flow={{ ...flow, completion: { kind: 'connected', profile: saved } }}
+        <HomeAddFlowSheet testID="add-home-sheet" flow={{ ...flow, ...overrides, completion: { kind: 'connected', profile: saved } }}
           slots={slots} places={[]} presentPath={() => ({ glyph: null, title: '', subtitle: '' })}
           pane={null} notice={null} setChrome={props.setChrome} onClose={vi.fn()} />
       );
@@ -237,6 +238,31 @@ describe('Add a Home as a flow sheet', () => {
     expect(address?.props.value).toContain('unnamed.example.test');
     const open = screen.findAllByTestId('add-home.open-home').find((node) => typeof node.props.title === 'string');
     expect(open?.props.title).not.toContain('unnamed.example.test');
+    await screen.unmount();
+  });
+
+  it.each([
+    { home: 'older than this app needs', status: 404, cause: 'An update is required', guide: true },
+    { home: 'that no longer accepts the sign-in', status: 401, cause: 'signed out of this Home', guide: false },
+  ])('says why a connected Home $home did not open, naming the Home', async ({ status, cause, guide }) => {
+    const { fetchAccountEncryptionIdentity } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const { screen, chrome } = await renderResult({ id: 'old-home', name: '', serverUrl: 'http://127.0.0.1:57153' }, {
+      // The switch fails at the Account read every Home switch makes; the Home's HTTP answer is the boundary.
+      openConnectedHome: async () => {
+        await fetchAccountEncryptionIdentity({ token: 'token', secret: 'secret' }, {
+          usage: 'fresh-authority', request: async () => new Response('{}', { status }),
+        });
+        return 'switched';
+      },
+    });
+    const footer = await renderScreen(<>{chrome.footer}</>);
+    await footer.pressByTestIdAsync('add-home.open-home');
+    const text = screen.getTextContent();
+    expect(text).toContain("Couldn't open 127.0.0.1");
+    expect(text).toContain(cause);
+    expect(text).not.toContain('Operation failed');
+    expect(screen.findAllByTestId('home-admission-update').length > 0).toBe(guide);
+    await footer.unmount();
     await screen.unmount();
   });
 

@@ -5,7 +5,6 @@ import { resolveHref } from 'expo-router/build/link/href';
 
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { useAppUpdateStatus } from '@/updates/useAppUpdateStatus';
-import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
@@ -23,7 +22,6 @@ import {
     subscribeAppliedActiveServerRuntimeAvailability,
 } from '@/sync/runtime/orchestration/connectionManager';
 import { t } from '@/text';
-import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
@@ -33,6 +31,7 @@ import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines
 import { resolveHomeAdmissionConnectionSummary, resolveHomeConnectionSummary, type HomeConnectionSummary } from './resolveHomeConnectionSummary';
 import { resolveConnectionHealth } from './resolveConnectionHealth';
 import { HomeUnreachablePane } from './HomeUnreachablePane';
+import { resolveHomeAdmissionFailureCopy } from './homeAdmissionFailureCopy';
 import { presentHomesChooserSheet } from '@/components/navigation/accountPopover/presentHomesChooserSheet';
 
 function subscribeApplied(listener: () => void): () => void {
@@ -262,11 +261,10 @@ function HomeAdmissionRecoveryCard(props: Readonly<{
 }>) {
     const { target, verdict } = props.admission;
     if (!('retryable' in verdict)) return null;
+    const { updateGuide, ...copy } = resolveHomeAdmissionFailureCopy(verdict, { home: props.home, place: props.unreachableHome });
     switch (verdict.kind) {
         case 'auth_failed': {
-            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
-                title={t('server.homes.signInAgainTitle', { name: props.home })}
-                reason={t('server.homes.signInAgainDescription')} diagnosticCode={verdict.code}
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
                 action={props.summary.action === 'restore' ? {
                     testID: 'home-admission-restore', label: t('connect.restoreAccount'),
                     onPress: () => {
@@ -281,16 +279,9 @@ function HomeAdmissionRecoveryCard(props: Readonly<{
                 } : undefined} />;
         }
         case 'update_required': {
-            const requirement = verdict.requirement;
-            const component = 'component' in requirement ? requirement.component : 'client';
-            const code = 'error' in requirement ? requirement.error : requirement.kind;
-            if (component === 'client') return <HomeAdmissionClientUpdateCard diagnosticCode={code} />;
-            // The external-link Action runs on this client before the Home admits the Account.
-            const guide = component === 'server' ? 'server--self-host-updates' : 'cli-updates-binary-vs-npm';
-            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
-                title={t('updates.summary.required')} diagnosticCode={code} diagnosticDetail={component}
-                action={props.summary.action === 'update' ? { testID: 'home-admission-update', label: t('updates.action.openUpdates'),
-                    onPress: () => requestOpenExternalUrl('https://docs.happier.dev/releases/updates#' + guide) } : undefined} />;
+            if (!updateGuide) return <HomeAdmissionClientUpdateCard diagnosticCode={copy.diagnosticCode} />;
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
+                action={props.summary.action === 'update' ? updateGuide : undefined} />;
         }
         case 'offline':
         case 'unavailable':
@@ -299,16 +290,12 @@ function HomeAdmissionRecoveryCard(props: Readonly<{
             return <HomeUnreachablePane home={props.unreachableHome} onRetry={props.retry.onPress}
                 detail={verdict.kind === 'unavailable' && verdict.carrier === 'iroh' ? t('systemStatus.transport.irohCurrent') : undefined} />;
         case 'failed':
-            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
-                title={t('sidebarFooter.homeOpenFailedTitle', { home: props.unreachableHome })} diagnosticCode={verdict.code}
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
                 action={props.retry} secondaryAction={{ testID: 'home-unreachable-use-another',
                     label: t('sidebarFooter.homeUnreachableUseAnother'), onPress: () => { presentHomesChooserSheet(); } }} />;
         case 'fail_closed':
         case 'refused':
-            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
-                title={t('connectionStatus.summary.unavailable')} diagnosticCode={verdict.code}
-                reason={verdict.code === HOME_IDENTITY_MISMATCH_AUTH_CODE
-                    ? t('errors.homeIdentityMismatch', { home: props.home }) : undefined} />;
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy} />;
     }
 }
 

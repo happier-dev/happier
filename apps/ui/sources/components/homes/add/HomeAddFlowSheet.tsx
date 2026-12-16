@@ -39,7 +39,7 @@ import {
   type AddHomePathAvailability,
   type ServerHomePlace,
 } from './addHomeFlowModel';
-import { useConnectedHomeActions } from './ConnectedHomePane';
+import { ConnectedHomeOpenFailure, useConnectedHomeActions } from './ConnectedHomePane';
 import type { useAddHomeFlow } from './useAddHomeFlow';
 
 type AddHomeFlow = ReturnType<typeof useAddHomeFlow>;
@@ -474,15 +474,7 @@ function AddHomeSheetResult(
       {facts.length > 0 ? (
         <FactStrip testID="add-home.facts" facts={facts} layout="columns" />
       ) : null}
-      {actions.openFailed ? (
-        <Text
-          testID="add-home.open-failed"
-          variant="body"
-          style={{ color: theme.colors.text.secondary }}
-        >
-          {t('errors.operationFailed')}
-        </Text>
-      ) : null}
+      <ConnectedHomeOpenFailure profile={profile} failure={actions.openFailure} />
     </View>
   );
 }

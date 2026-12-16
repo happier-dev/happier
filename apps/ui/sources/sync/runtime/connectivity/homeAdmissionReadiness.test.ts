@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 import { resolveHomeAdmissionConnectionSummary } from '@/components/navigation/connectionStatus/resolveHomeConnectionSummary';
 
-import { homeAdmissionCarrierVerdict } from './homeAdmissionReadiness';
+import { homeAdmissionCarrierVerdict, readHomeOpenFailure } from './homeAdmissionReadiness';
+import { fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 
 describe('cold Home carrier refusal', () => {
@@ -31,5 +33,24 @@ describe('cold Home carrier refusal', () => {
         });
         expect(verdict).toEqual({ kind: 'fail_closed', code: HOME_IDENTITY_MISMATCH_AUTH_CODE, fallbackAllowed, retryable: false });
         expect(resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('none');
+    });
+});
+
+describe('a failed switch to another Home', () => {
+    const readFailure = async (respond: () => Promise<Response>) => readHomeOpenFailure(
+        await fetchAccountEncryptionIdentity({ token: 'token', secret: 'secret' }, { usage: 'fresh-authority', request: respond })
+            .then(() => { throw new Error('Expected the Account read to fail'); }, (error: unknown) => error));
+
+    it.each([
+        { answer: 'has no Account route (an older Home)', status: 404, verdict: { kind: 'update_required', requirement: { component: 'server' }, retryable: false } },
+        { answer: 'refuses the sign-in', status: 401, verdict: { kind: 'auth_failed', code: 'unauthorized', retryable: false } },
+        { answer: 'is overloaded', status: 503, verdict: { kind: 'transient', retryable: true } },
+    ])('keeps the cause when the Home $answer', async ({ status, verdict }) => {
+        expect(await readFailure(async () => new Response('{}', { status }))).toMatchObject(verdict);
+    });
+
+    it('keeps a missing transport apart from an attempt no owner explains', () => {
+        expect(readHomeOpenFailure(new ServerScopedTransportUnavailableError())).toMatchObject({ kind: 'unavailable', code: 'transport_unavailable' });
+        expect(readHomeOpenFailure(new Error('storage closed'))).toEqual({ kind: 'failed', code: 'restore_failed', retryable: true });
     });
 });

@@ -11,6 +11,8 @@ import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from 
 import type { AccountEncryptionCurrentnessErrorResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 import { HappyError } from '@/utils/errors/errors';
+import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
 import { retireHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
@@ -38,7 +40,7 @@ export type HomeAdmissionVerdict =
     | Readonly<{ kind: 'failed'; code: 'restore_failed'; retryable: true }>
     | Readonly<{ kind: 'transient'; status?: number; code: 'account-encryption-currentness-unavailable'; retryable: true }>;
 
-type HomeAdmissionFailure = Extract<HomeAdmissionVerdict, { retryable: boolean }>;
+export type HomeAdmissionFailure = Extract<HomeAdmissionVerdict, { retryable: boolean }>;
 
 export type HomeAdmissionReadObservation = Readonly<{
     publish: (verdict: HomeAdmissionVerdict) => void;
@@ -83,16 +85,33 @@ export async function readHomeAdmissionExplicitRefusal(response: Response): Prom
 }
 
 export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmissionFailure | null {
+    if (error instanceof AccountEncryptionCurrentnessReadinessError) {
+        return { kind: 'refused', status: error.status, code: error.recipientEnvelopeReadiness.reason, retryable: false };
+    }
     if (error instanceof CredentialRequestRedirectError) {
         return { kind: 'refused', code: error.code, status: error.status, retryable: error.retryable };
     }
     if (error instanceof HappyError && error.code === 'account-encryption-currentness-unavailable') {
         const { code, status } = error;
+        // A Home without this route predates the Account read every sign-in needs: the Home itself must be updated.
+        if (status === 404) return { kind: 'update_required', status, retryable: false,
+            requirement: { kind: 'update_required', operation: 'account.encryption.currentness', component: 'server', reason: code } };
         return error.canTryAgain ? { kind: 'transient', status, code, retryable: true }
             : { kind: 'refused', status, code, retryable: false };
     }
+    if (error instanceof HappyError && isAuthenticationResponseStatus(error.status)) {
+        return { kind: 'auth_failed', status: error.status, code: error.status === 401 ? 'unauthorized' : 'forbidden', retryable: false };
+    }
     const code = readServerUnreachableFetchCode(error);
     return code ? { kind: 'offline', code, retryable: true } : null;
+}
+
+/** Why a person's switch to a Home failed. An error no owner types still ends as a failed attempt they can repeat. */
+export function readHomeOpenFailure(error: unknown): HomeAdmissionFailure {
+    return readHomeAdmissionRequestRejection(error)
+        ?? (error instanceof ServerScopedTransportUnavailableError
+            ? { kind: 'unavailable', code: error.code, retryable: true }
+            : { kind: 'failed', code: 'restore_failed', retryable: true });
 }
 
 export function selectHomeAdmission(
