@@ -1538,6 +1538,7 @@
 | `./agents/runtime` | `UsagePromptCache` | type | any |
 | `./agents/runtime` | `VendorPluginCatalogItemV1` | type | daemon |
 | `./agents/runtime` | `VendorPluginCatalogV1` | type | daemon |
+| `./agents/runtime` | `agentSessionMcpStreamableHttp` | value | daemon |
 | `./agents/runtime` | `assertAgentLaunchModelSourceSelection` | value | any |
 | `./agents/runtime` | `assertAgentSessionRealtimeRuntime` | value | any |
 | `./agents/runtime` | `buildAgentAccountUsageRecordId` | value | any |
