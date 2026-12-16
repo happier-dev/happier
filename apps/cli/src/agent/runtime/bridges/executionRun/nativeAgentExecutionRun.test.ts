@@ -328,9 +328,10 @@ it.each(['warm', 'reopened'] as const)('uses only each admitted input’s struct
     const first = HappierStructuredInputV1Schema.parse({
         v: 1, imageInputs: [{ id: 'first-image', kind: 'localImage', path: '/repo/first.png' }],
     });
-    const third = HappierStructuredInputV1Schema.parse({
+    const third = {
         v: 1, imageInputs: [{ id: 'third-image', kind: 'localImage', path: '/repo/third.png' }],
-    });
+    };
+    HappierStructuredInputV1Schema.parse(third);
     const sent: Parameters<AgentExecutionRunConversationRuntimeV1['send']>[0][] = [];
     const opens: AgentExecutionRunOpenRequest[] = [];
     const executionRunContextV1 = { async openConversation(request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunConversationRuntimeV1> {
