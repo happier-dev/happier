@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { StackedSeriesChart, type HappierPageOperation } from '@happier-dev/plugin-ui/presentation';
 import { isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { APP_CALLS_SPEND_EVIDENCE_LABEL } from '@happier-dev/plugin-sdk/usage';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -21,8 +21,7 @@ import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThem
 import { checkNowConfiguredHealthCheck } from '@/components/store/inventory/configuredHealthResults';
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { IconButton } from '@/components/ui/buttons/IconButton';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -336,9 +335,13 @@ export function ServiceCheckDetail(
       setDeleting(false);
     }
   };
-  const menu = <CheckMenu onEdit={() => openEditor()} onDelete={() => void deleteCheck()}
-    deleteDisabled={!settings || deleting || pausing || savingAddress
-      || (settings.sourceCheckCount > 1 && !sharedCheckWatcher)} />;
+  // The shared header menu, so a phone's bar folds its rows into the one "⋯" instead of nesting a second one.
+  const menu = <PageHeaderMenu triggerTestID="services.check.menu" actions={[
+    { id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`), onSelect: () => openEditor() },
+    { id: 'delete', testID: 'services.check.menu.delete', title: t(`${k}.deleteCheck`), destructive: true,
+      disabled: !settings || deleting || pausing || savingAddress || (settings.sourceCheckCount > 1 && !sharedCheckWatcher),
+      onSelect: () => void deleteCheck() },
+  ]} />;
   const rowForPresence = React.useMemo(() => [row], [row]);
   // The pane says its Machine is offline at rest, not only once an editor opens (PAGE-ACCEPT-176 R10-D4).
   const offlineObservers = useServiceCheckOfflineObservers(rowForPresence, row.scope, true);
@@ -843,6 +846,15 @@ function CheckNowButton(props: Readonly<{ checkNow: CheckNowControl }>) {
   );
 }
 
+/** Folded into a phone bar's "⋯", the button is the row that says "Check now" and runs it. */
+CheckNowButton.happierPageOperation = ({ checkNow }: Parameters<typeof CheckNowButton>[0]): HappierPageOperation => ({
+  id: 'services.check.checkNow',
+  testID: 'services.check.checkNow',
+  title: t(`${k}.checkNow`),
+  pending: checkNow.state.kind === 'running',
+  onPress: checkNow.run,
+});
+
 function CheckNowStatus(props: Readonly<{ checkNow: CheckNowControl }>) {
   const { state, cancel } = props.checkNow;
   // While it waits it says so, and after a few seconds how long (the loading state's own "Still waiting" clock).
@@ -871,33 +883,6 @@ function CheckNowStatus(props: Readonly<{ checkNow: CheckNowControl }>) {
     <Text variant="meta" style={styles.metaText} testID="services.check.checkNow.failed">
       {resolveActionExecutionErrorMessage(error, t('common.requestFailed'))}
     </Text>
-  );
-}
-
-/** The Check's own editor and the destructive Action for its saved definition. */
-function CheckMenu(props: Readonly<{ onEdit: () => void; onDelete: () => void; deleteDisabled: boolean }>) {
-  const [open, setOpen] = React.useState(false);
-  const items = [
-    { id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`) },
-    { id: 'delete', testID: 'services.check.menu.delete', title: t(`${k}.deleteCheck`), destructive: true, disabled: props.deleteDisabled },
-  ];
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      items={items}
-      matchTriggerWidth={false}
-      placement="bottom"
-      popoverAccessibilityLabel={t('common.more')}
-      onSelect={(id) => {
-        if (id === 'edit') props.onEdit();
-        if (id === 'delete') props.onDelete();
-      }}
-      trigger={({ toggle }) => (
-        <IconButton testID="services.check.menu" iconName="dots-three" variant="plain"
-          accessibilityLabel={t('common.more')} onPress={toggle} />
-      )}
-    />
   );
 }
 

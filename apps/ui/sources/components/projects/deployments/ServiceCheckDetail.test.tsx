@@ -36,6 +36,12 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 // Keep real menu items and selection while rendering the platform popover inline.
 vi.mock('@/components/ui/popover', async original => (await import('@/dev/testkit/mocks/popover'))
   .createInlinePopoverModuleMock(original));
+// The window size is the environment adapter: one case draws the Check page on a phone.
+const device = vi.hoisted(() => ({ phone: false }));
+vi.mock('@/utils/platform/responsive', async original => {
+  const actual = await original<typeof import('@/utils/platform/responsive')>();
+  return { ...actual, useDeviceType: () => device.phone ? 'phone' as const : actual.useDeviceType() };
+});
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
   .createModalModuleMock({ renderCustomModals: true }).module);
 
@@ -47,10 +53,15 @@ await loadSyncSingletonForTests();
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { Item } = await import('@/components/ui/lists/Item');
 const { ServiceCheckDetail } = await import('./ServiceCheckDetail');
+const { ServiceCheckPageBody } = await import('./ServiceCheckPage');
 const { ServiceCheckList } = await import('./ServiceCheckList');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+const { SelectableRow } = await import('@/components/ui/lists/SelectableRow');
+const { t } = await import('@/text');
 const { storage } = await import('@/sync/domains/state/storageStore');
 
 afterEach(async () => {
+  device.phone = false;
   standardCleanup();
   await account.reset();
   rpc.reset();
@@ -466,5 +477,34 @@ it('keeps a check after declining deletion and removes it after confirming', asy
   } finally {
     await screen.unmount();
     disposeLoader();
+  }
+});
+
+// The Check page is pushed on a phone, so its header's actions fold into the bar's one "⋯" (DG-4).
+it('lists Check now, Edit and Delete as worded rows of the one phone menu', async () => {
+  device.phone = true;
+  const { row, checkId } = await restoreSavedHttpCheck();
+  const screen = await renderScreen(
+    <DestinationInstanceHost tabId="check" ref={{ kind: 'settings', params: {} }} pathname="/projects/deployments/check"
+      focused visible phone navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+      <ServiceCheckPageBody row={row} checkId={checkId} />
+    </DestinationInstanceHost>,
+  );
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('services.check.settings.address')).not.toBeNull());
+    const trigger = 'page-header-actions.trigger';
+    if (screen.findByTestId(trigger)) {
+      await screen.pressByTestIdAsync(trigger);
+      // DropdownMenu defers opening until the triggering press has finished.
+      await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
+    }
+    const k = 'projects.deployments.services';
+    const titles = new Map(screen.findAllByType(SelectableRow as never).map(item => [item.props.testID, item.props.title]));
+    expect(titles.get('services.check.checkNow'), 'Check now is a row in the phone header menu').toBe(t(`${k}.checkNow`));
+    expect(titles.get('services.check.menu.edit')).toBe(t(`${k}.editCheck`));
+    expect(titles.get('services.check.menu.delete')).toBe(t(`${k}.deleteCheck`));
+    expect(screen.findByTestId('services.check.menu'), 'no second "⋯" inside the bar\'s menu').toBeNull();
+  } finally {
+    await screen.unmount();
   }
 });
