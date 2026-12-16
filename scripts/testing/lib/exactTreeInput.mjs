@@ -99,11 +99,13 @@ export function prepareExactTreeInput(cwd, argv) {
   }
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
   const placement = resolveExactTreeRunnerPlacement(command, { repoRoot: repo, cwd: component, env, resourceClass: values.class });
-  const tools = new Set(preparationComponent === 'apps/cli' ? ['go'] : []);
+  const tools = new Set(preparationComponent === 'apps/cli' && placement.validationKind !== 'typecheck' ? ['go'] : []);
   for (const tool of placement.requiredTools?.split(/\s+/u) ?? []) if (tool) tools.add(tool);
   for (const tool of declaredTools) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
   return { repo, base, red, green, component, preparationComponent, resourceClass: placement.resourceClass, requiredTools, tests,
+    ...(placement.validationKind ? { validationKind: placement.validationKind } : {}),
+    ...(placement.prepareUiCompilerBundles ? { prepareUiCompilerBundles: true } : {}),
     ...(placement.preparationScope ? { preparationScope: placement.preparationScope } : {}),
     ...(values['server-source'] ? { serverSource: true } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),

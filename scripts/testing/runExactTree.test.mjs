@@ -13,7 +13,7 @@ import { runExactTreeValidation, runGitTypecheckWorker } from '../workspaces/com
 import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
 import { runTest } from './runExactTree.mjs';
 
-function fixture(t, { component = 'component', setupSource } = {}) {
+function fixture(t, { component = 'component', setupSource, changeLayout = true } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'happier-exact-input-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
@@ -46,7 +46,7 @@ function fixture(t, { component = 'component', setupSource } = {}) {
   git('add', '--', component);
   writeFileSync(source, bytes, { mode: 0o755 });
   chmodSync(source, 0o755);
-  symlinkSync('value', join(repo, component, 'alias'));
+  if (changeLayout) symlinkSync('value', join(repo, component, 'alias'));
   setPolicy('green-policy');
   git('add', '--', component, policyFile);
   const greenPatch = join(repo, 'green.patch');
@@ -196,16 +196,34 @@ test('exact shell chains reserve the heaviest compiler class before dispatch', t
   const checks = 'pnpm run typecheck:local && pnpm --dir ../plugin-ui run typecheck:local';
   const request = input(checks);
   assert.equal(request.resourceClass, 'runtime-build');
+  assert.equal(request.validationKind, 'typecheck');
   assert.deepEqual(request.command, ['bash', '-c', checks]);
   assert.equal(input(checks, '--class', 'compilation').resourceClass, 'compilation');
 
   const test = 'pnpm exec vitest run src/example.test.ts';
   assert.equal(input(test + ' && pnpm --dir ../../apps/ui run typecheck:local').resourceClass, 'compilation-ui');
+  assert.equal(input(test + ' && pnpm --dir ../../apps/ui run typecheck:local').validationKind, undefined);
   assert.equal(input('pnpm run build && ' + test).resourceClass, 'package-dist');
   assert.equal(prepareExactTreeInput(repo,
     ['--base', baseTree, '--component', component, '--', 'pnpm', 'run', 'build']).resourceClass, 'package-dist');
   assert.equal(input('cd ../protocol && pnpm run build').resourceClass, 'package-dist');
   assert.equal(input(test + ' && ' + test).resourceClass, 'focused-validation');
+});
+
+test('exact compiler-only requests omit implicit Go and identify UI preparation from the compiler project', t => {
+  const component = 'apps/cli';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = (...args) => prepareExactTreeInput(repo,
+    ['--base', baseTree, '--component', component, ...args]);
+  const compiler = ['node', '../../scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p'];
+  const cli = input('--', ...compiler, 'tsconfig.json');
+  assert.equal(cli.validationKind, 'typecheck');
+  assert.equal(cli.requiredTools, undefined);
+  assert.equal(input('--required-tools=go', '--', ...compiler, 'tsconfig.json').requiredTools, 'go');
+  const ui = input('--', ...compiler, '../ui/tsconfig.json');
+  assert.equal(ui.prepareUiCompilerBundles, true);
+  assert.equal(ui.requiredTools, undefined);
+  assert.equal(input('--test', 'foo.test.ts').requiredTools, 'go');
 });
 
 test('exact placement counts a redirected Protocol build before website tests without interpreting failure handlers', t => {
@@ -313,8 +331,9 @@ function pickPreparation({ requiredTools, preparationScope }) {
   return { ...(requiredTools ? { requiredTools } : {}), ...(preparationScope ? { preparationScope } : {}) };
 }
 
-async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [], inputCommand = command, workerEnv = {} } = {}) {
-  const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource });
+async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [],
+  inputCommand = command, workerEnv = {}, changeLayout } = {}) {
+  const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource, changeLayout });
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
     '--red-patch', patch, '--patch', greenPatch, ...inputCommand]);
   const remote = join(repo, 'worker.git');
@@ -711,6 +730,32 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '');
 });
 
+workerTest('exact CLI compiler preparation leaves source-test helpers untouched', async t => {
+  const { start } = await workerFixture(t, {
+    component: 'apps/cli',
+    inputCommand: ['--', 'node', '../../scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'tsconfig.json'],
+    setupSource(repo) {
+      prepareCliWorkerFixture(repo);
+      const directory = join(repo, 'apps/stack/scripts/utils/dev_targets');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'remote_validation_workspace.mjs'),
+        'throw new Error("Source-test preparation loaded for a compiler command");\n');
+    },
+  });
+  let output = '';
+  const result = await start([process.execPath, '-e', `
+    const fs = require('node:fs');
+    const assert = require('node:assert/strict');
+    const red = fs.readFileSync('value', 'utf8') === 'red\\n';
+    const policies = fs.readFileSync('../../packages/protocol/src/features/embeddedFeaturePolicies.generated.ts', 'utf8');
+    assert.match(policies, red ? /red-policy/ : /green-policy/);
+    console.log(red ? 'COMPILER_FIXTURE_RED' : 'COMPILER_FIXTURE_GREEN');
+    process.exitCode = red ? 1 : 0;
+  `], undefined, data => { output += data; });
+  assert.equal(result.status, 0, output);
+  assert.match(output, /COMPILER_FIXTURE_RED[\s\S]*COMPILER_FIXTURE_GREEN/u);
+});
+
 workerTest('named CLI tests prepare host helpers and include target helpers only for possible placed Sessions', async t => {
   const workspace = new URL('../../apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs', import.meta.url);
   for (const [component, tests, expected, legacy] of [
@@ -930,10 +975,15 @@ workerTest('prepares the Server run-local Prisma clients for every tree whose te
   assert.equal(result.status, 0, output);
 });
 
-workerTest('exact UI commands prepare and reuse Server clients only when requested', async t => {
-  for (const server of [true, false]) await t.test(server ? 'real Server' : 'UI alone', async t => {
+workerTest('exact UI pairs share preparation custody and only prepare Server when requested', async t => {
+  for (const { server, changeLayout, label } of [
+    { server: true, changeLayout: false, label: 'real Server' },
+    { server: false, changeLayout: false, label: 'UI alone' },
+    { server: false, changeLayout: true, label: 'added tracked path' },
+  ]) await t.test(label, async t => {
     const { request, start } = await workerFixture(t, {
       component: 'apps/ui',
+      changeLayout,
       inputCommand: [...(server ? ['--server-source'] : []), '--', 'sh', '-c', 'node check.mjs'],
       setupSource(repo) {
         // The selected checkout supplies its own UI preparation and Server generator.
@@ -943,10 +993,25 @@ workerTest('exact UI commands prepare and reuse Server clients only when request
         mkdirSync(join(repo, 'apps/server/prisma'), { recursive: true });
         writeFileSync(join(repo, 'apps/server/prisma/schema.prisma'), 'fixture');
         writeFileSync(join(utils, 'dev_targets/remote_validation_workspace.mjs'), `
-          import { writeFileSync } from 'node:fs';
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
           import { join } from 'node:path';
-          export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir }) {
-            writeFileSync(join(repoDir, componentRelativeDir, 'ui-ready'), 'ready');
+          export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir, pairedUiAssets }) {
+            if (!pairedUiAssets) {
+              writeFileSync(join(repoDir, componentRelativeDir, 'ui-ready'), 'cold');
+              return;
+            }
+            const { directory, installIdentity, retain } = pairedUiAssets;
+            const record = join(directory, 'fixture-ui-assets');
+            if (!installIdentity || directory !== join(process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, 'paired-ui-assets')) {
+              throw new Error('UI preparation is outside the borrowed install and command scratch custody');
+            }
+            if (retain) {
+              mkdirSync(directory);
+              writeFileSync(record, installIdentity);
+            } else if (readFileSync(record, 'utf8') !== installIdentity) {
+              throw new Error('UI preparation used a different borrowed installation');
+            }
+            writeFileSync(join(repoDir, componentRelativeDir, 'ui-ready'), retain ? 'built' : 'reused');
           }
         `);
         writeFileSync(join(utils, 'proc/pm.mjs'), `
@@ -971,8 +1036,9 @@ workerTest('exact UI commands prepare and reuse Server clients only when request
     const result = await start(request.command, undefined, data => { output += data; });
     assert.equal(result.status, 0, output);
     assert.deepEqual(output.match(/^UI=.+$/gmu), server
-      ? ['UI=ready SERVER=fixture', 'UI=ready SERVER=reused fixture']
-      : ['UI=ready SERVER=absent', 'UI=ready SERVER=absent'], output);
+      ? ['UI=built SERVER=fixture', 'UI=reused SERVER=reused fixture']
+      : changeLayout ? ['UI=cold SERVER=absent', 'UI=cold SERVER=absent']
+        : ['UI=built SERVER=absent', 'UI=reused SERVER=absent'], output);
   });
 });
 

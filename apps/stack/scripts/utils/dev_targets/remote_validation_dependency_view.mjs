@@ -146,7 +146,7 @@ export async function withRemoteValidationDependencies({
         }
       }
       if (checkPackages) await assertValidationPackagesAvailable({ repoDir, componentRelativeDir, packages });
-      return { value: await runValidation({ borrowed: true, env: packetEnv }) };
+      return { value: await runValidation({ borrowed: true, env: packetEnv, installIdentity }) };
     });
   };
 
@@ -161,9 +161,12 @@ export async function withRemoteValidationDependencies({
       const installed = await available();
       if (installed.required || installed.installedIdentity !== (await wanted()).installIdentity) return null;
       log(`[dev-targets] worker replica borrows ${workerRepoDir}'s compatible dependency publication for this validation`);
-      return await stageView({ custody, lenderEnv, publication: workerRepoDir, stage: staging => mountCapturedWorkspaceDependencies({
-        sourceDir: workerRepoDir, captureDir: repoDir, workspaceDirs: dirs, capturedOnly: true, modulesViewDir: staging,
-      }) });
+      return await stageView({
+        custody, lenderEnv, publication: workerRepoDir, installIdentity: installed.installedIdentity,
+        stage: staging => mountCapturedWorkspaceDependencies({
+          sourceDir: workerRepoDir, captureDir: repoDir, workspaceDirs: dirs, capturedOnly: true, modulesViewDir: staging,
+        }),
+      });
     }));
     if (result?.existing) return await install('the replica already has dependencies');
     if (result) return result.value;

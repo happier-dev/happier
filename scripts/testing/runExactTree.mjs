@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -106,11 +106,11 @@ async function reportCoreSlowPreparationFailure(source, cwd, phase, env) {
 
 const waitingPhase = process.env.HAPPIER_EXACT_WAIT === '1' ? process.env.HAPPIER_GIT_WORKER_REQUEST + '.waiting' : undefined;
 
-async function runAdmittedPhase([name, tree, revision, expected, requestedAt, selection], signal) {
+async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal) {
   if (waitingPhase) await unlink(waitingPhase);
   delete process.env.HAPPIER_EXACT_WAIT;
-  const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools,
-    serverSource, command, tests } = await readWorkerRequest();
+  const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, validationKind,
+    prepareUiCompilerBundles, serverSource, command, tests } = await readWorkerRequest();
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
   const source = join(scratch, name);
@@ -123,23 +123,33 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, se
     await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`);
     await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
-      serverSource, retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env }) => {
+      serverSource, retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
-      if (tests.length || cli || requestedPreparationScope || preparationComponent === 'apps/ui') {
+      if (validationKind === 'typecheck') {
+        // A raw UI compiler still needs the generated TypeScript browser modules.
+        const browserBundles = join(source, 'apps/ui/scripts/prepareUiBrowserBundles.mjs');
+        if (prepareUiCompilerBundles && existsSync(browserBundles)) {
+          const { prepareUiBrowserBundles } = await import(pathToFileURL(browserBundles).href);
+          await prepareUiBrowserBundles({ uiPackageDir: join(source, 'apps/ui') });
+        }
+      } else if (tests.length || cli || requestedPreparationScope || preparationComponent === 'apps/ui') {
         const { prepareRemoteValidationWorkspace, sourceTestNativeScope } = await import(pathToFileURL(
           join(source, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs'),
         ).href);
         let preparationScope = requestedPreparationScope;
         if (cli && !tests.length) preparationScope = 'host-native';
-        else if (cli && selection === '--regular-tests') {
+        else if (cli && flags.includes('--regular-tests')) {
           // Only the submitted tree knows its target consumers. Older trees prepare all targets.
           preparationScope = sourceTestNativeScope?.(preparationComponent,
             tests.map(file => join(cwd, file)), join(source, preparationComponent));
         }
+        const pairedUiAssets = flags.includes('--paired-ui-assets') && installIdentity
+          ? { directory: join(scratch, 'paired-ui-assets'), retain: name === 'RED', installIdentity }
+          : undefined;
         await prepareRemoteValidationWorkspace({ repoDir: source, componentRelativeDir: preparationComponent,
           validationKind: 'source-test', focusedTest: true, requiredTools,
-          preparationScope, env, signal });
+          preparationScope, pairedUiAssets, env, signal });
       }
       const report = tests.length ? join(scratch, `${name}.json`) : '';
       try {
@@ -167,7 +177,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, se
   }
 }
 
-async function runWorker({ ref, repository, scratch, component, resourceClass, requiredTools, red, green, command, tests, queueFirst,
+async function runWorker({ ref, repository, scratch, component, resourceClass, requiredTools, red, green, command, tests, queueFirst, validationKind,
   measureCliCompilerMemory }, signal) {
   if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
@@ -203,6 +213,12 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
       checkedDependencyTree = tree;
     }
   }
+  // Added, removed or type-changed paths can alter the bundler's resolution
+  // without changing the bytes of its previously recorded inputs.
+  const layout = red && validationKind !== 'typecheck' ? await run('git', [
+    'diff', '--quiet', '--no-ext-diff', '--no-renames', '--diff-filter=ADT', red, green, '--',
+  ], { cwd: repository, signal }) : 1;
+  if (layout > 1) throw new Error(`Could not compare exact tree path layout (Git exit ${layout})`);
   for (const { name, tree, expected } of phases) {
     if (name === 'RED' && resumePhase === 'GREEN') continue;
     signal.throwIfAborted();
@@ -216,6 +232,7 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
       `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
       process.execPath, entry, '--admitted', name, tree, commits.get(tree), String(expected), String(Date.now()),
       ...(regularTestTrees.has(tree) ? ['--regular-tests'] : []),
+      ...(layout === 0 ? ['--paired-ui-assets'] : []),
     ], { cwd: toolingRoot, signal });
     if (status !== 0) throw new Error(`${name} validation ended with status ${status}`);
   }

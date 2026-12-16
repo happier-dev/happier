@@ -2403,7 +2403,9 @@ before asking for a test slot. If
 pnpm reports missing offline registry metadata, the check refills it once with
 scripts disabled and the lockfile frozen, then verifies offline again. Once
 admitted, it checks out one phase, mounts the dependencies, generates Protocol
-policies and prepares native helpers as needed. It removes that checkout before
+policies and prepares native helpers as needed. Recognized compiler-only checks
+skip source-test and implicit Go preparation. UI typechecks still generate the
+browser modules imported by TypeScript. The worker removes each checkout before
 requesting a slot for the next phase. Output includes the worker, tree IDs and
 timings for transfer, admission wait, checkout and tests. The worker's scratch
 owner also reclaims the checkout if the run is killed.

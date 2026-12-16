@@ -54,14 +54,14 @@ async function prepareTypecheckBatch({ repoDir, componentRelativeDirs, batchRead
 // focused test run placed on this machine starts without the shared admission
 // queue (owner ruling 2026-11-16), so its preparation runs the same producers
 // in this process: they reuse current outputs and compile only what changed.
-async function prepareUiSourceAssets(repoDir, env, signal, focusedTest = false) {
+async function prepareUiSourceAssets(repoDir, env, signal, focusedTest = false, pairedUiAssets) {
   const uiPackageDir = resolve(repoDir, 'apps/ui');
   const outputDir = resolve(uiPackageDir, '.expo/hstack/source-assets');
   // [module, export, options]: one producer list for both execution forms.
   const steps = [
     [resolve(repoDir, 'apps/ui/scripts/prepareUiBrowserBundles.mjs'), 'prepareUiBrowserBundles', { uiPackageDir }],
     [resolve(repoDir, 'apps/ui/scripts/prepareSourceUiAssets.mjs'), 'prepareSourceUiAssets',
-      { uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME) }],
+      { uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME), pairedPreparation: pairedUiAssets }],
   ].filter(([module]) => existsSync(module));
   if (!steps.length) return;
   if (focusedTest) {
@@ -117,6 +117,7 @@ export async function prepareRemoteValidationWorkspace({
   requiredTools = '',
   preparationScope = '',
   focusedTest = false,
+  pairedUiAssets,
   defaultBuildMode = validationKind === 'runtime' ? 'source-dev' : 'strict',
   env = process.env,
   signal,
@@ -138,7 +139,7 @@ export async function prepareRemoteValidationWorkspace({
       componentRelativeDir: normalizedComponentPath, validationKind, requiredTools, preparationScope,
     });
     if (nativeCustody) await prepareCliSourceNativeCustody(repoDir, env, nativeCustody);
-    if (componentLoadsUiSource(repoDir, normalizedComponentPath)) await prepareUiSourceAssets(repoDir, env, signal, focusedTest);
+    if (componentLoadsUiSource(repoDir, normalizedComponentPath)) await prepareUiSourceAssets(repoDir, env, signal, focusedTest, pairedUiAssets);
     const rendererPrep = join(componentDir, 'scripts/preparePublicRendererAssets.mjs');
     if (normalizedComponentPath === 'apps/server' && existsSync(rendererPrep)) {
       await withDependencyConsumption({ installDir: repoDir, env, signal }, async () => {

@@ -350,3 +350,47 @@ test('reusing source assets never pairs another publisher’s locale map with an
     assert.equal(await readFile(locale.outputPath, 'utf8'), firstMap);
     await readFile(locale.assetPaths[0]);
 });
+
+test('exact source asset preparation reuses unchanged outputs after retiring the first checkout', async t => {
+    const make = async (label, greeting = 'un') => {
+        const view = await localeFixture(t, `happier-exact-assets-${label}-`);
+        await symlink(fileURLToPath(new URL('../../../node_modules', import.meta.url)), view.fixture.path('node_modules'), 'junction');
+        await view.put(join(view.uiPackageDir, 'sources/text/translations/fr.ts'), `export const fr = { greeting: "${greeting}" };`);
+        for (const entry of ['sources/sync/encryption/nativeCryptoWorker/webCryptoWorker.ts',
+            'sources/auth/password/passwordKdf.worker.ts', 'sources/components/ui/code/highlighting/shiki/shiki.worker.ts',
+            'sources/components/atmosphere/atmosphere.worker.ts']) {
+            await view.put(join(view.uiPackageDir, entry), 'globalThis.workerMarker = 1;');
+        }
+        const face = 'sources/assets/fonts/IBMPlexMono-Regular.ttf';
+        await view.put(join(view.uiPackageDir, face), await readFile(new URL('../' + face, import.meta.url)));
+        return view;
+    };
+    const pair = await createTempFixture(t, { prefix: 'happier-exact-assets-pair-' });
+    const owner = new URL('./prepareSourceUiAssets.mjs', import.meta.url).href;
+    const run = async (view, pairedPreparation, label) => {
+        const outputDir = join(view.uiPackageDir, '.expo/hstack/source-assets');
+        const options = { uiPackageDir: view.uiPackageDir, outputDir, recordPath: join(outputDir, 'source-assets.json'), pairedPreparation };
+        const before = performance.now();
+        const result = await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
+            `import { prepareSourceUiAssets } from ${JSON.stringify(owner)}; await prepareSourceUiAssets(${JSON.stringify(options)});`],
+        { env: { ...process.env, HAPPIER_UI_POSTINSTALL_TASKS: JSON.stringify([
+            'prepare-atmosphere-renderers', 'vendor-password-kdf-worker', 'vendor-crypto-worker', 'vendor-shiki-worker',
+        ]), HAPPIER_UI_VENDOR_WEB_ASSETS: '1', HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY: '0' } });
+        t.diagnostic(`${label}: ${result.stdout.trim()} elapsedMs=${Math.round(performance.now() - before)}`);
+        return result.stdout;
+    };
+    const capture = { directory: pair.root, installIdentity: 'fixture-install', retain: true };
+    const red = await make('red');
+    const green = await make('green');
+    const changed = await make('changed', 'deux');
+    assert.match(await run(await make('baseline-red'), undefined, 'baseline RED'), /compiled=9 reused=0/);
+    assert.match(await run(await make('baseline-green'), undefined, 'baseline GREEN'), /compiled=9 reused=0/);
+    assert.match(await run(red, capture, 'paired RED'), /compiled=9 reused=0/);
+    await rm(red.fixture.root, { recursive: true, force: true });
+    assert.match(await run(green, { ...capture, retain: false }, 'paired GREEN'), /compiled=0 reused=9/);
+    assert.match(await run(changed, { ...capture, retain: false }, 'changed translation'), /compiled=2 reused=7/);
+    assert.match(await run(await make('new-install'), { ...capture, retain: false, installIdentity: 'new-install' },
+        'changed installation'), /compiled=9 reused=0/);
+    for (const view of [green, changed]) assert.equal((await view.bundles()).length, 2);
+    assert.notDeepEqual(await green.bundles(), await changed.bundles());
+});

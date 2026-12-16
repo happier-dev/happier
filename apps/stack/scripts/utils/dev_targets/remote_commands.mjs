@@ -817,6 +817,14 @@ function exactCommandPolicy(args, options) {
   return { facts, policy, compilerClass };
 }
 
+function exactCompilerPreparation(steps) {
+  if (!steps.every(({ policy }) => policy.kind === 'typecheck')) return {};
+  return {
+    validationKind: 'typecheck',
+    ...(steps.some(({ facts }) => facts.component === 'apps/ui') ? { prepareUiCompilerBundles: true } : {}),
+  };
+}
+
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   const { resourceClass: declaredClass } = options;
   const component = options.cwd?.split('/').slice(0, 2).join('/');
@@ -843,9 +851,12 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
           commands = workspaceBuildSequence(prefix)?.commands;
           if (commands?.length !== 1) return { resourceClass: validationClass };
         }
-        if (declaredClass || !commands.every(isDirectShellCommand)) return { resourceClass: validationClass };
-        const classes = commands.map(step => exactCommandPolicy(step, options).compilerClass);
-        return { resourceClass: largestHeavyweightClass(...classes) || validationClass };
+        if (!commands.every(isDirectShellCommand)) return { resourceClass: validationClass };
+        const steps = commands.map(step => exactCommandPolicy(step, options));
+        return {
+          resourceClass: declaredClass ?? (largestHeavyweightClass(...steps.map(step => step.compilerClass)) || validationClass),
+          ...(sequence ? exactCompilerPreparation(steps) : {}),
+        };
       }
       args = payload.args;
       options = payload;
@@ -859,7 +870,9 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   const { preparationScope, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
     repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env,
   });
-  return { resourceClass: declaredClass ?? compilerClass ?? validationClass, requiredTools, ...(preparationScope ? { preparationScope } : {}) };
+  return { resourceClass: declaredClass ?? compilerClass ?? validationClass, requiredTools,
+    ...exactCompilerPreparation([{ facts, policy }]),
+    ...(preparationScope ? { preparationScope } : {}) };
 }
 
 export function resolveCoherenceCompilerClass(projects, { repoRoot, scope }) {

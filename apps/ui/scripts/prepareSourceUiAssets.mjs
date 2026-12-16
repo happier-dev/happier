@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, normalize, relative, resolve } from 'node:path';
+import { access, copyFile, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readBuildInputIdentity } from '../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackages } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -64,6 +64,39 @@ export async function publishSourceUiAssets({ recordPath, outputPath = recordPat
     return published;
 }
 
+function pairedAssetPath(directory, repoRoot, path) {
+    const member = relative(repoRoot, path);
+    if (!member || isAbsolute(member) || member === '..' || member.startsWith('..' + sep)) {
+        throw new Error(`Prepared UI asset is outside its checkout: ${path}`);
+    }
+    return resolve(directory, member);
+}
+
+async function retainPairedUiAssets({ directory, installIdentity }, repoRoot, groups) {
+    const paths = new Set(groups.flatMap(group => [group.outputPath, ...group.assetPaths]));
+    for (const path of paths) {
+        const captured = pairedAssetPath(directory, repoRoot, path);
+        await mkdir(dirname(captured), { recursive: true });
+        await copyFile(path, captured);
+    }
+    await writeChanged(resolve(directory, SOURCE_UI_ASSET_RECORD_FILENAME),
+        `${JSON.stringify({ repoRoot, installIdentity, groups })}\n`);
+}
+
+function readPairedUiAssets(pair, repoRoot) {
+    if (!pair || pair.retain) return new Map();
+    const recorded = readSourceUiAssetsRecord(resolve(pair.directory, SOURCE_UI_ASSET_RECORD_FILENAME));
+    if (!recorded || recorded.installIdentity !== pair.installIdentity) return new Map();
+    const rebase = path => pairedAssetPath(repoRoot, recorded.repoRoot, path);
+    return new Map(recorded.groups.map(group => [rebase(group.outputPath), {
+        ...group,
+        inputPaths: group.inputPaths.map(path => path.startsWith(recorded.repoRoot + sep) ? rebase(path) : path),
+        assetPaths: group.assetPaths.map(rebase),
+        capturedOutput: pairedAssetPath(pair.directory, recorded.repoRoot, group.outputPath),
+        capturedAssets: group.assetPaths.map(path => pairedAssetPath(pair.directory, recorded.repoRoot, path)),
+    }]));
+}
+
 /** The existing UI compiler subprocess owns both source-driven asset families. */
 export async function prepareSourceUiAssets(options) {
     const { openLocalePreparation } = await import('./prepareLocaleAssets.mjs');
@@ -120,7 +153,7 @@ async function readSourceWorkerSpecs(uiPackageDir) {
 }
 
 async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, retainedRecordPath = recordPath,
-    deferPublication = false, preparation }) {
+    deferPublication = false, pairedPreparation, preparation }) {
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
     const specs = [
@@ -136,6 +169,10 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
     const groups = [];
     const retained = readSourceUiAssetsRecord(retainedRecordPath);
     const repoRoot = resolve(uiPackageDir, '../..');
+    const paired = readPairedUiAssets(pairedPreparation, repoRoot);
+    // esbuild resolves symlinks in worker metafiles, including macOS scratch.
+    const realRoot = await realpath(repoRoot);
+    const checkoutPath = path => path.startsWith(realRoot + sep) ? pairedAssetPath(repoRoot, realRoot, path) : path;
     const packages = await readWorkspacePackages(repoRoot);
     const packageRoots = new Map([...packages.values()].map(owner => [owner.root, owner]));
     const dependencyMarker = await readJsonIfExists(resolveDependencyRefreshMarkerPath(repoRoot));
@@ -156,7 +193,7 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
             compiled += 1;
             continue;
         }
-        const previous = retained?.groups?.find(group => group.outputPath === publicationPath);
+        const previous = retained?.groups?.find(group => group.outputPath === publicationPath) ?? paired.get(publicationPath);
         // The first build (including native → web) has no retained record for
         // new entries. Observe them before compiling so a concurrent edit wins
         // on the next preparation instead of certifying older emitted bytes.
@@ -169,14 +206,20 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         // A finite export recaptures its project each time; its retained candidate
         // is the same verified output when the publication is not there yet.
         const reusable = previous && previous.fingerprint === previousIdentity
-            && (locale || await Promise.all(previous.assetPaths.map(exists)).then(present => present.every(Boolean)))
-            ? (await exists(publicationPath) ? publicationPath : await exists(candidatePath) ? candidatePath : null) : null;
+            && (locale || await Promise.all((previous.capturedAssets ?? previous.assetPaths).map(exists))
+                .then(present => present.every(Boolean)))
+            ? previous.capturedOutput ?? (await exists(publicationPath) ? publicationPath : await exists(candidatePath) ? candidatePath : null)
+            : null;
         const contents = reusable ? await readFile(reusable, 'utf8').catch(error => {
             if (error.code !== 'ENOENT') throw error;
         }) : undefined;
         // Another publisher can replace the shared map independently of this
         // record. Keep only the matching snapshot and hold its files until
         // the new record is visible to retirement.
+        if (contents !== undefined && locale && previous.capturedAssets) {
+            const captured = await Promise.all(previous.capturedAssets.map(path => readFile(path, 'utf8')));
+            for (const [index, path] of previous.assetPaths.entries()) await preparation.retain(path, captured[index]);
+        }
         if (contents !== undefined && (!locale
             || await preparation.retainReusedMap(publicationPath, contents, previous.assetPaths))) {
             if (reusable !== candidatePath) await writeChanged(candidatePath, contents);
@@ -186,8 +229,9 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
             result = await generate({ uiPackageDir, outputPath: candidatePath, publicationPath, preparation });
             compiled += 1;
         }
+        const resolvedInputs = result.inputPaths.map(checkoutPath);
         const owners = new Set([uiPackageDir]);
-        for (const input of result.inputPaths) {
+        for (const input of resolvedInputs) {
             let parent = dirname(input);
             while (dirname(parent) !== parent && !packageRoots.has(parent)) parent = dirname(parent);
             if (packageRoots.has(parent)) owners.add(parent);
@@ -195,7 +239,7 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         // Key each asset by its own compiler's input list, plus the manifests the
         // bundler resolves through in each owning package. Edits outside that
         // closure (other sources, temp tsconfigs, Metro config) keep the asset.
-        const inputPaths = reused ? previous.inputPaths : [...new Set([fileURLToPath(import.meta.url), ...result.inputPaths,
+        const inputPaths = reused ? previous.inputPaths : [...new Set([fileURLToPath(import.meta.url), ...resolvedInputs,
             ...[...owners].flatMap(root => ['package.json', 'tsconfig.json'].map(name => resolve(root, name)))])];
         const fingerprint = await identity(inputPaths);
         // The existing watcher requests a trailing refresh for edits during a build.
@@ -215,7 +259,10 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         groups,
     };
     await writeSourceUiAssetsRecord(recordPath, prepared);
-    if (!deferPublication) await publishSourceUiAssets({ recordPath });
+    if (!deferPublication) {
+        await publishSourceUiAssets({ recordPath });
+        if (pairedPreparation?.retain) await retainPairedUiAssets(pairedPreparation, repoRoot, groups);
+    }
     console.log(`[source-ui] phase=source-asset-input-reuse compiled=${compiled} reused=${specs.length - compiled}`);
     return prepared;
 }
