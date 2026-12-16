@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { builtinDatabaseCapabilities } from '../capabilities.js';
@@ -46,6 +47,7 @@ function nativeConnection(database: string | null = 'native_fixture', version = 
         promise() { return { execute, query }; },
         execute: stream,
         destroy: vi.fn(),
+        stream: new PassThrough(),
     });
     driver.createConnection.mockReturnValue(core);
     return { core, executions, execute, query, stream };
@@ -123,12 +125,12 @@ it('uses one native prepared stream for a demanded SQL page and retains a rerun'
     } finally { await connection.close(); }
 });
 
-it.each([false, true])('preserves MySQL cancellation settlement when cleanup fails (COMMIT sent: %s)', async (commitSent) => {
+it.each([false, true])('reports the MySQL result when the cancellation connection cannot open (COMMIT sent: %s)', async (commitSent) => {
     const native = nativeConnection();
     const originalQuery = native.query.getMockImplementation()!;
-    const cleanupError = Object.assign(new Error('Cancellation connection could not open'), { code: 'ECONNREFUSED' });
+    const controlError = Object.assign(new Error('Cancellation connection could not open'), { code: 'ECONNREFUSED' });
     const cancellationError = Object.assign(new Error('Native operation cancelled'), { code: 'ABORT_ERR' });
-    driver.createConnection.mockReturnValueOnce(native.core).mockImplementationOnce(() => { throw cleanupError; });
+    driver.createConnection.mockReturnValueOnce(native.core).mockImplementationOnce(() => { throw controlError; });
     const pending = Promise.withResolvers<void>();
     const active = Promise.withResolvers<never>();
     native.query.mockImplementation(async (sql: string) => {
@@ -150,9 +152,48 @@ it.each([false, true])('preserves MySQL cancellation settlement when cleanup fai
         controller.abort(cancellationError);
         await expect(result).resolves.toMatchObject(commitSent
             ? { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: { code: 'ABORT_ERR' } }
-            : { ok: false, status: 'cancelled', code: 'database_cancelled' });
+            : { ok: false, status: 'failed', code: 'database_transport_error', cause: {
+                source: 'transport', code: 'ECONNREFUSED', hint: expect.stringMatching(/did not confirm/),
+            } });
     } finally {
         active.reject(cancellationError);
+        await expect(connection.close()).rejects.toBe(controlError);
+    }
+});
+
+it('keeps confirmed MySQL cancellation when releasing the control stream fails', async () => {
+    const native = nativeConnection();
+    const control = nativeConnection();
+    const active = Promise.withResolvers<never>();
+    const started = Promise.withResolvers<void>();
+    const killed = Object.assign(new Error('The native connection was killed'), { code: 'PROTOCOL_CONNECTION_LOST' });
+    const cleanupError = new Error('Could not release the cancellation stream');
+    native.execute.mockImplementation(() => {
+        started.resolve();
+        return active.promise;
+    });
+    const threadId = 42;
+    Object.assign(native.core, { threadId });
+    control.query.mockImplementation(async sql => {
+        if (sql !== `KILL CONNECTION ${threadId}`) throw new Error('Unexpected cancellation control command');
+        active.reject(killed);
+        // mysql2 may close its TLS stream without emitting a connection-level end event.
+        native.core.stream.destroy();
+        return [[], []];
+    });
+    driver.createConnection.mockReturnValueOnce(native.core).mockReturnValueOnce(control.core);
+    const openStream = vi.fn()
+        .mockResolvedValueOnce({ stream: new PassThrough(), close: async () => {} })
+        .mockResolvedValueOnce({ stream: new PassThrough(), close: async () => { throw cleanupError; } });
+    const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture', undefined, { openStream });
+    const controller = new AbortController();
+    try {
+        const result = connection.execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql: 'SELECT id FROM items', parameters: [] } }, controller.signal);
+        await started.promise;
+        controller.abort();
+        await expect(result).resolves.toMatchObject({ ok: false, status: 'cancelled', code: 'database_cancelled' });
+    } finally {
         await expect(connection.close()).rejects.toBe(cleanupError);
     }
 });

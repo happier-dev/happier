@@ -1,7 +1,7 @@
 import { createConnection, type ConnectionOptions, type FieldPacket } from 'mysql2';
 import { isIP } from 'node:net';
 import type { Duplex } from 'node:stream';
-import type { DatabaseOperationInputV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseFailureCauseV1, DatabaseOperationInputV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { statsOperationResultV1 } from '../stats.js';
 import { DatabaseStatementError } from '../statement.js';
 import { mysqlStatsVisibilityRestricted } from '../mysql/stats.js';
@@ -92,6 +92,7 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
     let tail: Promise<unknown> = Promise.resolve();
     let activeRequest: Promise<unknown> | undefined;
     let closing: Promise<void> | undefined;
+    let cancellationFailure: DatabaseFailureCauseV1 | undefined;
     const lifetime = new AbortController();
     const close = (): Promise<void> => {
         if (closing) return closing;
@@ -101,26 +102,31 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         closing = (async () => {
             try {
                 if (pending) {
-                    if (terminalError) throw terminalError;
                     // mysql2 destroy() only ends the socket; MySQL keeps an active statement running.
                     // Keep that owned connection alive until KILL is delivered, so its ID cannot be reused.
-                    let onEnd: () => void = () => {};
-                    let ended = false;
-                    const terminated = new Promise<void>(resolve => { onEnd = () => { ended = true; resolve(); }; core.once('end', onEnd); });
+                    // mysql2 replaces its stream on TLS upgrade and does not forward TLS end to core.
+                    const stream = (core as typeof core & { readonly stream: Duplex }).stream;
+                    let onClose: () => void = () => {};
+                    const terminated = new Promise<void>(resolve => { onClose = resolve; stream.once('close', onClose); });
                     let borrowed: Awaited<ReturnType<typeof openNative>> | undefined;
                     try {
+                        if (terminalError) throw terminalError;
                         borrowed = await openNative();
                         const killer = borrowed.core;
                         killer.on('error', () => {});
                         await new Promise<void>((resolve, reject) => killer.connect(error => error ? reject(error) : resolve()));
-                        if (!ended) {
-                            if (terminalError) throw terminalError;
-                            await killer.promise().query(`KILL CONNECTION ${core.threadId}`);
+                        if (terminalError) throw terminalError;
+                        if (stream.destroyed || stream.readableEnded) {
+                            throw Object.assign(new Error('MySQL disconnected before Stop could be sent'), { code: 'PROTOCOL_CONNECTION_LOST' });
                         }
+                        await killer.promise().query(`KILL CONNECTION ${core.threadId}`);
                         await pending.catch(() => {});
                         await terminated;
+                    } catch (error) {
+                        cancellationFailure = mysqlFailureCause(error);
+                        throw error;
                     } finally {
-                        core.removeListener('end', onEnd);
+                        stream.removeListener('close', onClose);
                         borrowed?.core.destroy();
                         await borrowed?.transport?.close();
                     }
@@ -255,8 +261,13 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             if (cancellation.aborted) {
                 // The connection owner reports any cleanup failure through the existing close promise.
                 await close().catch(() => {});
-                return committing ? { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: mysqlFailureCause(error) }
-                    : { ok: false, status: 'cancelled', code: 'database_cancelled' };
+                if (committing) return { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: mysqlFailureCause(error) };
+                if (cancellationFailure) return {
+                    ok: false, status: 'failed',
+                    code: cancellationFailure.source === 'engine' ? 'database_engine_error' : 'database_transport_error',
+                    cause: { ...cancellationFailure, hint: 'MySQL did not confirm the statement stopped. It may still be running.' },
+                };
+                return { ok: false, status: 'cancelled', code: 'database_cancelled' };
             }
             if (transaction && !closed) {
                 try { await control('ROLLBACK'); }
