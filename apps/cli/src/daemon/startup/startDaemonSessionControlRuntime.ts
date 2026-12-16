@@ -13737,11 +13737,15 @@ export async function startDaemonSessionControlRuntime(
             }
             if (demand.kind === 'session_settings' || demand.kind === 'execution_run_settings') {
               const minimumVersion = demand.kind === 'session_settings' ? demand.minimumVersion ?? undefined : undefined;
-              if (!requester || !await bootstrap.refreshAccountSettings(minimumVersion, context.signal)
-                || !await isCurrent()) return unavailable;
+              if (!requester) return unavailable;
+              const [refreshed, { projectProtectedSessionLiveSettings, projectProtectedSessionRunSettings }] = await Promise.all([
+                bootstrap.refreshAccountSettings(minimumVersion, context.signal),
+                import('@/agent/runtime/lifecycle/sessionHostRequesterSettings'),
+              ]);
+              if (!refreshed) return unavailable;
               const settings = requester.readAccountSettingsSnapshot();
               if (settings.source !== 'network' || settings.settingsVersion < (minimumVersion ?? 0)) return unavailable;
-              const { projectProtectedSessionLiveSettings, projectProtectedSessionRunSettings } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+              // Home custody can wait on I/O. Confirm the tracked runner once at delivery.
               if (!await bootstrap.isCurrent(context.signal) || !await isCurrent()) return unavailable;
               return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
                 ...(demand.kind === 'session_settings'

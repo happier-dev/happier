@@ -17,12 +17,15 @@ it('projects Run settings from the bound requester when the installed Account di
   try {
     expect(fixture.snapshot.settings.executionRunsNotifyParentOnCompletionDefault).toBe(false);
     expect(fixture.requester?.bootstrap.attribution.accountId).toBe('guest');
+    const runnerWitness = vi.spyOn(fixture.context, 'isCurrent');
     const reply = AgentRuntimeDaemonServiceResponseV1Schema.parse(await fixture.dispatch({
       kind: 'admitted_facts.read', demand: { kind: 'execution_run_settings' },
     }));
     expect(reply).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
       kind: 'execution_run_settings', settings: { executionRunsNotifyParentOnCompletionDefault: true },
     } } });
+    // Runner custody is needed at dispatch admission and when returning protected Settings.
+    expect(runnerWitness).toHaveBeenCalledTimes(2);
   } finally { await fixture.cleanup(); }
 });
 
