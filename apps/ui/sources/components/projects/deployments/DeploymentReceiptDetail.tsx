@@ -12,6 +12,9 @@ import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/de
 import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import type { DeploymentTeardownContentV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
+import { readProjectSourceRepositoryIdentityV1, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { GITHUB_ACTIONS_PAGE_ID_V1 } from '@happier-dev/triage-protocol/ci/v1';
 import { randomUUID } from '@/platform/randomUUID';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -21,6 +24,7 @@ import { useActionOperation } from '@/sync/domains/actionOperations/useActionOpe
 
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildPluginProjectPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
 import {
@@ -62,7 +66,9 @@ import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { selectSourceCheckoutWorkspaceRefs } from '@/sync/domains/workspaces/workspaceRefs';
 import { DeploymentVersionComparison } from './DeploymentVersionComparison';
+import { useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
 import { DeploymentPendingRequest } from './DeploymentPendingRequest';
 import { DeploymentVolumeRemovalFact } from './DeploymentVolumeRemovalFact';
 
@@ -128,6 +134,7 @@ export const DeploymentReceiptDetail = React.memo(
       environmentId: string;
       deploymentId: string;
       workspaceRef?: WorkspaceRefV1 | null;
+      projectSource?: ProjectSourceV1 | null;
       environmentName: string | null;
       /** The Project's name, so a removal reads by what it removed ("Team Wiki Production removed"). */
       projectName?: string | null;
@@ -945,6 +952,12 @@ export const DeploymentReceiptDetail = React.memo(
               revision={facts.source}
               current={environmentValue?.content.definition ?? null} workspaceRef={props.workspaceRef}
               serverId={props.serverId} accountId={props.accountId} demand={props.demand} /> : null}
+            {facts.source?.kind === 'repository'
+              && (content.sourceIntent?.kind === 'repository' || content.sourceIntent?.kind === 'repositoryRef')
+              && props.projectSource && readProjectSourceRepositoryIdentityV1(props.projectSource.repository)?.kind === 'github'
+              ? <ReceiptForgeCi sha={facts.source.sha} projectSourceId={content.sourceIntent.projectSourceId}
+                  sourceRevision={content.sourceIntent.sourceRevision} projectSource={props.projectSource}
+                  checkout={props.workspaceRef} serverId={props.serverId} /> : null}
             {content.buildMachineId !== undefined && deployment.operation !== 'teardown' ? <ItemGroup testID="project-deployments.receipt.storage"
               title={t('projects.deployments.editors.runtimeData')} description={t('projects.deployments.editors.runtimeDataDescription')}>
               <Item title={t('projects.deployments.review.engineNative')} subtitle={t('projects.deployments.editors.survival')} showChevron={false} />

@@ -402,6 +402,51 @@ describe('retained stored deployment source', () => {
       }
     });
 
+  it.each(['exact checkout', 'missing checkout', 'changed Source'] as const)(
+    'offers Forge CI for the deployed commit with %s', async scenario => {
+      const serverId = await homes.addHome({ name: 'CI receipt', serverUrl: 'https://receipt-ci.test',
+        serverIdentityId: `srv_${'a'.repeat(32)}`, accountId: 'account-owner', currentAccount: true });
+      const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+      const receipt = createDeploymentReceiptDetailV1();
+      const source = receipt.content.sourceIntent;
+      if (source.kind !== 'repository') throw new Error('repository fixture required');
+      const projectSource = { v: 1 as const, id: source.projectSourceId, name: 'App',
+        owner: { kind: 'account' as const, accountId: 'account-owner' }, createdByAccountId: 'account-owner',
+        repository: { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+          repository: { nameWithOwner: 'owner/app' }, protocol: 'https' as const },
+        audience: [], revision: scenario === 'changed Source' ? source.sourceRevision + 1 : source.sourceRevision };
+      const controller = createDeploymentReadControllerV1({ scope: { serverId, accountId: 'account-owner',
+        projectSourceId: source.projectSourceId }, transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: environment }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: [receipt.deployment], nextCursor: null } }),
+        readReceipt: async () => ({ ok: true, value: receipt }),
+      } });
+      try {
+        const screen = await renderAccountScreen(<DeploymentReceiptDetail controller={controller}
+          environmentId={environment.environment.id} deploymentId={receipt.deployment.id} environmentName="Staging"
+          projectSource={projectSource} workspaceRef={scenario === 'missing checkout' ? null : {
+            id: 'forge-checkout', serverId, machineId: 'source-machine', rootPath: '/source', label: null,
+            createdAtMs: 1, lastOpenedAtMs: null, source: { sourceId: source.projectSourceId, revision: projectSource.revision },
+          }} demand={{ mounted: true, visible: true, focused: true }} accountId="account-owner" serverId={serverId}
+          readLogs={null} onBack={() => {}} rollback={null} cancel={null} deploy={null} phone={false} linkPath={null}
+          review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+        await waitForReceipt(screen);
+        if (scenario === 'exact checkout') {
+          await screen.pressByTestIdAsync('project-deployments.receipt.forgeCi.open');
+          expect(router.spies.push).toHaveBeenCalledWith(
+            expect.stringContaining(`/commits/${source.sha}/${source.projectSourceId}/${source.sourceRevision}`),
+          );
+        } else {
+          expect(screen.findByTestId('project-deployments.receipt.forgeCi.unavailable')).not.toBeNull();
+          expect(screen.findByTestId('project-deployments.receipt.forgeCi.open')).toBeNull();
+        }
+      } finally {
+        controller.retire();
+      }
+    },
+  );
+
   it('offers a Source checkout remedy without reading the runtime Machine as the repository', async () => {
     const serverId = await homes.addHome({ name: 'Source-only', serverUrl: 'https://source-only.test',
       serverIdentityId: `srv_${'a'.repeat(32)}`, accountId: 'account-owner', currentAccount: true });
