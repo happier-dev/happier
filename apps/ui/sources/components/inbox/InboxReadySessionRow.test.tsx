@@ -2,6 +2,7 @@ import * as React from 'react';
 import renderer from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { isSwipeActionPainted } from '@/dev/testkit/harness/swipeActionPaint';
 import { SessionListIdentity } from '@/components/sessions/shell/SessionListIdentity';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,7 +101,7 @@ describe('InboxReadySessionRow', () => {
         const swipeable = tree.root.findByType('Swipeable');
         let action!: renderer.ReactTestRenderer;
         await renderer.act(async () => {
-            action = renderer.create(swipeable.props.renderRightActions());
+            action = renderer.create(swipeable.props.renderRightActions({ value: 1 }));
         });
         const swipeButton = action.root.findByType('Pressable');
         await renderer.act(async () => {
@@ -108,6 +109,14 @@ describe('InboxReadySessionRow', () => {
         });
 
         expect(onMarkRead).toHaveBeenCalledOnce();
+    });
+
+    it('draws the swipe action only once the row is swiped, so it never shows through the resting row', async () => {
+        const { tree } = await renderRow();
+        const swipeable = tree.root.findByType('Swipeable');
+
+        expect(await isSwipeActionPainted(swipeable.props.renderRightActions({ value: 0 }))).toBe(false);
+        expect(await isSwipeActionPainted(swipeable.props.renderRightActions({ value: 0.2 }))).toBe(true);
     });
 
     it('offers a labelled mark-read control on web, where the swipe does not exist', async () => {
@@ -200,7 +209,7 @@ describe('InboxReadySessionRow', () => {
             await renderer.act(async () => { button.props.onPress(); });
         } else {
             let action!: renderer.ReactTestRenderer;
-            await renderer.act(async () => { action = renderer.create(tree.root.findByType('Swipeable').props.renderRightActions()); });
+            await renderer.act(async () => { action = renderer.create(tree.root.findByType('Swipeable').props.renderRightActions({ value: 1 })); });
             const button = action.root.findByType('Pressable');
             expect(button.props.disabled).toBe(true);
             expect(button.props.accessibilityHint).toBe('Home offline');

@@ -10,6 +10,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { isSwipeActionPainted } from '@/dev/testkit/harness/swipeActionPaint';
 import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
@@ -491,6 +492,22 @@ describe('SessionItem server-scoped mutations', () => {
         account = undefined;
         storage.setState(previousState, true);
         hideInactiveSessions = false;
+    });
+
+    it('draws the Archive swipe action only once the row is swiped, so it never shows through the resting title', async () => {
+        const SessionItem = await importSessionItem();
+        const screen = await renderScreen(
+            <SessionItem
+                session={createSessionFixture({ id: 'sess_rest', active: false, metadata: null })}
+                serverId="server_a"
+                selected={false}
+                compact={false}
+            />,
+        );
+        const swipeable = screen.find((node) => String(node.type) === 'Swipeable');
+
+        expect(await isSwipeActionPainted(swipeable.props.renderRightActions({ value: 0 }))).toBe(false);
+        expect(await isSwipeActionPainted(swipeable.props.renderRightActions({ value: 0.2 }))).toBe(true);
     });
 
     it('archives active sessions from the swipe action using server scope when serverId is provided', async () => {

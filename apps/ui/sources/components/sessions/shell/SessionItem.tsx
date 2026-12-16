@@ -28,7 +28,7 @@ import {
     type ComposedGesture,
     type GestureType,
 } from 'react-native-gesture-handler';
-import Swipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
+import { RowSwipeable, type RowSwipeableMethods } from '@/components/ui/lists/RowSwipeable';
 import {
     StyleSheet,
     useUnistyles,
@@ -717,7 +717,7 @@ const SessionItemContent = React.memo(
             sessionId: resolvedSession.id,
             serverId: serverId ?? null,
         }));
-        const swipeableRef = React.useRef<SwipeableMethods | null>(null);
+        const swipeableRef = React.useRef<RowSwipeableMethods | null>(null);
         const contextMenuAnchorRef = React.useRef<View>(null);
         // The row's picture: an accepted Pin to rail travels from here (lab `b-rail` signature move).
         const identityRef = React.useRef<View>(null);
@@ -2194,7 +2194,7 @@ const SessionItemContent = React.memo(
                 onFocus={isWeb ? handleRowFocus : undefined}
                 onBlur={isWeb ? handleRowBlur : undefined}
             >
-                <Swipeable
+                <RowSwipeable
                     ref={swipeableRef}
                     renderLeftActions={canSettle || canSnooze ? renderLeftActions : undefined}
                     renderRightActions={canArchiveSession ? renderRightActions : undefined}
@@ -2203,7 +2203,7 @@ const SessionItemContent = React.memo(
                     enabled={!mutatingSession && !organizeMode && !isBeingDragged}
                 >
                     {itemContent}
-                </Swipeable>
+                </RowSwipeable>
                 {menuNodes}
                 {followEditorNode}
             </GlassSurface>
