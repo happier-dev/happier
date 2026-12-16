@@ -28,7 +28,6 @@ import {
   ItemGroup,
   List,
   LoadingState,
-  Metadata,
   PropertyList,
   Screen,
   Stack,
@@ -40,7 +39,6 @@ import {
   usePluginTranslation,
   useSurfaceContext,
   useTabPanelActivity,
-  type MetadataEntry,
   type PropertyListItem,
 } from '@happier-dev/plugin-ui';
 import {
@@ -76,6 +74,7 @@ import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from '@happier-d
 import {
   exceptionDetailDataSchema,
   exceptionIssueTransitionResultSchema,
+  exceptionIssuesRefreshResultSchema,
   type ExceptionDetailDataV1,
   type ExceptionIssueEditV1,
 } from '../exceptions/contracts.js';
@@ -260,7 +259,6 @@ function spreadTiles(
   requestsAffected: number | null,
   text: Translate,
   locale: string,
-  nowMs: number,
 ): readonly TriageDetailSpreadTileV1[] {
   return [
     // Counts cover the collector's retained window, so the total is approximate.
@@ -282,16 +280,6 @@ function spreadTiles(
             value: formatCount(locale, requestsAffected, 'compact'),
           },
         ]),
-    {
-      id: 'first-seen',
-      label: text('plugins.telemetry.exceptions.firstSeen', 'First seen'),
-      value: formatTimestamp(locale, data.firstSeenAtMs, 'relative', nowMs),
-    },
-    {
-      id: 'last-seen',
-      label: text('plugins.telemetry.exceptions.lastSeen', 'Last seen'),
-      value: formatTimestamp(locale, data.lastSeenAtMs, 'relative', nowMs),
-    },
     ...(data.resolution?.version === undefined
       ? []
       : [
@@ -337,6 +325,38 @@ function trendOf(
   };
 }
 
+/**
+ * The Account record keeps the counts of its last write: routine arrivals reach only the collector (P7 F18a).
+ * Opening the overview is the demand for them. The collector's writer refreshes the record once per opened
+ * issue, and only when it changed does Triage re-read the entry, so Events, the Occurrences tab and the
+ * list row read one current count beside the trend and Requests affected.
+ */
+function useDemandedIssueCounts(
+  data: ExceptionDetailDataV1,
+  refresh: Readonly<{ serverId: string; issueId: string; signal: AbortSignal }> | null,
+): void {
+  const complete = useTriagePostMutationCompletion();
+  const { execute } = useExecutePluginAction(REFRESH_ACTION);
+  const demanded = React.useRef<string | null>(null);
+  const shown = React.useRef({ count: data.count, lastSeenAtMs: data.lastSeenAtMs });
+  shown.current = { count: data.count, lastSeenAtMs: data.lastSeenAtMs };
+  const environmentId = data.environmentId;
+  const serverId = refresh?.serverId;
+  const issueId = refresh?.issueId;
+  const signal = refresh?.signal;
+  React.useEffect(() => {
+    if (serverId === undefined || issueId === undefined || signal === undefined || demanded.current === issueId) return;
+    demanded.current = issueId;
+    void execute({ serverId, environmentId, issueId }, { signal }).then((result) => {
+      if (result.status !== 'success') return;
+      const parsed = exceptionIssuesRefreshResultSchema.safeParse(result.result);
+      const issue = parsed.success ? parsed.data.issue : undefined;
+      if (issue === undefined || (issue.count === shown.current.count && issue.lastSeenAtMs === shown.current.lastSeenAtMs)) return;
+      return complete();
+    }).catch(() => undefined);
+  }, [complete, environmentId, execute, issueId, serverId, signal]);
+}
+
 function OverviewPanel({
   data,
   shared,
@@ -344,9 +364,12 @@ function OverviewPanel({
   locale,
   nowMs,
   metadataEditor,
+  refresh,
 }: Readonly<{
   data: ExceptionDetailDataV1;
   shared: boolean;
+  /** The owner's own issue: its Account counts are demanded when the overview opens. Null for a Team-shared copy. */
+  refresh: Readonly<{ serverId: string; issueId: string; signal: AbortSignal }> | null;
   /** Null for a Team-shared issue: its trend lives on the owner's collector. */
   controller: ExceptionOccurrencesControllerV1 | null;
   locale: string;
@@ -366,46 +389,32 @@ function OverviewPanel({
   React.useEffect(() => {
     if (active) demand?.();
   }, [active, demand]);
+  useDemandedIssueCounts(data, active ? refresh : null);
   const { trend, requestsAffected } = trendOf(controller, text);
   // The Resolved-in tile states a named fix; the sentence speaks only when there is no version to name.
   const sentence =
     data.resolution?.version === undefined
       ? lifecycleSentence(data, text, locale, nowMs)
       : null;
-  const entries: MetadataEntry[] = [
-    ...(environmentName === null ? [] : [{
+  // The step's facts and the issue's own properties read as one label column and one value column (lab c7 `kv`).
+  const facts: PropertyListItem[] = [
+    ...(environmentName === null ? [] : [{ id: 'environment',
       label: text('plugins.telemetry.exceptions.environment', 'Environment'), value: environmentName }]),
-    ...(data.serviceName
-      ? [
-          {
-            label: text('plugins.telemetry.exceptions.service', 'Service'),
-            value: data.serviceName,
-          },
-        ]
-      : []),
-    ...(data.lastServiceVersion
-      ? [
-          {
-            label: text(
-              'plugins.telemetry.exceptions.latestVersion',
-              'Latest version',
-            ),
-            value: data.lastServiceVersion,
-          },
-        ]
-      : []),
-    ...(data.topFrame
-      ? [
-          {
-            label: text('plugins.telemetry.exceptions.topFrame', 'Top frame'),
-            value: data.topFrame,
-          },
-        ]
-      : []),
+    ...(data.serviceName ? [{ id: 'service',
+      label: text('plugins.telemetry.exceptions.service', 'Service'), value: data.serviceName }] : []),
+    ...(data.lastServiceVersion ? [{ id: 'latest-version',
+      label: text('plugins.telemetry.exceptions.latestVersion', 'Latest version'), value: data.lastServiceVersion }] : []),
+    ...(data.topFrame ? [{ id: 'top-frame',
+      label: text('plugins.telemetry.exceptions.topFrame', 'Top frame'), value: data.topFrame }] : []),
+    // When it happened is a fact of the report; the Spread step keeps its counts (lab c7 `errorOverview`).
+    { id: 'first-seen', label: text('plugins.telemetry.exceptions.firstSeen', 'First seen'),
+      value: formatTimestamp(locale, data.firstSeenAtMs, 'relative', nowMs) },
+    { id: 'last-seen', label: text('plugins.telemetry.exceptions.lastSeen', 'Last seen'),
+      value: formatTimestamp(locale, data.lastSeenAtMs, 'relative', nowMs) },
   ];
   const spread = (
     <TriageDetailSpread
-      tiles={spreadTiles(data, requestsAffected, text, locale, nowMs)}
+      tiles={spreadTiles(data, requestsAffected, text, locale)}
       trend={trend}
       locale={locale}
       nowMs={nowMs}
@@ -415,8 +424,7 @@ function OverviewPanel({
     <TriageDetailStory kind="error" changes={spread}>
       {sentence === null ? null : <Text variant="body" value={sentence} />}
       <FixVerification data={data} locale={locale} nowMs={nowMs} />
-      <Metadata entries={entries} />
-      <ExceptionIssueProperties data={data} editor={metadataEditor} />
+      <ExceptionIssueProperties data={data} editor={metadataEditor} facts={facts} />
       {shared ? <SharedNote /> : null}
     </TriageDetailStory>
   );
@@ -821,9 +829,11 @@ type ExceptionMetadataEditor = Readonly<{
 }>;
 const UNASSIGNED: readonly string[] = Object.freeze([]);
 
-function ExceptionIssueProperties({ data, editor }: Readonly<{
+function ExceptionIssueProperties({ data, editor, facts }: Readonly<{
   data: ExceptionDetailDataV1;
   editor: ExceptionMetadataEditor | undefined;
+  /** The report's read-only facts, first in the same list so every value stands on one edge. */
+  facts: readonly PropertyListItem[];
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -843,7 +853,7 @@ function ExceptionIssueProperties({ data, editor }: Readonly<{
   const shown = assigneeIds.map(id => names?.get(id) ?? someone);
   const trackerLink = data.trackerLink;
   const [linkFailure, setLinkFailure] = React.useState<{ message?: string; code?: string } | null>(null);
-  const items: PropertyListItem[] = [];
+  const items: PropertyListItem[] = [...facts];
   if (editor !== undefined || shown.length > 0) {
     const label = text('plugins.telemetry.exceptions.assignees', 'Assignees');
     items.push({
@@ -1078,7 +1088,8 @@ function ExceptionDetailBody({
       retention={PANEL_RETENTION}
       ariaLabel={text('plugins.telemetry.exceptions.tabsLabel', 'Exception detail sections')}
       panels={{ ...panels, overview: <OverviewPanel data={data} shared={shared}
-        controller={shared || address === null ? null : controller} locale={locale} nowMs={nowMs} metadataEditor={metadataEditor} /> }}
+        controller={shared || address === null ? null : controller} locale={locale} nowMs={nowMs} metadataEditor={metadataEditor}
+        refresh={writeServerId === undefined ? null : { serverId: writeServerId, issueId, signal }} /> }}
     />
   );
   return (

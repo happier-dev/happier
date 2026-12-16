@@ -404,6 +404,8 @@ export function TriageDetailChecks({ title, titleKey, rollup, failing, latestCom
   </Step>;
 }
 
+const SPREAD_TILE_STYLE = Object.freeze({ flexShrink: 1, minWidth: 0 });
+
 /** One stated fact of an error group's reach, already formatted by the source that read it. */
 export type TriageDetailSpreadTileV1 = Readonly<{ id: string; label: string; value: string }>;
 
@@ -429,8 +431,12 @@ export function TriageDetailSpread({ tiles, trend, locale, nowMs }: Readonly<{
 }>): React.ReactElement | null {
   const points = trend === null ? [] : trend.points;
   if (tiles.length === 0 && points.length === 0) return null;
-  const tileRow = tiles.length === 0 ? null : <Row gap="large" style={{ flexWrap: 'wrap' }}>
-    {tiles.map((tile) => <Metric key={tile.id} size="stat" label={tile.label} value={tile.value} caption={tile.label} />)}
+  // One line of facts on every width: a narrow pane shrinks each tile (its caption wraps under its figure) rather than
+  // dropping the last tile alone onto a second line at figure size.
+  const tileRow = tiles.length === 0 ? null : <Row gap="large">
+    {tiles.map((tile) => <Stack key={tile.id} style={SPREAD_TILE_STYLE}>
+      <Metric size="stat" label={tile.label} value={tile.value} caption={tile.label} />
+    </Stack>)}
   </Row>;
   const chart = trend === null || points.length === 0 ? null : <Chart style="line" label={trend.label}
     points={points.map((point) => ({

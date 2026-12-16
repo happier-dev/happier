@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { act, type ReactNode } from 'react';
-import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -14,7 +14,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
-import { TriageEvidenceDisclosureProvider, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -298,11 +298,80 @@ describe('the Happier exception detail', () => {
     });
     await expect(page.getByText('Last 7 days')).resolves.toBeDefined();
     // One read serves the trend and the first occurrence page; the window is whole hours over seven days.
-    expect(calls).toHaveLength(1);
-    const window = (calls[0]!.input as { window: { since: number; until: number; bucketMs: number } }).window;
+    const reads = calls.filter(({ localId }) => localId === 'capture/exceptions/occurrences/read');
+    expect(reads).toHaveLength(1);
+    const window = (reads[0]!.input as { window: { since: number; until: number; bucketMs: number } }).window;
     expect(window.until - window.since).toBe(7 * 24 * HOUR);
     expect(window.until % window.bucketMs).toBe(0);
     expect(window.bucketMs % HOUR).toBe(0);
+  });
+
+  it('demands its Account record\'s counts once when the overview opens, so Events, the tab and Requests affected agree', async () => {
+    // The record was written at the first occurrence; later arrivals reach only the collector (P7 F18a).
+    const refreshAction = databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1);
+    const stale = await detailInput(false, 'overview');
+    const calls: Call[] = [];
+    const completed = vi.fn(async () => undefined);
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'telemetry-exception-refresh', mountNonce: 'mount-r' },
+        authorPlugin: { id: 'happier.telemetry', version: '0.0.0' },
+        surface: context => (
+          <TriagePostMutationCompletionProvider onComplete={completed}>{renderSurface(context) as ReactNode}</TriagePostMutationCompletionProvider>
+        ),
+        surfaceContext: createSurfaceContextFixture({ locale: 'en-GB', accountScope: { serverId: 'home-1', accountId: 'account-1' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        launchInput: stale as unknown as JsonValue,
+        handlers: {
+          executeAction: async ({ action, input }) => {
+            const localId = typeof action === 'string' ? action : action.localId;
+            calls.push({ localId, input: input as JsonValue });
+            if (localId === refreshAction) return { projection: 'ready', issue: { issueId: record.id, revision: 3, status: 'open',
+              count: record.count + 4, lastSeenAtMs: record.lastSeenAtMs + 60_000, asOfMs: NOW } };
+            return await okRead(input as Record<string, unknown>);
+          },
+        },
+      });
+    });
+    mounted.push(fixture);
+    // The refreshed record reaches the tile and the tab through Triage's own re-read of the entry.
+    await vi.waitFor(() => { expect(completed).toHaveBeenCalledTimes(1); });
+    expect(calls.filter(({ localId }) => localId === refreshAction)).toEqual([{
+      localId: refreshAction, input: { serverId: 'home-1', environmentId: 'env-production', issueId: record.id },
+    }]);
+  });
+
+  it('does not ask Triage to re-read an issue whose Account counts were already current', async () => {
+    const refreshAction = databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1);
+    const completed = vi.fn(async () => undefined);
+    const calls: Call[] = [];
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'telemetry-exception-current', mountNonce: 'mount-c' },
+        authorPlugin: { id: 'happier.telemetry', version: '0.0.0' },
+        surface: context => (
+          <TriagePostMutationCompletionProvider onComplete={completed}>{renderSurface(context) as ReactNode}</TriagePostMutationCompletionProvider>
+        ),
+        surfaceContext: createSurfaceContextFixture({ locale: 'en-GB', accountScope: { serverId: 'home-1', accountId: 'account-1' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        launchInput: await detailInput(false, 'overview') as unknown as JsonValue,
+        handlers: {
+          executeAction: async ({ action, input }) => {
+            const localId = typeof action === 'string' ? action : action.localId;
+            calls.push({ localId, input: input as JsonValue });
+            if (localId === refreshAction) return { projection: 'ready', issue: { issueId: record.id, revision: 2, status: 'open',
+              count: record.count, lastSeenAtMs: record.lastSeenAtMs, asOfMs: NOW } };
+            return await okRead(input as Record<string, unknown>);
+          },
+        },
+      });
+    });
+    mounted.push(fixture);
+    await vi.waitFor(() => { expect(calls.filter(({ localId }) => localId === refreshAction)).toHaveLength(1); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(completed).not.toHaveBeenCalled();
   });
 
   it('names the Environment the exception happened in before its service', async () => {
