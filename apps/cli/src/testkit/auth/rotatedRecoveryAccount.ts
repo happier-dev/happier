@@ -78,6 +78,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     historyReads: 0,
     signIns: 0,
     machines: new Map<string, Record<string, unknown>>(),
+    machineFingerprints: new Map<string, string>(),
     artifacts: new Map<string, Record<string, unknown>>(),
     settings: { content: null as unknown, version: 0 },
     unexpected: [] as string[],
@@ -113,9 +114,19 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     }
     return account.history;
   });
-  app.post('/v1/machines', async request => {
+  app.post('/v1/machines', async (request, reply) => {
     const body = request.body as Record<string, unknown> & { id: string; rePairSignIn?: boolean };
     const incumbent = state.machines.get(body.id);
+    // The Home's registration rule: a sent content key must match the claimed fingerprint, and a Machine keeps the
+    // first fingerprint it was registered with (only an App approve-again after a key replacement may move it).
+    const sentKey = typeof body.contentPublicKey === 'string'
+      ? computeContentPublicKeyFingerprint(new Uint8Array(Buffer.from(body.contentPublicKey, 'base64'))) : null;
+    const claimed = typeof body.contentPublicKeyFingerprint === 'string' ? body.contentPublicKeyFingerprint : sentKey;
+    const kept = state.machineFingerprints.get(body.id) ?? null;
+    if ((sentKey && claimed !== sentKey) || (kept && claimed && kept !== claimed)) {
+      return reply.code(400).send({ error: 'invalid-params', reason: 'content_public_key_fingerprint_mismatch' });
+    }
+    if (!kept && claimed) state.machineFingerprints.set(body.id, claimed);
     const row = incumbent ?? { id: body.id, managedMachineRef: null, metadata: body.metadata ?? null, metadataVersion: 1,
       daemonState: body.daemonState ?? null, daemonStateVersion: body.daemonState ? 1 : 0,
       dataEncryptionKey: body.dataEncryptionKey ?? null, installationId: body.installationId ?? null,

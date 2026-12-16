@@ -4397,7 +4397,8 @@ with its current content root and the Home's authenticated, signed recovery
 history. The reader checks the Account, Home, recovery locator, and current
 recipient binding before borrowing those keys for the read.
 Native recovery-key sign-in stores the original content key and the current
-root. When that credential has no locator, the reader verifies the signed
+root, and registers its Machine with that stored credential, so every later
+start claims the same content key. When that credential has no locator, the reader verifies the signed
 history's locator against authenticated Account currentness.
 Retained predecessor custody cannot seal a new raw KV row or a nested
 Account ciphertext. Both entry points use the admitted Account write policy.

@@ -1140,9 +1140,14 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           }
         }
         assertStillCaptured(captured);
-        const credentials = { token, encryption: plain ? null : {
-          type: 'legacy' as const, secret: parsed.bytes, recoveryLocator: parsed.locator, legacyContentKey,
-        } };
+        // Register with the custody this sign-in saves, so every later registration claims the same content key.
+        if (!plain) {
+          legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
+          contentRoot ??= deriveAccountContentRootV2(parsed.bytes);
+        }
+        const encryption = legacyContentKey && contentRoot ? { type: 'dataKey' as const, machineKey: legacyContentKey, contentRoot,
+          publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey } : null;
+        const credentials = { token, encryption };
         phase = 'machine_registration';
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
         retireUnadmittedSignIn = undefined;
@@ -1166,16 +1171,13 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           signal?.throwIfAborted();
           assertStillCaptured(captured);
         }
-        if (plain) {
-          await writeCredentialsTokenOnly({ token });
+        if (encryption) {
+          await writeCredentialsDataKey({ token, ...encryption });
         } else {
-          legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
-          contentRoot ??= deriveAccountContentRootV2(parsed.bytes);
-          await writeCredentialsDataKey({ token, machineKey: legacyContentKey, contentRoot,
-            publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey });
+          await writeCredentialsTokenOnly({ token });
         }
         // A recovery login can acknowledge the registered Machine while it still holds the Account proof.
-        if (!plain) {
+        if (encryption) {
           phase = 'machine_content_root_acknowledgment';
           const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
             import('@/daemon/identity/currentMachineInstallation'),

@@ -105,6 +105,7 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       const f = await recoveryHome();
       f.home.state.phase = 'original';
       expect(await f.login(originalDevice, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
+      const [originalMachineId] = [...f.home.state.machines.keys()];
 
       // The original device's own writers, from its saved sign-in.
       const original = await f.artifactStore(originalDevice);
@@ -134,6 +135,9 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       // What the fresh sign-in writes needs no history.
       const { artifactId: newId } = await fresh.store.create({ header: { ...written, title: 'Written after' }, body: 'new body' });
       expect(await f.countReads(() => fresh.store.read(newId))).toMatchObject({ value: { header: { title: 'Written after' } }, historyReads: 0 });
+      // The daemon's start registers the Machine this sign-in registered, under the same content key.
+      const [freshMachineId] = [...f.home.state.machines.keys()].filter(id => id !== originalMachineId);
+      expect((await f.registerSavedMachine(freshDevice)).registered).toMatchObject({ machineId: freshMachineId, rotated: false });
 
       const { credentials } = await f.reopen(freshDevice);
       const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
