@@ -18489,7 +18489,6 @@ const shareSheetTranslations = { fr: {
             levels: { canUse: "Les laisser l’utiliser", giveValue: "Leur donner la valeur" },
             help: { use: 'leurs agents passent par votre machine ; ils ne le voient jamais', value: "ils peuvent aussi copier la valeur et l’utiliser sans ta machine" },
             description: "Ajoute une équipe. Les agents de ses membres peuvent l’utiliser tout de suite.",
-            footnote: 'Les agents des membres l’utilisent via ta machine. Ils ne le voient jamais.',
             searchPlaceholder: 'Ajouter une équipe',
             reasons: { choosePlacement: "Choisis la machine par laquelle passe l’usage.", adminChooses: "Un admin de l’équipe choisit qui dans l’équipe peut l’utiliser.", alreadyShared: "Déjà partagé avec cette équipe.", openShared: "Ouvrir", sourceUnavailable: "Cette équipe ne peut pas recevoir cet identifiant pour l’instant." },
         },

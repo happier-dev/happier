@@ -18349,7 +18349,6 @@ const shareSheetTranslations = { ja: {
             levels: { canUse: "使用を許可", giveValue: "値を渡す" },
             help: { use: 'エージェントはあなたのマシン経由で実行し、内容は見えません', value: "値をコピーして、あなたのマシンなしでも使えます" },
             description: "チームを追加します。メンバーのエージェントはすぐに使えます。",
-            footnote: 'メンバーのエージェントはあなたのマシンを通して使います。値が見えることはありません。',
             searchPlaceholder: 'チームを追加',
             reasons: { choosePlacement: "利用を通すマシンを選んでください。", adminChooses: "チーム内で使える人はチーム管理者が選びます。", alreadyShared: "このチームとはすでに共有しています。", openShared: "開く", sourceUnavailable: "このチームは現在この認証情報を受け取れません。" },
         },

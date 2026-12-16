@@ -48,7 +48,6 @@ export type ShareSheetTranslations = Readonly<{
         levels: Readonly<{ canUse: string; giveValue: string }>;
         help: Readonly<{ use: string; value: string }>;
         description: string;
-        footnote: string;
         searchPlaceholder: string;
         reasons: Readonly<{ choosePlacement: string; adminChooses: string; alreadyShared: string; openShared: string; sourceUnavailable: string }>;
     }>;
@@ -225,7 +224,6 @@ export const shareSheetTranslationsEnglish = { en: {
             levels: { canUse: 'Let them use it', giveValue: 'Give them the value' },
             help: { use: 'their agents run through your machine; they never see it', value: 'they can also copy the value and use it without your machine' },
             description: 'Add a Team. Its members\' agents can use it right away.',
-            footnote: 'Members\' agents use it through your machine. They never see it.',
             searchPlaceholder: 'Add a Team',
             reasons: { choosePlacement: 'Choose the machine its use runs through.', adminChooses: 'A Team admin chooses who in the Team can use it.', alreadyShared: 'Already shared with this Team.', openShared: 'Open', sourceUnavailable: 'This Team can\'t take this credential right now.' },
         },

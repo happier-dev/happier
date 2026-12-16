@@ -18427,7 +18427,6 @@ const shareSheetTranslations = { ca: {
             levels: { canUse: "Deixa'ls fer-lo servir", giveValue: "Dona'ls el valor" },
             help: { use: 'els seus agents passen per la teva màquina; mai no el veuen', value: "també poden copiar el valor i fer-lo servir sense la teva màquina" },
             description: "Afegeix un equip. Els agents dels seus membres el poden fer servir de seguida.",
-            footnote: 'Els agents dels membres el fan servir a través de la teva màquina. No el veuen mai.',
             searchPlaceholder: 'Afegeix un equip',
             reasons: { choosePlacement: "Tria la màquina per on passa l’ús.", adminChooses: "Un administrador de l’equip tria qui de l’equip el pot fer servir.", alreadyShared: "Ja està compartit amb aquest equip.", openShared: "Obre", sourceUnavailable: "Ara mateix aquest equip no pot rebre aquesta credencial." },
         },

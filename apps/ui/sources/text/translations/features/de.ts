@@ -18223,7 +18223,6 @@ const shareSheetTranslations = { de: {
             levels: { canUse: "Nutzen lassen", giveValue: "Wert weitergeben" },
             help: { use: 'ihre Agenten laufen über deine Maschine; sie sehen es nie', value: "sie können den Wert auch kopieren und ohne deine Maschine nutzen" },
             description: "Füge ein Team hinzu. Die Agenten seiner Mitglieder können es sofort nutzen.",
-            footnote: 'Die Agents der Mitglieder nutzen es über deinen Rechner. Sie sehen es nie.',
             searchPlaceholder: 'Team hinzufügen',
             reasons: { choosePlacement: "Wähle die Maschine, über die die Nutzung läuft.", adminChooses: "Ein Team-Admin wählt, wer im Team es nutzen kann.", alreadyShared: "Bereits mit diesem Team geteilt.", openShared: "Öffnen", sourceUnavailable: "Dieses Team kann diese Zugangsdaten gerade nicht übernehmen." },
         },
