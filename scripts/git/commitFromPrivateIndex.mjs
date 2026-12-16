@@ -7,6 +7,7 @@ import { BOARD_PATH, commitLane, defaultBoard } from '../board/postBoardEntry.mj
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { commitGateScratchRoot, installCommitIndexExitSignals, registerCommitIndexScratch } from '../workspaces/commitGateScratch.mjs';
 import { syncPublishedIndex } from '../workspaces/commitSharedIndex.mjs';
+import { isSdkActionDtoOutput } from '../workspaces/actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_EXIT } from '../workspaces/commitGateStatus.mjs';
 
 function gitAt(cwd, env) {
@@ -123,58 +124,74 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
   const sharedGit = gitAt(cwd, sharedEnv);
   const parent = git('rev-parse', `${commit}^`).trim();
   const names = git('diff', '--name-only', '--no-renames', '-z', parent, commit).split('\0').filter(Boolean);
-  const patch = (from, to, name) => runGit(cwd, env, ['diff', ...diffOptions, '--binary', '--full-index',
-    '--src-prefix=a/', '--dst-prefix=b/', from, to, '--', name], { encoding: 'buffer' });
+  const patch = (from, to, ...paths) => runGit(cwd, env, ['diff', ...diffOptions, '--binary', '--full-index',
+    '--src-prefix=a/', '--dst-prefix=b/', from, to, '--', ...paths], { encoding: 'buffer' });
   const diff = (from, to, name) => runGit(cwd, env, ['diff', ...diffOptions, '--unified=0', '--no-indent-heuristic',
     '--inter-hunk-context=0', from, to, '--', name], { encoding: 'buffer' }).toString('latin1');
   const apply = (input, ...flags) => runGit(cwd, env, ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn', ...flags], { input });
 
   const unresolved = [];
   const review = new Set();
-  for (const name of names) {
+  // SDK shards import shared types from the same render. Installing just the
+  // clean half of a change can leave either side with dangling type names.
+  const sdk = names.filter(isSdkActionDtoOutput);
+  const groups = names.filter(name => !isSdkActionDtoOutput(name)).map(name => [name]);
+  if (sdk.length) groups.push(sdk);
+  for (const paths of groups) {
+    const [name] = paths;
     let before;
     let missingHunks = [];
     let missing;
     let dirty = '';
-    let hasMissingAddition = false;
+    let additions = [];
     const warn = (reason, detail, hunks = missingHunks, { genuineMissingAddition = false } = {}) => {
       const ranges = hunks.map(({ oldLine, oldCount, newLine, newCount }) => ({ oldLine, oldCount, newLine, newCount }));
-      unresolved.push({ name, reason, count: hunks.length, hunks: ranges, detail, genuineMissingAddition, before });
-      console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: name, reason, hunks: ranges, detail })}`);
+      for (const affected of genuineMissingAddition ? additions : [name]) {
+        unresolved.push({ name: affected, reason, count: hunks.length, hunks: ranges, detail, genuineMissingAddition, before });
+        console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, hunks: ranges, detail })}`);
+      }
     };
     try {
       const file = path.join(cwd, name);
       const snapshot = () => {
         git('read-tree', '--empty');
-        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (stat && !stat.isDirectory()) git('add', '--force', '--', name);
+        const present = paths.filter(item => {
+          const stat = fs.lstatSync(path.join(cwd, item), { throwIfNoEntry: false });
+          return stat && !stat.isDirectory();
+        });
+        if (present.length) git('add', '--force', '--', ...present);
         return git('write-tree').trim();
       };
-      const landed = diff(parent, commit, name);
       before = snapshot();
-      const checkout = diff(commit, before, name);
-      if (!checkout) continue;
-      const staged = () => sharedGit('diff', '--cached', '--ita-invisible-in-index', ...diffOptions, '--name-only', commit, '--', name);
-      const matchesRawCheckout = () => {
-        const blob = git('rev-parse', `${before}:${name}`).trim();
-        return git('hash-object', '--no-filters', '--', name).trim() === blob;
+      const staged = () => sharedGit('diff', '--cached', '--ita-invisible-in-index', ...diffOptions, '--name-only', '-z', commit, '--', ...paths);
+      const matchesRawCheckout = (item) => {
+        const blob = git('rev-parse', `${before}:${item}`).trim();
+        return git('hash-object', '--no-filters', '--', item).trim() === blob;
       };
       // An explicit frozen tree can update a whole file when the live checkout
       // still has its exact pre-image and the shared index has the landed entry.
-      const applyProvenUpdate = (update, target) => {
-        if (diff(commit, 'HEAD', name) || before !== snapshot()) {
-          warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: hasMissingAddition });
+      const applyProvenUpdate = (update, target, pending = paths) => {
+        if (git('diff', ...diffOptions, '--name-only', commit, 'HEAD', '--', ...paths) || before !== snapshot()) {
+          warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: additions.length > 0 });
           return;
         }
-        if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
-          if (!matchesRawCheckout()) {
+        for (const item of pending) {
+          const stat = fs.lstatSync(path.join(cwd, item), { throwIfNoEntry: false });
+          // A directory is absent from the file snapshot. Git can otherwise
+          // write earlier paths before failing to replace its contents.
+          if (stat?.isDirectory() && additions.includes(item)) {
+            warn('missing-addition', `Directory blocks checkout of ${item}`, missingHunks, { genuineMissingAddition: true });
+            return;
+          }
+          if (!stat?.isFile()) continue;
+          if (!matchesRawCheckout(item)) {
             warn('unproven-preimage', 'Checkout conversion could change unrelated bytes');
             return;
           }
-          if (git('ls-tree', target, '--', name)) {
-            const filtered = runGit(cwd, env, ['cat-file', '--filters', `--path=${name}`, `${target}:${name}`], { encoding: 'buffer' });
+          if (git('ls-tree', target, '--', item)) {
+            const filtered = runGit(cwd, env, ['cat-file', '--filters', `--path=${item}`, `${target}:${item}`], { encoding: 'buffer' });
             const filteredBlob = runGit(cwd, env, ['hash-object', '--stdin'], { input: filtered }).trim();
-            if (filteredBlob !== git('rev-parse', `${target}:${name}`).trim()) {
+            if (filteredBlob !== git('rev-parse', `${target}:${item}`).trim()) {
               warn('unproven-preimage', 'Checkout conversion could change unrelated bytes');
               return;
             }
@@ -183,13 +200,40 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
         // --index also checks the live path against our private snapshot at apply.
         apply(update, '--index');
       };
+      if (paths.length > 1) {
+        const differing = (tree, files) => git('diff', ...diffOptions, '--name-only', '-z', tree, before, '--', ...files).split('\0').filter(Boolean);
+        const pending = differing(commit, paths);
+        if (!pending.length) continue;
+        const conflict = staged().split('\0')[0] || differing(parent, pending)[0];
+        if (conflict) {
+          warn('unproven-preimage', `Held SDK Action DTO projection with draft or staged changes in ${conflict}`);
+          continue;
+        }
+        // Packet-supplied deletions still need the author's reconciliation.
+        const held = !exactTree && pending.find(item => {
+          const landed = diff(parent, commit, item);
+          return /^deleted file mode /m.test(landed)
+            || (!renderedPaths?.has(item) && textHunks(landed).some(hunk => !hunk.newCount));
+        });
+        if (held) {
+          warn('unproven-deletion', `Held SDK Action DTO projection at deletion in ${held}`);
+          if (patchPaths?.has(held)) review.add(held);
+          continue;
+        }
+        additions = git('diff', ...diffOptions, '--name-only', '--diff-filter=A', '-z', parent, commit, '--', ...pending).split('\0').filter(Boolean);
+        applyProvenUpdate(patch(parent, commit, ...pending), commit, pending);
+        continue;
+      }
+      const checkout = diff(commit, before, name);
+      if (!checkout) continue;
+      const landed = diff(parent, commit, name);
       if (exactTree) {
         dirty = diff(parent, before, name);
         if (dirty || staged()) {
           warn('unproven-preimage', 'Checkout or staged content belongs to another change');
           continue;
         }
-        hasMissingAddition = /^new file mode /m.test(landed);
+        if (/^new file mode /m.test(landed)) additions.push(name);
         applyProvenUpdate(patch(parent, commit, name), commit);
         continue;
       }
@@ -197,7 +241,7 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
       const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
       const checkoutHunks = textHunks(checkout);
       missingHunks = landedHunks.filter(hunk => missingTextHunk(hunk, checkoutHunks));
-      hasMissingAddition = /^new file mode /m.test(landed) || missingHunks.some(hunk => hunk.newCount > 0);
+      if (/^new file mode /m.test(landed) || missingHunks.some(hunk => hunk.newCount > 0)) additions.push(name);
       const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit =>
         oldStart(edit) <= hunk.newLine && hunk.newLine <= oldStart(edit) + edit.oldCount));
       // Only a gate-rendered replacement can remove rows from an untouched
@@ -214,9 +258,9 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
           [...new Set([...missingHunks, ...remainingDeletions])]);
         // Even a clean parent may be an intentional origin-only reversal. Ask
         // the patch owner to review it without authorizing any checkout write.
-        if (patchPaths?.has(name) && hasMissingAddition && !nonTextChange.test(landed)) {
+        if (patchPaths?.has(name) && additions.length && !nonTextChange.test(landed)) {
           try {
-            if (!diff(parent, before, name) && !staged() && fs.lstatSync(file).isFile() && matchesRawCheckout()) {
+            if (!diff(parent, before, name) && !staged() && fs.lstatSync(file).isFile() && matchesRawCheckout(name)) {
               review.add(name);
             }
           } catch (error) {
@@ -260,7 +304,7 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
       }
       applyProvenUpdate(update, merged);
     } catch (error) {
-      const isGenuineAddition = !dirty && hasMissingAddition;
+      const isGenuineAddition = !dirty && additions.length > 0;
       warn(isGenuineAddition ? 'missing-addition' : 'unproven-preimage',
         [missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '),
         missingHunks, { genuineMissingAddition: isGenuineAddition });

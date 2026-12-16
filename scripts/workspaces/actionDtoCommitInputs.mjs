@@ -15,8 +15,12 @@ const PROTOCOL_ACTION_OUTPUTS = new Set([
   'packages/protocol/src/tools/autoApprovedNames.generated.ts',
 ]);
 
+export function isSdkActionDtoOutput(path) {
+  return SDK_ACTION_OUTPUT.test(path);
+}
+
 export function isActionDtoOutput(path) {
-  return SDK_ACTION_OUTPUT.test(path) || PROTOCOL_ACTION_OUTPUTS.has(path);
+  return isSdkActionDtoOutput(path) || PROTOCOL_ACTION_OUTPUTS.has(path);
 }
 
 export function sdkApiPathsTouched(paths) {

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { commitFromPrivateIndex } from './commitFromPrivateIndex.mjs';
+import { commitFromPrivateIndex, reconcileExactTreeCheckout } from './commitFromPrivateIndex.mjs';
 import { BOARD_PATH, readBoardHeadings } from '../board/postBoardEntry.mjs';
 import { finalizeFrozenCommit, runCommitGate } from '../workspaces/commitGate.mjs';
 
@@ -15,14 +15,14 @@ import { finalizeFrozenCommit, runCommitGate } from '../workspaces/commitGate.mj
 // The commit lock is flock(1); hosts without it (native Windows, stock macOS) run no commit wrapper and take a plain CAS.
 const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).error?.code !== 'ENOENT';
 
-function fixture(t) {
+function fixture(t, { initialBranch } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'private-index-test-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const env = { ...process.env };
   delete env.GIT_INDEX_FILE;
   const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' });
   const write = (name, value) => fs.writeFileSync(path.join(cwd, name), value);
-  git('init', '-q');
+  git('init', '-q', ...(initialBranch ? ['-b', initialBranch] : []));
   git('config', 'user.name', 'Fixture Author');
   git('config', 'user.email', 'fixture@example.invalid');
   for (const name of ['changed', 'deleted', 'unrelated']) write(name, 'base\n');
@@ -990,10 +990,12 @@ export const actions = ${JSON.stringify(actions)};
   assert.equal(fs.readFileSync(path.join(f.cwd, projection), 'utf8'), output(['second Action']));
 });
 
-test('an approval schema packet lands with its Action DTO projection', { skip: !hasFlock }, async t => {
-  const f = fixture(t);
+function approvalProjection(t) {
+  const f = fixture(t, { initialBranch: 'v0.3' });
+  f.write('message', 'fix: publish approval schema\n\nLane: FIXTURE-REPLAY\n');
   const source = 'packages/protocol/src/approvals/fixture.ts';
   const projection = 'packages/plugin-sdk/src/actions/dtos/approvalsActionDtos.generated.ts';
+  const shapes = 'packages/plugin-sdk/src/actions/dtos/pluginActionDtoShapes.generated.ts';
   const generator = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
   const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
   const policyWriter = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
@@ -1003,19 +1005,26 @@ test('an approval schema packet lands with its Action DTO projection', { skip: !
     'packages/protocol/package.json': '@happier-dev/protocol',
     'packages/plugin-sdk/package.json': '@happier-dev/plugin-sdk',
   };
-  const tracked = [source, projection, map, generator, policyWriter, runtime, ...Object.keys(manifests)];
+  const tracked = [source, projection, shapes, map, generator, policyWriter, runtime, ...Object.keys(manifests)];
   for (const name of tracked) fs.mkdirSync(path.dirname(path.join(f.cwd, name)), { recursive: true });
   for (const [manifest, name] of Object.entries(manifests)) f.write(manifest, JSON.stringify({ name }));
   f.write(runtime, 'export {};');
   f.write(policyWriter, 'export function writeEmbeddedFeaturePolicies() {}');
   f.write(map, 'export const version = 1;\n');
   f.write(source, 'export const version = 1;\n');
-  f.write(projection, 'export const version = 1;\n');
+  const consumer = "export type { Shape1 } from './pluginActionDtoShapes.generated.js';\n";
+  const declarations = 'export type Shape1 = string;\n';
+  f.write(projection, consumer);
+  f.write(shapes, declarations);
   f.write(generator, `
     import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
     import { resolve } from 'node:path';
-    const outputs = ['${projection}', '${map}'].map(path => resolve('..', '..', path));
-    for (const file of outputs) writeFileSync(file, readFileSync('../../${source}'));
+    const outputs = ['${projection}', '${map}', '${shapes}'].map(path => resolve('..', '..', path));
+    const source = readFileSync('../../${source}', 'utf8');
+    const version = source.match(/version = (\\d+)/)[1];
+    writeFileSync(outputs[0], ${JSON.stringify(consumer)}.replace('Shape1', 'Shape' + version));
+    writeFileSync(outputs[1], source);
+    writeFileSync(outputs[2], ${JSON.stringify(declarations)}.replace('Shape1', 'Shape' + version));
     mkdirSync('node_modules/.cache', { recursive: true });
     writeFileSync('node_modules/.cache/happier-action-type-map.json',
       JSON.stringify({ version: 1, outputPath: outputs[1], outputDigests: outputs.map(path => [path, 'fixture']) }));
@@ -1023,11 +1032,71 @@ test('an approval schema packet lands with its Action DTO projection', { skip: !
   f.git('add', '--', ...tracked);
   f.git('commit', '-qm', 'test: paired Action source and projection');
   f.write(source, 'export const version = 2;\n');
+  return { f, source, projection, shapes, map, consumer, declarations };
+}
 
+test('an approval schema packet lands with its Action DTO projection', { skip: !hasFlock }, async t => {
+  const { f, source, projection, shapes, map, consumer, declarations } = approvalProjection(t);
   const commit = await commitFromPrivateIndex({ ...f, paths: [source] });
 
   assert.equal(f.git('show', `${commit}:${source}`), 'export const version = 2;\n');
-  assert.equal(f.git('show', `${commit}:${projection}`), 'export const version = 2;\n');
+  for (const [file, expected] of [[projection, consumer.replace('Shape1', 'Shape2')],
+    [shapes, declarations.replace('Shape1', 'Shape2')], [map, 'export const version = 2;\n']]) {
+    assert.equal(f.git('show', `${commit}:${file}`), expected);
+    assert.equal(fs.readFileSync(path.join(f.cwd, file), 'utf8'), expected);
+  }
+});
+
+for (const conflict of ['declarations', 'consumer', 'staged consumer']) {
+  test(`an approval schema packet keeps the checkout coherent with draft ${conflict}`, { skip: !hasFlock }, async t => {
+    const { f, source, projection, shapes, map, consumer, declarations } = approvalProjection(t);
+    const draft = conflict === 'declarations' ? shapes : projection;
+    const contents = conflict === 'declarations'
+      ? 'export type Shape1 = number;\n'
+      : "export type { Shape1 as Local } from './pluginActionDtoShapes.generated.js';\n";
+    f.write(draft, contents);
+    if (conflict === 'staged consumer') {
+      f.git('add', '--', draft);
+      f.write(draft, consumer);
+    }
+
+    const commit = await commitFromPrivateIndex({ ...f, paths: [source] });
+    assert.equal(f.git('show', `${commit}:${projection}`), consumer.replace('Shape1', 'Shape2'));
+    assert.equal(f.git('show', `${commit}:${shapes}`), declarations.replace('Shape1', 'Shape2'));
+    if (conflict === 'staged consumer') assert.equal(f.git('show', ':' + draft), contents);
+    const read = file => fs.readFileSync(path.join(f.cwd, file), 'utf8');
+    assert.equal(read(shapes), conflict === 'declarations' ? contents : declarations);
+    assert.equal(read(projection), conflict === 'consumer' ? contents : consumer);
+    assert.equal(read(map), 'export const version = 1;\n');
+  });
+}
+
+test('an SDK projection blocked at apply reports the missing new shard, not its clean sibling', async t => {
+  const f = fixture(t);
+  const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+  const added = 'packages/plugin-sdk/src/actions/dtos/approvalsActionDtos.generated.ts';
+  fs.mkdirSync(path.join(f.cwd, path.dirname(added)), { recursive: true });
+  fs.mkdirSync(path.join(f.cwd, path.dirname(BOARD_PATH)), { recursive: true });
+  f.write(BOARD_PATH, '# Board\n');
+  f.write(map, 'export {};\n');
+  f.git('add', '--', map);
+  f.git('commit', '-qm', 'test: original SDK map');
+  f.write(map, "export * from './dtos/approvalsActionDtos.generated.js';\n");
+  f.write(added, 'export type Approval = string;\n');
+  f.git('add', '--', map, added);
+  f.git('commit', '-qm', 'test: add Action shard\n\nLane: FIXTURE-REPLAY\n');
+  f.write(map, 'export {};\n');
+  fs.unlinkSync(path.join(f.cwd, added));
+  fs.mkdirSync(path.join(f.cwd, added));
+  f.write(added + '/occupant', 'keep\n');
+
+  await reconcileExactTreeCheckout({ repo: f.cwd, commit: f.git('rev-parse', 'HEAD').trim() });
+
+  const board = fs.readFileSync(path.join(f.cwd, BOARD_PATH), 'utf8');
+  assert.ok(board.includes(added), board);
+  assert.ok(!board.includes(map), board);
+  assert.equal(fs.readFileSync(path.join(f.cwd, map), 'utf8'), 'export {};\n');
+  assert.equal(fs.readFileSync(path.join(f.cwd, added, 'occupant'), 'utf8'), 'keep\n');
 });
 
 function treeGraphReplayFixture(t, { uiGraph = false, winnerInput = 'apps/cli/src/index.mjs' } = {}) {
