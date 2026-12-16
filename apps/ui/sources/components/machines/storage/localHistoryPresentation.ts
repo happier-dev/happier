@@ -21,8 +21,19 @@ export function describeNeverRetention(label: string, days: number): string {
 }
 
 export function readNeverRetentionChoice(retention: LocalHistorySourceStatus['retention']) {
-    if (!retention?.writable || retention.never || retention.neverDays === null) return null;
-    return { currentDays: retention.currentDays ?? retention.defaultDays, neverDays: retention.neverDays };
+    const choice = readRetentionChoices(retention);
+    if (!choice || choice.never || choice.neverDays === null) return null;
+    return { currentDays: choice.currentDays, neverDays: choice.neverDays };
+}
+
+/** The row's period choices: the Agent's presets and, where it has one, Never. Null while the period is not ours to change. */
+export function readRetentionChoices(retention: LocalHistorySourceStatus['retention']) {
+    if (!retention?.writable) return null;
+    const currentDays = retention.currentDays ?? retention.defaultDays;
+    return {
+        currentDays, never: retention.never, expectedCurrentDays: retention.currentDays,
+        selectedId: retention.never ? 'never' : String(currentDays), presets: retention.presets, neverDays: retention.neverDays,
+    };
 }
 
 export function formatLocalHistoryCount(count: number): string {

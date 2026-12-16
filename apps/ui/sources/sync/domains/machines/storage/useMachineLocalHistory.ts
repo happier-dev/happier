@@ -7,6 +7,7 @@ import {
     LocalHistorySessionsListResultV1Schema,
     LocalHistoryStatusResultV1Schema,
     type LocalHistoryItemV1,
+    type LocalHistoryRetentionSetInputV1,
     type LocalHistorySessionsListInputV1,
     type LocalHistorySourceV1,
     type LocalHistoryStatusInputV1,
@@ -21,6 +22,7 @@ import { useMachineStorageTarget, type MachineStorageHookInput } from './useMach
 type WithoutTarget<T> = Omit<T, 'machineId' | 'serverId'>;
 export type LocalHistoryQuery = WithoutTarget<LocalHistorySessionsListInputV1>;
 type RetentionQuery = WithoutTarget<LocalHistoryStatusInputV1>;
+type RetentionChange = WithoutTarget<LocalHistoryRetentionSetInputV1>;
 
 export function readLocalHistoryStatus(target: MachineStorageReadInput, query: RetentionQuery) {
     return requestMachineStorageAction(target, LOCAL_HISTORY_ACTION.status, query, LocalHistoryStatusResultV1Schema);
@@ -44,15 +46,21 @@ export function useMachineKeptReviewDate(target: MachineStorageHookInput): numbe
 
 export function useMachineLocalHistory(target: MachineStorageHookInput) {
     const { key, enabled, offline } = useMachineStorageTarget(target);
-    return React.useMemo(() => ({
-        key, enabled, offline,
-        keep: (items: readonly LocalHistoryItemV1[]) =>
-            requestMachineStorageAction(key, LOCAL_HISTORY_ACTION.keep, { items }, LocalHistoryItemsResultV1Schema),
-        letGo: (items: readonly LocalHistoryItemV1[]) =>
-            requestMachineStorageAction({ ...key, reviewedByPerson: true }, LOCAL_HISTORY_ACTION.letGo, { items }, LocalHistoryItemsResultV1Schema),
-        setNever: (source: LocalHistorySourceV1) =>
-            requestMachineStorageAction(key, LOCAL_HISTORY_ACTION.setRetention, { source, days: 'never' }, LocalHistoryRetentionSetResultV1Schema),
-    }), [enabled, key, offline]);
+    return React.useMemo(() => {
+        // A shorter period reaches the machine only after the person confirmed its count (`reviewedByPerson`).
+        const setRetention = (change: RetentionChange, reviewedByPerson = false) => requestMachineStorageAction(
+            { ...key, reviewedByPerson }, LOCAL_HISTORY_ACTION.setRetention, change, LocalHistoryRetentionSetResultV1Schema);
+        return {
+            key, enabled, offline,
+            keep: (items: readonly LocalHistoryItemV1[]) =>
+                requestMachineStorageAction(key, LOCAL_HISTORY_ACTION.keep, { items }, LocalHistoryItemsResultV1Schema),
+            letGo: (items: readonly LocalHistoryItemV1[]) =>
+                requestMachineStorageAction({ ...key, reviewedByPerson: true }, LOCAL_HISTORY_ACTION.letGo, { items }, LocalHistoryItemsResultV1Schema),
+            previewRetention: (source: LocalHistorySourceV1, days: number) => readLocalHistoryStatus(key, { retentionPreview: { source, days } }),
+            setRetention,
+            setNever: (source: LocalHistorySourceV1) => setRetention({ source, days: 'never' }),
+        };
+    }, [enabled, key, offline]);
 }
 
 type LocalHistoryRead<T> = Readonly<{

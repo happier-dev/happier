@@ -18,7 +18,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { Modal } from '@/modal';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { useMachineKeptReviewDate, useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryPage, useLocalHistoryTotals, type LocalHistoryQuery } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { t } from '@/text';
@@ -26,7 +25,7 @@ import { t } from '@/text';
 import { AgentRetentionRow } from './AgentRetentionRow';
 import { StorageKeptReviewDate } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
-import { formatLocalHistoryCount, localHistoryFailureMessage, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import { formatLocalHistoryCount, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StoragePageHead } from './StoragePageHead';
 import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure, formatStorageSize } from './storageViewModel';
@@ -60,16 +59,11 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
         list.retry();
         due.retry();
     };
-    const setNever = async (source: LocalHistorySourceStatus['source']) => {
-        const result = await target.setNever(source);
-        if (!result.ok) {
-            Modal.alert(t('machineStorage.localHistory.changeFailed'), localHistoryFailureMessage(result));
-            return;
-        }
+    const onRetentionChanged = (source: LocalHistorySourceStatus['source'], change: Readonly<{ currentDays: number | null; never: boolean }>) => {
         const key = localHistorySourceKey(source);
         totals.update(value => ({ ...value, sources: value.sources.map(row =>
             row.retention && localHistorySourceKey(row.source) === key
-                ? { ...row, retention: { ...row.retention, ...result.value } }
+                ? { ...row, retention: { ...row.retention, ...change } }
                 : row) }));
         list.retry();
         due.retry();
@@ -133,7 +127,7 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
                     ) : null}
                     {sources.length ? (
                         <ItemGroup title={t('machineStorage.localHistory.retentionTitle')}>
-                            {sources.map(row => <AgentRetentionRow key={localHistorySourceKey(row.source)} row={row} onSetNever={setNever} />)}
+                            {sources.map(row => <AgentRetentionRow key={localHistorySourceKey(row.source)} row={row} target={target} onRetentionChanged={onRetentionChanged} onRetentionStale={refresh} />)}
                         </ItemGroup>
                     ) : null}
                     <ItemGroup title={t('machineStorage.localHistory.sessionsTitle')} surface="none">

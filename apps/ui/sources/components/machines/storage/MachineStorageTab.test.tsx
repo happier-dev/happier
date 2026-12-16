@@ -330,6 +330,121 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.databaseDelete'));
     });
 
+    it('lengthens Claude retention at once and shortens it only after the person confirms how many logs go', async () => {
+        const claude = { agentId: 'claude', sourceKey: 'native' };
+        let retention = { currentDays: 365, never: false, defaultDays: 30, minDays: 1, presets: [30, 90, 365, 3650], neverDays: 36500, writable: true };
+        const status = (): LocalHistoryStatusResultV1 => ({
+            sources: [{ source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 6, sizeBytes: 600, retention }],
+            keptDueAtMs: null,
+        });
+        const previews: unknown[] = [];
+        const writes: unknown[] = [];
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) {
+                if (!rpc.payload?.retentionPreview) return status();
+                previews.push(rpc.payload.retentionPreview);
+                return { ...status(), retentionPreviewCount: 4 };
+            }
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [], nextCursor: null, totalCount: 0 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.setRetention) {
+                writes.push(rpc.payload);
+                retention = { ...retention, currentDays: rpc.payload?.days as number };
+                return { currentDays: retention.currentDays, never: false };
+            }
+        });
+        const period = 'local-history-retention-claude-native-period';
+        const choose = async (id: string) => {
+            await vi.waitFor(() => expect(screen.findByTestId(`${period}.trigger`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${period}.trigger`);
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(`${period}:${id}`)).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync(`${period}:${id}`);
+        };
+        const periodText = (days: number) => t('machineStorage.localHistory.retentionDays', {
+            label: 'Claude Code', days: t('machineStorage.localHistory.days', { days }),
+        });
+        modal.current!.spies.confirm.mockClear();
+
+        await choose('3650');
+        await vi.waitFor(() => expect(writes).toMatchObject([{ source: claude, days: 3650, expectedCurrentDays: 365 }]));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(3650)));
+        expect(previews).toEqual([]);
+        expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
+
+        const shorten = t('machineStorage.localHistory.shorten', {
+            label: 'Claude Code', days: t('machineStorage.localHistory.days', { days: 30 }), count: 4,
+        });
+        modal.current!.spies.confirm.mockResolvedValueOnce(false);
+        await choose('30');
+        await vi.waitFor(() => expect(modal.current!.spies.confirm).toHaveBeenCalledTimes(1));
+        expect(previews).toMatchObject([{ source: claude, days: 30 }]);
+        expect(modal.current!.spies.confirm.mock.calls[0]?.[1]).toBe(shorten);
+        expect(writes).toHaveLength(1);
+
+        modal.current!.spies.confirm.mockResolvedValueOnce(true);
+        await choose('30');
+        await vi.waitFor(() => expect(writes).toMatchObject([{ days: 3650 }, { source: claude, days: 30, expectedCurrentDays: 3650 }]));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(30)));
+        expect(modal.current!.spies.confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('says Claude retention changed, shows the new period and saves against it on the next choice', async () => {
+        const claude = { agentId: 'claude', sourceKey: 'native' };
+        let retention = { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30, 90, 365], neverDays: 36500, writable: true };
+        let statusReads = 0;
+        const writes: unknown[] = [];
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) {
+                statusReads += 1;
+                return { sources: [{ source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null,
+                    count: 2, sizeBytes: 200, retention }], keptDueAtMs: null } satisfies LocalHistoryStatusResultV1;
+            }
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [], nextCursor: null, totalCount: 0 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.setRetention) {
+                writes.push(rpc.payload);
+                if (rpc.payload?.expectedCurrentDays !== retention.currentDays) {
+                    throw new RpcError('Local History retention changed', 'local_history_policy_changed');
+                }
+                retention = { ...retention, currentDays: rpc.payload?.days as number };
+                return { currentDays: retention.currentDays, never: false };
+            }
+        });
+        const period = 'local-history-retention-claude-native-period';
+        const choose = async (id: string) => {
+            await vi.waitFor(() => expect(screen.findByTestId(`${period}.trigger`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${period}.trigger`);
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(`${period}:${id}`)).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync(`${period}:${id}`);
+        };
+        const periodText = (days: number) => t('machineStorage.localHistory.retentionDays', {
+            label: 'Claude Code', days: t('machineStorage.localHistory.days', { days }),
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(30)));
+        const readsBefore = statusReads;
+        modal.current!.spies.alert.mockClear();
+        // Claude itself moved the period to 90 days after the page showed 30.
+        retention = { ...retention, currentDays: 90 };
+
+        await choose('365');
+        await vi.waitFor(() => expect(modal.current!.spies.alert.mock.calls.at(-1)?.[1]).toBe(t('machineStorage.localHistory.changed')), { timeout: 5_000 });
+        await vi.waitFor(() => expect(statusReads).toBeGreaterThan(readsBefore), { timeout: 5_000 });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(90)));
+
+        await choose('365');
+        await vi.waitFor(() => expect(writes).toMatchObject([
+            { source: claude, days: 365, expectedCurrentDays: 30 },
+            { source: claude, days: 365, expectedCurrentDays: 90 },
+        ]));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(365)));
+    });
+
     it('shows a source refusal alongside healthy Local History entries', async () => {
         const claude = { agentId: 'claude', sourceKey: 'native' };
         const opencode = { agentId: 'opencode', sourceKey: 'managed' };

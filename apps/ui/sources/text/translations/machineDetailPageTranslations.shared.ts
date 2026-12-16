@@ -68,7 +68,7 @@ export const localHistory = {
     managed: 'Managed by a retention policy.',
     unreadable: 'The agent’s retention settings couldn’t be read.',
     shortenTitle: 'Shorten retention?',
-    shorten: ({ label, days, count }: { label: string; days: string; count: number }) => `${label} would remove ${count.toLocaleString()} ${count === 1 ? 'session' : 'sessions'} with a retention period of ${days}. The agent removes these logs permanently.`,
+    shorten: ({ label, days, count }: { label: string; days: string; count: number }) => `${label} would remove ${count.toLocaleString()} ${count === 1 ? 'session' : 'sessions'} with a retention period of ${days}, including any you kept. The agent removes these logs permanently.`,
     shortenConfirm: 'Shorten retention',
     changeFailed: 'Couldn’t save this change',
     approvalRequested: 'This change is waiting for approval.',
