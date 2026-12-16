@@ -1,15 +1,23 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAccountEncryptionCurrentnessFixture, createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMockSession, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { createExecutionRunPendingInputConsumer } from '@/agent/runtime/bridges/executionRun/pending/executionRunPendingInputConsumer';
+import { createRetainedPendingHome } from '@/agent/runtime/bridges/executionRun/testkit/retainedPendingHome';
+import { createDeferred } from '@/testkit/async/deferred';
+import { enqueuePendingExecutionRunMessageViaHttp } from './pendingQueueV2Transport';
 import { createSessionScopedSocket, createSessionScopedSocketConnection } from './sockets';
 import { ApiSessionClient } from './sessionClient';
-import { publishServerHttpRuntimeOrigin, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { publishServerHttpRuntimeOrigin, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -38,6 +46,7 @@ describe('ApiSessionClient injected transport', () => {
     let client: ApiSessionClient | undefined;
     beforeEach(() => {
         vi.mocked(axios.get).mockReset().mockResolvedValue({ status: 404, data: {} });
+        vi.mocked(axios.post).mockReset();
         readStoredCredentials.mockReset().mockResolvedValue(null);
         mockIo.mockReset().mockImplementation(() => createApiSessionSocketStub());
         vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })));
@@ -289,6 +298,223 @@ describe('ApiSessionClient injected transport', () => {
             materialized: 0, stoppedReason: 'materialization_blocked',
         });
         expect(snapshotReads(), 'the uninterrupted Session socket already keeps Pending current').toBe(readsBeforeDrain);
+    });
+
+    async function startExecutionRunPendingTest({ accountAvailable = true, holdReconnectContract = false } = {}) {
+        const sessionId = 'c123456789012345678901234';
+        const serverId = 'run-pending-idle-home';
+        const machineId = 'run-pending-idle-machine';
+        const serverUrl = 'https://run-pending-idle.example.test';
+        const credentials = { token: 'run-pending-idle-token', encryption: null };
+        const metadata = createTestMetadata({ machineId });
+        const recipient = { kind: 'execution_run' as const, runId: 'run-idle' };
+        const sidechainId = 'run-idle-sidechain';
+        const localId = 'run-idle-queued-input';
+        const sessionSockets: ReturnType<typeof createApiSessionSocketStub>[] = [];
+        const accountSocket = createApiSessionSocketStub();
+        if (!accountAvailable) accountSocket.connect.mockReturnValue(accountSocket);
+        const transcript = createSessionTranscriptHomeStub();
+        const reconnectContractProbe = vi.fn();
+        const releaseReconnectContract = createDeferred();
+        const requests: { socketId: string; localId: string | null }[] = [];
+        const deliveredPushes: number[] = [];
+        let pendingVersion = 0;
+        const home = createRetainedPendingHome({
+            sessionId, authorAccountId: 'account-1',
+            inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({ v: 1,
+                issuer: 'authenticatedAccount', actorAccountId: 'account-1', sessionRelationship: 'owner',
+                admittedTarget: { homeId: serverId, accountId: 'account-1', sessionId, machineId, installationId: 'run-idle-installation' },
+            }),
+            onMaterialize: request => expect(request).toMatchObject({ recipient, sidechainId }),
+            onEnqueued: (runId, version) => {
+                pendingVersion = version;
+                const socket = sessionSockets.find(socket => socket.connected);
+                if (!socket) return;
+                // The exact HTTP enqueue publishes the owner frame with the Run recipient and
+                // queued Run IDs. It advances the Session revision without adding main input.
+                socket.trigger('update', UpdateContainerSchema.parse({
+                    id: 'target-pending-changed', seq: 1, createdAt: 1,
+                    body: { t: 'pending-changed', sid: sessionId, sessionId,
+                        recipient: { kind: 'execution_run', runId }, pendingExecutionRunIds: [runId],
+                        pendingCount: 0, pendingBlockedCount: 0, pendingVersion,
+                        changedByAccountId: 'account-1', meaningfulActivityAt: 1, pendingActivationAuthorization: null },
+                }));
+                deliveredPushes.push(pendingVersion);
+            },
+            commit: input => ({ ...input, id: 'run-idle-committed-message', seq: 1, createdAt: 1, updatedAt: 1 }),
+        });
+        const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
+            serverIdentity: { serverIdentityId: serverId },
+            session: { pendingInput: { protocolVersion: 3 }, runtimeActivity: { protocolVersion: 2 },
+                publisherAuthority: { protocolVersion: 1 } },
+        } });
+        vi.stubGlobal('fetch', async () => Response.json(features));
+        const currentnessPath = '/v1/account/encryption/currentness';
+        const sessionPath = `/v2/sessions/${sessionId}`;
+        const snapshotReads: string[] = [];
+        const networkTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+        vi.mocked(axios.get).mockImplementation(async (url, options) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/auth/ping') {
+                expect(options?.headers).toMatchObject({ Authorization: `Bearer ${credentials.token}` });
+                return { status: 200, data: { ok: true } };
+            }
+            if (path === currentnessPath || path === sessionPath) {
+                snapshotReads.push(path);
+                // The HTTP boundary yields so an erroneous request cycle cannot starve the test.
+                await networkTurn();
+            }
+            if (path === currentnessPath) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            if (path === sessionPath) return { status: 200, data: { session: createSessionRecordFixture({
+                id: sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify(metadata),
+                metadataVersion: 1, pendingCount: 0, pendingBlockedCount: 0, pendingVersion,
+                ...(home.readPending(recipient.runId) ? { pendingExecutionRunIds: [recipient.runId] } : {}),
+            }) } };
+            if (path === '/v1/account/profile' && accountAvailable) return { status: 200, data: { id: 'account-1' } };
+            if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
+            if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { messages: [] } };
+            return { status: 404, data: {} };
+        });
+        const enqueuePath = `${sessionPath}/execution-runs/${recipient.runId}/pending`;
+        vi.mocked(axios.post).mockImplementation(async (url, body) =>
+            new URL(String(url)).pathname === enqueuePath
+                ? { status: 200, data: home.enqueue(recipient.runId, body) }
+                : { status: 404, data: {} });
+        const enqueue = () => runWithServerHttpBaseUrl(serverUrl, () => enqueuePendingExecutionRunMessageViaHttp({
+            token: credentials.token, sessionId, recipient, executionAuthority: 'present_user',
+            body: { v: 1, localId, targetMachineId: machineId, content: { t: 'plain', v: {
+                role: 'user', content: { type: 'text', text: 'Input for the retained Run' },
+            } } },
+        }));
+        const connected = vi.fn();
+        const session = client = new ApiSessionClient(credentials.token, createPlainSessionFixture({
+            id: sessionId, metadata, metadataVersion: 1,
+        }), {
+            localMachineId: machineId, metadataAuthority: { kind: 'owner', credentials }, durableMutationDeliveryInitiallyActive: false,
+            onSessionFollowInvalidated: connected,
+            transport: { serverId, serverUrl, createSessionSocketTransport: () => {
+                const socket = createApiSessionSocketStub({ id: `session-${sessionSockets.length + 1}`,
+                    emitWithAck: (event, payload, source) => {
+                        if (holdReconnectContract && source.id !== 'session-1' && event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+                            reconnectContractProbe();
+                            return releaseReconnectContract.promise.then(() => transcript.answer(event, payload));
+                        }
+                        if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
+                            requests.push({ socketId: source.id, localId: home.readPending(recipient.runId)?.localId ?? null });
+                        }
+                        return home.answer(event, payload) ?? transcript.answer(event, payload)
+                            ?? resolveApiSessionSocketDefaultAck(event, payload);
+                    },
+                });
+                sessionSockets.push(socket);
+                return { socket: socket as never, transport: createSocketTransportAdapter(socket) };
+            }, createAccountUpdatesSocket: () => accountSocket as never },
+        });
+        await vi.waitFor(() => expect(connected).toHaveBeenCalledTimes(1));
+        await session.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
+        expect(session.getPendingQueueState()).toMatchObject({ known: true, pendingCount: 0, pendingVersion: 0 });
+        snapshotReads.length = 0;
+        const waits: Promise<boolean>[] = [];
+        const wakeResults: boolean[] = [];
+        const deliver = vi.fn(async () => ({ status: 'admitted' as const }));
+        const consumer = createExecutionRunPendingInputConsumer({
+            recipient, sidechainId, isCurrent: () => true,
+            bindPendingInput: binding => {
+                const port = session.bindExecutionRunPendingInput(binding);
+                return { ...port, waitForMetadataUpdate: signal => {
+                    const wait = port.waitForMetadataUpdate(signal);
+                    waits.push(wait);
+                    void wait.then(changed => wakeResults.push(changed));
+                    return wait;
+                } };
+            },
+            getMetadataSnapshot: () => session.getMetadataSnapshot(),
+            readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
+            delivery: { deliver },
+        });
+        return { session, consumer, accountSocket, sessionSockets, connected, requests, deliveredPushes, waits,
+            wakeResults, deliver, snapshotReads, currentnessPath, sessionPath, localId, enqueue, networkTurn,
+            reconnectContractProbe, releaseReconnectContract };
+    }
+
+    it('parks empty Execution Run Pending until the owner socket push, without Account demand', async () => {
+        const run = await startExecutionRunPendingTest();
+        try {
+            await vi.waitFor(() => expect(run.requests.length).toBeGreaterThan(0));
+            await run.networkTurn();
+            expect({ requests: run.requests, reads: run.snapshotReads, arms: run.waits.length, wakes: run.wakeResults,
+                accountOpens: run.accountSocket.connect.mock.calls.length }).toEqual({
+                requests: [{ socketId: 'session-1', localId: null }], reads: [], arms: 1, wakes: [], accountOpens: 0,
+            });
+
+            await run.session.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
+            await run.networkTurn();
+            expect(run.snapshotReads).toEqual([run.currentnessPath, run.sessionPath]);
+            expect(run.requests).toHaveLength(1);
+            expect(run.waits).toHaveLength(1);
+            expect(run.wakeResults).toEqual([]);
+
+            await expect(run.enqueue()).resolves.toMatchObject({ didWrite: true });
+            await vi.waitFor(() => expect(run.deliver).toHaveBeenCalledWith(expect.objectContaining({ localId: run.localId })));
+            expect(run.deliveredPushes).toEqual([1]);
+            expect(run.session.getPendingQueueState()).toMatchObject({ known: true, pendingCount: 0, pendingVersion: 1 });
+            expect(run.requests).toEqual([{ socketId: 'session-1', localId: null }, { socketId: 'session-1', localId: run.localId }]);
+            expect(run.deliver).toHaveBeenCalledTimes(1);
+        } finally {
+            await run.consumer.dispose();
+        }
+    });
+
+    it('reads saved Execution Run Pending once when the replacement Session contract becomes usable', async () => {
+        // An unavailable Account connection cannot recover this exact Session target.
+        const run = await startExecutionRunPendingTest({ accountAvailable: false, holdReconnectContract: true });
+        try {
+            await vi.waitFor(() => expect(run.requests).toEqual([{ socketId: 'session-1', localId: null }]));
+            const [initialSocket] = run.sessionSockets;
+            initialSocket.connected = false;
+            initialSocket.trigger('disconnect', 'transport close');
+            await expect(run.enqueue()).resolves.toMatchObject({ didWrite: true });
+            expect(run.deliveredPushes).toEqual([]);
+            await vi.waitFor(() => expect(run.reconnectContractProbe, 'replacement Session contract probe').toHaveBeenCalledTimes(1));
+            expect(run.requests).toEqual([{ socketId: 'session-1', localId: null }]);
+            expect(run.deliver).not.toHaveBeenCalled();
+            run.releaseReconnectContract.resolve();
+            await vi.waitFor(() => expect(run.connected).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(run.deliver).toHaveBeenCalledWith(expect.objectContaining({ localId: run.localId })));
+            await run.networkTurn();
+            expect(run.requests).toEqual([{ socketId: 'session-1', localId: null }, { socketId: 'session-2', localId: run.localId }]);
+            expect(run.deliver).toHaveBeenCalledTimes(1);
+            expect(run.snapshotReads).toEqual([]);
+            expect(run.accountSocket.connect).not.toHaveBeenCalled();
+        } finally {
+            run.releaseReconnectContract.resolve();
+            await run.consumer.dispose();
+        }
+    });
+
+    it.each(['Run', 'Session'] as const)('settles an exact Pending wait when its %s retires', async subject => {
+        const run = await startExecutionRunPendingTest({ accountAvailable: false });
+        try {
+            await vi.waitFor(() => expect(run.requests).toEqual([{ socketId: 'session-1', localId: null }]));
+            const [parked] = run.waits;
+            expect(parked).toBeDefined();
+            expect(run.wakeResults).toEqual([]);
+            if (subject === 'Run') {
+                await run.consumer.dispose();
+                // A new Pending write still reaches the live Session, but its old Run lease has retired.
+                await expect(run.enqueue()).resolves.toMatchObject({ didWrite: true });
+                expect(run.deliveredPushes).toEqual([1]);
+                expect(run.session.getPendingQueueState()).toMatchObject({ known: true, pendingCount: 0, pendingVersion: 1 });
+            } else {
+                await run.session.close();
+            }
+            await expect(parked).resolves.toBe(false);
+            await run.networkTurn();
+            expect(run.requests).toHaveLength(1);
+            expect(run.deliver).not.toHaveBeenCalled();
+        } finally {
+            await run.consumer.dispose();
+        }
     });
 
     it('delivers a late committed prompt by push after an empty startup catch-up', async () => {

@@ -514,12 +514,14 @@ function reportPendingMaterializationDiagnosticPhase(
     }
 }
 
+type MetadataUpdateWaitScope = 'with-account-recovery' | 'session-only';
+
 export type SessionClientInteractionApi = Readonly<{
     getPendingMessageEditHoldIds: () => readonly string[] | null;
-    hasMetadataWaiters: () => boolean;
+    hasAccountMetadataWaiters: () => boolean;
     reconcileSessionInputForProviderDispatch: (input: SessionInputProviderDispatchReconciliation) => Promise<SessionInputProviderDispatchAdmission>;
     onUserMessage: (callback: SessionProviderInputConsumer) => void;
-    waitForMetadataUpdate: (abortSignal?: AbortSignal) => Promise<boolean>;
+    waitForMetadataUpdate: (abortSignal?: AbortSignal, scope?: MetadataUpdateWaitScope) => Promise<boolean>;
     ensureMetadataSnapshot: (opts?: { timeoutMs?: number; abortSignal?: AbortSignal }) => Promise<Metadata | null>;
     refreshSessionSnapshotFromServerBestEffort: (opts?: { reason?: SessionSnapshotRefreshReason }) => Promise<void>;
     refreshSessionSnapshotFromServerRequired: (opts?: { reason?: SessionSnapshotRefreshReason }) => Promise<void>;
@@ -628,7 +630,7 @@ export function createSessionClientInteractionApi(
     };
     const serverUrl = deps.serverUrl ?? resolveServerHttpBaseUrl();
     const metadataWaitAbortController = new AbortController();
-    let activeMetadataWaiters = 0;
+    let activeAccountMetadataWaiters = 0;
     // Rows this client's Session key cannot open. Retrying cannot succeed under
     // the same key, so a row is classified once per key and not re-polled.
     let undecryptablePending: { crypto: SessionStoredContentCryptoContext; localIds: Set<string> } | null = null;
@@ -967,7 +969,7 @@ export function createSessionClientInteractionApi(
 
     return {
         getPendingMessageEditHoldIds: () => pendingMessageEditHoldIds,
-        hasMetadataWaiters: () => activeMetadataWaiters > 0,
+        hasAccountMetadataWaiters: () => activeAccountMetadataWaiters > 0,
         async materializeNextExecutionRunPendingMessageSafely(target, opts = {}) {
             if (!target.isCurrent() || deps.getClosed()) return { type: 'no_pending' };
             return (await runMaterializeNextPendingMessageInner(opts, target)).result;
@@ -1018,7 +1020,7 @@ export function createSessionClientInteractionApi(
             }
         },
 
-        waitForMetadataUpdate(abortSignal) {
+        waitForMetadataUpdate(abortSignal, scope = 'with-account-recovery') {
             if (deps.getClosed() || abortSignal?.aborted) {
                 return Promise.resolve(false);
             }
@@ -1026,7 +1028,8 @@ export function createSessionClientInteractionApi(
             const startMetadataVersion = deps.getMetadataVersion();
             const startAgentStateVersion = deps.getAgentStateVersion();
             const startPendingWakeSeq = deps.getPendingWakeSeq();
-            activeMetadataWaiters += 1;
+            const recoverFromAccount = scope === 'with-account-recovery';
+            if (recoverFromAccount) activeAccountMetadataWaiters += 1;
             return new Promise((resolve) => {
                 let cleanedUp = false;
                 const onUpdate = () => {
@@ -1053,19 +1056,21 @@ export function createSessionClientInteractionApi(
                 const cleanup = () => {
                     if (cleanedUp) return;
                     cleanedUp = true;
-                    activeMetadataWaiters -= 1;
                     deps.offMetadataUpdated(onUpdate);
                     abortSignal?.removeEventListener('abort', onAbort);
                     metadataWaitAbortController.signal.removeEventListener('abort', onAbort);
-                    deps.getUserSocket()?.off('connect', onConnect);
-                    deps.maybeScheduleUserSocketDisconnect();
+                    if (recoverFromAccount) {
+                        activeAccountMetadataWaiters -= 1;
+                        deps.getUserSocket()?.off('connect', onConnect);
+                        deps.maybeScheduleUserSocketDisconnect();
+                    }
                 };
 
                 deps.onMetadataUpdated(onUpdate);
-                deps.getUserSocket()?.on('connect', onConnect);
+                if (recoverFromAccount) deps.getUserSocket()?.on('connect', onConnect);
                 abortSignal?.addEventListener('abort', onAbort, { once: true });
                 metadataWaitAbortController.signal.addEventListener('abort', onAbort, { once: true });
-                deps.kickUserSocketConnect();
+                if (recoverFromAccount) deps.kickUserSocketConnect();
 
                 if (deps.getClosed() || abortSignal?.aborted) {
                     onAbort();
@@ -1095,7 +1100,7 @@ export function createSessionClientInteractionApi(
                 void deps.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' });
             }
 
-            activeMetadataWaiters += 1;
+            activeAccountMetadataWaiters += 1;
             return await new Promise((resolve) => {
                 let cleanedUp = false;
                 const timer = setTimeout(() => {
@@ -1121,7 +1126,7 @@ export function createSessionClientInteractionApi(
                 const cleanup = () => {
                     if (cleanedUp) return;
                     cleanedUp = true;
-                    activeMetadataWaiters -= 1;
+                    activeAccountMetadataWaiters -= 1;
                     clearTimeout(timer);
                     deps.offMetadataUpdated(onUpdate);
                     abortSignal?.removeEventListener('abort', onAbort);

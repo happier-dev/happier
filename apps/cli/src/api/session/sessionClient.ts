@@ -2228,7 +2228,7 @@ export class ApiSessionClient extends EventEmitter {
             shouldKeepUserSocketConnected: () =>
                 this.materializationRuntime.shouldKeepUserSocketConnected({
                     hasProviderInputConsumer: this.providerInputConsumer !== null,
-                    hasMetadataWaiters: this.interactionApi.hasMetadataWaiters(),
+                    hasMetadataWaiters: this.interactionApi.hasAccountMetadataWaiters(),
                 }),
             kickUserSocketConnect: () => this.kickUserSocketConnect(),
             syncChangesOnConnect: async (opts) => {
@@ -2315,14 +2315,18 @@ export class ApiSessionClient extends EventEmitter {
                 this.sessionSyncPendingInputServerContractResult = result;
                 this.emit(SESSION_SYNC_SERVER_CONTRACT_EVENT);
                 if (
-                    result !== null
-                    && this.sessionSyncPendingInputServerContractResult === result
-                    && result.mode !== 'auth_failed'
-                    && result.pendingInput !== 'indeterminate'
-                    && result.pendingInput !== 'unsupported'
-                    && this.providerInputConsumer !== null
-                    && this.materializationRuntime.shouldAttemptPendingMaterialization()
-                ) {
+                    result === null
+                    || this.sessionSyncPendingInputServerContractResult !== result
+                    || result.mode === 'auth_failed'
+                    || result.pendingInput === 'indeterminate'
+                    || result.pendingInput === 'unsupported'
+                ) return;
+
+                // A Run with no Account update demand recovers missed Pending on the renewed Session contract.
+                for (const binding of this.executionRunPendingBindings.values()) {
+                    if (binding.isCurrent()) binding.wake?.();
+                }
+                if (this.providerInputConsumer !== null && this.materializationRuntime.shouldAttemptPendingMaterialization()) {
                     this.wakePendingMaterialization();
                 }
             },
@@ -3175,7 +3179,7 @@ export class ApiSessionClient extends EventEmitter {
         if (this.closed) return;
         if (this.materializationRuntime.shouldKeepUserSocketConnected({
             hasProviderInputConsumer: this.providerInputConsumer !== null,
-            hasMetadataWaiters: this.interactionApi.hasMetadataWaiters(),
+            hasMetadataWaiters: this.interactionApi.hasAccountMetadataWaiters(),
         })) return;
         try {
             this.userSocket?.disconnect();
@@ -5802,7 +5806,7 @@ export class ApiSessionClient extends EventEmitter {
         return {
             getMetadataSnapshot: options.getMetadataSnapshot,
             getPendingMessageEditHoldIds: () => this.getPendingMessageEditHoldIds(),
-            waitForMetadataUpdate: (signal) => this.waitForMetadataUpdate(signal),
+            waitForMetadataUpdate: (signal) => this.interactionApi.waitForMetadataUpdate(signal, 'session-only'),
             shouldAttemptPendingMaterialization: () => binding.isCurrent(),
             reconcilePendingProviderInputCustodyBeforeMaterialization: async () => {
                 if (!binding.isCurrent()) return false;
