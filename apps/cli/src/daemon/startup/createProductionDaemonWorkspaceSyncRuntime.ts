@@ -248,6 +248,7 @@ export type ProductionDaemonWorkspaceSyncRuntime = Readonly<{
     signal?: AbortSignal;
   }>): Promise<WorkspaceManifest | null>;
   materializeManagedProjectTarget(input: OpenProjectInputV1, context: RpcHandlerContext): Promise<OpenProjectResultV1>;
+  start(): void;
   stop(): Promise<void>;
 }>;
 
