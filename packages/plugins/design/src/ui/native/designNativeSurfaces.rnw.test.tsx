@@ -5,7 +5,7 @@
  */
 import { act } from 'react';
 import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -39,8 +39,20 @@ type Opened = Readonly<{ view: unknown; input?: JsonValue; subPath?: string }>;
 type Respond = (id: string, input: Record<string, unknown>) => unknown;
 
 const mounted: PluginUiTestkit[] = [];
+// The browser's viewport observer is a platform boundary jsdom lacks: by default every observed row is on screen.
+// The tests about first demand replace it with one that reports rows only when the page scrolls to them.
+beforeEach(() => {
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    observe(target: Element) { this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  });
+});
 afterEach(async () => {
   for (const page of mounted.splice(0)) await act(async () => page.dispose());
+  vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
 
@@ -446,30 +458,87 @@ describe('Design Home (native)', () => {
     expect(document.querySelector('[data-testid="design.home.cover.pricing.frame"] .dpc-host')).toBeNull();
   });
 
-  it('draws a live cover only once its card comes into view', async () => {
+  it('reads and draws only the records whose cards come into view', async () => {
     // The browser's visibility observer is the platform boundary: a card reports in view when the page scrolls to it.
-    const observed: { callback: IntersectionObserverCallback; targets: Element[] }[] = [];
-    const original = globalThis.IntersectionObserver;
-    globalThis.IntersectionObserver = class {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
       readonly targets: Element[] = [];
-      constructor(callback: IntersectionObserverCallback) { observed.push({ callback, targets: this.targets }); }
-      observe(target: Element) { this.targets.push(target); }
-      unobserve() {}
-      disconnect() { this.targets.splice(0); }
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) { this.targets.push(target); observed.set(target, this.callback); }
+      unobserve(target: Element) { observed.delete(target); }
+      disconnect() { for (const target of this.targets.splice(0)) observed.delete(target); }
       takeRecords() { return []; }
-    } as unknown as typeof IntersectionObserver;
+    });
     try {
-      await mount(renderHome, catalog);
-      const hosts = () => document.querySelectorAll('[data-testid="design.home.cover.pricing.frame"] .dpc-host').length;
-      expect(testIds('design.home.cover.pricing.frame')).toHaveLength(3);
-      expect(hosts()).toBe(0);
-      await act(async () => {
-        for (const { callback, targets } of observed)
-          callback(targets.map((target) => ({ target, isIntersecting: true }) as unknown as IntersectionObserverEntry), {} as IntersectionObserver);
-      });
-      expect(hosts()).toBe(3);
+      const view = await mount(renderHome, catalog);
+      const reads = () => view.calls.filter((call) => call.id === 'artifact.get').map((call) => (call.input as { artifactId: string }).artifactId);
+      const show = async (testId: string, isIntersecting: boolean) => {
+        const card = document.querySelector(`[data-testid="${testId}"]`);
+        await act(async () => {
+          for (const [target, callback] of [...observed])
+            if (card?.contains(target)) callback([{ target, isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver);
+        });
+        await view.settle();
+      };
+      expect(view.text()).toContain('Scratch');
+      expect(reads()).toEqual([]);
+      await show('design.home.work.pricing:card', false);
+      expect(reads()).toEqual([]);
+      await show('design.home.work.pricing:card', true);
+      expect(reads()).toEqual(['pricing']);
+      expect(document.querySelectorAll('[data-testid="design.home.cover.pricing.frame"] .dpc-host')).toHaveLength(3);
+      // List keeps each record's own facts, under the same rule.
+      await view.pressStarting('List', 'radio');
+      expect(reads()).toEqual(['pricing']);
+      await show('design.home.system.northstar', true);
+      expect(reads()).toEqual(['pricing', 'northstar']);
     } finally {
-      globalThis.IntersectionObserver = original;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reads a card that left the list mid-read only after it comes into view again', async () => {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      readonly targets: Element[] = [];
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) { this.targets.push(target); observed.set(target, this.callback); }
+      unobserve(target: Element) { observed.delete(target); }
+      disconnect() { for (const target of this.targets.splice(0)) observed.delete(target); }
+      takeRecords() { return []; }
+    });
+    try {
+      let first = true;
+      const view = await mount(renderHome, (id, input) => {
+        // The first read of Scratch is still in flight when a search hides it.
+        if (id === 'artifact.get' && input.artifactId === 'scratch' && first) {
+          first = false;
+          return new Promise(() => {});
+        }
+        return catalog(id, input);
+      });
+      const reads = () => view.calls.filter((call) => call.id === 'artifact.get').map((call) => (call.input as { artifactId: string }).artifactId);
+      const show = async (testId: string) => {
+        const card = document.querySelector(`[data-testid="${testId}"]`);
+        await act(async () => {
+          for (const [target, callback] of [...observed])
+            if (card?.contains(target)) callback([{ target, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+        });
+        await view.settle();
+      };
+      await show('design.home.work.scratch:card');
+      expect(reads()).toEqual(['scratch']);
+      await view.type('design.home.search', 'pricing');
+      await view.settle();
+      expect(view.text()).not.toContain('Scratch');
+      await view.type('design.home.search', '');
+      await view.settle();
+      expect(view.text()).toContain('Scratch');
+      expect(reads()).toEqual(['scratch']);
+      await show('design.home.work.scratch:card');
+      expect(reads()).toEqual(['scratch', 'scratch']);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
@@ -587,14 +656,14 @@ describe('Design Home (native)', () => {
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
-  it('narrows to Design systems and to Shared with Team through the counted scope chips', async () => {
+  it('narrows to Design systems and to Shared with Team through the scope chips', async () => {
     const view = await mount(renderHome, catalog);
     // The Grid | List switch is a radio group of its own.
-    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name).filter((name) => /\d$/u.test(name ?? ''))).toEqual([
-      'All 3',
-      'Design systems 1',
-      'Shared with Team 1',
-      'Linked to a Project 1',
+    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name).filter((name) => name !== 'Grid' && name !== 'List')).toEqual([
+      'All',
+      'Design systems',
+      'Shared with Team',
+      'Linked to a Project',
     ]);
     // Folded (a phone, or a page under the host's title) the chips still stand under the search, not behind a funnel.
     for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
@@ -602,7 +671,7 @@ describe('Design Home (native)', () => {
       if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
     }
     await view.settle();
-    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name)).toContain('Shared with Team 1');
+    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name)).toContain('Shared with Team');
     await view.pressStarting('Shared with Team', 'radio');
     expect(view.text()).toContain('Northstar');
     expect(view.text()).not.toContain('Scratch');
@@ -612,7 +681,8 @@ describe('Design Home (native)', () => {
     const view = await mount(renderHome, (id, input) => {
       if (id === 'artifact.list') return list([]);
       if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-      if (id === 'session.input.handoff') return { kind: 'composed' };
+      // The runner's receipt for a configured handoff that composes into a new Session draft.
+      if (id === 'session.input.handoff') return { kind: 'authoringResult', result: { kind: 'opened', draftId: 'draft-1', destination: 'newSession' } };
       return catalog(id, input);
     });
     expect(view.text()).toContain('Design right next to your code');
@@ -631,7 +701,7 @@ describe('Design Home (native)', () => {
     expect((handoff?.input as { input: { text: string } }).input.text).toBe(
       'Redesign https://example.com/pricing as frames in a new Design work.',
     );
-    expect(view.text()).toContain('Ready in the composer; send it when you are.');
+    expect(view.text()).toContain('Opened for you to finish and send.');
   });
 
   it('lists every design in one Designs group whose one Show more reads the next page of each kind', async () => {
@@ -666,6 +736,8 @@ describe('Design Home (native)', () => {
     });
     await view.type('design.home.search', 'launch');
     await view.settle();
+    // Only the first page is read, so the empty line says what it searched and keeps Show more.
+    expect(view.text()).toContain('No matching designs among those listed so far.');
     expect(view.text()).not.toContain('No matching designs.');
     await view.pressStarting('Show more');
     expect(view.text()).toContain('Launch story');
@@ -680,7 +752,7 @@ describe('Design Home (native)', () => {
     const view = await mount(renderHome, (id, input) => {
       if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
       if (id === 'session.input.handoff')
-        return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' }, result: { ok: true } };
+        return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' }, result: { status: 'accepted', localId: 'redesign' } };
       return catalog(id, input);
     });
     await view.press('New design');
@@ -690,6 +762,27 @@ describe('Design Home (native)', () => {
     expect(document.querySelector('[data-testid="design.home.redesign.outcome"]')?.textContent).toBe('Sent to your Session.');
     await view.press('Open Session');
     expect(view.sideChats).toEqual([{ kind: 'existing', serverId: 'home', sessionId: 'launch-posts' }]);
+  });
+
+  it.each([
+    // A sendResult without its message receipt is not a send.
+    ['a receipt the handoff schema refuses', { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' } },
+      'The request could not be sent.'],
+    // The New Session composer could not open: the host that asked has retired.
+    ['a draft the composer could not open', { kind: 'authoringResult', result: { kind: 'stale', reason: 'host_retired' } },
+      'A new Session could not be opened for this request.'],
+  ] as const)('says a Redesign was not delivered for %s, and offers no Session', async (_case, receipt, outcome) => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+      if (id === 'session.input.handoff') return receipt;
+      return catalog(id, input);
+    });
+    await view.press('New design');
+    await view.pressStarting('Redesign a live page', 'menuitem');
+    await view.type('design.home.redesign.url', 'acme.dev/pricing');
+    await view.press('Redesign');
+    expect(document.querySelector('[data-testid="design.home.redesign.outcome"]')?.textContent).toBe(outcome);
+    expect((await view.page.getAllByRole('button')).some((button) => button.name === 'Open Session')).toBe(false);
   });
 
   describe('your folders', () => {
@@ -917,9 +1010,9 @@ describe('Design Home (native)', () => {
 describe('Project Design tab (native)', () => {
   const source = {
     id: 'landing-source',
-    owner: { kind: 'account', accountId: 'person' },
     revision: 3,
     name: '/tmp/happier/landing',
+    owner: { kind: 'account', accountId: 'person' },
     audience: [],
     createdByAccountId: 'person',
     designBreakpoints: [1440, 390],

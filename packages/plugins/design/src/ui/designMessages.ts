@@ -1,3 +1,5 @@
+import { SessionInputHandoffResultV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
+
 /** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
 export function readableDesignMessage(message: string | undefined) {
     return message && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)+$/u.test(message) ? message : undefined;
@@ -7,35 +9,29 @@ export function errorMessage(error: unknown, fallback: string) {
     return (error instanceof Error ? readableDesignMessage(error.message) : undefined) ?? fallback;
 }
 
-/** The Session handoff's typed result (`session.input.handoff`), said in words; an unknown shape is reported, not guessed. */
-/** The Session a handoff reached: the one it was sent to, or whose composer now holds it. */
-export function designHandoffSession(result: unknown): Readonly<{ serverId: string; sessionId: string }> | undefined {
-    if (result === null || typeof result !== 'object') return undefined;
-    const record = result as { kind?: unknown; session?: unknown; destination?: unknown };
-    const address = record.kind === 'sendResult' ? record.session
-        : record.kind === 'composed' && record.destination !== null && typeof record.destination === 'object'
-            && (record.destination as { kind?: unknown }).kind === 'existing' ? (record.destination as { session?: unknown }).session
-            : undefined;
-    if (address === null || typeof address !== 'object') return undefined;
-    const { serverId, sessionId } = address as { serverId?: unknown; sessionId?: unknown };
-    return typeof serverId === 'string' && typeof sessionId === 'string' ? { serverId, sessionId } : undefined;
-}
+/** What a Session handoff (`session.input.handoff`) did, in words, and the Session it reached when it reached one. */
+export type DesignHandoff = Readonly<{ outcome: string; session?: ActionSessionAddressV1 }>;
 
-export function designHandoffOutcome(result: unknown): string {
-    const kind = result !== null && typeof result === 'object' && 'kind' in result ? (result as { kind: unknown }).kind : undefined;
-    switch (kind) {
-        case 'sendResult': return 'Sent to your Session.';
-        case 'creationResult': return 'Sent to a new Session.';
-        case 'composed': return 'Ready in the composer; send it when you are.';
-        case 'authoringResult': return 'Opened for you to finish and send.';
-        case 'approvalPending': return 'Waiting for approval before it is sent.';
-        case 'selectionRequired': return 'Choose where to send it.';
-        case 'cancelled': return 'Not sent.';
-        case 'unavailable': return 'No Session can take this request right now.';
-        case 'failed': {
-            const failure = (result as { failure?: { message?: unknown } }).failure;
-            return typeof failure?.message === 'string' ? failure.message : 'The request could not be sent.';
-        }
-        default: return 'The request could not be sent.';
+/** Reads the handoff's typed result once; a shape the schema refuses is reported as not sent, never guessed. */
+export function readDesignHandoff(result: unknown): DesignHandoff {
+    const parsed = SessionInputHandoffResultV1Schema.safeParse(result);
+    if (!parsed.success) return { outcome: 'The request could not be sent.' };
+    const handoff = parsed.data;
+    switch (handoff.kind) {
+        case 'sendResult': return { outcome: 'Sent to your Session.', session: handoff.session };
+        case 'composed': return {
+            outcome: 'Ready in the composer; send it when you are.',
+            ...(handoff.destination.kind === 'existing' ? { session: handoff.destination.session } : {}),
+        };
+        case 'creationResult': return { outcome: 'Sent to a new Session.' };
+        case 'authoringResult':
+            // The new Session's composer either opened, or said why it could not (a retired host, an unusable seed).
+            return { outcome: handoff.result.kind === 'opened' || handoff.result.kind === 'browser_tab_handoff_opened'
+                ? 'Opened for you to finish and send.' : 'A new Session could not be opened for this request.' };
+        case 'approvalPending': return { outcome: 'Waiting for approval before it is sent.' };
+        case 'selectionRequired': return { outcome: 'Choose where to send it.' };
+        case 'cancelled': return { outcome: 'Not sent.' };
+        case 'unavailable': return { outcome: 'No Session can take this request right now.' };
+        case 'failed': return { outcome: readableDesignMessage(handoff.failure.error) ?? 'The request could not be sent.' };
     }
 }

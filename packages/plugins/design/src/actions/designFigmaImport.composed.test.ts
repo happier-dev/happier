@@ -2,8 +2,9 @@ import { expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DesignSystemV1Schema } from '../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -139,13 +140,21 @@ it('preserves the Artifact refusal and makes only one write attempt', async () =
     } finally { await fixture.dispose(); }
 });
 
-// Stored .fig container with a REST document and an unrelated, traversal-shaped entry.
-const figArchive = 'UEsDBBQAAAAAAAAAIQBjnJO9mQAAAJkAAAANAAAAZG9jdW1lbnQuanNvbnsiZG9jdW1lbnQiOnsiaWQiOiIwOjAiLCJ0eXBlIjoiRE9DVU1FTlQiLCJjaGlsZHJlbiI6W3sidHlwZSI6IkNBTlZBUyIsImlkIjoiMDoxIiwiY2hpbGRyZW4iOlt7ImlkIjoiMToxIiwidHlwZSI6IlRFWFQiLCJjaGFyYWN0ZXJzIjoiQXJjaGl2ZSBjb3B5In1dfV19fVBLAwQUAAAAAAAAACEASmWvqCQAAAAkAAAAFAAAAC4uL2lnbm9yZWQtaW1hZ2Uuc3ZnPHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+UEsBAhQDFAAAAAAAAAAhAGOck72ZAAAAmQAAAA0AAAAAAAAAAAAAAIABAAAAAGRvY3VtZW50Lmpzb25QSwECFAMUAAAAAAAAACEASmWvqCQAAAAkAAAAFAAAAAAAAAAAAAAAgAHEAAAALi4vaWdub3JlZC1pbWFnZS5zdmdQSwUGAAAAAAIAAgB9AAAAGgEAAAAA';
+/** A .fig container: the REST document beside one auxiliary entry, stored as Figma stores its images. */
+async function figArchive(auxiliaryPath: string) {
+    const bytes = (text: string) => new TextEncoder().encode(text);
+    return encodeBase64(await writeZipEntriesV1([
+        { path: 'document.json', bytes: bytes(JSON.stringify({ document: { id: '0:0', type: 'DOCUMENT', children: [
+            { type: 'CANVAS', id: '0:1', children: [{ id: '1:1', type: 'TEXT', characters: 'Archive copy' }] },
+        ] } })) },
+        { path: auxiliaryPath, bytes: bytes('<svg><script>alert(1)</script></svg>') },
+    ]));
+}
 
 it('imports only the document entry in a supported archive', async () => {
     const fixture = await startFixture();
     try {
-        await expect(fixture.invoke({ kind: 'fig-file', base64: figArchive })).resolves.toMatchObject({
+        await expect(fixture.invoke({ kind: 'fig-file', base64: await figArchive('images/ignored-image.svg') })).resolves.toMatchObject({
             diagnostics: [{ code: 'archive_assets_omitted' }],
         });
         expect(fixture.writes).toHaveLength(1);
@@ -153,6 +162,15 @@ it('imports only the document entry in a supported archive', async () => {
         expect(body).toContain('Archive copy');
         expect(body).not.toContain('ignored-image');
         expect(body).not.toContain('alert(1)');
+    } finally { await fixture.dispose(); }
+});
+
+it('refuses an archive that names an entry outside itself', async () => {
+    const fixture = await startFixture();
+    try {
+        await expect(fixture.invoke({ kind: 'fig-file', base64: await figArchive('../ignored-image.svg') }))
+            .rejects.toMatchObject({ code: 'design_figma_invalid_document' });
+        expect(fixture.writes).toEqual([]);
     } finally { await fixture.dispose(); }
 });
 

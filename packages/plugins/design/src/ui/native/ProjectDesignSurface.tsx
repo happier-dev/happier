@@ -72,6 +72,7 @@ import {
   DesignWorkCoverView,
   designCoverKey,
   designSystemFace,
+  DesignCoverInView,
   useDesignCovers,
   type DesignCover,
   type DesignSystemFace,
@@ -448,8 +449,15 @@ function BreakpointsSection({
 }
 
 /** A linked Work's row mark: its cover at row size, or the Work glyph while the cover is read (or cannot be drawn). */
-function WorkMark(props: Readonly<{ id: string; cover: DesignCover | undefined }>) {
-  if (props.cover?.kind !== 'work') return <Icon name="edit" />;
+function WorkMark(props: Readonly<{ id: string; coverKey: string; cover: DesignCover | undefined; onInView(coverKey: string): void }>) {
+  if (!props.cover)
+    return (
+      <Stack>
+        <Icon name="edit" />
+        <DesignCoverInView coverKey={props.coverKey} onInView={props.onInView} />
+      </Stack>
+    );
+  if (props.cover.kind !== 'work') return <Icon name="edit" />;
   return (
     <Stack style={{ width: 56, height: 40, borderRadius: 6, overflow: 'hidden' }}>
       <DesignWorkCoverView cover={props.cover.cover} aspect={1.4} size="mini" testID={`design.project.work.${props.id}.cover`} />
@@ -460,6 +468,7 @@ function WorkMark(props: Readonly<{ id: string; cover: DesignCover | undefined }
 function WorksSection({
   works,
   covers,
+  onCoverInView,
   busy,
   onOpen,
   onCreate,
@@ -468,6 +477,7 @@ function WorksSection({
 }: Readonly<{
   works: WorksState;
   covers: ReadonlyMap<string, DesignCover>;
+  onCoverInView(coverKey: string): void;
   busy: boolean;
   onOpen(id: string): void;
   onCreate(): void;
@@ -504,7 +514,7 @@ function WorksSection({
           ]
             .filter(Boolean)
             .join(' · ')}
-          icon={<WorkMark id={row.id} cover={cover} />}
+          icon={<WorkMark id={row.id} coverKey={designCoverKey(row)} cover={cover} onInView={onCoverInView} />}
           showChevron
           onPress={() => onOpen(row.id)}
           testID={`design.project.work.${row.id}`}
@@ -568,7 +578,7 @@ export function ProjectDesignPage({
   const [notice, setNotice] = useState<string>();
   const [createWorkOpen, setCreateWorkOpen] = useState(false);
   const [refresh, setRefresh] = useState<RefreshState>({ state: 'idle' });
-  const covers = useDesignCovers(hostApi, works.rows);
+  const { covers, onInView } = useDesignCovers(hostApi, works.rows);
 
   const loadWorks = useCallback(
     async (after?: string) => {
@@ -830,6 +840,7 @@ export function ProjectDesignPage({
         <WorksSection
           works={works}
           covers={covers}
+          onCoverInView={onInView}
           busy={busy}
           onOpen={(id) => go(designStudioWorkPath(id))}
           onCreate={() => setCreateWorkOpen(true)}

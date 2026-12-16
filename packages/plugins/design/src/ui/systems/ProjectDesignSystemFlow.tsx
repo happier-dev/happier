@@ -15,7 +15,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { createDesignSystemArtifact } from '../designArtifactWrites.js';
-import { designHandoffOutcome, errorMessage } from '../designMessages.js';
+import { readDesignHandoff, errorMessage } from '../designMessages.js';
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
@@ -231,7 +231,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           onBack={() => setView(start)}
           onSave={save}
           onRefine={async (request) =>
-            designHandoffOutcome(
+            readDesignHandoff(
               await executeAction(
                 SESSION_INPUT_HANDOFF_ACTION_ID_V1,
                 {
@@ -245,7 +245,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
                 },
                 options,
               ),
-            )
+            ).outcome
           }
         />
       ) : view.kind === 'registry' ? (

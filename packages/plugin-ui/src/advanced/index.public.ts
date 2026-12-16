@@ -52,6 +52,8 @@ export {
   useOptionalPluginUiScrollActivityTracker,
   type PluginUiScrollActivityTracker,
 } from '../presentationHost/scrollActivity.js';
+/** Renders its children only while its row-sized layer is in view: the clipped web viewport, or the page's tracked viewport. */
+export { CollectionRowVisibility } from '../components/collectionRowVisibility.js';
 export {
   PluginHostApiProvider,
   type PluginHostApiProviderProps,

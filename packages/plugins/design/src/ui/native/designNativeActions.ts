@@ -16,7 +16,7 @@ import { emptyWork } from '../../artifacts/designWorkCreation.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignArtifactExecute } from '../designArtifactReads.js';
 import { fileDesignArtifact } from '../designArtifactFolder.js';
-import { designHandoffOutcome, designHandoffSession, readableDesignMessage } from '../designMessages.js';
+import { readDesignHandoff, readableDesignMessage } from '../designMessages.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import {
   designStudioWorkPath,
@@ -64,8 +64,7 @@ export async function handOffDesignRedesign(hostApi: PluginUiHostApi, source: Re
       ...(source.kind === 'url' ? {} : { mediaSource: source.kind }) },
     idempotencyKey: `design-redesign:${globalThis.crypto.randomUUID()}`,
   });
-  const session = designHandoffSession(result);
-  return { outcome: designHandoffOutcome(result), ...(session ? { session } : {}) };
+  return readDesignHandoff(result);
 }
 
 export function openDesignStudio(

@@ -68,7 +68,10 @@ async function mountHome(rows: readonly Record<string, unknown>[]) {
             return { artifactId: 'created-work', revision: { headerVersion: 1, bodyVersion: 1 } } as JsonValue;
           }
           if (id === DESIGN_ACTION_IDS.settings) return { preferences: { redesignSessionId: 'design-session' } };
-          if (id === 'session.input.handoff') return { kind: 'composed' } as JsonValue;
+          // The runner's receipt when the saved Session's composer takes the request.
+          if (id === 'session.input.handoff') {
+            return { kind: 'composed', destination: { kind: 'existing', session: { serverId: 'home', sessionId: 'design-session' } } } as JsonValue;
+          }
           return {} as JsonValue;
         },
         openSurface: ({ view, input, subPath }) => {
@@ -116,6 +119,8 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
         input: { text: expect.any(String), mediaSource },
       }) },
     ]);
+    expect(view.text()).toContain('Ready in the composer; send it when you are.');
+    expect((await view.page.getAllByRole('button')).some((button) => button.name === 'Open Session')).toBe(true);
   });
 
   it('creates a schema-valid Work with its preset frame reachable from the root', () => {

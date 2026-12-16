@@ -2,12 +2,12 @@
  * The native faces of Design's stored records, shared by Home and a Project's Design tab (lab `library-all`,
  * `project-linked`): a Work's cover drawn from its stored frames and tokens, a design system's "Aa" specimen and
  * swatch strip from its stored tokens, and a breakpoint's device glyph. A web or desktop host draws a Work's cover frames
- * live through the Studio's frame renderer once its card is in view; a phone draws their layers as token lines.
+ * live through the Studio's frame renderer; a phone draws their layers as token lines.
  *
- * `useDesignCovers` is the one read of the records behind them: one `artifact.get` per listed record when it is first
- * listed (or saved again), settled into one state change per batch, never re-read while the page stays open.
+ * `useDesignCovers` is the one read of the records behind them: one `artifact.get` per record when its card first comes
+ * into view (or is saved again), settled into one state change per batch, never re-read while the page stays open.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Row,
   Stack,
@@ -15,6 +15,7 @@ import {
   usePluginTheme,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
+import { CollectionRowVisibility } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiHostApi, PluginUiPlatform } from '@happier-dev/plugin-sdk/ui';
 
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
@@ -53,6 +54,7 @@ export type DesignCover =
   | Readonly<{ kind: 'none' }>;
 
 const NO_COVERS: ReadonlyMap<string, DesignCover> = new Map();
+const NO_DEMAND: ReadonlySet<string> = new Set();
 
 /** Hosts that render markup draw a Work's frames live; a phone draws their token lines. */
 function drawsLive(platform: PluginUiPlatform) {
@@ -120,12 +122,38 @@ async function readCover(
   }
 }
 
-/** The covers of the currently visible records, read once each as they are shown; superseded in-flight reads abort. */
+/**
+ * A record whose cover is not read yet asks for it here, once its card comes into view: the read carries the Work's whole
+ * package, so a long page reads only the cards a person reaches. Whether the card is in view is the Collection's own
+ * row-visibility decision (the clipped web viewport, or the page's tracked viewport on a phone); this fills its card's
+ * nearest positioned box and draws nothing.
+ */
+export function DesignCoverInView(props: Readonly<{ coverKey: string; onInView(coverKey: string): void }>) {
+  return (
+    <CollectionRowVisibility>
+      <CoverDemand coverKey={props.coverKey} onInView={props.onInView} />
+    </CollectionRowVisibility>
+  );
+}
+
+/** Mounted only while its card is in view. */
+function CoverDemand(props: Readonly<{ coverKey: string; onInView(coverKey: string): void }>) {
+  const { coverKey, onInView } = props;
+  useEffect(() => { onInView(coverKey); }, [coverKey, onInView]);
+  return null;
+}
+
+/** The covers of the listed records, read once each as their cards come into view; superseded in-flight reads abort. */
 export function useDesignCovers(
   hostApi: PluginUiHostApi,
   rows: readonly DesignCatalogRow[],
-): ReadonlyMap<string, DesignCover> {
+): Readonly<{ covers: ReadonlyMap<string, DesignCover>; onInView(coverKey: string): void }> {
   const [covers, setCovers] = useState(NO_COVERS);
+  // Only demand not yet dispatched: the request and in-flight bookkeeping below remember what was read.
+  const [demand, setDemand] = useState<ReadonlySet<string>>(NO_DEMAND);
+  const onInView = useCallback((coverKey: string) => {
+    setDemand((current) => (current.has(coverKey) ? current : new Set(current).add(coverKey)));
+  }, []);
   const live = drawsLive(useSurfaceContext().platform);
   const requested = useRef(new Set<string>());
   const inFlight = useRef(new Map<string, AbortController>());
@@ -139,21 +167,27 @@ export function useDesignCovers(
       requested.current.clear();
     };
   }, []);
+  const listed = useMemo(() => new Map(rows.map((row) => [designCoverKey(row), row] as const)), [rows]);
   useEffect(() => {
-    const visibleKeys = new Set(rows.map(designCoverKey));
+    // A record that leaves the list (a search, a scope) stops its read; it is read again only once it comes into view again.
     for (const [key, controller] of inFlight.current) {
-      if (!visibleKeys.has(key)) {
+      if (!listed.has(key)) {
         controller.abort();
         inFlight.current.delete(key);
         requested.current.delete(key);
       }
     }
-    const wanted = rows.filter(
-      (row) => !requested.current.has(designCoverKey(row)),
-    );
+    if (!demand.size) return;
+    const taken = demand;
+    setDemand((current) => {
+      const next = new Set(current);
+      for (const key of taken) next.delete(key);
+      return next.size ? next : NO_DEMAND;
+    });
+    const wanted = [...taken].filter((key) => listed.has(key) && !requested.current.has(key));
     if (!wanted.length) return;
-    const batch = wanted.map((row) => {
-      const key = designCoverKey(row);
+    const batch = wanted.map((key) => {
+      const row = listed.get(key)!;
       const controller = new AbortController();
       requested.current.add(key);
       inFlight.current.set(key, controller);
@@ -176,8 +210,8 @@ export function useDesignCovers(
         return next;
       });
     });
-  }, [hostApi, live, rows]);
-  return covers;
+  }, [demand, hostApi, listed, live]);
+  return { covers, onInView };
 }
 
 const SWATCH = { cover: 20, band: 18 } as const;
@@ -322,38 +356,21 @@ export function DesignSystemSpecimen(
 
 const BLOCK_HEIGHT = { heading: 5, text: 3, action: 7, media: 16 } as const;
 
-/** One cover frame drawn live by the Studio's frame renderer, first when its card comes into view. */
+/** One cover frame drawn live by the Studio's frame renderer. */
 function LiveCoverFrame(
   props: Readonly<{ work: DesignWorkV1; frameId: string; media: DesignWorkCoverMedia | undefined }>,
 ) {
-  const boxRef = useRef<HTMLDivElement>(null);
-  const [inView, setInView] = useState(() => typeof IntersectionObserver !== 'function');
-  useEffect(() => {
-    const box = boxRef.current;
-    if (inView || !box) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      observer.disconnect();
-      setInView(true);
-    });
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [inView]);
   const { media } = props;
   const resolveAsset = useMemo(() => designImageResolver(() => media?.assets), [media]);
   return (
-    <div ref={boxRef} style={{ width: '100%', height: '100%' }}>
-      {inView ? (
-        <DesignFramePreview
-          work={props.work}
-          frameId={props.frameId}
-          modeId={null}
-          height="100%"
-          resolveAsset={resolveAsset}
-          {...(media ? { fonts: media.fontFaces } : {})}
-        />
-      ) : null}
-    </div>
+    <DesignFramePreview
+      work={props.work}
+      frameId={props.frameId}
+      modeId={null}
+      height="100%"
+      resolveAsset={resolveAsset}
+      {...(media ? { fonts: media.fontFaces } : {})}
+    />
   );
 }
 

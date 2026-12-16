@@ -90,6 +90,7 @@ import {
   DesignWorkCoverView,
   designCoverKey,
   designSystemMeta,
+  DesignCoverInView,
   useDesignCovers,
   type DesignCover,
 } from './DesignSpecimenCards.js';
@@ -130,14 +131,19 @@ const keyOf = (row: DesignCatalogRow) => `${row.kind}:${row.id}`;
 const COVER_ASPECT = 1.6;
 
 /** A card's picture: the Work's frames or the system's specimen, or the quiet canvas while it is read. */
-function HomeCover(props: Readonly<{ row: DesignCatalogRow; cover: DesignCover | undefined }>) {
+function HomeCover(props: Readonly<{ row: DesignCatalogRow; cover: DesignCover | undefined; onInView(coverKey: string): void }>) {
   const { row, cover } = props;
   const testID = `design.home.cover.${row.id}`;
   if (cover?.kind === 'work')
     return <DesignWorkCoverView cover={cover.cover} aspect={COVER_ASPECT} size="cover" testID={testID} />;
   if (cover?.kind === 'system')
     return <DesignSystemSpecimen face={cover.face} layout="cover" testID={testID} />;
-  return <DesignWorkCoverView cover={{ frameCount: 0, frames: [], modes: [] }} aspect={COVER_ASPECT} size="cover" testID={testID} />;
+  return (
+    <Stack style={{ flex: 1 }}>
+      <DesignWorkCoverView cover={{ frameCount: 0, frames: [], modes: [] }} aspect={COVER_ASPECT} size="cover" testID={testID} />
+      {cover ? null : <DesignCoverInView coverKey={designCoverKey(row)} onInView={props.onInView} />}
+    </Stack>
+  );
 }
 
 /** One page per catalog when Home opens, then a page per "Show more"; a failure keeps the rows already read. */
@@ -781,7 +787,7 @@ export function DesignHomePage({
       ),
     [inOpenFolder, scope, searched],
   );
-  const covers = useDesignCovers(hostApi, visibleRows);
+  const { covers, onInView } = useDesignCovers(hostApi, visibleRows);
 
   const run = async (
     task: () => Promise<void>,
@@ -938,7 +944,12 @@ export function DesignHomePage({
     () => ({
       // A grid card's face is its cover; the list keeps the kind's mark.
       glyph: (row) =>
-        view === 'grid' ? null : <Icon name={row.kind === 'work' ? 'edit' : 'book'} />,
+        view === 'grid' ? null : (
+          <Stack>
+            <Icon name={row.kind === 'work' ? 'edit' : 'book'} />
+            {covers.has(designCoverKey(row)) ? null : <DesignCoverInView coverKey={designCoverKey(row)} onInView={onInView} />}
+          </Stack>
+        ),
       title: (row) => row.title,
       description: (row) => {
         const cover = covers.get(designCoverKey(row));
@@ -951,7 +962,7 @@ export function DesignHomePage({
           .filter(Boolean)
           .join(' · ');
       },
-      preview: (row) => <HomeCover row={row} cover={covers.get(designCoverKey(row))} />,
+      preview: (row) => <HomeCover row={row} cover={covers.get(designCoverKey(row))} onInView={onInView} />,
       previewAspectRatio: COVER_ASPECT,
       age: (row) => designDateLabel(row.updatedAt) || null,
       card: {
@@ -969,7 +980,7 @@ export function DesignHomePage({
       testID: (row) => `design.home.${row.kind}.${row.id}`,
       columnTitles: { title: 'Name', age: 'Edited' },
     }),
-    [covers, projectLabel, view],
+    [covers, onInView, projectLabel, view],
   );
 
   const firstRun =
@@ -1060,9 +1071,6 @@ export function DesignHomePage({
     );
   }
 
-  const count = (id: DesignCatalogScope) =>
-    searched.filter((row) => inOpenFolder(row) && inDesignCatalogScope(row, id))
-      .length;
   // The open place's own folders come first, as cards; a search narrows them by name, a narrower scope hides them.
   const search = query.trim().toLowerCase();
   const folderCards =
@@ -1095,7 +1103,7 @@ export function DesignHomePage({
       value={scope}
       options={DESIGN_CATALOG_SCOPES.map(({ id, label }) => ({
         value: id,
-        label: `${label} ${count(id)}`,
+        label,
       }))}
       onChange={(value) => setScope(value as DesignCatalogScope)}
     />
@@ -1156,7 +1164,7 @@ export function DesignHomePage({
           {failures}
           <CollectionToolbar
             slots={slots}
-            // The counted scope chips stand at every width (lab library-all): a short scope is the whole filter.
+            // The scope chips stand at every width (lab library-all): a short scope is the whole filter.
             scope={scopeControl}
             accessory={
               <Select

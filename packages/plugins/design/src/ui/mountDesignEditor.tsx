@@ -104,7 +104,7 @@ import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
-import { designHandoffOutcome, errorMessage } from './designMessages.js';
+import { readDesignHandoff, errorMessage } from './designMessages.js';
 import {
   designFormatRows, designMarkupHandoff, designPanelEngines, designPanelEnginesRequest, designPanelFrames, designPanelStartInput,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignViewportsChange,
@@ -2182,7 +2182,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function sendMarkup(strokes: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onSendMarkup']>>[0], note: string) {
     const handoff = designMarkupHandoff({ title, ...(artifact ? { artifactId: artifact.ref.artifactId } : {}), note, strokes });
     void input.executeAction(handoff.actionId, handoff.input, options).then(
-      result => { if (root && !input.signal.aborted) input.onStatus(designHandoffOutcome(result)); },
+      result => { if (root && !input.signal.aborted) input.onStatus(readDesignHandoff(result).outcome); },
       error => { if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The markup could not be sent.')); },
     );
   }
