@@ -129,18 +129,22 @@ function harness(overrides: Partial<ProviderCliDependencies> = {}, initialSecret
     },
     now: () => 100,
   };
+  const dnsEvidence = new Map([
+    ['https://gateway.example/v1', ['1.1.1.1']],
+    ['https://changed.example/v1', ['1.1.1.2']],
+    ['http://127.0.0.1:11434/v1', ['127.0.0.1']],
+    ['http://127.0.0.1:1234/v1', ['127.0.0.1']],
+    ['http://127.0.0.1:8080/v1', ['127.0.0.1']],
+  ]);
   const connectionService = createProviderConnectionService({
     ...persistence,
     accountProviderActionExecute: createInMemoryAccountProviderActions(persistence),
     machineId: 'machine-a',
     featureGate: { isEnabled: () => true },
-    collectDnsEvidence: async () => new Map([
-      ['https://gateway.example/v1', ['1.1.1.1']],
-      ['https://changed.example/v1', ['1.1.1.2']],
-      ['http://127.0.0.1:11434/v1', ['127.0.0.1']],
-      ['http://127.0.0.1:1234/v1', ['127.0.0.1']],
-      ['http://127.0.0.1:8080/v1', ['127.0.0.1']],
-    ]),
+    collectDnsEvidence: async () => dnsEvidence,
+    collectDnsEvidenceForConnections: async ({ connectionIds }) => new Map(
+      connectionIds.map(connectionId => [connectionId, dnsEvidence] as const),
+    ),
     resolveConnection: ({ providerSettings, connectionId, machineId, registry: inputRegistry, dnsEvidence }) =>
       resolveProviderConnectionForMachine({
         providerSettings, connectionId, machineId, registry: inputRegistry,

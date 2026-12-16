@@ -12,7 +12,7 @@ import {
   resolveProviderConnectionForMachine,
   type ProviderContributionRegistryView,
 } from '@/providers/registry';
-import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
+import { collectProviderConnectionDnsEvidence, collectProviderConnectionsDnsEvidence } from '@/providers/registry/dnsEvidence';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from '@/providers/settings/catalogStore';
 import { prepareProviderConnectionsCatalogForCli, refreshActiveProviderConnectionsCatalog, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
@@ -277,6 +277,10 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
         lifetime,
       }),
+    collectDnsEvidenceForConnections: (request) => collectProviderConnectionsDnsEvidence({
+      ...request,
+      ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
+    }),
     resolveConnection: ({ providerSettings, connectionId, machineId, registry, dnsEvidence }) =>
       resolveProviderConnectionForMachine({
         providerSettings, connectionId, machineId, registry,

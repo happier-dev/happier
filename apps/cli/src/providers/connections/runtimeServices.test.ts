@@ -376,6 +376,62 @@ describe('runtime Provider connection composition', () => {
     });
   });
 
+  it('resolves each eligible hostname once per Machine Describe and keeps each row', async () => {
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
+    const credentials: StoredCredentials = { token: 'provider-describe-hosts', encryption: null };
+    const custom = (id: string, url: string) => ProviderConnectionV1Schema.parse({
+      v: 1, id, role: 'named', displayName: id, displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1,
+      source: { kind: 'custom', template: { v: 1, name: id,
+        endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: url,
+          capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        catalog: { source: 'manual', manualModelPolicy: 'allowed' } },
+      },
+    });
+    const first = custom('pc_first', 'https://shared.example/first');
+    const second = custom('pc_second', 'https://shared.example/second');
+    const missing = custom('pc_missing', 'https://missing.example/v1');
+    const managed = ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_managed', role: 'named', displayName: 'Managed', displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1,
+      source: { kind: 'contribution', contributionKey: 'acme.gateway/gateway' },
+      deployment: { kind: 'managedLocal' },
+    });
+    const { defaultsByAgentTargetKey: _defaults, ...empty } = DEFAULT_PROVIDER_SETTINGS_V1;
+    const catalog = { ...empty, connections: [first, second, missing, managed] };
+    setActiveAccountSettingsSnapshot({
+      source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
+    });
+    persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
+    mockProviderCatalogReadHttp(catalog);
+    const resolveAddresses = vi.fn(async (hostname: string) => {
+      if (hostname === 'missing.example') throw new Error('ENOTFOUND');
+      return ['1.1.1.1'];
+    });
+    const machineId = 'machine-a';
+    const services = createRuntimeProviderConnectionServices({
+      machineId, credentials, happyHomeDir: configuration.happyHomeDir,
+      featureGate: { isEnabled: () => true },
+      runtimeSummary: async () => ({ status: 'error', error: createProviderErrorV1('provider_secret_missing') }),
+      resolveRegistry: async () => ({ providersByContributionKey: new Map() }),
+      resolveAddresses,
+    });
+    await expect(services.describeConnections({ machineId, connectionId: second.id })).resolves.toMatchObject({
+      status: 'success', connections: [{ connectionId: second.id }],
+    });
+    expect(resolveAddresses.mock.calls).toEqual([['shared.example']]);
+
+    resolveAddresses.mockClear();
+    await expect(services.describeConnections({ machineId })).resolves.toMatchObject({
+      status: 'success',
+      connections: catalog.connections.map(connection => ({ connectionId: connection.id })),
+    });
+    expect(resolveAddresses.mock.calls.map(([hostname]) => hostname).sort()).toEqual(['missing.example', 'shared.example']);
+  });
+
   it('reuses the settled catalog across descriptions and reopens it on a change signal', async () => {
     const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const { refreshDemandedActiveProviderConnectionsCatalog } = await import('@/providers/settings/hydrate');

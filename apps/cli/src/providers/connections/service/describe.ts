@@ -106,6 +106,13 @@ export async function describeProviderConnections(
   }
   let views: ProviderConnectionView[];
   try {
+    const dnsEvidenceByConnectionId = await deps.collectDnsEvidenceForConnections({
+      providerSettings: snapshot.providerSettings,
+      connectionIds: selected.map(connection => connection.id),
+      machineId: input.machineId,
+      registry: snapshot.registry,
+      lifetime,
+    });
     views = await Promise.all(selected.map(async (connection): Promise<ProviderConnectionView> => {
       const contribution = connection.source.kind === 'contribution'
         ? getProviderContribution(snapshot.registry, connection.source.contributionKey)
@@ -157,13 +164,7 @@ export async function describeProviderConnections(
         return { ...effective, ...providerEndpointPolicySecurityFactsV1(template),
           ...(template.publicHeaderHints ? { publicHeaderHints: template.publicHeaderHints } : {}) };
       };
-      const dnsEvidence = await deps.collectDnsEvidence({
-        providerSettings: snapshot.providerSettings,
-        connectionId: connection.id,
-        machineId: input.machineId,
-        registry: snapshot.registry,
-        lifetime,
-      });
+      const dnsEvidence = dnsEvidenceByConnectionId.get(connection.id) ?? new Map();
       const resolution = deps.resolveConnection({
         providerSettings: snapshot.providerSettings,
         connectionId: connection.id,

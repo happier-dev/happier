@@ -160,6 +160,13 @@ export type ProviderConnectionServiceDeps = Readonly<{
     /** The public mutation/description budget that admitted this DNS work. */
     lifetime: ProviderOperationLifetime;
   }>): Promise<ProviderEndpointDnsEvidence>;
+  collectDnsEvidenceForConnections(input: Readonly<{
+    providerSettings: ProviderSettingsV1;
+    connectionIds: readonly string[];
+    machineId: string;
+    registry: ProviderContributionRegistryView;
+    lifetime: ProviderOperationLifetime;
+  }>): Promise<ReadonlyMap<string, ProviderEndpointDnsEvidence>>;
   resolveConnection(input: Readonly<{
     providerSettings: ProviderSettingsV1;
     connectionId: string;

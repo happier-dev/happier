@@ -430,6 +430,11 @@ function harness(options: Readonly<{
     loadSnapshot,
     updateProviderSettings,
     collectDnsEvidence,
+    collectDnsEvidenceForConnections: async ({ connectionIds, ...request }) => new Map(
+      await Promise.all(connectionIds.map(async connectionId => [
+        connectionId, await collectDnsEvidence({ ...request, connectionId }),
+      ] as const)),
+    ),
     resolveConnection: request => resolveProviderConnectionForMachine({
       ...request,
       dnsEvidenceByEndpointUrl: request.dnsEvidence,

@@ -98,7 +98,7 @@ describe('spawn defaults from the current purpose catalog', () => {
     },
   );
 
-  it('preserves the qualified declared group from an opened row without a Settings mirror', () => {
+  it('projects the qualified declared group and native purposes without a Settings mirror', () => {
     const scope = declaredPurpose();
     const service = scope.serviceRefs[0]!;
     expect(resolveSpawnConnectedServicesDefaultDisposition({ accountSettings: {}, agentId: 'codex',
@@ -106,6 +106,9 @@ describe('spawn defaults from the current purpose catalog', () => {
         value: { v: 1 as const, bindings: [{ purpose: scope.purpose, target: { kind: 'group' as const, service, groupId: 'selected-group' } }] } } } },
     })).toEqual({ kind: 'connected', bindings: { v: 2, bindingsByServiceId: {
       [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'group', groupId: 'selected-group' },
+      'happier.agent.codex/openai-codex-access-token': { source: 'native' },
+      'happier.agent.kimi/kimi-code': { source: 'native' },
+      'happier.voice.openai/openai': { source: 'native' },
     } } });
   });
 
