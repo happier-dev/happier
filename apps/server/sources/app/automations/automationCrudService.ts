@@ -83,8 +83,9 @@ import {
     markAutomationRunSummaryChangedTx,
 } from "./automationChangePublisher";
 import { assertAutomationAssignmentLiveness, automationAssignmentsMatch, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
-import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isEnvironmentControllerBoundEvent, admitAutomationDeploymentMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
+import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
+import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { ensureAutomationScheduleCursorsTx, resolveScheduledRunDueAt } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
@@ -565,6 +566,7 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     input: Pick<AutomationPluginEventWriteInput, "eventRef" | "observationTransport">;
+    allowSharedEnvironmentHealthWatcher: boolean;
 }>) {
     const transport = params.input.observationTransport;
     const watcher = transport.kind === "durablePush"
@@ -575,7 +577,7 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
             "Automation Event watcher must use the Event's declaring plugin",
         );
     }
-    const [materialization, machine] = await Promise.all([
+    const [materialization, ownedMachine] = await Promise.all([
         params.tx.pluginMachineMaterialization.findUnique({
             where: {
                 machineId_materializationId: {
@@ -595,21 +597,33 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
             select: { installationId: true },
         }),
     ]);
-    if (!machine) throw new AutomationEventWatcherCurrentnessError(AUTOMATION_EVENT_WATCHER_NOT_OWNED);
-    if (
-        !materialization
-        || materialization.accountId !== params.accountId
-        || materialization.pluginId !== watcher.pluginId
-        || !machine.installationId
-    ) {
+    let watcherAccountId = params.accountId;
+    let installationId = ownedMachine?.installationId;
+    if (!ownedMachine) {
+        if (!params.allowSharedEnvironmentHealthWatcher) {
+            throw new AutomationEventWatcherCurrentnessError(AUTOMATION_EVENT_WATCHER_NOT_OWNED);
+        }
+        const admission = await resolveMachineAdmissionInTx(params.tx, {
+            actorAccountId: params.accountId, machineId: watcher.machineId, requiredRole: 'use',
+        });
+        if (admission.kind !== 'admitted') {
+            throw new AutomationEventWatcherCurrentnessError(
+                isMachineAdmissionDenialAfterAccess(admission) ? admission.code : AUTOMATION_EVENT_WATCHER_NOT_OWNED,
+            );
+        }
+        watcherAccountId = admission.custodianAccountId;
+        installationId = admission.installationId;
+    }
+    if (!materialization || materialization.accountId !== watcherAccountId
+        || materialization.pluginId !== watcher.pluginId || !installationId) {
         throw new AutomationEventWatcherCurrentnessError();
     }
     const current = await resolveCurrentClaimablePluginMachineMaterializationTx({
         tx: params.tx,
-        accountId: params.accountId,
+        accountId: watcherAccountId,
         serverIdentityId: materialization.serverIdentityId,
         machineId: watcher.machineId,
-        machineInstallationId: machine.installationId,
+        machineInstallationId: installationId,
         materializationId: watcher.materializationId,
         pluginId: watcher.pluginId,
         version: materialization.version,
@@ -617,7 +631,7 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
     if (current.kind !== "current") {
         throw new AutomationEventWatcherCurrentnessError();
     }
-    return { transport, watcher, materialization, machine: { installationId: machine.installationId } };
+    return { transport, watcher, materialization, machine: { installationId } };
 }
 
 async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
@@ -628,6 +642,7 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     serverIdentityId: string | null;
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPlainPluginEventWriteInput;
+    allowSharedEnvironmentHealthWatcher: boolean;
 }>): Promise<NormalizedAutomationPluginEventWrite> {
     const accountCurrentness = params.accountCurrentness
         ?? await fetchAutomationAccountCurrentnessWitnessTx(
@@ -640,7 +655,7 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     const { transport, watcher, materialization, machine } = await admitAutomationEventWatcherTx(params);
     const contribution = await resolveCurrentAutomationEventContributionTx({
         tx: params.tx,
-        accountId: params.accountId,
+        accountId: materialization.accountId,
         pluginId: params.input.eventRef.pluginId,
         version: materialization.version,
         machineId: watcher.machineId,
@@ -769,6 +784,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     serverIdentityId: string | null;
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPluginEventEncryptedDefinitionTrigger & { enabled: boolean };
+    allowSharedEnvironmentHealthWatcher: boolean;
     now: Date;
 }>): Promise<Readonly<{
     sourceSelectorId: string;
@@ -814,7 +830,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     const { transport, watcher, materialization, machine } = await admitAutomationEventWatcherTx(params);
     const contribution = await resolveCurrentAutomationEventContributionTx({
         tx: params.tx,
-        accountId: params.accountId,
+        accountId: materialization.accountId,
         pluginId: params.input.eventRef.pluginId,
         version: materialization.version,
         machineId: watcher.machineId,
@@ -4919,13 +4935,15 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         throw new AutomationValidationError("Unsupported Automation trigger kind");
     }
     const observationEnvironment = parseAutomationObservationOnlyDefinitionV1(params.automation.templateCiphertext)?.deploymentEnvironment;
+    let allowSharedEnvironmentHealthWatcher = false;
     if (observationEnvironment) {
         const transport = params.input.observationTransport;
         if (transport.kind !== 'checkpointedPull') {
             throw new AutomationValidationError('Environment Event sources require checkpointed observation');
         }
-        if (isEnvironmentControllerBoundEvent({ eventPluginId: params.input.eventRef.pluginId,
-            eventLocalId: params.input.eventRef.localId, sourceContractVersion: params.input.sourceContractVersion })) {
+        allowSharedEnvironmentHealthWatcher = isSavedEnvironmentHealthStatusEvent({ eventPluginId: params.input.eventRef.pluginId,
+            eventLocalId: params.input.eventRef.localId, sourceContractVersion: params.input.sourceContractVersion });
+        if (!allowSharedEnvironmentHealthWatcher) {
             const environment = await params.tx.deploymentEnvironment.findUnique({ where: { id: observationEnvironment.environmentId },
                 select: { controllerMachineId: true } });
             if (transport.watcherMaterializationRef.machineId !== environment?.controllerMachineId) {
@@ -4943,6 +4961,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
             serverIdentityId: params.serverIdentityId,
             accountCurrentness: params.accountCurrentness,
             input: params.input,
+            allowSharedEnvironmentHealthWatcher,
             now: params.now,
         });
         return {
@@ -4965,6 +4984,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         serverIdentityId: params.serverIdentityId,
         accountCurrentness: params.accountCurrentness,
         input: params.input,
+        allowSharedEnvironmentHealthWatcher,
     });
     const previousDefinition = params.existing?.kind === "pluginEvent" && !isHomeMonitorTrigger(params.existing)
         ? readPlainAutomationPluginEventDefinition(params.automation, params.existing)

@@ -1,4 +1,5 @@
 import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { z } from "zod/mini";
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_RUNTIME_SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/entries/serverRuntimeEntries';
@@ -39,6 +40,7 @@ export class AutomationValidationError extends Error {
 /** Account or installation currentness of a watcher selected at write admission. */
 export class AutomationEventWatcherCurrentnessError extends AutomationValidationError {
     constructor(readonly code: typeof AUTOMATION_EVENT_WATCHER_NOT_CURRENT | typeof AUTOMATION_EVENT_WATCHER_NOT_OWNED
+        | Extract<MachineAdmission, { kind: 'denied' }>['code']
         = AUTOMATION_EVENT_WATCHER_NOT_CURRENT) {
         super(code);
         this.name = "AutomationEventWatcherCurrentnessError";

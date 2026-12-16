@@ -240,13 +240,19 @@ export async function lockAutomationDeploymentEnvironmentInTx(tx: Tx,
     if (environmentId) await lockDeploymentEnvironmentInTx(tx, environmentId);
 }
 
-/** Saved probes use the person's Check from Machine. Other linked Events follow the controller. */
-export function isEnvironmentControllerBoundEvent(input: Readonly<{
+type EnvironmentEventIdentity = Readonly<{
     eventPluginId: string | null; eventLocalId: string | null; sourceContractVersion: number | null;
-}>): boolean {
-    return input.eventPluginId !== HEALTH_CHECK_EVENT_REFS_V1.status.pluginId
-        || input.eventLocalId !== HEALTH_CHECK_EVENT_REFS_V1.status.localId
-        || input.sourceContractVersion !== HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion;
+}>;
+
+export function isSavedEnvironmentHealthStatusEvent(input: EnvironmentEventIdentity): boolean {
+    return input.eventPluginId === HEALTH_CHECK_EVENT_REFS_V1.status.pluginId
+        && input.eventLocalId === HEALTH_CHECK_EVENT_REFS_V1.status.localId
+        && input.sourceContractVersion === HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion;
+}
+
+/** Saved probes use the person's Check from Machine. Other linked Events follow the controller. */
+export function isEnvironmentControllerBoundEvent(input: EnvironmentEventIdentity): boolean {
+    return !isSavedEnvironmentHealthStatusEvent(input);
 }
 
 /** Schedule-only definitions use the author's ordinary Workflow Machine admission. */

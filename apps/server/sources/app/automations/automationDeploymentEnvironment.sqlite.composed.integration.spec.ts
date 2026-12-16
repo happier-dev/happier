@@ -34,6 +34,10 @@ import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSc
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import nacl from 'tweetnacl';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 
 const publishedMachine = { metadata: encodePlainMachineStoredContent({ host: 'Controller', platform: 'linux',
     happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
@@ -156,12 +160,14 @@ describe('Environment-owned Automation controller assignment', () => {
         expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toBeNull();
     });
 
-    async function seedSavedChecksEnvironment(teamId?: string, deployerAccountId?: string, withoutController = false) {
+    async function seedSavedChecksEnvironment(teamId?: string, deployerAccountId?: string, withoutController = false, teamOwned = false) {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         if (teamId) await db.teamMembership.create({ data: { teamId, accountId: owner.id, role: 'owner' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
             serverId, requestKey: crypto.randomUUID(), name: 'Check vantage',
-            audience: teamId ? [{ principal: { kind: 'team', teamId }, level: 'view' }] : [],
+            ...(teamId && teamOwned ? { owner: { kind: 'team', teamId } } : {
+                audience: teamId ? [{ principal: { kind: 'team', teamId }, level: 'view' }] : [],
+            }),
         }));
         if (!source.ok) throw new Error(source.error);
         const addMachine = () => db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
@@ -171,6 +177,12 @@ describe('Environment-owned Automation controller assignment', () => {
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Check vantage' })),
             body: environmentArtifactBody, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
         if (!artifact.ok) throw new Error(artifact.error);
+        if (teamId && teamOwned) {
+            await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.artifact.id,
+                teamId, accessLevel: 'admin', createdByAccountId: owner.id } });
+            await db.machineGrant.create({ data: { principalKind: 'team', machineId: controller.id,
+                teamId, accessLevel: 'view', createdByAccountId: owner.id } });
+        }
         const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
             serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction',
             purpose: 'standard', ...(withoutController ? {} : { controllerMachineId: controller.id }),
@@ -209,6 +221,123 @@ describe('Environment-owned Automation controller assignment', () => {
         });
         return { owner, controller, alternate, replacement, environment, reference, create };
     }
+
+    async function seedTeamDomainWatcher() {
+        const team = await db.team.create({ data: { name: 'Domain check managers' } });
+        const f = await seedSavedChecksEnvironment(team.id, undefined, false, true);
+        // Keep the accepted native placement at the writer's storage boundary.
+        // Signed Domain Add establishes these rows in the deployment composition.
+        const artifact = async (kind: string, value: object) => {
+            const result = await createArtifact({ actorUserId: f.owner.id, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Team Domain' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(value) })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!result.ok) throw new Error(result.error);
+            return { contentArtifactId: result.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const target = await db.deploymentTargetLink.create({ data: {
+            environmentId: f.environment.environmentId, createdByAccountId: f.owner.id, role: 'runtime',
+            targetKind: 'ownServer', sourceKind: 'host', hostTargetId: 'own-server', state: 'deployed',
+            machines: { create: [f.alternate, f.replacement].map((machine, position) => ({
+                machineId: machine.id, installationId: machine.installationId!, position, state: 'active',
+            })) },
+            ...await artifact('deployment-target-link.v1', { name: 'Team runtime' }),
+        } });
+        const domain = await db.deploymentDomain.create({ data: {
+            environmentId: f.environment.environmentId, targetLinkId: target.id, createdByAccountId: f.owner.id, state: 'active',
+            ...await artifact('deployment-domain.v1', { hostname: 'app.example.test', target: { service: 'api', containerPort: 8080 } }),
+        } });
+        await db.deploymentEnvironment.update({ where: { id: f.environment.environmentId },
+            data: { runtimeTargetLinkId: target.id, edgeMachineId: f.alternate.id } });
+        const bind = (watcherMachineId: string, linked = true) => {
+            const payload = f.create(watcherMachineId, domain.id, linked);
+            const [{ triggerId, trigger }] = payload.triggers;
+            const subject = { kind: 'environment' as const, environmentId: f.environment.environmentId };
+            return { ...payload, triggers: [{ triggerId, trigger: { ...trigger,
+                sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject),
+                sourceConfig: { v: 1, subject, checks: [{ ...trigger.sourceConfig.checks[0]!, config: {},
+                    binding: { kind: 'environmentHealth' as const, domainId: domain.id, targetLinkId: target.id } }] },
+            } }] };
+        };
+        return { ...f, teamId: team.id, bind };
+    }
+
+    it('enrolls a cross-Account Team Domain with the selected non-edge controller', async () => {
+        const f = await seedTeamDomainWatcher();
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: f.teamId, accountId: requester.id, role: 'admin' } });
+        const payload = f.bind(f.controller.id);
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const save = (input: typeof payload, accountId = requester.id) => app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': accountId }, payload: input });
+            const control = await save(f.bind(f.controller.id), f.owner.id);
+            expect(control.statusCode, control.body).toBe(200);
+            // Remove the fixture Team placement grant. The controller selection is retained.
+            await db.machineGrant.deleteMany({ where: { machineId: f.controller.id, teamId: f.teamId } });
+            const denied = await save(payload);
+            expect(denied.statusCode, denied.body).toBe(400);
+            expect(denied.json()).toEqual({ error: 'event_watcher_not_owned' });
+            expect(await db.automation.findUnique({ where: { id: payload.automationId } })).toBeNull();
+
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: f.owner.id, machineId: f.controller.id,
+                principal: { kind: 'team', teamId: f.teamId }, level: 'view',
+            }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
+            const unlinked = f.bind(f.controller.id, false);
+            const unlinkedDenied = await save(unlinked);
+            expect(unlinkedDenied.statusCode, unlinkedDenied.body).toBe(400);
+            expect(unlinkedDenied.json()).toEqual({ error: 'event_watcher_not_owned' });
+            expect(await db.automation.findUnique({ where: { id: unlinked.automationId } })).toBeNull();
+
+            const allowed = await save(payload);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(await db.automation.findUnique({ where: { id: payload.automationId }, select: { accountId: true,
+                deploymentEnvironmentId: true, triggers: { select: { watcherMachineId: true, watcherMachineInstallationId: true } } } }))
+                .toEqual({ accountId: requester.id, deploymentEnvironmentId: f.environment.environmentId,
+                    triggers: [{ watcherMachineId: f.controller.id, watcherMachineInstallationId: f.controller.installationId }] });
+        });
+    });
+
+    it('returns the pending recipient key for an admitted Team Domain watcher without persisting an Automation', async () => {
+        const f = await seedTeamDomainWatcher();
+        const requester = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        await db.teamMembership.create({ data: { teamId: f.teamId, accountId: requester.id, role: 'admin' } });
+        const custodianKeys = nacl.box.keyPair();
+        const custodian = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(custodianKeys.publicKey) } });
+        const watcher = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+            installationId: crypto.randomUUID(), active: true, installationPublicKey: Uint8Array.from(nacl.sign.keyPair().publicKey),
+            metadata: 'encrypted', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'machine', suite: 'legacy', dataKey: nacl.randomBytes(32),
+                recipientPublicKey: custodianKeys.publicKey, randomBytes: nacl.randomBytes,
+            })) } });
+        await db.deploymentEnvironment.update({ where: { id: f.environment.environmentId },
+            data: { controllerMachineId: watcher.id } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.id, machineId: watcher.id,
+            principal: { kind: 'account', accountId: requester.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+        const payload = f.bind(watcher.id);
+        const [{ trigger, triggerId }] = payload.triggers;
+        const { kind, enabled, eventRef, sourceContractVersion, observationTransport,
+            sourceInstanceId, sourceConfig, displayLabel, filter, maximumObservationAgeMs } = trigger;
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
+        const triggerDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'legacy', secret: nacl.randomBytes(32) }, randomBytes: nacl.randomBytes,
+            binding: { v: 1, automationId: payload.automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId),
+                triggerRevision: 0, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+            definition: { v: 1, sourceInstanceId, sourceConfig, displayLabel, filter, maximumObservationAgeMs },
+        });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': requester.id }, payload: { ...payload, triggers: [{ triggerId,
+                    trigger: { kind, enabled, eventRef, sourceContractVersion, observationTransport, sourceSelectorId, triggerDefinitionEnvelope },
+                }] } });
+            expect(response.statusCode, response.body).toBe(400);
+            expect(response.json()).toEqual({ error: 'recipient_key_pending' });
+            expect(await db.automation.findUnique({ where: { id: payload.automationId } })).toBeNull();
+        });
+    });
 
     it('keeps an observation-only check on its Machine alert owner when Home placement is requested', async () => {
         const f = await seedSavedChecksEnvironment();
