@@ -127,7 +127,7 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
         if (inFlight.current) return inFlight.current;
         const current = liveCatalog.current;
         const parsed = McpServerCatalogEntryV1Schema.safeParse(store.getState().server);
-        if (!isCurrent() || !current.writable || current.snapshot.revision === 'absent' || !parsed.success) return Promise.resolve(null);
+        if (!isCurrent() || !current.writable || !parsed.success) return Promise.resolve(null);
         store.setState({ busy: true, error: null });
         const operation = (async () => {
             try {

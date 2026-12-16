@@ -750,6 +750,7 @@ async function renderEditorScreen(
       return Response.json({ resourceId: input.resourceId, settingsVersion });
     }
     if (path === '/v1/account/entity-rows/mcp') {
+      const expectedRevision = liveMcpSettings === undefined ? 'absent' : catalogRevision;
       if (init?.method === 'POST') {
         const input = McpServerCatalogRowMutationV1Schema.parse(
           JSON.parse(String(init.body)),
@@ -761,15 +762,15 @@ async function renderEditorScreen(
         await rowMutationGate;
         if (
           rowMutationOutcome === 'conflict' ||
-          input.expectedRevision !== catalogRevision
+          input.expectedRevision !== expectedRevision
         ) {
           return Response.json({
             status: 'conflict',
-            revision: catalogRevision,
+            revision: expectedRevision === 'absent' ? -1 : expectedRevision,
           });
         }
         liveMcpSettings = { ...input.content.v, strictMode: false };
-        catalogRevision += 1;
+        catalogRevision = expectedRevision === 'absent' ? 0 : expectedRevision + 1;
         if (loseCompoundAcknowledgement)
           throw new TypeError('Connection lost after the catalog commit');
         return Response.json({
@@ -778,6 +779,7 @@ async function renderEditorScreen(
           cursor: catalogRevision,
         });
       }
+      if (expectedRevision === 'absent') return Response.json({ status: 'absent' });
       if (catalogRevision > 3) readsAfterMcpCommit.catalog++;
       if (rowMutationRequests.length > 0) await postWriteReadGate;
       if (
@@ -2470,6 +2472,29 @@ describe('McpServerEditorScreen', () => {
     } finally {
       releaseRowMutation?.();
     }
+  });
+
+  it('creates the first Custom server when the Account MCP catalog row is absent', async () => {
+    liveMcpSettings = undefined;
+    const screen = await renderEditorScreen({
+      addModal: true,
+      registry: createMcpAddRegistryFixture(),
+    });
+    await typeConfig(screen, 'mcp.server.editor.command', 'first-custom-command');
+    expect(rowMutationRequests).toHaveLength(0);
+
+    act(() => {
+      screen.pressByTestId('mcp.add:primary');
+    });
+
+    await vi.waitFor(() => expect(rowMutationRequests).toHaveLength(1));
+    expect(rowMutationRequests[0]).toMatchObject({
+      expectedRevision: 'absent',
+      content: { t: 'plain', v: { servers: [{ stdio: { command: 'first-custom-command', args: [] } }] } },
+    });
+    await vi.waitFor(() =>
+      expect(screen.findByTestId('mcp.server.editor.added')).not.toBeNull(),
+    );
   });
 
   it('creates from Custom inside Add once against the current catalog revision, retaining its acknowledged result', async () => {
