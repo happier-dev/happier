@@ -304,6 +304,29 @@ public class MarkdownLayoutContractTest {
     }
   }
 
+  @Test public void inlineCodeBackgroundStartsAtTheListIndentOnEveryLine() {
+    int background = 0xff00ff00, width = 160;
+    JavaOnlyMap green = styleFixture();
+    green.putMap("code", JavaOnlyMap.of("fontFamily", "", "fontSize", 14d, "color", background, "backgroundColor", background, "borderColor", background));
+    style = new StyleConfig(green, context, false, 0f);
+    // The code starts its own line and wraps: both the first and the following fragments begin at the indent.
+    // The glyphs share the background colour, so the scan finds the background's edge, not a letter.
+    Spannable text = render(node(NodeType.Document, "", node(NodeType.UnorderedList, "", node(NodeType.ListItem, "",
+        node(NodeType.Paragraph, "", node(NodeType.Code, "", node(NodeType.Text, "maintainVisibleContentPosition removeClippedSubviews windowSize")))))));
+    Layout layout = layout(text, width);
+    assertTrue("The code must wrap", layout.getLineCount() > 1);
+    Bitmap bitmap = Bitmap.createBitmap(width, layout.getHeight(), Bitmap.Config.ARGB_8888);
+    layout.draw(new Canvas(bitmap));
+    for (int line = 0; line < layout.getLineCount(); line++) {
+      int y = (layout.getLineTop(line) + layout.getLineBottom(line)) / 2, x = 0;
+      while (x < width && bitmap.getPixel(x, y) != background) x++;
+      int indent = layout.getParagraphLeft(line);
+      assertTrue("line " + line + " indent", indent > 0);
+      assertEquals("line " + line, indent, x, 1.5f);
+    }
+    bitmap.recycle();
+  }
+
   /** The benchmark has no guessed time ceiling: compare its raw phases on the same host. */
   @Test public void profileDenseRenderedTextThroughViewAndStore() {
     int[][] cases = {{64, 16, 40}, {256, 16, 40}, {1024, 16, 360}, {1024, 0, 360}};

@@ -1961,7 +1961,7 @@ index 546a88310072dbb41a4ebece32f10d190b08203e..a9ee44d0618a1a9885640b5aa67ae437
  }
  
 diff --git a/ios/renderer/CodeRenderer.m b/ios/renderer/CodeRenderer.m
-index e52a35c24336a0290868f1dfea220d862e3fef29..5acb9ee3f3c2ac57041d9afcba72a70090665627 100644
+index e52a35c24336a0290868f1dfea220d862e3fef29..32b88c9819e33e022a31becc056e6169113b5792 100644
 --- a/ios/renderer/CodeRenderer.m
 +++ b/ios/renderer/CodeRenderer.m
 @@ -9,7 +9,7 @@
@@ -1973,6 +1973,18 @@ index e52a35c24336a0290868f1dfea220d862e3fef29..5acb9ee3f3c2ac57041d9afcba72a700
    StyleConfig *_config;
  }
  
+@@ -35,7 +35,10 @@
+   UIFontDescriptorSymbolicTraits traits = blockFont.fontDescriptor.symbolicTraits;
+   UIFontWeight weight = (traits & UIFontDescriptorTraitBold) ? UIFontWeightBold : UIFontWeightRegular;
+ 
+-  CGFloat codeFontSize = _config.codeFontSize > 0 ? _config.codeFontSize : blockStyle.fontSize;
++  // The block font already carries the system text size; the configured code size does not.
++  CGFloat codeFontSize = _config.codeFontSize > 0
++      ? _config.codeFontSize * [_config effectiveScaleMultiplierForFontSize:_config.codeFontSize]
++      : blockStyle.fontSize;
+ 
+   NSString *codeFontFamily = _config.codeFontFamily;
+   UIFont *codeFont;
 diff --git a/ios/renderer/ENRMImageRenderer.m b/ios/renderer/ENRMImageRenderer.m
 index ec06911b46b4406325a3a13a54c064e7e53af272..0484d9c91e740399815d51c4e157e63c0c554dfd 100644
 --- a/ios/renderer/ENRMImageRenderer.m
@@ -2257,10 +2269,18 @@ index 7bceb5369b1051b373cc2ca21e359bafcd8b435e..15266dc5d15ea0fffdd15e94f6c3c97c
  }
  
 diff --git a/ios/styles/StyleConfig.h b/ios/styles/StyleConfig.h
-index f9746c4a3385919a72ba3d479fb46b5bfd894e70..7209b7358814bbe298d4ca419d72c6ba8950a2b4 100644
+index f9746c4a3385919a72ba3d479fb46b5bfd894e70..a26cb7d76ce930357763b7c8d9ab1349aecfd46c 100644
 --- a/ios/styles/StyleConfig.h
 +++ b/ios/styles/StyleConfig.h
-@@ -144,6 +144,7 @@
+@@ -7,6 +7,7 @@
+ - (void)setFontScaleMultiplier:(CGFloat)newValue;
+ - (CGFloat)maxFontSizeMultiplier;
+ - (void)setMaxFontSizeMultiplier:(CGFloat)newValue;
++- (CGFloat)effectiveScaleMultiplierForFontSize:(CGFloat)fontSize;
+ // Primary font properties
+ - (RCTUIColor *)primaryColor;
+ - (void)setPrimaryColor:(RCTUIColor *)newValue;
+@@ -144,6 +145,7 @@
  - (void)setH6TextAlign:(NSTextAlignment)newValue;
  - (UIFont *)h6Font;
  // Link properties
@@ -2269,10 +2289,97 @@ index f9746c4a3385919a72ba3d479fb46b5bfd894e70..7209b7358814bbe298d4ca419d72c6ba
  - (void)setLinkFontFamily:(NSString *)newValue;
  - (RCTUIColor *)linkColor;
 diff --git a/ios/styles/StyleConfig.mm b/ios/styles/StyleConfig.mm
-index 964ca1d4efe849878ff95180b8783ad9dc042632..03ca9712bab66dce206494f7d0e4f2713b5bebd1 100644
+index 964ca1d4efe849878ff95180b8783ad9dc042632..547805298b1d676afe7e438d2c8b2ea7d8e7a11a 100644
 --- a/ios/styles/StyleConfig.mm
 +++ b/ios/styles/StyleConfig.mm
-@@ -397,6 +397,7 @@ static inline NSString *normalizedFontWeight(NSString *fontWeight)
+@@ -15,6 +15,7 @@ static inline NSString *normalizedFontWeight(NSString *fontWeight)
+ 
+ @implementation StyleConfig {
+   BOOL _allowFontScaling;
++  CGFloat _appliedFontScale;
+   CGFloat _maxFontSizeMultiplier;
+   // Primary font properties
+   RCTUIColor *_primaryColor;
+@@ -264,25 +265,31 @@ static inline NSString *normalizedFontWeight(NSString *fontWeight)
+   return _allowFontScaling ? RCTFontSizeMultiplier() : 1.0;
+ }
+ 
++// Every cached font is built at one scale, so any change of scale drops all of them.
++- (void)invalidateFonts
++{
++  _primaryFontNeedsRecreation = YES;
++  _paragraphFontNeedsRecreation = YES;
++  _h1FontNeedsRecreation = YES;
++  _h2FontNeedsRecreation = YES;
++  _h3FontNeedsRecreation = YES;
++  _h4FontNeedsRecreation = YES;
++  _h5FontNeedsRecreation = YES;
++  _h6FontNeedsRecreation = YES;
++  _listMarkerFontNeedsRecreation = YES;
++  _listStyleFontNeedsRecreation = YES;
++  _codeBlockFontNeedsRecreation = YES;
++  _blockquoteFontNeedsRecreation = YES;
++  _tableFontNeedsRecreation = YES;
++  _tableHeaderFontNeedsRecreation = YES;
++}
++
+ - (void)setFontScaleMultiplier:(CGFloat)newValue
+ {
+-  BOOL newAllowFontScaling = (newValue != 1.0);
+-  if (_allowFontScaling != newAllowFontScaling) {
+-    _allowFontScaling = newAllowFontScaling;
+-    // Invalidate all cached fonts when scale changes
+-    _primaryFontNeedsRecreation = YES;
+-    _paragraphFontNeedsRecreation = YES;
+-    _h1FontNeedsRecreation = YES;
+-    _h2FontNeedsRecreation = YES;
+-    _h3FontNeedsRecreation = YES;
+-    _h4FontNeedsRecreation = YES;
+-    _h5FontNeedsRecreation = YES;
+-    _h6FontNeedsRecreation = YES;
+-    _listMarkerFontNeedsRecreation = YES;
+-    _listStyleFontNeedsRecreation = YES;
+-    _codeBlockFontNeedsRecreation = YES;
+-    _blockquoteFontNeedsRecreation = YES;
+-    _tableFontNeedsRecreation = YES;
++  _allowFontScaling = (newValue != 1.0);
++  if (_appliedFontScale != newValue) {
++    _appliedFontScale = newValue;
++    [self invalidateFonts];
+   }
+ }
+ 
+@@ -303,20 +310,7 @@ static inline NSString *normalizedFontWeight(NSString *fontWeight)
+ {
+   if (_maxFontSizeMultiplier != newValue) {
+     _maxFontSizeMultiplier = newValue;
+-    // Invalidate all cached fonts when max multiplier changes
+-    _primaryFontNeedsRecreation = YES;
+-    _paragraphFontNeedsRecreation = YES;
+-    _h1FontNeedsRecreation = YES;
+-    _h2FontNeedsRecreation = YES;
+-    _h3FontNeedsRecreation = YES;
+-    _h4FontNeedsRecreation = YES;
+-    _h5FontNeedsRecreation = YES;
+-    _h6FontNeedsRecreation = YES;
+-    _listMarkerFontNeedsRecreation = YES;
+-    _listStyleFontNeedsRecreation = YES;
+-    _codeBlockFontNeedsRecreation = YES;
+-    _blockquoteFontNeedsRecreation = YES;
+-    _tableFontNeedsRecreation = YES;
++    [self invalidateFonts];
+   }
+ }
+ 
+@@ -324,6 +318,7 @@ static inline NSString *normalizedFontWeight(NSString *fontWeight)
+ {
+   StyleConfig *copy = [[[self class] allocWithZone:zone] init];
+   copy->_allowFontScaling = _allowFontScaling;
++  copy->_appliedFontScale = _appliedFontScale;
+   copy->_maxFontSizeMultiplier = _maxFontSizeMultiplier;
+   copy->_primaryColor = [_primaryColor copy];
+   copy->_primaryFontSize = [_primaryFontSize copy];
+@@ -397,6 +392,7 @@ static inline NSString *normalizedFontWeight(NSString *fontWeight)
    copy->_linkFontFamily = [_linkFontFamily copy];
    copy->_linkColor = [_linkColor copy];
    copy->_linkUnderline = _linkUnderline;
@@ -6711,3 +6818,25 @@ index 417c39d676a5cf05c30c41a52b4b32402328454c..895af6e304b1c874fcb1dfec2a822e17
        size = [view measureSize:maxWidth];
      } else {
        EnrichedMarkdownText *mockView = setupMockEnrichedMarkdownText_(maxWidth);
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeBackgroundSpan.kt b/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeBackgroundSpan.kt
+index d0dc2c2bdde70269f74fabfd6bb719652fa67bff..7d40363237a00dbd1e71aed4f9cdcab99f32e195 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeBackgroundSpan.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeBackgroundSpan.kt
+@@ -58,7 +58,8 @@ class CodeBackgroundSpan(
+ 
+     // 2. Calculate coordinates
+     val finalBottom = adjustBottomForMargin(text, end, bottom)
+-    val startX = if (isFirst) getHorizontalOffset(text, start, end, spanStart, p) + left else left.toFloat()
++    // Measure every fragment, including one at the line start: the line's own layout carries its list or quote indent.
++    val startX = getHorizontalOffset(text, start, end, max(spanStart, start), p) + left
+     val endX = if (isLast) getHorizontalOffset(text, start, end, spanEnd, p) + left else right.toFloat()
+ 
+     rect.set(min(startX, endX), top.toFloat(), max(startX, endX), finalBottom.toFloat())
+@@ -78,7 +79,6 @@ class CodeBackgroundSpan(
+     index: Int,
+     paint: Paint,
+   ): Float {
+-    if (index <= lineStart) return 0f
+     val lineText = text.subSequence(lineStart, lineEnd)
+     val textPaint = paint as? TextPaint ?: TextPaint(paint)
+     val layout = StaticLayout.Builder.obtain(lineText, 0, lineText.length, textPaint, 10000).build()
