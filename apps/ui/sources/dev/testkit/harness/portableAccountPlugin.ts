@@ -32,7 +32,7 @@ import { registerCurrentUiContextActionPort } from '@/components/appShell/curren
 import type { PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { ensureBundledPluginUiDeclarationsLoaded, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 
 export type PortableAccountPluginFixture = Readonly<{
     manifest: PluginManifest;
@@ -191,6 +191,8 @@ export async function installPortableAccountPluginReleasesForTest(input: Readonl
                     collectionContracts: refs, uiSlots, packageAssetArchive: archive.descriptor },
                 uiArtifacts: [] }) } };
     });
+    // The bundled declaration inventory loads on demand since a3aabcee781; publishing Availability reads it synchronously.
+    await ensureBundledPluginUiDeclarationsLoaded();
     let intentReads = releases.map(release => release.intentRead);
     const scope = input.accountLifetime.scope;
     let availabilityCursor = 1;
