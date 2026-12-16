@@ -13,9 +13,9 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { isDatabaseActionIdV1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
-import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { projectDeploymentReadAdmissionV1, readDeploymentTelemetryEnvironmentAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -252,14 +252,19 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 ? readEnvironmentTelemetryActionCarrier(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
                     { action: contributed, input: preparation.input }), preparation.input)
                 : undefined;
+            const issueTransition = contributed && !foreignContribution
+                && formatQualifiedPluginActionId(contributed) === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
+                ? readDeploymentTelemetryEnvironmentAddressV1(preparation.input) : undefined;
+            const issueEnvironment = issueTransition?.success ? issueTransition.data
+                : telemetryCarrier?.kind === 'issueOccurrences' ? telemetryCarrier : undefined;
             if (carrierTarget) {
                 machineId = carrierTarget.machineId;
                 occurrenceId = undefined;
-            } else if (telemetryCarrier?.kind === 'issueOccurrences' && input.accountLifetime) {
+            } else if (issueEnvironment && input.accountLifetime) {
                 const { createDeploymentReadTransport } = await import('@/components/projects/deployments/deploymentReadTransport');
                 const read = await createDeploymentReadTransport(input.accountLifetime).listEnvironmentHeaders(
-                    { ...input.accountLifetime.scope, serverId: telemetryCarrier.serverId },
-                    { environmentIds: [telemetryCarrier.environmentId] }, { signal });
+                    { ...input.accountLifetime.scope, serverId: issueEnvironment.serverId },
+                    { environmentIds: [issueEnvironment.environmentId] }, { signal });
                 if (!read.ok) {
                     const { code, failureCause, requestId } = read.failure;
                     return { ok: false, errorCode: code, error: code, effectAttempted: false,
@@ -267,6 +272,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 }
                 machineId = read.value.items[0]?.telemetryMachineId ?? undefined;
                 if (!machineId) return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable', effectAttempted: false };
+                // The selected Collector supplies the exact current write declaration.
+                if (issueTransition?.success) occurrenceId = undefined;
             } else if (foreignContribution) {
                 const origin = occurrenceId ? readPluginUiContributionOrigin(declaration) : null;
                 if (origin && areServerProfileIdentifiersEquivalent(origin.serverId, hostContext?.serverId)) machineId = origin.machineId;

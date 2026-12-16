@@ -628,9 +628,33 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 .toMatchObject({ kind: 'error', payload: { code: 'stale_surface', diagnostics: ['plugin_surface_retired'] } });
         } finally { controllers.forEach(controller => controller.dispose()); unregister(); await connection.dispose(); }
     });
-    it('reaches the mounted Collector for review before its Action projection is loaded', async () => {
+    it.each(['addressed', 'account-only'] as const)('reaches the Environment Collector from an %s Issue detail before its Action projection is loaded', async placement => {
+        const { restoreServerAccountForTest, installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createHomeHubArtifactHttpBoundary } = await import('@/dev/testkit/harness/homeHubArtifactHttpBoundary');
+        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+        installDisconnectedServerSocketBoundary();
+        const accountId = 'account-a';
+        const portableHome = 'srv_exception_collector';
+        const collectorMachineId = 'environment-collector';
+        const environmentId = 'selected-environment';
+        const home = createHomeHubArtifactHttpBoundary(accountId);
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://exception-collector.test',
+            serverIdentityId: portableHome, accountId,
+            request: async (url, init) => {
+                const target = new URL(String(url));
+                if (target.pathname !== '/v1/deployments/environments') return home.request(url, init);
+                const ids = target.searchParams.getAll('environmentIds');
+                const rows = [createDeploymentEnvironmentHeaderV1({ id: 'another-environment', serverId: portableHome,
+                    owner: { kind: 'account', accountId }, telemetryMachineId: 'another-collector' }),
+                createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: portableHome,
+                    owner: { kind: 'account', accountId }, telemetryMachineId: collectorMachineId })];
+                return Response.json({ ok: true, items: ids.length ? rows.filter(row => ids.includes(row.id)) : rows, nextCursor: null });
+            },
+        });
+        onTestFinished(() => connection.dispose());
+        const accountLifetime = { ...CURRENT_ACCOUNT_LIFETIME, scope: { serverId: connection.home.id, accountId } };
         const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
-        const { scope } = CURRENT_ACCOUNT_LIFETIME;
+        const { scope } = accountLifetime;
         const displayName = 'Telemetry';
         const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: action.pluginId,
             version: '1.0.0', displayName, runtime: { apiVersion: 1 }, contributes: {} });
@@ -643,12 +667,12 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
         const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(action.pluginId);
         if (custody.kind !== 'available') throw new Error(`Telemetry Account fixture unavailable: ${custody.code}`);
-        const operand = { serverId: FACTS.serverId, environmentId: 'environment', issueId: 'issue', action: 'resolve' };
+        const operand = { serverId: portableHome, environmentId, issueId: 'mysql-issue', action: 'resolve' };
         const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
             invokeContributedAction: async request => {
                 // The transport has the collector's current Action even while the surface lacks its declaration.
                 const target = request.context.externalActionTarget;
-                if (target?.kind !== 'machine' || target.machineId !== FACTS.machineId) {
+                if (target?.kind !== 'machine' || target.machineId !== collectorMachineId) {
                     return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
                 }
                 expect(request.action).toEqual(action);
@@ -658,9 +682,11 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
                     details: { reviewDigest: 'fixture-review' }, effectAttempted: false };
             },
-        }), CURRENT_ACCOUNT_LIFETIME.scope.accountId);
+        }), accountId);
         const controller = createBoundPluginSurfaceController({
-            facts: { ...FACTS, pluginId: action.pluginId, occurrenceId: custody.custodyId, executionOrigin: undefined,
+            facts: { ...FACTS, serverId: scope.serverId, accountLifetime,
+                machineId: placement === 'addressed' ? collectorMachineId : null,
+                pluginId: action.pluginId, occurrenceId: custody.custodyId, executionOrigin: undefined,
                 accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
                 resolveContributedAction: () => null },
             binding: { executeHostAction: createFrontDoorActionExecute(executor) },
