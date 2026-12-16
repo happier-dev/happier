@@ -2,11 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol';
-import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { requestCancelDeploymentInTx } from '@/app/deployments/deploymentService';
+import { readHostedProviderPendingPage, readHostedRecoveryCandidates, readNextHostedProviderObservationAt,
+    readNextHostedRecoveryStartAfter, requestCancelDeploymentInTx } from '@/app/deployments/deploymentService';
+import { readHostedDeploymentReceipt } from '@/app/deployments/deploymentHostedOperation';
 import { createBrokerTestAccount } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
@@ -349,6 +351,73 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
             } finally {
                 releaseFirst.resolve();
                 await worker.stop();
+            }
+        });
+    });
+
+    it('drains only due observations and stale unacknowledged receipts while keeping both future deadlines', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const now = Date.now();
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
+                const { request } = JSON.parse(String(init?.body)) as { request: { environmentId: string } };
+                return Response.json({ ok: true, environmentId: request.environmentId, result: {
+                    v: 1, state: 'running', providerDeploymentId: `dpl_${request.environmentId}`, observedAtMs: now,
+                } });
+            }));
+            const deploymentIds: string[] = [];
+            const worker = startDeploymentWorker();
+            try {
+                for (const name of ['due', 'future-first', 'future-later', 'stale', 'recover-later']) {
+                    const env = await createHostedEnv(name);
+                    deploymentIds.push(await env.deploy());
+                }
+                await worker.settled();
+            } finally {
+                await worker.stop();
+            }
+            const deadlines = [now, now + 60_000, now + 120_000];
+            const staleAfterMs = 5 * 60_000;
+            const cutoff = new Date(now - staleAfterMs);
+            const nextRecoveryStart = new Date(cutoff.getTime() + 60_000);
+            for (const [index, id] of deploymentIds.entries()) {
+                const row = await db.deployment.findUniqueOrThrow({ where: { id } });
+                const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                expect(receipt?.pendingAtProvider).toBeDefined();
+                if (!receipt?.pendingAtProvider) throw new Error('Missing acknowledgement');
+                const { pendingAtProvider, ...unacknowledged } = receipt;
+                const nextObservationAtMs = deadlines[index];
+                await db.deployment.update({ where: { id }, data: {
+                    startedAt: index === 4 ? nextRecoveryStart : new Date(cutoff.getTime() - 1),
+                    acceptedHostedOperation: nextObservationAtMs === undefined ? unacknowledged : {
+                        ...unacknowledged, pendingAtProvider: { ...pendingAtProvider, nextObservationAtMs },
+                    },
+                } });
+            }
+            const rows = await readHostedProviderPendingPage('', 100, now);
+            expect(rows.map(row => row.id)).toEqual([deploymentIds[0]]);
+            await expect(readNextHostedProviderObservationAt(now)).resolves.toBe(deadlines[1]);
+            const stale = await readHostedRecoveryCandidates(cutoff, 100);
+            expect(stale.map(row => row.id)).toEqual([deploymentIds[3]]);
+            await expect(readNextHostedRecoveryStartAfter(cutoff)).resolves.toEqual(nextRecoveryStart);
+
+            const observe = vi.fn<typeof fetch>(async (url, init) => {
+                expect(String(url)).toBe(`${privateOrigin}${DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1}`);
+                const { effect, providerDeploymentId } = JSON.parse(String(init?.body)) as {
+                    effect: { environmentId: string }; providerDeploymentId: string;
+                };
+                return Response.json({ ok: true, environmentId: effect.environmentId, result: {
+                    v: 1, state: 'succeeded', providerDeploymentId, observedAtMs: Date.now(),
+                } });
+            });
+            vi.stubGlobal('fetch', observe);
+            const restarted = startDeploymentWorker({ staleRunningAfterMs: staleAfterMs });
+            try {
+                await restarted.settled();
+                const states = await Promise.all(deploymentIds.map(id => db.deployment.findUniqueOrThrow({ where: { id } })));
+                expect(states.map(row => row.state)).toEqual(['succeeded', 'running', 'running', 'outcome_unknown', 'running']);
+                expect(observe).toHaveBeenCalledTimes(1);
+            } finally {
+                await restarted.stop();
             }
         });
     });

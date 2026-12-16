@@ -4,7 +4,8 @@ import {
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { DeploymentTimestampV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
-    acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, deferHostedProviderObservationInTx, readHostedProviderPendingPage, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
+    acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, deferHostedProviderObservationInTx, readHostedProviderPendingPage,
+    readNextHostedProviderObservationAt, readHostedRecoveryCandidates, readNextHostedRecoveryStartAfter, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
 import { submitPrivateBrokerOperation, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
@@ -205,19 +206,15 @@ export function startDeploymentWorker(options: Readonly<{
     }
 
     async function observePendingProvider(): Promise<number> {
+        const dueAtOrBefore = Date.now();
         let nextDeadline = Infinity;
         let afterId = '';
         while (!stopped) {
-            const rows = await readHostedProviderPendingPage(afterId, HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE);
+            const rows = await readHostedProviderPendingPage(afterId, HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE, dueAtOrBefore);
             for (const row of rows) {
                 if (stopped) return Infinity;
                 afterId = row.id;
                 const now = Date.now();
-                const due = Number(row.due);
-                if (due > now) {
-                    nextDeadline = Math.min(nextDeadline, due);
-                    continue;
-                }
                 const next = now + await readProviderCadence();
                 try {
                     const claimed = await inTx(tx => claimHostedProviderObservationInTx(tx, {
@@ -264,7 +261,8 @@ export function startDeploymentWorker(options: Readonly<{
             }
             if (rows.length < HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE) break;
         }
-        return nextDeadline;
+        if (stopped) return Infinity;
+        return Math.min(nextDeadline, await readNextHostedProviderObservationAt(dueAtOrBefore));
     }
 
     async function recoverRunning() {
@@ -274,24 +272,7 @@ export function startDeploymentWorker(options: Readonly<{
         const startedAtOrBefore = new Date(now - staleRunningAfterMs);
         let cursor: Readonly<{ startedAt: Date; id: string }> | undefined;
         while (!stopped) {
-            const stale = await db.deployment.findMany({
-                where: {
-                    state: 'running',
-                    ...hostedOperationScope(),
-                    startedAt: { lte: startedAtOrBefore },
-                    ...(cursor
-                        ? {
-                            OR: [
-                                { startedAt: { gt: cursor.startedAt } },
-                                { startedAt: cursor.startedAt, id: { gt: cursor.id } },
-                            ],
-                        }
-                        : {}),
-                },
-                orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
-                take: HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE,
-                select: { id: true, environmentId: true, startedAt: true },
-            });
+            const stale = await readHostedRecoveryCandidates(startedAtOrBefore, HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE, cursor);
             for (const row of stale) {
                 if (stopped) return Infinity;
                 await inTx(tx => recoverStaleHostedDeploymentInTx(tx, {
@@ -300,20 +281,11 @@ export function startDeploymentWorker(options: Readonly<{
             }
             if (stale.length < HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE) break;
             const last = stale[stale.length - 1]!;
-            if (!last.startedAt) break;
             cursor = { startedAt: last.startedAt, id: last.id };
         }
         if (stopped) return Infinity;
-        const nextRunning = await db.deployment.findFirst({
-            where: {
-                state: 'running',
-                ...hostedOperationScope(),
-                startedAt: { gt: startedAtOrBefore },
-            },
-            orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
-            select: { startedAt: true },
-        });
-        return nextRunning?.startedAt ? nextRunning.startedAt.getTime() + staleRunningAfterMs : Infinity;
+        const nextStartedAt = await readNextHostedRecoveryStartAfter(startedAtOrBefore);
+        return nextStartedAt ? nextStartedAt.getTime() + staleRunningAfterMs : Infinity;
     }
 
     function clearDrainTimer(): void {

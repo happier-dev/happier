@@ -19,8 +19,8 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { admitHostedIngressEventInTx } from '@/app/plans/accountPlanEntitlement';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
-import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
-import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
@@ -943,24 +943,57 @@ export async function acknowledgeHostedProviderInTx(tx: Tx, execution: HostedDep
     if (!committed.ok) throw new Error('Hosted deployment acknowledgement refused');
 }
 
-export async function readHostedProviderPendingPage(afterId: string, take: number) {
-    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
-    type Row = { id: string; environmentId: string; due: number | bigint | string };
-    if (dialect === 'postgres') return db.$queryRaw<Row[]>`
-        SELECT "id", "environmentId", "acceptedHostedOperation" #>> '{pendingAtProvider,nextObservationAtMs}' AS due
-        FROM "Deployment" WHERE "acceptedControllerMachineId" IS NULL AND "state" = 'running' AND "cancelRequestedAt" IS NULL
-          AND "acceptedHostedOperation" #>> '{pendingAtProvider,nextObservationAtMs}' IS NOT NULL AND "id" > ${afterId}
-        ORDER BY "id" LIMIT ${take}`;
-    if (dialect === 'mysql') return db.$queryRaw<Row[]>`
-        SELECT id, environmentId, JSON_UNQUOTE(JSON_EXTRACT(acceptedHostedOperation, '$.pendingAtProvider.nextObservationAtMs')) AS due
-        FROM Deployment WHERE acceptedControllerMachineId IS NULL AND state = 'running' AND cancelRequestedAt IS NULL
-          AND JSON_EXTRACT(acceptedHostedOperation, '$.pendingAtProvider.nextObservationAtMs') IS NOT NULL AND id > ${afterId}
-        ORDER BY id LIMIT ${take}`;
-    return db.$queryRaw<Row[]>`
-        SELECT "id", "environmentId", json_extract("acceptedHostedOperation", '$.pendingAtProvider.nextObservationAtMs') AS due
-        FROM "Deployment" WHERE "acceptedControllerMachineId" IS NULL AND "state" = 'running' AND "cancelRequestedAt" IS NULL
-          AND json_extract("acceptedHostedOperation", '$.pendingAtProvider.nextObservationAtMs') IS NOT NULL AND "id" > ${afterId}
-        ORDER BY "id" LIMIT ${take}`;
+function hostedReceiptSelection() {
+    const { sql, identifier: col, dialect } = storageSql();
+    const receipt = col('acceptedHostedOperation');
+    const scope = sql.sql`FROM ${col('Deployment')} WHERE ${col('acceptedControllerMachineId')} IS NULL
+        AND ${col('state')} = 'running' AND ${receipt} IS NOT NULL`;
+    const due = dialect === 'postgres'
+        ? sql.sql`CAST(${receipt} #>> '{pendingAtProvider,nextObservationAtMs}' AS BIGINT)`
+        : dialect === 'mysql'
+            ? sql.sql`CAST(JSON_UNQUOTE(JSON_EXTRACT(${receipt}, '$.pendingAtProvider.nextObservationAtMs')) AS UNSIGNED)`
+            : sql.sql`json_extract(${receipt}, '$.pendingAtProvider.nextObservationAtMs')`;
+    return { sql, col, dialect, scope, due };
+}
+
+export async function readHostedProviderPendingPage(afterId: string, take: number, dueAtOrBefore: number) {
+    const { sql, col, scope, due } = hostedReceiptSelection();
+    return await db.$queryRaw<{ id: string; environmentId: string }[]>(sql.sql`
+        SELECT ${col('id')}, ${col('environmentId')} ${scope}
+        AND ${col('cancelRequestedAt')} IS NULL AND ${due} <= ${dueAtOrBefore} AND ${col('id')} > ${afterId}
+        ORDER BY ${col('id')} LIMIT ${take}`);
+}
+
+export async function readNextHostedProviderObservationAt(afterMs: number): Promise<number> {
+    const { sql, col, scope, due } = hostedReceiptSelection();
+    const [row] = await db.$queryRaw<{ nextDue: bigint | number | string | null }[]>(sql.sql`
+        SELECT MIN(${due}) AS ${col('nextDue')} ${scope}
+        AND ${col('cancelRequestedAt')} IS NULL AND ${due} > ${afterMs}`);
+    return row?.nextDue == null ? Infinity : Number(row.nextDue);
+}
+
+export async function readHostedRecoveryCandidates(startedAtOrBefore: Date, take: number,
+    after?: Readonly<{ startedAt: Date; id: string }>,
+) {
+    const { sql, col, dialect, scope, due } = hostedReceiptSelection();
+    const started = col('startedAt');
+    const cutoff = dialect === 'sqlite' ? startedAtOrBefore.getTime() : startedAtOrBefore;
+    const cursor = after && (dialect === 'sqlite' ? after.startedAt.getTime() : after.startedAt);
+    return await db.$queryRaw<{ id: string; environmentId: string; startedAt: Date }[]>(sql.sql`
+        SELECT ${col('id')}, ${col('environmentId')}, ${started} ${scope}
+        AND ${due} IS NULL AND ${started} <= ${cutoff}
+        ${after ? sql.sql`AND (${started} > ${cursor} OR (${started} = ${cursor} AND ${col('id')} > ${after.id}))` : sql.empty}
+        ORDER BY ${started}, ${col('id')} LIMIT ${take}`);
+}
+
+export async function readNextHostedRecoveryStartAfter(startedAfter: Date): Promise<Date | undefined> {
+    const { sql, col, dialect, scope, due } = hostedReceiptSelection();
+    const started = col('startedAt');
+    const cutoff = dialect === 'sqlite' ? startedAfter.getTime() : startedAfter;
+    const [row] = await db.$queryRaw<{ startedAt: Date }[]>(sql.sql`
+        SELECT ${started} ${scope} AND ${due} IS NULL AND ${started} > ${cutoff}
+        ORDER BY ${started} LIMIT 1`);
+    return row?.startedAt;
 }
 
 function hostedProviderRetirementCause(row: DeploymentTransitionRow) {
