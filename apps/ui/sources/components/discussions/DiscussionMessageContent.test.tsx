@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
-import { renderScreen } from '@/dev/testkit';
+import { act, renderScreen } from '@/dev/testkit';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import type { MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
@@ -21,6 +21,10 @@ vi.mock('@/components/markdown/MarkdownView', () => ({
         return React.createElement('MarkdownView', { testID: props.testID, markdown: props.markdown });
     },
 }));
+
+// Placement belongs to the Popover owner; inline here so the pack callout's contents are reachable.
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 vi.mock('@/components/expressions/LinkedGifView', () => ({
     LinkedGifView: () => null,
@@ -61,8 +65,8 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
     it.each([
         { packId: 'party-pack', sourceId: HAPPIER_COMMUNITY_SOURCE_ID },
         { packId: 'community:configured/party-pack', sourceId: 'community:configured' },
-    ])('routes a posted sticker from $packId to its exact Store listing', async ({ packId, sourceId }) => {
-        await renderScreen(
+    ])('names the pack of a posted sticker from $packId and opens its exact Store listing from Get pack', async ({ packId, sourceId }) => {
+        const screen = await renderScreen(
             <DiscussionMessageContent
                 serverId="srv-1"
                 message={{
@@ -94,7 +98,12 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
         );
 
         expect(capturedInlineReferences?.onPress).toBeTypeOf('function');
-        capturedInlineReferences?.onPress?.('expression:0');
+        await act(async () => { capturedInlineReferences?.onPress?.('expression:0'); });
+
+        // The sticker opens its pack callout in place; only Get pack leaves for the Store.
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(screen.findByTestId('session-discussion-message-content-msg-public-pack')).not.toBeNull();
+        await screen.pressByTestIdAsync('session-discussion-message-content-msg-public-pack:get');
 
         expect(routerPushSpy).toHaveBeenCalledTimes(1);
         expect(routerPushSpy).toHaveBeenCalledWith(
@@ -109,7 +118,7 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
     });
 
     it('does not route a private Artifact pack sticker to a public Store listing', async () => {
-        await renderScreen(
+        const screen = await renderScreen(
             <DiscussionMessageContent
                 serverId="srv-1"
                 message={{
@@ -141,8 +150,9 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
         );
 
         expect(capturedInlineReferences?.onPress).toBeTypeOf('function');
-        capturedInlineReferences?.onPress?.('expression:0');
+        await act(async () => { capturedInlineReferences?.onPress?.('expression:0'); });
 
         expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(screen.findByTestId('session-discussion-message-content-msg-private-pack')).toBeNull();
     });
 });

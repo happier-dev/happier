@@ -111,8 +111,9 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     };
     const prepareRemoval = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> =>
         target.bodyVersion === undefined ? readRemovalArtifact(target) : target;
+    /** `confirmation`: the caller already asked, for a selection (`bulk`) or in place beside the control (`inline`). */
     const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true, notifyDeleted = true,
-        confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
+        confirmation?: 'bulk' | 'inline'): Promise<ActionExecuteResult | null> => {
         if (!isManageableArtifact(artifact) || deletingArtifactIdRef.current !== null) return null;
         const header = artifact.rawHeader ?? artifact.header ?? {};
         const name = artifact.title || t('artifacts.untitled');
@@ -139,7 +140,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             }
         }
         const confirmed = dashboard ? await confirmDashboardDelete(name)
-            : confirmation === 'bulk' || await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
+            : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
                 confirmText: t('artifacts.delete'), destructive: true,
             });
         if (!confirmed || !mounted.isCurrent()) return null;

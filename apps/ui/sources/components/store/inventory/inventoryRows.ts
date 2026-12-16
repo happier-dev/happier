@@ -1,4 +1,5 @@
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { assetPackKindWord } from '@/components/expressions/assetPackKindWord';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { getResolvedAgentCatalogEntries, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { createAgentSettingsRoute, createCustomAcpAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
@@ -193,6 +194,11 @@ function presentInventoryRowInternal(
     switch (row.kind) {
         case 'asset':
             title = row.title;
+            // Where it came from, read from its header so a cold Installed says it before any body loads: a Store
+            // copy's version, or Your library for a pack this Account made. Its item type joins once the body is held.
+            context = [row.pack ? assetPackKindWord(row.pack.itemType) : null,
+                row.madeHere ? t('agentInput.expressions.yourLibrary') : row.publication?.version ?? null]
+                .filter(part => part !== null).join(' · ') || null;
             href = artifactViewRoute(row.packId);
             machines = [];
             break;

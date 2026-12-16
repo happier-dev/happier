@@ -10,6 +10,7 @@ import {
   type RegistryAssetPackPayloadV1,
 } from '@happier-dev/protocol/registries';
 import { packAssetKey } from '@happier-dev/plugin-ui/presentation';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 export { packAssetKey };
@@ -31,7 +32,7 @@ type PickerAssetType = Extract<
 
 export type InstalledAssetPackArtifactLike = Pick<
   DecryptedArtifact,
-  'id' | 'title' | 'rawHeader' | 'body'
+  'id' | 'title' | 'rawHeader' | 'body' | 'access'
 >;
 
 export function installedAssetPackTitle(artifact: Omit<InstalledAssetPackArtifactLike, 'body'>): string {
@@ -49,6 +50,8 @@ export function projectInstalledAssetPackHeader(artifact: Omit<InstalledAssetPac
     packId: artifact.id,
     title: installedAssetPackTitle(artifact),
     publication: publishedPackId && lineage.success ? { packId: publishedPackId, version: lineage.data.source.version } : null,
+    // A pack the Account made itself (Design's Save as pack) carries no Store copy header; a shared one is not ours.
+    madeHere: storeCopy === undefined && readArtifactAccessCapabilities(artifact.access).isOwner,
   };
 }
 

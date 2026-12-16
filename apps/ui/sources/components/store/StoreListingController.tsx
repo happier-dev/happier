@@ -34,6 +34,7 @@ import { StoreListingFacts, type StoreListingFactRow } from './StoreListingFacts
 import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
+import { StoreAssetPackInstalled } from './StoreAssetPackInstalled';
 import { storeKindWord } from './catalog/storeKindCopy';
 import { StoreListingByline, StoreListingLikeButton, type StoreListingToggle } from './community/StoreListingByline';
 import { presentBrowserExtensionInstallForm } from './submitBrowserExtensionMutation';
@@ -234,6 +235,8 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                     icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
                         target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] } : {})} />
             {recipient && isAdoptableStoreArtifact(item.payload) ? <CapabilityAddDetailAction /> : null}
+            {recipient && item.payload.kind === 'asset' ? <StoreAssetPackInstalled sourceId={item.summary.sourceId}
+                itemId={item.summary.itemId} title={item.summary.title} /> : null}
             {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
                 ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
                     exact={isStoreExactDocumentPayload(item.payload)} /></View> : null}

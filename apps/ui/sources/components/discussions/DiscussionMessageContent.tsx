@@ -6,7 +6,6 @@ import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { encodeBase64 } from '@/encryption/base64';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
-import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { MarkdownView, type MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
@@ -15,6 +14,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { LinkedGifView } from '@/components/expressions/LinkedGifView';
+import { PackListingCallout, type PublicPackListing } from '@/components/expressions/PackListingCallout';
 import { View } from 'react-native';
 
 import { projectDiscussionMessageReferences } from './discussionTimelineProjection';
@@ -44,6 +44,12 @@ export function DiscussionMessageContent(props: Readonly<{
         }, undefined, props.attachmentsBelow ? 'omit' : 'append') : null,
         [props.attachmentsBelow, props.message.content, props.resolveAccountLabel, props.resolveSessionLabel, props.resolveTaskSource]);
     const ink = theme.colors.text.primary;
+    // A pressed public sticker names its pack beside the body and offers Get pack (Plan E).
+    const bodyRef = React.useRef<View>(null);
+    const [packListing, setPackListing] = React.useState<PublicPackListing | null>(null);
+    const closePackListing = React.useCallback(() => setPackListing(null), []);
+    const carriesPackAsset = React.useMemo(() => projection !== null
+        && [...projection.inline.values()].some(reference => reference.packAsset !== undefined), [projection]);
     const lifetime = props.accountLifetime;
     const [openedAssets, setOpenedAssets] = React.useState<Readonly<{
         projection: typeof projection;
@@ -96,9 +102,7 @@ export function DiscussionMessageContent(props: Readonly<{
                     props.onOpenTaskSource?.(reference.entry);
                 } else if (reference?.packAsset) {
                     const storeReference = resolvePublicPackAssetStoreReference(reference.packAsset);
-                    if (storeReference) {
-                        router.push(buildStoreListingRoute(storeReference) as Href);
-                    }
+                    if (storeReference) setPackListing(storeReference);
                 }
             },
         };
@@ -108,8 +112,14 @@ export function DiscussionMessageContent(props: Readonly<{
     if (!projection) return <Text testID={testID} selectable style={props.textStyle}>
         {t('session.collaboration.discussion.contentUnavailable')}
     </Text>;
-    const body = <MarkdownView testID={testID} markdown={projection.text} textStyle={props.textStyle}
+    const markdown = <MarkdownView testID={testID} markdown={projection.text} textStyle={props.textStyle}
         selectable inlineReferences={inlineReferences} {...(props.profile ? { profile: props.profile } : {})} />;
+    // Only a body that carries a pack sticker gets the anchor its Get pack callout hangs from.
+    const body = carriesPackAsset ? <View ref={bodyRef} collapsable={false}>
+        {markdown}
+        {packListing ? <PackListingCallout testID={`${testID}-pack`} listing={packListing} anchorRef={bodyRef}
+            onClose={closePackListing} /> : null}
+    </View> : markdown;
     if (!projection.linkedGifs.length) return body;
     // A posted GIF stands under the words it came with, one frame each, resolved by the media-source owner.
     return <View style={{ gap: theme.space.s8 }}>

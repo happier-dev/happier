@@ -25,6 +25,8 @@ const PATHS = {
   pages:
     '<path d="M14 3.5H8A1.5 1.5 0 0 0 6.5 5v14A1.5 1.5 0 0 0 8 20.5h9a1.5 1.5 0 0 0 1.5-1.5V8L14 3.5Z"/><path d="M14 3.5V8h4.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  /** React (☺+): the app's smiley with a plus, the one reaction control in message and comment rows. */
+  react: '<path d="M20.4 12.6A8.5 8.5 0 1 1 13.2 3.6"/><path d="M8.5 14.2c1.9 2 5.1 2 7 0"/><path d="M9 9.8h.01M14.5 9.8h.01"/><path d="M19 2.8v5M16.5 5.3h5"/>',
   minus: '<path d="M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   chevR: '<path d="m9 6 6 6-6 6"/>',

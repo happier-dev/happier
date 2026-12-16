@@ -16,6 +16,10 @@ vi.mock('react-native', async () =>
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
+// The Popover's placement is its own owner's concern; here it renders inline so the callout's contents are reachable.
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal),
+);
 vi.mock('@/text', async () =>
   (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
     translate: (key) => key,
@@ -77,7 +81,7 @@ const persistedMeta = JSON.stringify({
 });
 
 describe('committed Session expression presentation', () => {
-  it('opens the exact Store listing from a posted public sticker', async () => {
+  it('names a posted public sticker\'s pack and opens its exact Store listing only from Get pack', async () => {
     navigation.push.mockClear();
     const meta = JSON.parse(persistedMeta);
     meta.happierStructuredInputV1.composerAttachments[0].value.packId = 'community:configured/crew-stickers';
@@ -89,8 +93,15 @@ describe('committed Session expression presentation', () => {
         expressions={resolveMessageComposerExpressions(meta)}
       />,
     );
+    expect(screen.findByTestId('transcript-composer-expression:m1:sticker:pack')).toBeNull();
 
     await screen.pressByTestIdAsync('transcript-composer-expression:m1:sticker');
+
+    // Pressing the sticker opens the pack callout; it never leaves the transcript by itself.
+    expect(navigation.push).not.toHaveBeenCalled();
+    expect(screen.findByTestId('transcript-composer-expression:m1:sticker:pack')).not.toBeNull();
+
+    await screen.pressByTestIdAsync('transcript-composer-expression:m1:sticker:pack:get');
 
     expect(navigation.push).toHaveBeenCalledWith(buildStoreListingRoute({
       type: 'registryItem',
@@ -99,6 +110,7 @@ describe('committed Session expression presentation', () => {
       itemId: 'crew-stickers',
       version: '1.0.0',
     }));
+    expect(screen.findByTestId('transcript-composer-expression:m1:sticker:pack')).toBeNull();
   });
 
   it('draws posted expressions through the core expression owners and leaves plugin attachments on the flat fallback', async () => {

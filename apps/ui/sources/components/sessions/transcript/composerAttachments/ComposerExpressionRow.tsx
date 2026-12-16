@@ -4,10 +4,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { LinkedGifView } from '@/components/expressions/LinkedGifView';
+import { PackListingCallout, type PublicPackListing } from '@/components/expressions/PackListingCallout';
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
-import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
@@ -41,7 +40,6 @@ export const ComposerExpressionRow = React.memo(
 function ComposerExpressionList(props: ComposerExpressionRowProps) {
   const styles = stylesheet;
   const { theme } = useUnistyles();
-  const router = useRouter();
   const packRefs = React.useMemo(
     () =>
       props.expressions.flatMap(({ expression }) =>
@@ -100,17 +98,40 @@ function ComposerExpressionList(props: ComposerExpressionRowProps) {
         );
         if (!listing) return <React.Fragment key={instanceId}>{content}</React.Fragment>;
         return (
-          <HappierPressable
-            key={instanceId}
-            testID={testID}
-            accessibilityRole="link"
-            accessibilityLabel={expression.label}
-            onPress={() => router.push(buildStoreListingRoute(listing))}
-          >
+          <PublicPackAssetLink key={instanceId} testID={testID} label={expression.label} listing={listing}>
             {content}
-          </HappierPressable>
+          </PublicPackAssetLink>
         );
       })}
+    </View>
+  );
+}
+
+/** A public pack's sticker: a press names its pack and offers Get pack beside it. */
+function PublicPackAssetLink(props: Readonly<{
+  testID: string;
+  label: string;
+  listing: PublicPackListing;
+  children: React.ReactNode;
+}>) {
+  const anchorRef = React.useRef<View>(null);
+  const [open, setOpen] = React.useState(false);
+  const close = React.useCallback(() => setOpen(false), []);
+  return (
+    <View ref={anchorRef} collapsable={false}>
+      <HappierPressable
+        testID={props.testID}
+        accessibilityRole="button"
+        accessibilityLabel={props.label}
+        hasPopup="dialog"
+        expanded={open}
+        onPress={() => setOpen(true)}
+      >
+        {props.children}
+      </HappierPressable>
+      {open ? (
+        <PackListingCallout testID={`${props.testID}:pack`} listing={props.listing} anchorRef={anchorRef} onClose={close} />
+      ) : null}
     </View>
   );
 }

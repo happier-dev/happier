@@ -5,6 +5,7 @@ import type { RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registrie
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { isArtifactInventoryLoaded, isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -18,7 +19,6 @@ import { sync } from '@/sync/sync';
 import { useInstalledScope, type InstalledScopeAdmission, type StoreScopeFailure } from './storeAccountAdmission';
 import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from './storeKinds';
 import {
-    installedAssetPackTitle,
     parseInstalledAssetPackArtifact,
     projectInstalledAssetPackHeader,
     readInstalledAssetPacksFromArtifacts,
@@ -50,6 +50,9 @@ export type InstalledAssetRow = Readonly<{
     artifact: DecryptedArtifact;
     pack: RegistryAssetPackPayloadV1 | null;
     publishedPackId?: string;
+    /** Header facts, present on a cold open before any body is read: the Store copy's lineage, or a pack made here. */
+    publication: ReturnType<typeof projectInstalledAssetPackHeader>['publication'];
+    madeHere: boolean;
 }>;
 
 type AssetInventoryState = Readonly<{ loaded: boolean; failed: boolean; retry(): void }>;
@@ -73,16 +76,19 @@ export function projectInstalledAssetRows(
     scope: ServerAccountScope,
 ): readonly InstalledAssetRow[] {
     return artifacts.map((artifact) => {
+        const header = projectInstalledAssetPackHeader(artifact);
         const parsed = parseInstalledAssetPackArtifact(artifact);
         return {
             kind: 'asset',
             key: serverAccountScopedResourceKey(scope, 'asset', artifact.id),
             scope,
             packId: artifact.id,
-            title: parsed?.title ?? installedAssetPackTitle(artifact),
+            title: header.title,
             artifact,
             pack: parsed?.pack ?? null,
             ...(parsed?.publishedPackId ? { publishedPackId: parsed.publishedPackId } : {}),
+            publication: header.publication,
+            madeHere: header.madeHere,
         };
     });
 }
@@ -215,18 +221,34 @@ export async function readInstalledAssetPacks(
     return signal?.aborted || !lifetime.isCurrent() ? EMPTY_PACKS : read(getStorage().getState().artifacts);
 }
 
-/**
- * Consumes the canonical Account Store installed asset packs for expression surfaces,
- * loading missing `asset_pack.v1` bodies on demand only while `enabled` is true.
- */
-export function useInstalledAssetPacks(enabled: boolean): readonly InstalledAssetPackEntry[] {
+/** The selected Account's installed asset rows while `enabled` is presented, from headers alone. */
+function useInstalledAssetHeaderRows(enabled: boolean) {
     const scope = useAccountSettingsScope();
     const input = React.useMemo<StoreInstalledInput>(() => ({ scope, machine: null, projectKey: null }), [scope]);
     const admitted = useInstalledScope(input);
     const presented = useLayoutPresentationActive() && enabled;
     const demand = React.useMemo<StoreDemand>(() => ({ presented }), [presented]);
-    const installed = useInstalledAssets(input, demand, admitted);
-    const bodyScope = presented ? admitted.scope : null;
+    return { installed: useInstalledAssets(input, demand, admitted), bodyScope: presented ? admitted.scope : null };
+}
+
+/**
+ * The Account's own installed copy of one published pack, read from headers: a Store listing never asks for pack
+ * bodies. A copy someone shared with the Account, even with Admin access, stays in its inventory but is not one it
+ * installed or can remove: only an Artifact's owner can delete it.
+ */
+export function useInstalledAssetCopy(publishedPackId: string | null): InstalledAssetRow | null {
+    const { installed } = useInstalledAssetHeaderRows(publishedPackId !== null);
+    return React.useMemo(() => publishedPackId === null ? null
+        : installed.rows.find(row => row.publication?.packId === publishedPackId
+            && readArtifactAccessCapabilities(row.artifact.access).isOwner) ?? null, [installed.rows, publishedPackId]);
+}
+
+/**
+ * Consumes the canonical Account Store installed asset packs for expression surfaces,
+ * loading missing `asset_pack.v1` bodies on demand only while `enabled` is true.
+ */
+export function useInstalledAssetPacks(enabled: boolean): readonly InstalledAssetPackEntry[] {
+    const { installed, bodyScope } = useInstalledAssetHeaderRows(enabled);
     const bodyDemand = React.useRef<{
         lifetime: ServerAccountScopeLifetime;
         signal: AbortSignal;

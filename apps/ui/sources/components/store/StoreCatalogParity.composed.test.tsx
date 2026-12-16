@@ -1151,3 +1151,34 @@ it.each(['page', 'pane'] as const)('keeps the unreadable listed Agent and its re
     expect(screen.findAllByType(RegistrySourcesUnavailable)).toHaveLength(0);
     expect(screen.findByTestId('store.listing.removed')).toBeFalsy();
 });
+
+it('names a posted sticker’s pack from its exact listing, never the sticker, and Get pack opens that listing', async () => {
+    const { answer, sourceId } = await setup('asset-callout', 'asset');
+    answer('/v1/community-index/listings/crew/versions/2', { body: { fetchedAt: 1,
+        summary: { sourceId, kind: 'asset', itemId: 'crew', title: 'Crew faces', version: '2',
+            assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
+        payload: { kind: 'asset', itemType: 'sticker', version: '2', items: [{ id: 'wave', label: 'Wave', mediaType: 'image/png',
+            contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] } } });
+    const { View } = await import('react-native');
+    const { PackListingCallout } = await import('@/components/expressions/PackListingCallout');
+    const { buildStoreListingRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { promptRegistriesRouterPushSpy } = await import('@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers');
+    const listing = { type: 'registryItem', kind: 'asset', sourceId, itemId: 'crew', version: '2' } as const;
+    const onClose = vi.fn();
+    function PostedSticker() {
+        const anchor = React.useRef<React.ElementRef<typeof View>>(null);
+        return <View ref={anchor}><PackListingCallout testID="sticker:pack" listing={listing} anchorRef={anchor} onClose={onClose} /></View>;
+    }
+    const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<PostedSticker />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('sticker:pack:title')).not.toBeNull());
+        expect(screen.findByTestId('sticker:pack:title')!.props.children).toBe('Crew faces');
+        expect(screen.getTextContent()).not.toContain('Wave');
+
+        await screen.pressByTestIdAsync('sticker:pack:get');
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(promptRegistriesRouterPushSpy).toHaveBeenLastCalledWith(buildStoreListingRoute(listing));
+    } finally { restorePopover(); }
+});

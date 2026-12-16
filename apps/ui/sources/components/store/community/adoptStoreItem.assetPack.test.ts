@@ -208,3 +208,38 @@ it('refuses a listing whose pinned version is no longer the asset pack it named'
   ).rejects.toMatchObject({ code: 'listing_unavailable' });
   expect(mockCreateArtifactDocument).not.toHaveBeenCalled();
 });
+
+it('says where an installed pack came from: a Store copy shows its version, a pack the Account made says Your library', async () => {
+  const { projectInstalledAssetRows } = await import('../catalog/storeAssetsInstalled');
+  const { presentInventoryRow } = await import('../inventory/inventoryRows');
+  const { t } = await import('@/text');
+  mockExecute.mockResolvedValueOnce({
+    ok: true,
+    result: { item: {
+      summary: { sourceId: 'community', itemId: 'agent-reactions', kind: 'asset', title: 'Agent reactions', version: '3',
+        assetPackMetadata: projectRegistryAssetPackListingV1(pack) },
+      payload: pack, fetchedAt: 1,
+    } },
+  });
+  mockCreateArtifactDocument.mockImplementationOnce(async ({ artifactId }: { artifactId: string }) => ({ artifactId }));
+  const storeId = await adoptStoreAssetPack({ sourceId: 'community', itemId: 'agent-reactions', version: '3' }, recipient);
+  const written = mockCreateArtifactDocument.mock.calls[0]![0] as { header: Record<string, unknown>; body: string };
+  // Design's Save as pack writes this header (createDesignAssetPackArtifactInput): kind and title, no Store lineage.
+  const madeHere = { id: 'made-here', title: null, access: 'owner',
+    rawHeader: { kind: 'asset_pack.v1', title: 'Crew faces' }, body: written.body };
+  const store = { id: storeId, title: null, access: 'owner', rawHeader: written.header, body: written.body };
+  const scope = recipient.scope;
+  const present = (artifacts: readonly object[]) => projectInstalledAssetRows(artifacts as never, scope)
+    .map(row => presentInventoryRow(row, { scope, machine: null, projectKey: null }).facts.context);
+
+  // A cold Installed holds headers only: where each pack came from is already known.
+  expect(present([{ ...store, body: undefined }, { ...madeHere, body: undefined }]))
+    .toEqual(['3', t('agentInput.expressions.yourLibrary')]);
+  // Once the bodies are held (a reopen), the item type joins.
+  expect(present([store, madeHere])).toEqual([
+    `${t('agentInput.expressions.packSticker')} · 3`,
+    `${t('agentInput.expressions.packSticker')} · ${t('agentInput.expressions.yourLibrary')}`,
+  ]);
+  // A pack shared with this Account is not one it made.
+  expect(present([{ ...madeHere, access: 'view' }])).toEqual([t('agentInput.expressions.packSticker')]);
+});

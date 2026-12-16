@@ -330,11 +330,12 @@ function DesignCommentReactions({ reactions, viewerAccountId, expressionHost, ch
                 );
             })}
             {pickReaction && changeReaction ? <div role="listitem">
-                <button type="button" disabled={pending} aria-label="Add reaction" title="Add reaction"
-                    onClick={() => void run(async () => {
+                {/* ☺+ as in Session and Discussion rows (Plan E): a quiet glyph after the pills, opened only on press. */}
+                <button type="button" className="react" disabled={pending} aria-label="Add reaction" title="Add reaction"
+                    aria-haspopup="dialog" onClick={() => void run(async () => {
                         const picked = await pickReaction();
                         if (picked && picked.kind !== 'linked_gif') await changeReaction({ operation: 'add', reaction: picked });
-                    })}>+</button>
+                    })}><DesignIcon name="react" size={14} /></button>
             </div> : null}
         </div>
     );
@@ -686,6 +687,8 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .reactions{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:var(--dce-meta-size)}
 .dce-thread .reactions>span,.dce-thread .reactions button{padding:1px 6px;border:0;border-radius:12px;background:var(--dce-field);font:inherit;color:inherit}
 .dce-thread .reactions .mine{box-shadow:inset 0 0 0 1px var(--dce-accent)}
+.dce-thread .reactions button.react{display:inline-grid;place-items:center;padding:1px 4px;background:transparent;color:var(--dce-text3)}
+.dce-thread .reactions button.react:hover,.dce-thread .reactions button.react:focus-visible{background:var(--dce-field)}
 .dce-thread .compose{display:flex;align-items:center;gap:6px;margin:0 10px 10px;padding:4px 4px 4px 0;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-thread .compose .dce-prompt{border:0;background:none}
 .dce-thread .send{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;background:var(--dce-text);color:var(--dce-base);flex:none}
