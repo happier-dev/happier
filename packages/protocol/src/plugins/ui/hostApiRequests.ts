@@ -1011,6 +1011,7 @@ export type PluginUiPreparedReviewWorkspaceResultV1 = z.infer<
 export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     hostAction: z.strictObject({ action: z.literal(ARTIFACT_FOLDER_SET_ACTION_ID_V1), projection: z.literal('artifactFolder') }),
+    folderId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   }),
   z.strictObject({
     hostAction: z.strictObject({ action: z.literal(SESSION_APPROVAL_PROFILE_SET_ACTION_ID), projection: z.literal('approvalProfile') }),

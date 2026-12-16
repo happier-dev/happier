@@ -197,6 +197,7 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                     if (parsed.data.hostAction.projection === 'artifactFolder') {
                         const { presentArtifactFolderSelection } = await import('@/components/artifacts/presentArtifactFolderSelection');
                         const selected = await presentArtifactFolderSelection({ host: input.host, signal,
+                            folderId: 'folderId' in parsed.data ? parsed.data.folderId : undefined,
                             isCurrent: input.isCurrent, present, anchor: input.anchor });
                         return selected.kind === 'unavailable'
                             ? errorPayload('unavailable', selected.reason) : readBoundedSelectionResult(selected);

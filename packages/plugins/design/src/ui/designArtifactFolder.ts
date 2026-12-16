@@ -6,9 +6,10 @@ import { errorMessage } from './designMessages.js';
 export type DesignArtifactFolderHost = Pick<PluginUiHostApi, 'selectActionInput' | 'executeAction'>;
 
 /** A cancelled choice leaves the unsaved System in its preview. */
-export async function chooseDesignArtifactFolder(host: DesignArtifactFolderHost | undefined, signal: AbortSignal) {
+export async function chooseDesignArtifactFolder(host: DesignArtifactFolderHost | undefined, signal: AbortSignal, folderId?: string | null) {
     if (!host?.selectActionInput) return null;
-    const selection = await host.selectActionInput({ hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' } }, { signal });
+    const selection = await host.selectActionInput({ hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' },
+        ...(folderId === undefined ? {} : { folderId }) }, { signal });
     if (selection.kind === 'cancelled') return undefined;
     if (selection.kind !== 'artifactFolder') throw new Error('The folder picker could not open.');
     return selection.folderId;

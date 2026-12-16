@@ -639,6 +639,31 @@ describe('Design Home (native)', () => {
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
+  it.each(['done', 'no-folder', 'cancel'] as const)('keeps the New design folder choice when changing it: %s', async outcome => {
+    let opening = 0;
+    const requests: unknown[] = [];
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 5);
+      if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
+      return catalog(id, input);
+    }, {}, undefined, ({ request }) => {
+      requests.push(request);
+      if (opening++ === 0) return { kind: 'artifactFolder', folderId: 'launches' };
+      if (outcome === 'cancel') return { kind: 'cancelled' };
+      return { kind: 'artifactFolder', folderId: outcome === 'no-folder' ? null : 'folderId' in request ? request.folderId ?? null : null };
+    });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.press('Choose folder');
+    await view.press('Change folder');
+    await view.press('Create design');
+    expect(requests[1]).toMatchObject({ folderId: 'launches' });
+    expect(view.calls.filter(call => call.id === 'artifact.folder.set').map(call => call.input)).toEqual(
+      outcome === 'no-folder' ? [] : [{ artifactId: 'untitled', expectedRevision: 5, folderId: 'launches' }],
+    );
+    expect(view.opened).toEqual([studio('work/untitled')]);
+  });
+
 
   it('keeps a failed New design on screen with its cause and creates the Work on Retry', async () => {
     let failures = 1;

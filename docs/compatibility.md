@@ -12735,6 +12735,11 @@ JSON data. New callers use matching SDK, Protocol and app builds under the
 unpublished direct cut. Whole-value reads, writes and removes keep their
 existing shapes, and stored drafts keep their keys and JSON format.
 
+The unreleased 0.3 `artifactFolder` host selection request accepts an optional
+nullable `folderId` to seed the existing picker with the current choice. Omission
+keeps the previous first-open behavior. The closed request and its Design and UI
+readers ship together; this presentation value grants no mutation authority.
+
 In unreleased 0.3, the Duplicate Environment review can carry optional
 `storageNotices` containing a Compose service and setting name for a writable
 mount source that depends on a variable. Matching strict Protocol, SDK and UI

@@ -32,7 +32,7 @@ export function DesignCreateWorkSheet({ hostApi, onClose, onCreate }: Readonly<{
     choosing.current = request;
     setFolderError(undefined);
     try {
-      const selected = await chooseDesignArtifactFolder(hostApi, request.signal);
+      const selected = await chooseDesignArtifactFolder(hostApi, request.signal, folderId);
       if (!request.signal.aborted && selected !== undefined) setFolderId(selected);
     } catch (error) {
       if (!request.signal.aborted) setFolderError(errorText(error, 'The folder picker could not open.'));

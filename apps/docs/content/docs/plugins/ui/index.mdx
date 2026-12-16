@@ -248,6 +248,7 @@ someone choose where to file a new Artifact. Check that the host advertises
 ```ts
 const selection = await host.selectActionInput({
   hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' },
+  folderId: currentFolderId,
 }, { signal });
 if (selection.kind === 'artifactFolder') {
   const { folderId } = selection;
@@ -255,7 +256,9 @@ if (selection.kind === 'artifactFolder') {
 }
 ```
 
-A dismissed picker returns `cancelled`. To place a saved Artifact in the chosen
+Pass the current `folderId` when reopening the picker; omit it for the first choice.
+Choosing **Done** keeps that folder, while **No folder** returns a null ID.
+A dismissed picker returns `cancelled` and leaves your current choice unchanged. To place a saved Artifact in the chosen
 folder, call `artifact.folder.set` with its Artifact ID, the selected folder ID
 and the current revision from `artifact.folders.list`.
 
