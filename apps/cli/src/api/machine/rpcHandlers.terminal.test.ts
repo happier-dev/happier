@@ -2281,7 +2281,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
         });
         onTestFinished(unsubscribe);
       });
-      const pending = h.invoke();
+      const pending: Promise<unknown> = h.invoke();
       const first = await Promise.race([
         review.then(() => ({ stage: 'setup_review' as const })),
         pending.then(result => ({ stage: 'terminal_response' as const, result })),
