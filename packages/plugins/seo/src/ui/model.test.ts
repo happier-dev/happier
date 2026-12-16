@@ -134,6 +134,19 @@ describe('audit issues', () => {
     ]);
   });
 
+  it('hands only the selected page to branded Open Graph remediation', () => {
+    const issue = issues.find(({ code }) => code === 'missing_og_card')!;
+    const page = 'https://fathom.dev/integrations/linear';
+    const intent = fixIssueIntent({ name: 'fathom.dev' }, issue, [page]);
+    expect(intent.skill).toBe('seo-growth');
+    expect(intent.prompt.split(page)).toHaveLength(2);
+    expect(intent.prompt).not.toContain('https://fathom.dev/integrations/jira');
+    expect(intent.prompt).toContain('happier.design');
+    expect(intent.prompt).toContain('DESIGN.md');
+    expect(intent.prompt).toContain('og:image');
+    expect(intent.prompt).toMatch(/public asset URL/i);
+  });
+
   it('asks the agent through the seo-growth skill with the issue and its pages', () => {
     const intent = fixIssueIntent({ name: 'fathom.dev' }, issues[2]!);
     expect(intent.skill).toBe('seo-growth');

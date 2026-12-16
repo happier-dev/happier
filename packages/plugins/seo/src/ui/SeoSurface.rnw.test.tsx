@@ -249,6 +249,46 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('See how search finds your site');
   });
 
+  it('carries one selected Open Graph page to the existing Project Session with the branded asset handoff', async () => {
+    const sessions: unknown[] = [];
+    const boundary = handlers(false, sessions);
+    const workspaceTarget = { machineId: 'site-project-machine', directory: '/workspace/site-project' };
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      switch ((call.action as { localId?: string }).localId) {
+        case SEO_ACTION_IDS.sitesList:
+          return json({ items: [{ ...SITES[0], workspaceTarget }], nextCursor: null });
+        case SEO_ACTION_IDS.pagesList:
+          return json({ items: CARD_PAGES, nextCursor: null });
+        default:
+          return boundary.executeAction(call);
+      }
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    mounted.measure('seo-audit:stage', 1200);
+    const issue = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('No social card'));
+    expect(issue).toBeDefined();
+    await act(async () => mounted!.kit.press(issue!));
+    const fix = await mounted.getByRole('button', { name: 'Fix /integrations/linear with agent' });
+    await vi.waitFor(() => expect(mounted!.text()).toContain('No og:image'));
+    const readsBeforeLaunch = executeAction.mock.calls.length;
+    expect(sessions).toHaveLength(0);
+    await act(async () => mounted!.kit.press(fix));
+    expect(executeAction).toHaveBeenCalledTimes(readsBeforeLaunch);
+    expect(sessions).toEqual([expect.objectContaining({
+      placement: { kind: 'exactTarget', serverId: 'server-main', ...workspaceTarget },
+    })]);
+    const { prompt } = sessions[0] as { prompt: string };
+    expect(prompt).toContain('https://fathom.dev/integrations/linear');
+    expect(prompt).not.toContain('https://fathom.dev/integrations/jira');
+    expect(prompt).toMatch(/happier\.design/i);
+    expect(prompt).toMatch(/Open Graph/i);
+    expect(prompt).toContain('DESIGN.md');
+    expect(prompt).toContain('og:image');
+    expect(prompt).toMatch(/public asset URL/i);
+  });
+
   it('shows the harvested image in the mounted audit preview', async () => {
     const boundary = handlers(false, []);
     const ogImage = 'https://fathom.dev/share.png';

@@ -792,6 +792,11 @@ export function fixIssueIntent(
     prompt: [
       `Use the seo-growth skill to fix "${issue.title}" on ${site.name} (${issue.severity}, check ${issue.code}).`,
       `Pages: ${pages.join(', ')}.`,
+      ...(issue.code === 'missing_og_card' ? [
+        "Discover the happier.design Actions and use the project's DESIGN.md with the shared 1200×630 Open Graph preset. Render a Happier Artifact for review, or use a project file or uploaded Artifact if Design is unavailable.",
+        "Stage the reviewed image using the project's existing asset workflow. Set og:image to the site's public asset URL.",
+        'Use the existing deploy approval, then recrawl the selected pages to confirm the public image.',
+      ] : []),
       'Open one draft pull request with the fix.',
     ].join('\n'),
   };
