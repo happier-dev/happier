@@ -1677,6 +1677,75 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(hasHostedDetail, `Hosted catalog detail for ${agentId}`).toBe(offersModels);
     });
 
+    it.each([
+        { host: 'ordinary Where', remote: false },
+        { host: 'remote Workspace', remote: true },
+    ])('offers one Cursor Cloud environment editor through $host', async ({ remote }) => {
+        const { AgentCloudEnvironmentFields } = await import('../placement/AgentCloudEnvironmentFields');
+        enabledAgentIdsState.value = ['cursor', 'claude'];
+        const backendTarget = agentTarget('cursor');
+        const backendTargetKey = 'agent:happier.agent.cursor/cursor';
+        const machineId = 'machine-2';
+        const serverId = targetServerState.targetServerId;
+        if (!serverId) throw new Error('Expected the selected Home');
+        const directory = '/repo/custom';
+        const savedEnvironmentId = 'env-existing';
+        searchParamsState.value = { dataId: 'cursor-cloud-editor', backendTargetKey, backendTarget: JSON.stringify(backendTarget) };
+        tempSessionDataState.value = {
+            machineId,
+            directory,
+            executionTarget: { kind: 'machine', target: { serverId, machineId } },
+            agentTarget: backendTarget,
+            backendNewSessionOptionStateByTargetKey: {
+                [backendTargetKey]: { cloudSelected: true, providerEnvironment: { selection: { savedEnvironmentId } } },
+            },
+            ...(remote ? {
+                sessionPlacement: {
+                    kind: 'in_place',
+                    workspace: {
+                        v: 2, kind: 'managed', serverId, workspaceId: 'remote-workspace', managedId: 'guest',
+                        rootPath: directory, controller: { machineId, installationId: 'install' },
+                    },
+                },
+            } : {}),
+        };
+        machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
+            supported: true,
+            projection: daemonAgentProjection({
+                title: 'Cursor', identity: backendTarget.identity, catalogAgentId: 'cursor', cloudSession: true,
+            }),
+        });
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            await settleNewSessionScreenModel();
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            const { machinePopover, pathPopover } = model.simpleProps;
+            const popoverProps = { maxHeight: 420, requestClose: vi.fn() };
+            const render = (content: typeof machinePopover) => typeof content?.renderContent === 'function'
+                ? content.renderContent(popoverProps)
+                : content?.renderContent;
+            const where = await renderScreen(<>{render(machinePopover)}</>);
+            const whereEditors = where.findAllByType(AgentCloudEnvironmentFields);
+            if (remote) {
+                expect(where.findByTestId('new-session-machine-managed-project-in-place')).not.toBeNull();
+                expect(whereEditors).toHaveLength(0);
+                const selector = await renderScreen(<>{render(pathPopover)}</>);
+                const editors = selector.findAllByType(AgentCloudEnvironmentFields);
+                expect(editors).toHaveLength(1);
+                expect(editors[0]?.props.savedId).toBe(savedEnvironmentId);
+            } else {
+                expect(where.findByTestId('new-session-where-cloud-step')).not.toBeNull();
+                expect(whereEditors).toHaveLength(1);
+                expect(whereEditors[0]?.props.savedId).toBe(savedEnvironmentId);
+                expect(pathPopover).toBeUndefined();
+            }
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('refuses a restored raw Cloud Resume ID when the projected Agent has no Resume declaration', async () => {
         const resume = { kind: 'provider_session.v1', source: 'cloud', providerSessionId: 'review-session-existing' } as const;
         searchParamsState.value = {

@@ -878,7 +878,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         folderChipState={props.footer.folderChipState}
                                         onRemoveFolder={props.footer.onRemoveFolder}
                                         pathPopover={props.footer.pathPopover}
-                                        onPathClick={props.footer.pathPopover ? undefined : handleAgentInputPathClick}
+                                        onPathClick={props.footer.pathPopover || props.footer.folderChipState?.kind === 'environment'
+                                            ? undefined : handleAgentInputPathClick}
                                         resumeSessionId={resumeSessionId}
                                         onResumeClick={undefined}
                                         resumePopover={props.footer.resumePopover}

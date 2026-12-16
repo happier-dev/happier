@@ -3597,7 +3597,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }), [awaitingCloudController, cloudControllerName, cloudScope, managedWake, openCloudControllerSetup, selectedBackendTargetKey,
         selectedMachineId, selectedMachineSpawnReadiness?.status]);
     const cloudObjectEnvironment = cloudUi?.environment.selection.kind === 'object';
-    const cloudFieldsInWhere = supportsDefaultCloudEnvironment || cloudObjectEnvironment;
+    const cloudFieldsInlineInRemoteWorkspace = supportsDefaultCloudEnvironment || cloudObjectEnvironment;
     // The default environment's repository is the composer's folder: its GitHub origin, or the refusal in its place.
     const cloudDefaultRepository = React.useMemo(() => cloudDefaultUsesGitHub
         ? readCloudDefaultRepository(selectedPath, selectedMachineHomeDir, repoScmSnapshot?.repo ?? null, cloudDefaultOriginPolicy)
@@ -3661,23 +3661,24 @@ export function useNewSessionScreenModel(input?: Readonly<{
         content: <View style={cloudWhereInlineStyle}>
             <AgentCloudReadiness declaration={cloudUi} controllerProps={cloudControllerProps} translate={translateCloud}
                 payerLabel={cloudPayerLabel ?? undefined} unavailableLabel={cloudUnavailableLabel} />
-            {cloudFieldsInWhere ? cloudEnvironmentField : null}
+            {cloudFieldsInlineInRemoteWorkspace ? cloudEnvironmentField : null}
         </View>,
     } : undefined, [agentLabel, cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, cloudEnvironmentField,
-        cloudFieldsInWhere, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel, cloudWhereInlineStyle, selectCloudMode,
+        cloudFieldsInlineInRemoteWorkspace, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel, cloudWhereInlineStyle, selectCloudMode,
         selectedBackendEntry?.agentId, translateCloud]);
-    const cloudEnvironment = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() => cloudSelected && cloudEnvironmentField && !cloudFieldsInWhere ? {
-        header: { title: t('newSession.cloudWhere.environment'), placement: 'label' },
-        renderContent: cloudEnvironmentField,
-        keyboardShouldPersistTaps: 'handled',
-    } : undefined, [cloudEnvironmentField, cloudFieldsInWhere, cloudSelected]);
+    const remoteWorkspaceCloudEnvironmentPopover = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() =>
+        remoteWorkspacePlacement.popover && cloudSelected && cloudEnvironmentField && !cloudFieldsInlineInRemoteWorkspace ? {
+            header: { title: t('newSession.cloudWhere.environment'), placement: 'label' },
+            renderContent: cloudEnvironmentField,
+            keyboardShouldPersistTaps: 'handled',
+        } : undefined, [cloudEnvironmentField, cloudFieldsInlineInRemoteWorkspace, cloudSelected, remoteWorkspacePlacement.popover]);
     const cloudWhereChipLabel = cloudSelected
         ? [cloudUi ? translateCloud(cloudUi.destination.titleKey) : t('newSession.cloudWhere.inCloud'), cloudControllerName].filter(Boolean).join(' · ')
         : null;
     const { pathPopover: composerPathPopover, machinePopover, resumePopover } = useNewSessionInputPopovers({
         cloudWhere,
         resumeCloudWhere: cloudResumeById ? cloudWhere : undefined,
-        cloudEnvironment,
+        cloudEnvironment: remoteWorkspaceCloudEnvironmentPopover,
         cloudCode: cloudSelected ? undefined : cloudCode,
         remoteWorkspaceWhere: remoteWorkspacePlacement.popover,
         isolationWorkKind,
@@ -4980,7 +4981,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     // The one folder chip: its state comes from the directory-intent owner and the machine's own
     // availability; a fixed intent (embed) renders no folder control at all.
-    const pathPopover = directoryIntentFixed || (cloudFieldsInWhere && cloudUsesManagedDirectory)
+    const pathPopover = directoryIntentFixed || (cloudUsesManagedDirectory && !remoteWorkspaceCloudEnvironmentPopover)
         ? undefined : composerPathPopover;
     const machineUnavailableReason = connectionStatus?.recovery === 'machine' ? connectionStatus.text : null;
     const folderChipState = React.useMemo(() => cloudUsesManagedDirectory ? { kind: 'environment' as const, id: cloudEnvironmentId || null } :
