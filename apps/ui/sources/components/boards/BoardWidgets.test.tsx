@@ -7,7 +7,7 @@ import {
     WorkBoardsV1Schema, type BoardItemRefV1, type WorkBoardIntentV1, type WorkBoardV1, type WorkBoardWidgetPlacementV1,
 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WorkBoardActionInputSchemasV1} from '@happier-dev/protocol/boards/actionsV1';
-import { widgetCandidateDefinitionV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
+import { WidgetDefinitionV1Schema, widgetCandidateDefinitionV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
@@ -22,6 +22,9 @@ import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/Uni
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { WidgetSetupPopover } from '@/components/widgets/add/WidgetSetupPopover';
+import { createWidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
+import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 
 import { BoardByStatus } from './byStatus/BoardByStatus';
 import { BoardCanvas, type BoardCanvasWidget, type BoardCanvasWidgetRender } from './canvas/BoardCanvas';
@@ -192,6 +195,30 @@ describe('WorkBoard widgets', () => {
             expect(screen.findHostByTestId('shell:399')).not.toBeNull();
             expect(screen.findHostByTestId('body:399')).toBeNull();
         } finally { await screen.unmount(); }
+    });
+
+    it('lends its capture slot to the mounted declarative body, so Send a digest reads what the card shows', async () => {
+        const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'signups', name: 'Weekly signups',
+            sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
+            inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
+            body: { kind: 'declarative', document: { version: 1, root: { kind: 'metric', label: 'Weekly signups',
+                data: { kind: 'value', value: { count: 128 } }, value: { path: ['count'], type: 'number' } } } } });
+        // An authored body mounts only for a signed-in Account; this Home admits one directly.
+        const home = await createPlainArtifactHomeFixture('https://board-capture.test', { accountId: 'account-a' });
+        try {
+            const signedIn = { serverId: home.home.id, accountId: 'account-a', owner: { kind: 'workBoard', boardId: 'b1' } } as const;
+            const placed: WorkBoardWidgetPlacementV1 = { kind: 'widget', ref: { surface: signedIn, instanceId: 'signups' },
+                instance: { v: 1, id: 'signups', definition: { kind: 'inline', definition }, bindings: {} }, size: 'medium' };
+            const b = boardStore(boardWith([placed]));
+            await b.store.refresh();
+            const slot = createWidgetSnapshotCaptureSlot();
+            const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+            await renderScreen(<InjectedAuthProvider credentials={credentials}><UniversalSearchRuntimeProvider value={searchRuntime}>
+                <BoardWidgetCard boardId="b1" placement={placed} scope={signedIn} descriptor={null} size={placed.size}
+                    index={0} count={1} dispatch={b.store.queue.dispatch} active snapshotSlot={slot} testID="board-widget:signups" />
+            </UniversalSearchRuntimeProvider></InjectedAuthProvider>);
+            await vi.waitFor(() => expect(slot.capture()?.document.root).toMatchObject({ kind: 'metric', value: { type: 'number' } }), { timeout: 10000 });
+        } finally { await standardCleanup(); await home.dispose(); }
     });
 
     it('defers a retained placement until the Board supplies its admitted runtime scope', async () => {

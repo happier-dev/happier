@@ -3,7 +3,7 @@ import { t } from '@/text';
 import * as React from 'react';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowTriggerSetV1Schema} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema,
     AutomationDefinitionListResponseSchema, AutomationDefinitionReconcileRequestSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
@@ -117,6 +117,8 @@ let previous = storage.getState();
 let previousSnapshot = getAppliedActiveServerSnapshot();
 let previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
 let serverId: string;
+/** Set by a describe whose Machine Actions cross the external Action boundary, which signs for an identified Home. */
+let homeServerIdentityId: string | undefined;
 let disposeLoader: (() => void) | undefined;
 let syncLoader: Awaited<ReturnType<typeof loadSyncSingletonForTests>>;
 let sourceIntakeConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -199,7 +201,8 @@ beforeEach(async () => {
     const credentials = withAccountE2eeCustody({ token: createAccountTokenForTests('account-a', { currentAccount: true }),
         secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }, 'historical');
     serverId = await home.addHome({ name: 'Account triggers', serverUrl: `https://account-trigger-${crypto.randomUUID()}.test`,
-        accountId: 'account-a', currentAccount: true, credentials });
+        accountId: 'account-a', currentAccount: true, credentials,
+        ...(homeServerIdentityId ? { serverIdentityId: homeServerIdentityId } : {}) });
     home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     // Trigger custody resolves the selected Machine's current Account access at HTTP admission.
     answerMachine(project.machineId);
@@ -2855,6 +2858,8 @@ const { buildBoardDigestWrite } = await import('@/components/boards/digest/board
 const { addWorkflowTrigger: addTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
 
 describe('Board digest sheet over the Account trigger owner', () => {
+    beforeAll(() => { homeServerIdentityId = 'srv_account_triggers'; });
+    afterAll(() => { homeServerIdentityId = undefined; });
     type DigestWidgets = Parameters<typeof showBoardDigestSheet>[0]['widgets'];
     const widgets: DigestWidgets = [
         { id: 'mrr', title: 'MRR', reach: 'sends' },
@@ -2926,6 +2931,25 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.pressByTestIdAsync('board-digest.submit');
         await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
         expect(savedDigestInput(rows[0]!.id)).toMatchObject({ widgets: [{ widgetId: 'mrr' }] });
+        await screen.unmount();
+    });
+
+    it('sends one test from the chosen Machine with the typed message, and saves nothing', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        // The receiving Machine's executor is the boundary; routing, admission and the requester carrier stay real.
+        const execute = vi.fn((_input: unknown) => ({ artifactId: 'digest-test', attemptedChannels: 1, deliveredChannels: 1 }));
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId,
+            actionId: 'reports.board.digest', tokenEpoch: 0, execute });
+        const screen = await openSheet(widgets);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
+        await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+        await act(async () => screen.changeTextByTestId('board-digest.message.field', 'Monday numbers'));
+        await screen.pressByTestIdAsync('board-digest.test');
+        // The sheet says what happened first, so a refusal names itself instead of a bare call count.
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testSent')));
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(execute.mock.calls[0]![0]).toMatchObject({ boardId: 'board-1', message: 'Monday numbers', widgets: [{ widgetId: 'mrr' }] });
+        expect(rows).toHaveLength(0);
         await screen.unmount();
     });
 

@@ -16,7 +16,7 @@ import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeCont
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { widgetGroupSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
-import type { WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
+import { WidgetSnapshotCaptureContext, type WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useWidgetInstanceBindingLabel';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { readWidgetSourcePluginName, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
@@ -163,7 +163,8 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const body = React.useMemo(() => ({
         kind: 'content' as const,
         children: activeWithScope && scope ? (
-            <View onLayout={onBodyLayout}><WidgetSurface
+            // The card's capture slot reaches its mounted document, as on a Session board: Send a digest reads what it shows.
+            <WidgetSnapshotCaptureContext.Provider value={definition.snapshotSlot}><View onLayout={onBodyLayout}><WidgetSurface
                 scope={scope}
                 admittedViewer={admittedViewer}
                 othersCanWrite={othersCanWrite !== false}
@@ -178,9 +179,9 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 onDefinitionRead={onDefinitionRead}
                 {...(inputs.onRepairInputs ? { onRepairInputs: inputs.onRepairInputs } : {})}
                 testID={`${props.testID}.widget`}
-            /></View>
+            /></View></WidgetSnapshotCaptureContext.Provider>
         ) : <View testID={`${props.testID}.deferred`} style={{ minHeight: deferredBodyHeight }} />,
-    }), [activeWithScope, admittedViewer, othersCanWrite, appRuntime, candidate, deferredBodyHeight, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.testID, recordRevision, scope, size, props.boardContext]);
+    }), [activeWithScope, admittedViewer, othersCanWrite, appRuntime, candidate, definition.snapshotSlot, deferredBodyHeight, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.testID, recordRevision, scope, size, props.boardContext]);
 
     return (
         <>

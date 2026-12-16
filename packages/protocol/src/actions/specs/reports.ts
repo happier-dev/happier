@@ -11,6 +11,8 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
     safety: 'safe',
     requiredAuthority: 'account_automation',
     executionPlacement: 'machine',
+    // The sheet's Send a test reaches the chosen Machine the way its schedule does.
+    originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] },
     requesterAccountContentDemandForInput: () => true,
     approval: { result: 'required' },
     placements: [],
