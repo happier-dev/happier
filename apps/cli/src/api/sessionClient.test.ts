@@ -2357,22 +2357,48 @@ describe('ApiSessionClient connection handling', () => {
         });
     });
 
-    it('makes admitted Claude reply text available to the active turn before relay acknowledgement', async () => {
+    it.each(['native', 'streamed'] as const)('makes admitted Claude reply text available to the active turn before relay acknowledgement (%s)', async (source) => {
         replaceSocketPair({ sessionSocket: createConfiguredSocket({ connected: false }) });
         const client = createClient('fake-token', mockSession);
         const turnToken = client.beginTurnAssistantTextSnapshot({ startSeqExclusive: 42 });
-
-        await client.enqueueClaudeTranscriptMessages([{
-            message: {
-                type: 'assistant',
-                uuid: 'local-ready-preview',
-                message: {
-                    role: 'assistant',
-                    content: [{ type: 'text', text: 'Ready from Claude before reconnect' }],
-                },
+        const observeEarlierReply = (seq: number) => emitEncryptedSessionMessageUpdate(mockSocket, {
+            session: mockSession,
+            updateId: `older-reply-update-${seq}`,
+            messageId: `older-reply-${seq}`,
+            seq,
+            plaintext: {
+                role: 'agent',
+                content: { type: 'output', data: {
+                    type: 'assistant', message: { content: [{ type: 'text', text: 'Earlier reply' }] },
+                } },
             },
-        }]);
+        });
+        observeEarlierReply(43);
+        expect(client.getTurnAssistantTextSnapshot({ turnToken })?.text).toBe('Earlier reply');
 
+        if (source === 'native') {
+            await client.enqueueClaudeTranscriptMessages([{
+                message: {
+                    type: 'assistant',
+                    uuid: 'local-ready-preview',
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'text', text: 'Ready from Claude before reconnect' }],
+                    },
+                },
+            }]);
+        } else {
+            await expect(client.enqueueAgentMessageCommitted('claude', {
+                type: 'message',
+                message: 'Ready from Claude before reconnect',
+            }, {
+                localId: 'streamed-ready-preview',
+                provenance: { kind: 'non_dependent', source: 'external' },
+                awaitDelivery: false,
+            })).resolves.toMatchObject({ persisted: true, delivered: false });
+        }
+
+        observeEarlierReply(44);
         expect(client.getTurnAssistantTextSnapshot({ turnToken, startSeqExclusive: 42 })).toMatchObject({
             text: 'Ready from Claude before reconnect',
             seq: null,

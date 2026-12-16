@@ -264,10 +264,11 @@ downgrade before settlement uses the existing delivery-uncertain recovery.
 
 A current publisher can include exact live acceptance for a held Pending row in
 its next claim. The relay can then select a different eligible explicit Send Now
-while the earlier accepted row awaits settlement. Ordinary delivery keeps its
-existing FIFO behavior. A held row with unknown or inherited custody follows the
-existing rejoin rule. The claim returns held-row statuses and the selected body
-through the same transaction.
+or Steer Now while the earlier accepted row awaits settlement. Automatic
+delivery still waits for settlement, with the existing exception for pipelining
+steers behind held native steers. A held row with unknown or inherited custody
+follows the existing rejoin rule. The claim returns held-row statuses and the
+selected body through the same transaction.
 
 The Agent SDK runner publishes buffered tool calls and results before an SDK echo
 or attributed result reports acceptance. Publishing these rows enters the launcher

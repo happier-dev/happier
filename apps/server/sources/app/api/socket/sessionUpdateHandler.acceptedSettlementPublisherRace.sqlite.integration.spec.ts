@@ -451,6 +451,26 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
         })).resolves.toEqual(pendingBaseline);
         await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
 
+        const materialize = getSocketHandler(socket, "pending-materialize-next");
+        const claimWithAcceptance = async (acceptedCustodyLocalIds: readonly string[], custodyLocalIds = [localId]) => {
+            const ack = vi.fn();
+            await materialize({
+                sid: session.id, foregroundState: "active_steerable", deliveryState: "provider",
+                deliveryTiming: "after_foreground_ready", custodyLocalIds, acceptedCustodyLocalIds,
+            }, ack);
+            expect(ack).toHaveBeenCalledTimes(1);
+            return ack.mock.calls[0]?.[0];
+        };
+        const automaticLocalId = `automatic-${randomUUID()}`;
+        await expect(enqueuePendingMessage({
+            actorUserId: owner.id, sessionId: session.id, localId: automaticLocalId,
+            ciphertext: "automatic-steer", requestedAction: { v: 1, kind: "steer_if_active" },
+        })).resolves.toMatchObject({ ok: true });
+        await claimWithAcceptance([localId]);
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: automaticLocalId } },
+        })).resolves.toMatchObject({ status: "queued", deliveryState: null });
+
         const secondLocalId = `pending-${randomUUID()}`;
         await expect(enqueuePendingMessage({
             actorUserId: owner.id,
@@ -467,16 +487,6 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
             select: { status: true, deliveryState: true },
         })).resolves.toEqual({ status: "queued", deliveryState: null });
 
-        const materialize = getSocketHandler(socket, "pending-materialize-next");
-        const claimWithAcceptance = async (acceptedCustodyLocalIds: readonly string[], custodyLocalIds = [localId]) => {
-            const ack = vi.fn();
-            await materialize({
-                sid: session.id, foregroundState: "active_steerable", deliveryState: "provider",
-                deliveryTiming: "after_foreground_ready", custodyLocalIds, acceptedCustodyLocalIds,
-            }, ack);
-            expect(ack).toHaveBeenCalledTimes(1);
-            return ack.mock.calls[0]?.[0];
-        };
         await expect(claimWithAcceptance(["unrelated-input"])).resolves.toEqual({
             ok: false, error: "invalid-params",
         });

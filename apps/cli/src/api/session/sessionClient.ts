@@ -4252,6 +4252,7 @@ export class ApiSessionClient extends EventEmitter {
     async enqueueClaudeTranscriptMessages(observations: readonly ClaudeTranscriptObservation[]): Promise<void> {
         if (observations.length === 0) return;
         const observedAt = Date.now();
+        const turnToken = this.turnAssistantTextSnapshotStore.getActiveTurnToken();
         await this.enqueueMessageCommit('required', {
             operation: 'claude-transcript-admission',
             details: { count: observations.length },
@@ -4263,7 +4264,7 @@ export class ApiSessionClient extends EventEmitter {
                     if (isToolTraceEnabled()) recordClaudeToolTraceEvents({ sessionId: this.sessionId, body: message });
                     const localId = requireExactCommitLocalId(buildClaudeJsonlLocalId(message));
                     const { body, content, sidechainId } = await this.prepareClaudeSessionMessage(message, meta);
-                    const text = extractTurnAssistantTextFromSessionContent(content);
+                    const text = turnToken ? extractTurnAssistantTextFromSessionContent(content) : null;
                     const observeCommit = this.createClaudeTranscriptCommitObserver(body);
                     this.logSendWhileDisconnected('Claude session message', { type: message.type });
                     admitted.push({
@@ -4292,9 +4293,11 @@ export class ApiSessionClient extends EventEmitter {
             if (!commits) throw new Error('Claude transcript observations did not reach durable custody');
             for (const [index, commit] of commits.entries()) {
                 const { localId, sidechainId, text, observeCommit } = admitted[index];
-                this.observeExtractedTurnAssistantText(text, {
-                    source: 'ephemeral', observedAtMs: observedAt, localId, sidechainId, provider: 'claude',
-                });
+                if (turnToken) {
+                    this.observeExtractedTurnAssistantText(text, {
+                        source: 'admitted', turnToken, observedAtMs: observedAt, localId, sidechainId, provider: 'claude',
+                    });
+                }
                 void commit?.then((receipt) => {
                     if (receipt) observeCommit?.();
                 }).catch((error) => {
@@ -4940,7 +4943,7 @@ export class ApiSessionClient extends EventEmitter {
                 : createdAt;
         const provenance = SessionTranscriptObservationProvenanceV1Schema.parse(opts.provenance);
         const awaitDelivery = opts.awaitDelivery !== false;
-        const text = extractTurnAssistantTextFromSessionContent(content);
+        const turnToken = this.turnAssistantTextSnapshotStore.getActiveTurnToken();
         const result = await this.sessionMutationOutbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
             sessionId: this.sessionId,
             localId,
@@ -4950,26 +4953,15 @@ export class ApiSessionClient extends EventEmitter {
             createdAt,
             updatedAt,
             provenance,
-        }), {
-            awaitDelivery,
-            ...(!awaitDelivery && text
-                ? { observeCommitSignal: this.sessionClosedAbortController.signal }
-                : {}),
-        });
-        const observeCommitted = (seq?: number) => {
-            this.observeExtractedTurnAssistantText(text, {
-                source: 'committed', seq, localId, sidechainId, provider,
-            });
-        };
-        if (awaitDelivery && result.delivered) {
-            observeCommitted();
-        } else {
-            void result.whenCommitted?.then((commit) => {
-                if (commit) observeCommitted(commit.committedSequence);
-            }).catch((error) => {
-                logger.warnFile('[SOCKET] Failed to apply committed agent transcript observation', {
-                    localId, error: serializeAxiosErrorForLog(error),
-                });
+        }), { awaitDelivery });
+        if (turnToken && (awaitDelivery ? result.delivered : result.persisted)) {
+            this.observeTurnAssistantTextFromSessionContent(content, {
+                source: awaitDelivery ? 'committed' : 'admitted',
+                turnToken,
+                observedAtMs: updatedAt,
+                localId,
+                sidechainId,
+                provider,
             });
         }
         return result;

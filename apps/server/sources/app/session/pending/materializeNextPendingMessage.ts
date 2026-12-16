@@ -313,15 +313,20 @@ async function materializeNextPendingMessageInTx(
     if (!publisherSession) return { ok: false, error: "forbidden" };
     // Only a known delivering claim can be excused by the current publisher's native acceptance.
     // Queued or blocked rows, and inherited claims without a known provider action, retain their rules.
-    const unresolvedClaimWhere: Prisma.SessionPendingMessageWhereInput = {
+    const deliveringClaimWhere: Prisma.SessionPendingMessageWhereInput = {
         sessionId,
         status: "queued",
         deliveryState: "delivering",
-        ...(params.acceptedCustodyLocalIds?.length ? {
+    };
+    const acceptedCustodyLocalIds = params.acceptedCustodyLocalIds ?? [];
+    const providerActions = PendingProviderActionSchema.options;
+    const unresolvedClaimWhere: Prisma.SessionPendingMessageWhereInput = {
+        ...deliveringClaimWhere,
+        ...(acceptedCustodyLocalIds.length ? {
             OR: [
-                { localId: { notIn: [...params.acceptedCustodyLocalIds] } },
+                { localId: { notIn: [...acceptedCustodyLocalIds] } },
                 { providerAction: null },
-                { providerAction: { notIn: [...PendingProviderActionSchema.options] } },
+                { providerAction: { notIn: [...providerActions] } },
             ],
         } : {}),
     };
@@ -458,11 +463,24 @@ async function materializeNextPendingMessageInTx(
                 return { ok: false, error: "invalid-params" } as const;
             }
 
+            // Acceptance lets an explicit action advance. Automatic delivery still
+            // waits for settlement, except for the existing native steer pipeline.
+            const explicitActionsOnly = acceptedCustodyLocalIds.length > 0 && await tx.sessionPendingMessage.findFirst({
+                where: {
+                    ...deliveringClaimWhere,
+                    localId: { in: [...acceptedCustodyLocalIds] },
+                    providerAction: {
+                        in: [...providerActions],
+                        ...(foregroundState === "active_steerable" ? { not: "steer" } : {}),
+                    },
+                },
+                select: { localId: true },
+            }) !== null;
             const exactActions = new Map<PendingRequestedActionV1["kind"], PendingProviderAction>([
                 ["send_now", foregroundState === "ready" ? "send" : "interrupt_and_send"],
                 ["steer_now", foregroundState === "ready" ? "send" : "steer"],
             ]);
-            if (foregroundState === "active_steerable") exactActions.set("steer_if_active", "steer");
+            if (foregroundState === "active_steerable" && !explicitActionsOnly) exactActions.set("steer_if_active", "steer");
             const headAction = PendingRequestedActionV1Schema.safeParse(queueHead.requestedAction);
             // All writers store the strict, canonical { v, kind } projection. Query that projection
             // and keep both the FIFO and explicit-action lookups to one row of headers apiece.
@@ -475,7 +493,7 @@ async function materializeNextPendingMessageInTx(
                     orderBy: PENDING_CLAIM_ORDER,
                     select: pendingClaimCandidateSelect,
                 });
-            if (!exactActionCandidate && queueHead.deliveryState !== null) {
+            if (!exactActionCandidate && (explicitActionsOnly || queueHead.deliveryState !== null)) {
                 return {
                     ok: true,
                     didMaterialize: false,
