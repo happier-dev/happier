@@ -12,6 +12,7 @@ import {
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import type { ConfirmModalToggle, ConfirmModalToggleDecision, IModal } from '@/modal';
 import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 
 // "The person came back to this tab" arrives through the host app state; the visibility watch
@@ -39,11 +40,25 @@ vi.mock('react-native-unistyles', async () =>
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
 // GitHub opens in the system browser: that is the boundary.
 const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
-const confirm = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<boolean | { confirmed: boolean; checked: boolean }>>(async () => false));
+const confirm = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => false));
+const confirmGitHub = vi.hoisted(() => vi.fn(async (): Promise<ConfirmModalToggleDecision> => ({
+  confirmed: false,
+  checked: false,
+})));
 const replace = vi.hoisted(() => vi.fn());
-vi.mock('@/modal', async () =>
-  (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm } }).module,
-);
+vi.mock('@/modal', async () => {
+  const { module } = (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm } });
+  type ConfirmOptions = Parameters<IModal['confirm']>[2];
+  type ConfirmWithToggleOptions = NonNullable<ConfirmOptions> & { toggle: ConfirmModalToggle };
+
+  function confirmFromDialog(title: string, message: string | undefined, options: ConfirmWithToggleOptions): Promise<ConfirmModalToggleDecision>;
+  function confirmFromDialog(title: string, message?: string, options?: ConfirmOptions): Promise<boolean>;
+  function confirmFromDialog(title: string, message?: string, options?: ConfirmOptions | ConfirmWithToggleOptions) {
+    return options && 'toggle' in options ? confirmGitHub() : module.Modal.confirm(title, message, options);
+  }
+
+  return { ...module, Modal: { ...module.Modal, confirm: confirmFromDialog } };
+});
 vi.mock('expo-router', async () =>
   (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace } }).module,
 );
@@ -113,6 +128,7 @@ describe('PlanSupporterScreen after GitHub', () => {
     appState.current = 'active';
     openBrowser.mockClear();
     confirm.mockReset();
+    confirmGitHub.mockReset();
     replace.mockClear();
     localStorage = installLocalStorageMock();
     plan = freePlan;
@@ -146,7 +162,7 @@ describe('PlanSupporterScreen after GitHub', () => {
   const refreshes = () => homes.requestsFor('/v1/billing/refresh').length;
 
   it.each([false, true])('returns from a GitHub claim and sends publication consent only when checked=%s', async (checked) => {
-    confirm.mockResolvedValue({ confirmed: true, checked });
+    confirmGitHub.mockResolvedValue({ confirmed: true, checked });
     const screen = await renderScreen(
       <PlanSupporterScreen plans={false} supporter />,
     );
