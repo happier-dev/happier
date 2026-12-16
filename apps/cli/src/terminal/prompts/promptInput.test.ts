@@ -45,7 +45,9 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 vi.mock('node:tty', () => ({
-  ReadStream: ttyReadStreamMock,
+  ReadStream: function ReadStream(fd: number) {
+    return ttyReadStreamMock(fd);
+  },
   WriteStream: ttyWriteStreamMock,
 }));
 
@@ -431,6 +433,24 @@ describe('promptInput', () => {
       output: stdoutRef.value,
     });
     expect(rl.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a redirected secret ending at EOF without echoing it', async () => {
+    const readline = await vi.importActual<typeof import('node:readline')>('node:readline');
+    createInterfaceMock.mockImplementation(readline.createInterface);
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const written: string[] = [];
+    output.on('data', chunk => written.push(chunk.toString()));
+    stdinRef.value = input as unknown as NodeJS.ReadStream;
+    stdoutRef.value = output as unknown as NodeJS.WriteStream;
+
+    const { promptSecretInput } = await import('./promptInput');
+    const pending = promptSecretInput('Secret: ');
+    input.end('synthetic-secret');
+
+    await expect(pending).resolves.toBe('synthetic-secret');
+    expect(written.join('')).toBe('Secret: \n');
   });
 
   it('suppresses readline echo for secret process-stdio prompts', async () => {

@@ -222,6 +222,7 @@ function askQuestion(params: Readonly<{
       params.signal?.removeEventListener('abort', onAbort);
       params.rl.removeListener('SIGINT', onAbort);
       params.rl.removeListener('close', onAbort);
+      params.rl.removeListener('line', onAnswer);
       restoreOutput();
       if (params.secret) {
         params.output.write('\n');
@@ -233,6 +234,10 @@ function askQuestion(params: Readonly<{
       error.name = 'AbortError';
       finish(() => reject(error));
     };
+    const onAnswer = (value: string): void => {
+      const answer = value === '' && animation?.answerOnEmpty ? animation.answerOnEmpty() : value;
+      finish(() => resolve(answer));
+    };
     // A pipe consumed by an earlier private-input read will not emit end again.
     // Readline otherwise leaves this question pending forever.
     if (params.signal?.aborted || ('readableEnded' in params.input && params.input.readableEnded === true)) {
@@ -241,13 +246,14 @@ function askQuestion(params: Readonly<{
     }
     params.rl.once('SIGINT', onAbort);
     params.rl.once('close', onAbort);
+    if (params.secret && params.input === process.stdin && !process.stdin.isTTY) {
+      // Readline emits a final unterminated line at EOF without answering question().
+      params.rl.once('line', onAnswer);
+    }
     params.signal?.addEventListener('abort', onAbort, { once: true });
     if (animation) startAnimation(animation, onAbort);
     try {
-      params.rl.question(params.secret ? '' : params.prompt, (value) => {
-        const answer = value === '' && animation?.answerOnEmpty ? animation.answerOnEmpty() : value;
-        finish(() => resolve(answer));
-      });
+      params.rl.question(params.secret ? '' : params.prompt, onAnswer);
     } catch (error) {
       finish(() => reject(error));
     }
