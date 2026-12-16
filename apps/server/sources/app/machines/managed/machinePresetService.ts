@@ -1169,23 +1169,47 @@ export async function listMachinePresets(params: PresetContext & Readonly<{ inpu
             const rows = await readRows(scope.where);
             return projectRows(rows.map(row => inheritPresetOwnerArchive(row, scope.teamArchivedAt)), 'team');
         }
+        const baseWhere: Prisma.ManagedMachinePresetWhereInput = {
+            homeId: input.homeId,
+            ...(!input.includeArchived ? { archivedAt: null } : {}),
+        };
+        if (input.owner?.kind === "account") {
+            if (input.owner.accountId !== params.accountId) {
+                return input.projection === 'count' ? { kind: 'count', count: 0 } : projectRows([]);
+            }
+            const scope: Prisma.ManagedMachinePresetWhereInput = { ...baseWhere, custodianAccountId: params.accountId };
+            if (input.projection === 'count') return { kind: 'count', count: await countScope(scope) };
+            return projectRows(await readRows(scope));
+        }
+
         const memberships = await tx.teamMembership.findMany({ where: { accountId: params.accountId, status: TeamMembershipStatus.active,
             ...(input.owner?.kind === "team" ? { teamId: input.owner.teamId } : {}) }, select: { teamId: true } });
-        const contexts = await resolveTeamActorContextsInTx(tx, { actorAccountId: params.accountId, teamIds: memberships.map(member => member.teamId) });
-        const qualifications = await qualifyTeamOperationAuthenticationsInTx(tx, { ...params.authentication, contexts: [...contexts.values()] });
+        const contexts = memberships.length > 0
+            ? await resolveTeamActorContextsInTx(tx, { actorAccountId: params.accountId, teamIds: memberships.map(member => member.teamId) })
+            : new Map<string, TeamActorContext>();
+        const qualifications = contexts.size > 0
+            ? await qualifyTeamOperationAuthenticationsInTx(tx, { ...params.authentication, contexts: [...contexts.values()] })
+            : null;
         const teamIds = [...contexts.values()].filter(context => context.teamCapabilities.viewTeam && !isPaidTeamPresetGuest(context)
             && (input.includeArchived || context.team.archivedAt === null)
-            && qualifications.get(context.team.id)?.ok === true).map(context => context.team.id);
-        // Home, custodian, archive/cursor and Prisma pagination are fixed;
-        // Team membership contributes one bind per selected id.
-        const teamChunks = portableQueryChunks({ values: teamIds, bindingsPerValue: 1,
-            fixedBindings: 7 + (input.owner ? 1 : 0) });
-        const scopes = (teamChunks.length ? teamChunks : [[]]).map((ids, index): Prisma.ManagedMachinePresetWhereInput => ({
-            homeId: input.homeId, ...(!input.includeArchived ? { archivedAt: null } : {}),
-            OR: [...(index === 0 ? [{ custodianAccountId: params.accountId }] : []), { teamId: { in: [...ids] } }],
-            ...(input.owner?.kind === "account" ? { custodianAccountId: input.owner.accountId } : {}),
-            ...(input.owner?.kind === "team" ? { teamId: input.owner.teamId } : {}),
-        }));
+            && qualifications?.get(context.team.id)?.ok === true).map(context => context.team.id);
+
+        // Ownership is exclusive (Account presets have teamId: null; Team presets have custodianAccountId: null),
+        // so separate single-index scopes hit (homeId, custodianAccountId) and (homeId, teamId) without OR scans.
+        const scopes: Prisma.ManagedMachinePresetWhereInput[] = [];
+        if (input.owner === undefined) {
+            scopes.push({ ...baseWhere, custodianAccountId: params.accountId });
+        }
+        if (teamIds.length > 0) {
+            // Home, archive/cursor and Prisma pagination are fixed; Team membership contributes one bind per selected id.
+            const teamChunks = portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 6 });
+            for (const ids of teamChunks) {
+                scopes.push({ ...baseWhere, teamId: ids.length === 1 ? ids[0]! : { in: [...ids] } });
+            }
+        }
+        if (scopes.length === 0) {
+            return input.projection === 'count' ? { kind: 'count', count: 0 } : projectRows([]);
+        }
         if (input.projection === 'count') {
             // Ownership is exclusive: an Account preset has no Team, so the chunk counts are disjoint.
             let count = 0;
