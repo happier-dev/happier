@@ -922,6 +922,8 @@ export function createOnHappySessionWebhook(params: Readonly<{
           ...(trackedForPid.sessionRunnerStartingMode !== undefined
             ? { sessionRunnerStartingMode: trackedForPid.sessionRunnerStartingMode } : {}),
           ...(respawn ? { respawn } : {}),
+          ...(trackedForPid.scopedSessionRequester
+            ? { scopedSessionRequester: trackedForPid.scopedSessionRequester } : {}),
           // The spawn-captured binding is a Session fact. A reattaching daemon
           // adopts this runner marker, so it must carry the binding that
           // authorizes the Session's shared native-state observation files.
