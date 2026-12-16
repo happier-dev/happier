@@ -9,6 +9,9 @@ import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { applySqliteMigrations } from '../../../../scripts/prismaMigrations';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -749,13 +752,13 @@ describe('Source catalog real SQLite owner', () => {
     });
     it('prepares setup recipients before attachment without grants and keeps E2EE reads key-bound', async () => {
         const publisher = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        const later = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        await makeShareEligibleForTest(publisher.id, recipient.id);
-        await makeShareEligibleForTest(publisher.id, later.id);
+        const { accountId: recipientId } = await createRotatedE2eeAccount();
+        const { accountId: laterId } = await createRotatedE2eeAccount();
+        await makeShareEligibleForTest(publisher.id, recipientId);
+        await makeShareEligibleForTest(publisher.id, laterId);
         const row = await source(publisher.id);
         const shared = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: row.id,
-            expectedRevision: row.revision, patch: { audience: [{ principal: { kind: 'account', accountId: recipient.id }, level: 'view' }] } }));
+            expectedRevision: row.revision, patch: { audience: [{ principal: { kind: 'account', accountId: recipientId }, level: 'view' }] } }));
         if (!shared.ok) throw new Error(shared.error);
         const dataKey = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
@@ -769,19 +772,25 @@ describe('Source catalog real SQLite owner', () => {
         const preparing = { actorAccountId: publisher.id, artifactId: artifact.id, projectSourceId: row.id };
         const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, preparing));
         if (!census.ok) throw new Error(census.error);
-        const reader = census.value.recipients.find(value => value.recipientAccountId === recipient.id);
+        const reader = census.value.recipients.find(value => value.recipientAccountId === recipientId);
         expect(reader).toMatchObject({ encryptedDataKey: null });
-        const proposedPatch = { audience: [{ principal: { kind: 'account' as const, accountId: later.id }, level: 'view' as const }] };
+        const proposedPatch = { audience: [{ principal: { kind: 'account' as const, accountId: laterId }, level: 'view' as const }] };
         expect(await inTx(tx => readArtifactRecipientCensusInTx(tx, { ...preparing, projectSourcePatch: proposedPatch })))
-            .toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: later.id })]) } });
+            .toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: laterId })]) } });
         if (!reader?.contentPublicKeyFingerprint) throw new Error('Missing recipient binding');
-        const selected = { actorAccountId: recipient.id, artifactId: artifact.id, projectSourceId: row.id };
+        const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
+            recipients: [reader], dataKey, purpose: 'artifact', homeId: await getOrCreateServerIdentityId(),
+            randomBytes: tweetnacl.randomBytes,
+        });
+        expect(recipientKeyEnvelopes).toMatchObject([{
+            recipientAccountId: recipientId,
+            recipientContentPublicKeyFingerprint: reader.contentPublicKeyFingerprint,
+        }]);
+        const selected = { actorAccountId: recipientId, artifactId: artifact.id, projectSourceId: row.id };
         expect(await inTx(tx => readArtifactForCallerInTx(tx, selected))).toEqual({ ok: false, error: 'artifact_not_found' });
         const committed = await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...preparing,
-            expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [{ recipientAccountId: recipient.id,
-                recipientContentPublicKeyFingerprint: reader.contentPublicKeyFingerprint!,
-                encryptedDataKey: privacyKit.encodeBase64(wrap(recipient.contentPublicKey!)) }] }));
-        expect(committed).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [recipient.id], skippedRecipientAccountIds: [] } });
+            expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes }));
+        expect(committed).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [recipientId], skippedRecipientAccountIds: [] } });
         const attachment = { purpose: 'setup', ref: { kind: 'doc', artifactId: artifact.id }, contentRevision: { headerVersion: 1, bodyVersion: 1 } };
         const attached = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: row.id,
             expectedRevision: shared.source.revision, patch: { attachment: { kind: 'attach', attachment } } }));
@@ -791,10 +800,10 @@ describe('Source catalog real SQLite owner', () => {
             .toEqual({ ok: false, error: 'artifact_access_forbidden' });
         const team = await db.team.create({ data: { name: 'Setup audience' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: publisher.id, role: 'owner' } });
-        await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: recipientId, role: 'member' } });
         const teamPatch = { owner: { kind: 'team' as const, teamId: team.id }, audience: [] };
         expect(await inTx(tx => readArtifactRecipientCensusInTx(tx, { ...preparing, projectSourcePatch: teamPatch })))
-            .toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: recipient.id })]) } });
+            .toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: recipientId })]) } });
         const moved = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: row.id,
             expectedRevision: attached.ok ? attached.source.revision : 0, patch: teamPatch }));
         if (!moved.ok) throw new Error(moved.error);
