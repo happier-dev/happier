@@ -8,8 +8,10 @@ import {
 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { resetHttpConditionalCacheForTests } from '@/sync/api/httpConditionalCache';
 import {
+    invalidateNotificationChannelCatalogConditionalCache,
     readNotificationChannelCatalogRowInContext,
     writeNotificationChannelCatalogInContext,
     type NotificationChannelCatalogAccountContext,
@@ -287,6 +289,37 @@ describe('W94-W1 UI httpConditionalCache: review comments (strict per-principal 
         const afterEdit = await execute('reviews.comments.list', { projectId: 'project-1' }) as { items: ReviewCommentV1[] };
         expect(afterEdit.items[0]?.body).toBe('Body v2');
         expect(listIfNoneMatches).toEqual([null, '"etag-v1"', '"etag-v1"', null, null]);
+    });
+
+    it.each(['no-validator', 'http-not-found'] as const)('a retired notification read cannot clear the replacement validator (%s)', async (result) => {
+        const retired = createDeferred<Response>();
+        const row = { status: 'absent' };
+        const validators: Array<string | null> = [];
+        const context = {
+            accountId: 'notif-account',
+            serverId: 'notif-home',
+            token: 'notif-bearer',
+            isCurrent: () => true,
+            request: async (_path: string, init?: RequestInit) => {
+                validators.push(readIfNoneMatch(init));
+                if (validators.length === 1) return retired.promise;
+                if (validators.length === 2) return makeResponseWithEtag(row, '"new"');
+                return validators.at(-1) === '"new"' ? makeNotModifiedResponse('"new"') : Response.json(row);
+            },
+        };
+        const read = () => readNotificationChannelCatalogRowInContext(context);
+        const old = read().then(value => ({ value }), error => ({ error }));
+        invalidateNotificationChannelCatalogConditionalCache(context);
+        await expect(read()).resolves.toEqual(row);
+        if (result === 'no-validator') {
+            retired.resolve(Response.json(row));
+            expect(await old).toEqual({ value: row });
+        } else {
+            retired.resolve(Response.json({ error: 'not_found' }, { status: 404 }));
+            expect(await old).toMatchObject({ error: { code: 'unsupported' } });
+        }
+        await expect(read()).resolves.toEqual(row);
+        expect(validators).toEqual([null, null, '"new"']);
     });
 
     it('caches GET /v1/account/entity-rows/notification-channels per account with 304 reuse, isolates accounts & unscoped callers, and invalidates on write', async () => {

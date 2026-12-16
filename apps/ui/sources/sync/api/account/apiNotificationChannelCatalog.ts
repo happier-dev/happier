@@ -2,7 +2,6 @@ import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     buildHttpConditionalCacheKey,
-    deleteConditionalHttpCacheEntry,
     invalidateConditionalHttpCacheForScope,
     lendHttpConditionalTransportScope,
     readConditionalHttpCache,
@@ -35,7 +34,6 @@ import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestO
 import type { NotificationChannelCatalogProjection } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
 
 const NOTIFICATION_CHANNELS_CACHE_NAMESPACE = 'notification-channels-v1';
-let notificationChannelConditionalInvalidationEpoch = 0;
 
 export type NotificationChannelCatalogAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
 /** Conversion and finite Actions borrow the initiating captured transport, never an ambient Home. */
@@ -83,7 +81,6 @@ export function invalidateNotificationChannelCatalogConditionalCache(params: Rea
     endpointUrl?: string | null;
     request?: object;
 }>): void {
-    notificationChannelConditionalInvalidationEpoch += 1;
     const scope = resolveNotificationChannelConditionalScope(params);
     if (scope) invalidateConditionalHttpCacheForScope(scope);
 }
@@ -121,7 +118,6 @@ export async function readNotificationChannelCatalogRowInContext(context: Notifi
     const cacheKey = buildHttpConditionalCacheKey(scope, NOTIFICATION_CHANNELS_ROUTE_V1);
     const data = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isRequestCurrent) => {
         const cached = readConditionalHttpCache<NotificationChannelCatalogReadResponseV1>(cacheKey);
-        const startEpoch = notificationChannelConditionalInvalidationEpoch;
         const response = await context.request(NOTIFICATION_CHANNELS_ROUTE_V1, {
             method: 'GET',
             ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
@@ -131,8 +127,8 @@ export async function readNotificationChannelCatalogRowInContext(context: Notifi
             return cached.value;
         }
         if (!response.ok) {
-            if (response.status === 401 || response.status === 403 || response.status === 404) {
-                deleteConditionalHttpCacheEntry(cacheKey);
+            if (isRequestCurrent() && (response.status === 401 || response.status === 403 || response.status === 404)) {
+                writeConditionalHttpCache(scope, cacheKey, null);
             }
             throw new NotificationChannelCatalogOperationError(response.status === 401 ? 'unauthorized'
                 : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
@@ -140,11 +136,7 @@ export async function readNotificationChannelCatalogRowInContext(context: Notifi
         const row = NotificationChannelCatalogReadResponseV1Schema.safeParse(await response.json());
         if (!row.success) throw new NotificationChannelCatalogOperationError('invalid-stored-content', row.error);
         const etag = response.headers?.get?.('etag')?.trim();
-        if (etag && isRequestCurrent() && startEpoch === notificationChannelConditionalInvalidationEpoch) {
-            writeConditionalHttpCache(scope, cacheKey, { etag, value: row.data });
-        } else if (!etag) {
-            deleteConditionalHttpCacheEntry(cacheKey);
-        }
+        if (isRequestCurrent()) writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: row.data } : null);
         return row.data;
     }, signal);
     requireCurrent(context);

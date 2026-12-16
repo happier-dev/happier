@@ -15,7 +15,6 @@ import {
 } from '@/sync/http/client';
 import {
   buildHttpConditionalCacheKey,
-  deleteConditionalHttpCacheEntry,
   invalidateConditionalHttpCacheForScope,
   readConditionalHttpCache,
   resolveHttpConditionalScope,
@@ -63,10 +62,10 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
     scope,
     `${params.requestPurpose ?? ''}\u0000${params.path}`,
   );
-  const executeRead = async (effectiveSignal: AbortSignal): Promise<T> => {
+  const executeRead = async (effectiveSignal: AbortSignal, isCurrent?: () => boolean): Promise<T> => {
     const read = async () => {
       throwIfAborted(effectiveSignal);
-      const cached = readConditionalHttpCache<T>(cacheKey);
+      const cached = isCurrent?.() ? readConditionalHttpCache<T>(cacheKey) : undefined;
       const response = await request(
         params.path,
         {
@@ -91,8 +90,8 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
         return cached.value;
       }
       if (!response.ok) {
-        if (response.status === 401 || response.status === 403 || response.status === 404) {
-          deleteConditionalHttpCacheEntry(cacheKey);
+        if (isCurrent?.() && (response.status === 401 || response.status === 403 || response.status === 404)) {
+          writeConditionalHttpCache(scope, cacheKey, null);
         }
         await throwConnectedServiceApiError(response);
       }
@@ -109,13 +108,13 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
         );
       }
       const etag = response.headers?.get?.('etag')?.trim();
-      writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+      if (isCurrent?.()) writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
       return parsed;
     };
     return params.retry === 'none' ? read() : backoff(read, { signal: effectiveSignal });
   };
-  // Preserve exact caller-owned AbortSignal identity on custom injected transports while still
-  // coalescing default transport calls and signal-less custom calls.
+  // Explicitly borrowed transports with caller-owned cancellation run independently.
+  // Only a read registered with the coalescer owns shared validators.
   if (params.request && params.signal) {
     return executeRead(params.signal);
   }

@@ -339,10 +339,6 @@ export function invalidateConditionalHttpCacheForScope(
 ): void {
     // A read begun after a write must not join one begun before it: its borrowers keep the old
     // answer, and the next caller starts a fresh request.
-    const inFlightPrefix = buildHttpConditionalCacheKey(scope, '');
-    for (const key of inFlightRequests.keys()) {
-        if (key.startsWith(inFlightPrefix)) inFlightRequests.delete(key);
-    }
     for (const [key, meta] of scopeMetaByCacheKey.entries()) {
         if (!conditionalEntries.has(key)) {
             scopeMetaByCacheKey.delete(key);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     parseQualifiedConnectedAccountV4StructuredQueryValue} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -80,6 +81,41 @@ afterEach(async () => {
 });
 
 describe('apiQualifiedConnectedAccountsV4', () => {
+    it.each(['late-success', 'late-not-found'] as const)('a retired read leaves the current validator and flight intact (%s)', async (result) => {
+        const { forgetQualifiedConnectedAccountReads, listQualifiedConnectedAccountsV4 } = await import('./apiQualifiedConnectedAccountsV4');
+        const retired = createDeferred<Response>();
+        const replacement = createDeferred<Response>();
+        const current = { service, accounts: [] };
+        const validators: Array<string | null> = [];
+        const request = async (_path: string, init?: RequestInit) => {
+            validators.push(new Headers(init?.headers).get('if-none-match'));
+            if (validators.length === 1) return retired.promise;
+            if (validators.length === 2) return replacement.promise;
+            return validators.at(-1) === '"new"'
+                ? new Response(null, { status: 304 })
+                : Response.json(current);
+        };
+        const read = () => listQualifiedConnectedAccountsV4(credentials, { service, request, retry: 'none' });
+        const old = read().then(value => ({ value }), error => ({ error }));
+        forgetQualifiedConnectedAccountReads(credentials);
+        const fresh = read();
+        if (result === 'late-success') {
+            replacement.resolve(Response.json(current, { headers: { etag: '"new"' } }));
+            await expect(fresh).resolves.toEqual(current);
+            retired.resolve(Response.json(current, { headers: { etag: '"old"' } }));
+            expect(await old).toEqual({ value: current });
+            await expect(read()).resolves.toEqual(current);
+            expect(validators).toEqual([null, null, '"new"']);
+        } else {
+            retired.resolve(Response.json({ error: 'not_found' }, { status: 404 }));
+            expect(await old).toMatchObject({ error: { code: 'not_found' } });
+            const joined = read();
+            replacement.resolve(Response.json(current, { headers: { etag: '"new"' } }));
+            await expect(Promise.all([fresh, joined])).resolves.toEqual([current, current]);
+            expect(validators).toEqual([null, null]);
+        }
+    });
+
     it('lists the qualified service through its captured Home with cancellation and no Machine read', async () => {
         const api = await import('./apiQualifiedConnectedAccountsV4');
         const controller = new AbortController();
