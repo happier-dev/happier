@@ -16,7 +16,6 @@ import type { PetsDomain } from './domains/pets';
 import type { Settings } from '../domains/settings/settings';
 import type { AuthoringMemoryDomain } from './domains/authoringMemory';
 import type { ArtifactsDomain } from './domains/artifacts';
-import type { AccountSettingsSyncStatus } from '../domains/settings/accountSettingsSyncStatus';
 import type { AccountSettingsScope } from '../domains/settings/scope/accountSettingsScope';
 import type { ServerAccountScope } from '../domains/scope/serverAccountScope';
 import type { SessionListRenderableSession } from '../domains/session/listing/sessionListRenderable';
@@ -29,13 +28,7 @@ import type { MachinePoolsDomain } from './domains/machinePools';
 import type { ProjectAccountRowsDomain } from './domains/projectAccountRows';
 import type { MessagesDomain, SessionMessages } from './domains/messages';
 import type { PendingDomain } from './domains/pending';
-import type {
-    EndpointConnectivitySnapshot,
-    EndpointConnectivityStatus,
-    NativeUpdateStatus,
-    SocketStatus,
-    SyncError,
-} from './domains/realtime';
+import type { RealtimeDomain } from './domains/realtime';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import type { WorkspaceScopeBase } from '../domains/workspaces/workspaceScope';
 import type { SessionOrganizationDomain } from './domains/sessionOrganization';
@@ -185,36 +178,7 @@ export type PendingDomainSlice = PendingDomain;
 
 export type TranscriptLoadingDomainSlice = TranscriptLoadingDomain;
 
-export interface RealtimeDomainSlice {
-    socketStatus: SocketStatus;
-    socketLastConnectedAt: number | null;
-    socketLastDisconnectedAt: number | null;
-    socketLastError: string | null;
-    socketLastErrorAt: number | null;
-    syncError: SyncError;
-    accountSettingsSyncStatus: AccountSettingsSyncStatus;
-    lastSyncAt: number | null;
-    endpointStatus: EndpointConnectivityStatus;
-    endpointOnlineRetained: boolean;
-    endpointReason: string | null;
-    endpointAttempt: number;
-    endpointNextRetryAt: number | null;
-    endpointLastConnectedAt: number | null;
-    endpointLastDisconnectedAt: number | null;
-    endpointLastErrorMessage: string | null;
-    isDataReady: boolean;
-    nativeUpdateStatus: NativeUpdateStatus;
-    setSocketStatus: (status: SocketStatus) => void;
-    setSocketError: (message: string | null) => void;
-    setSyncError: (error: SyncError) => void;
-    clearSyncError: () => void;
-    setAccountSettingsSyncStatus: (status: AccountSettingsSyncStatus) => void;
-    resetAccountSettingsSyncStatus: () => void;
-    setLastSyncAt: (ts: number) => void;
-    applyNativeUpdateStatus: (status: NativeUpdateStatus) => void;
-    setEndpointConnectivity: (snapshot: EndpointConnectivitySnapshot) => void;
-    resetEndpointConnectivity: () => void;
-}
+export type RealtimeDomainSlice = RealtimeDomain;
 
 export interface TodosDomainSlice {
     todoState: TodoState | null;
