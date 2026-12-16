@@ -101,8 +101,9 @@ import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrie
 import { MachineLiveStreamPayloadErrorV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import { createMachineLiveStreamSocketTransport, type ResolvedMachineLiveStreamContent } from '@/sync/domains/machines/peer/mediation/stream/socketTransport';
 import { resolveMachineLiveStreamContent } from '@/sync/runtime/orchestration/serverScopedRpc/resolveMachineLiveStreamContent';
+import { isAppliedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
-import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import {
@@ -354,6 +355,14 @@ export type SyncSocketMessageContext = Readonly<{
 }>;
 
 type SyncSocketMessageHandler = (data: any, context: SyncSocketMessageContext) => void | Promise<unknown>;
+
+type SessionRpcOptions = Readonly<{
+    timeoutMs?: number | null;
+    onIssued?: () => void;
+    signal?: AbortSignal;
+    transferRouting?: SessionTransferRoutingV1;
+    requestOrigin?: RequestOriginDeclaration;
+}>;
 
 /**
  * Inbound machine-scoped reverse-RPC handler. Receives the already-decrypted request params and
@@ -798,36 +807,70 @@ class ApiSocket {
         sessionId: string,
         method: string,
         params: A,
-        options?: { timeoutMs?: number | null; onIssued?: () => void; signal?: AbortSignal; transferRouting?: SessionTransferRoutingV1; requestOrigin?: RequestOriginDeclaration },
+        options?: SessionRpcOptions,
     ): Promise<R> {
         const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: sessionId }, method,
             payload: params, signal: options?.signal, onIssued: options?.onIssued });
         if (local) return local;
-        const releaseRequestLease = userRequestLeaseOwner.acquire();
+        return await this.callSessionRpc<R>(sessionId, method, params, options);
+    }
+
+    /** Reuse the applied Account's socket and Session content when both belong to the requested scope. */
+    trySessionRpcForAccountScope<R>(
+        scope: ServerAccountScope,
+        sessionId: string,
+        method: string,
+        params: unknown,
+        options: SessionRpcOptions,
+        networkMode?: 'background-task',
+    ): Promise<R> | null {
+        const state = storage.getState();
+        if (!areServerAccountScopesEqual(state.profileScope, scope)) return null;
+        const session = state.sessions[sessionId];
+        if (!session?.encryptionMode || !areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId)) return null;
+        const content = this.captureSessionRpcContent(sessionId, session.encryptionMode);
+        if (!content) return null;
+        const socket = this.lendConnectedAccountSocket(() => areServerAccountScopesEqual(this.getMachineRequestScope(), scope));
+        if (!socket) return null;
+        return this.callSessionRpc<R>(sessionId, method, params, options, { socket, content }, networkMode);
+    }
+
+    private captureSessionRpcContent(sessionId: string, mode: 'plain' | 'e2ee' | null): SocketRpcContent | null {
+        if (mode === 'plain') return { mode: 'plain' };
+        const cipher = this.encryption?.getSessionEncryption(sessionId);
+        return cipher ? { mode: 'e2ee', cipher } : null;
+    }
+
+    private async callSessionRpc<R>(
+        sessionId: string,
+        method: string,
+        params: unknown,
+        options?: SessionRpcOptions,
+        borrowed?: Readonly<{ socket: ScopedSocketClient; content: SocketRpcContent }>,
+        networkMode?: 'background-task',
+    ): Promise<R> {
+        const releaseRequestLease = networkMode === 'background-task' ? undefined : userRequestLeaseOwner.acquire();
         try {
             if (options?.signal?.aborted) throw createSocketRpcAbortError();
             const scopedTarget = this.getSessionScopedTarget();
             if (scopedTarget && sessionId !== scopedTarget) throw new StaleServerGenerationError();
-            const sessionEncryptionMode = readSessionEncryptionModeFromLocalState(sessionId);
-            const usePlaintextParams = sessionEncryptionMode === 'plain';
-            const sessionEncryption = usePlaintextParams ? null : this.encryption?.getSessionEncryption(sessionId);
-            if (!usePlaintextParams && !sessionEncryption) throw new Error(`Session encryption not found for ${sessionId}`);
+            const content = borrowed?.content ?? this.captureSessionRpcContent(sessionId, readSessionEncryptionModeFromLocalState(sessionId));
+            if (!content) throw new Error(`Session encryption not found for ${sessionId}`);
             return await callSocketRpc<R>({
-                socket: this.requireRpcSocket(),
+                socket: borrowed?.socket ?? this.requireRpcSocket(),
                 origin: uiRequestOrigin(options?.requestOrigin),
                 randomBytes: getRandomBytes,
                 target: { kind: 'session', id: sessionId },
                 method,
                 params,
-                content: usePlaintextParams
-                    ? { mode: 'plain' }
-                    : { mode: 'e2ee', cipher: sessionEncryption! },
+                content,
                 ...options,
             });
         } catch (error) {
             throw await this.coerceAckTimeoutAuthError(error);
         } finally {
-            releaseRequestLease();
+            borrowed?.socket.disconnect();
+            releaseRequestLease?.();
         }
     }
 
@@ -1072,14 +1115,21 @@ class ApiSocket {
      * and refuses to emit, so a captured caller can never be retargeted to another Home.
      */
     lendScopedSocketClient(target: Readonly<{ serverUrl: string; reachabilityServerUrl?: string; token: string }>): ScopedSocketClient | null {
+        return this.lendConnectedAccountSocket(config => {
+            const endpointKey = createServerUrlComparableKey(config.endpoint);
+            return Boolean(config.token && config.token === target.token && endpointKey
+                && endpointKey === createServerUrlComparableKey(target.reachabilityServerUrl ?? target.serverUrl));
+        });
+    }
+
+    private lendConnectedAccountSocket(matches: (config: SyncSocketConfig) => boolean): ScopedSocketClient | null {
         const config = this.config;
         const socket = this.socket;
         if (!config || !socket?.connected || config.request || config.isCurrent?.() === false) return null;
         if (this.socketClientType !== 'user-scoped' || this.currentConnectionState.phase === 'auth_failed') return null;
+        if (!matches(config) || !config.serverId || !config.credentials
+            || !isAppliedActiveServerCredentialAdmitted(config.serverId, config.credentials)) return null;
         const token = config.token;
-        const endpointKey = createServerUrlComparableKey(config.endpoint);
-        if (!token || token !== target.token || !endpointKey
-            || endpointKey !== createServerUrlComparableKey(target.reachabilityServerUrl ?? target.serverUrl)) return null;
         const isCurrent = () => this.socket === socket && this.config === config && config.token === token
             && config.isCurrent?.() !== false;
         const listeners: Array<readonly [string, (...args: any[]) => void]> = [];

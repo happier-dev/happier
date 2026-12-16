@@ -272,13 +272,26 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: params.sessionId }, method: params.method,
     payload: params.payload, serverId: params.scope.serverId, signal: params.signal, onIssued: params.onIssued });
   if (local) return local;
-  const context = await resolveServerAccountRequestContext({
+  const sessionId = normalizeId(params.sessionId);
+  const resolution = {
     serverId: params.scope.serverId,
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
-    preferScoped: true,
     signal: params.signal,
     networkMode: params.networkMode,
-  }).catch((error: unknown) => { throw markRpcRequestDisposition(error, 'notSent'); });
+  };
+  const resolve = (preferScoped?: true) => resolveServerAccountRequestContext({ ...resolution, preferScoped })
+    .catch((error: unknown) => { throw markRpcRequestDisposition(error, 'notSent'); });
+  let context = await resolve();
+  if (context.scope === 'active') {
+    const active = apiSocket.trySessionRpcForAccountScope<R>(params.scope, sessionId, params.method, params.payload, {
+      timeoutMs: typeof params.timeoutMs === 'number' ? context.timeoutMs : null,
+      onIssued: params.onIssued,
+      signal: params.signal,
+      transferRouting: params.transferRouting,
+    }, params.networkMode);
+    if (active) return await active;
+    context = await resolve(true);
+  }
   if (context.scope !== 'scoped') {
     throw markRpcRequestDisposition(new Error('Exact pending dispatch scope did not resolve to scoped credentials'), 'notSent');
   }
@@ -292,7 +305,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
     throw markRpcRequestDisposition(new Error('Exact pending dispatch authenticated account does not match persisted scope'), 'notSent');
   }
   return await callScopedSessionRpc({
-    sessionId: normalizeId(params.sessionId),
+    sessionId,
     method: params.method,
     payload: params.payload,
     context,

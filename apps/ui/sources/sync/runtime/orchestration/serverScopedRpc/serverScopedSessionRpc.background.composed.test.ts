@@ -25,8 +25,10 @@ async function focusPlainHome() {
     await setActiveServerId(focused.id);
     const connection = await import('@/sync/runtime/orchestration/connectionManager');
     await connection.restoreConnectionToActiveServer({ token: focused.token });
+    const foregroundSocket = network.socketBoundaries.find(boundary =>
+        boundary.serverUrl === focused.serverUrl && boundary.options.auth?.clientPurpose === 'sync')?.socket;
     network.resetRequests();
-    return focused;
+    return { ...focused, foregroundSocket };
 }
 
 afterEach(async () => {
@@ -39,6 +41,118 @@ afterEach(async () => {
     network = null;
     storage.setState(initialStorageState, true);
     vi.restoreAllMocks();
+});
+
+it('reuses the connected Home for the exact Account and resolves Session detail only on the other Home', async () => {
+    const active = await focusPlainHome();
+    const other = await network!.addHome('https://foreground-other.example.test', 'other-account');
+    const sessionId = 'same-id-on-both-homes';
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createSessionSystemRecordHttpFixture } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { sessionRpcWithServerAccountScope } = await import('./serverScopedSessionRpc');
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: active.id, encryptionMode: 'plain' })]);
+    expect(active.foregroundSocket?.connected).toBe(true);
+    const exactSessionPath = `/v2/sessions/${sessionId}`;
+    const detail = createSessionSystemRecordHttpFixture({ sessionId, records: [], encryptionMode: 'plain' });
+    const detailReads: Array<[string, string | null]> = [];
+    network!.setHttpResponder(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname !== exactSessionPath) return null;
+        detailReads.push([url.origin, new Headers(init?.headers).get('authorization')]);
+        return await detail.request(input, init);
+    });
+    network!.setRpcResponder(async ({ serverUrl }) => ({ home: serverUrl }));
+
+    const call = (serverId: string, accountId: string) => sessionRpcWithServerAccountScope({
+        sessionId, scope: { serverId, accountId }, method: 'method-test', payload: {},
+    });
+    await expect(call(active.id, active.accountId)).resolves.toEqual({ home: active.serverUrl });
+    await expect(call(other.id, other.accountId)).resolves.toEqual({ home: other.serverUrl });
+    await expect(call(active.id, other.accountId)).rejects.toThrow();
+    expect(network!.requests.map(({ serverUrl, token }) => [serverUrl, token])).toEqual([
+        [active.serverUrl, active.token], [other.serverUrl, other.token],
+    ]);
+    expect(detailReads).toEqual([
+        [other.serverUrl, `Bearer ${other.token}`],
+    ]);
+    expect(network!.socketBoundaries.map(({ serverUrl }) => serverUrl)).toEqual([other.serverUrl]);
+});
+
+it('falls back to the scoped carrier when the focused credential retires before borrowing', async () => {
+    const active = await focusPlainHome();
+    const sessionId = 'retired-credential-session';
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createSessionSystemRecordHttpFixture } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { sessionRpcWithServerAccountScope } = await import('./serverScopedSessionRpc');
+    const { retireAppliedActiveServerCredentialAuthorityIfChanged } = await import('@/sync/runtime/orchestration/connectionManager');
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: active.id, encryptionMode: 'plain' })]);
+    const detail = createSessionSystemRecordHttpFixture({ sessionId, records: [], encryptionMode: 'plain' });
+    network!.setHttpResponder(async (input, init) => new URL(String(input)).pathname === `/v2/sessions/${sessionId}`
+        ? await detail.request(input, init) : null);
+    network!.setRpcResponder(async () => ({ accepted: true }));
+
+    const result = sessionRpcWithServerAccountScope({
+        sessionId, scope: { serverId: active.id, accountId: active.accountId }, method: 'method-test',
+        payload: {}, networkMode: 'background-task',
+    });
+    expect(retireAppliedActiveServerCredentialAuthorityIfChanged({
+        kind: 'credentials_removed', serverId: active.id, serverUrl: active.serverUrl,
+    })).toBe(true);
+    expect(active.foregroundSocket?.connected).toBe(true);
+    await expect(result).resolves.toEqual({ accepted: true });
+    expect(network!.socketBoundaries.map(({ serverUrl, token }) => [serverUrl, token])).toEqual([[active.serverUrl, active.token]]);
+    expect(network!.requests.map(({ targetId, token }) => [targetId, token])).toEqual([[sessionId, active.token]]);
+});
+
+it('borrows the exact encrypted Session cipher installed by focused Sync hydration', async () => {
+    network = await installSessionOpsNetworkBoundary();
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { socketRpcCodec } = await import('@happier-dev/sync-client');
+    const sessionId = 'warm-encrypted-session';
+    const secret = new Uint8Array(32).fill(27);
+    const dataKey = new Uint8Array(32).fill(17);
+    const account = await Encryption.create(secret);
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
+        recipientPublicKey: account.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
+    await account.initializeSessions(new Map([[sessionId, dataKey]]));
+    const daemon = account.getSessionEncryption(sessionId);
+    if (!daemon) throw new Error('Real daemon Session cipher is unavailable');
+    const credentials = { token: createAccountTokenForTests('warm-encrypted-account'), secret: Buffer.from(secret).toString('base64url') };
+    const active = await network.addHome('https://warm-encrypted.example.test', 'warm-encrypted-account', {
+        encryptionMode: 'e2ee', credentials,
+    });
+    const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    await setActiveServerId(active.id);
+    await restoreConnectionToActiveServer(credentials);
+    const path = `/v2/sessions/${sessionId}`;
+    const metadata = await daemon.encryptRaw({ path: '/repo', host: 'test' });
+    const session = { id: sessionId, createdAt: 1, updatedAt: 2, seq: 0, active: true, activeAt: 2,
+        encryptionMode: 'e2ee', dataEncryptionKey: envelope, metadataVersion: 1, metadata, agentStateVersion: 0,
+        agentState: null, share: null };
+    const respondToSession = async (input: unknown) => new URL(String(input)).pathname === path ? Response.json({ session }) : null;
+    network.setHttpResponder(respondToSession);
+    const { sync } = await import('@/sync/sync');
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId: active.id, hydrateMessages: false });
+    expect(storage.getState().sessions[sessionId]?.metadata?.path).toBe('/repo');
+    network.resetRequests();
+    network.setHttpResponder(respondToSession);
+    network.setRpcAckResponder(async request => {
+        expect(request.token).toBe(credentials.token);
+        if (typeof request.payload !== 'string') throw new Error('Expected encrypted Session RPC params');
+        const content = { mode: 'e2ee' as const, cipher: daemon };
+        const decoded = await socketRpcCodec.decodeRequestParams(content, request.payload, `${request.targetId}:${request.method}`);
+        return { ok: true, result: await socketRpcCodec.encodeResponse(content, decoded.params, decoded.callId) };
+    });
+    const { sessionRpcWithServerAccountScope } = await import('./serverScopedSessionRpc');
+    await expect(sessionRpcWithServerAccountScope({
+        sessionId, scope: { serverId: active.id, accountId: active.accountId }, method: 'method-test', payload: { approved: true },
+    })).resolves.toEqual({ approved: true });
+    expect(network.httpRequests.filter(({ method, url }) => method === 'GET' && new URL(url).pathname === path)).toEqual([]);
+    expect(network.socketBoundaries).toEqual([]);
 });
 
 describe('background Session RPC through real Home and Account owners', () => {
@@ -85,16 +199,15 @@ describe('background Session RPC through real Home and Account owners', () => {
         const { sessionRpcWithServerAccountScope } = await import('./serverScopedSessionRpc');
         const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
         const { getAppliedActiveServerId } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
         setServerReachabilityNetworkAllowed(false);
+        apiSocket.disconnect({ visibilityPause: true });
         storage.setState({ endpointStatus: 'offline' });
-        vi.useFakeTimers();
         for (const target of [focused, encrypted]) {
-            const outcome = sessionRpcWithServerAccountScope({ sessionId: 'session-1',
+            await expect(sessionRpcWithServerAccountScope({ sessionId: 'session-1',
                 scope: { serverId: target.id, accountId: target.accountId }, method: 'method-test', payload: { approved: true },
-                networkMode: 'background-task', timeoutMs: 1_000,
-            }).then(value => value, error => error);
-            await vi.advanceTimersByTimeAsync(1_000);
-            expect(await outcome).toEqual({ accepted: true });
+                networkMode: 'background-task',
+            })).resolves.toEqual({ accepted: true });
         }
         expect(daemonSaw).toEqual([{ approved: true }]);
         expect(network!.requests.map(({ serverUrl, token }) => [serverUrl, token])).toEqual([
