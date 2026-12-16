@@ -12,6 +12,13 @@ const common = { approvalPolicy: { uiConfirmation: 'direct' }, approval: { resul
         { path: 'evidenceKey', title: 'Finding evidence', widget: 'text', required: true }] },
 } satisfies Pick<PreNormalizedActionSpec, 'approvalPolicy' | 'approval' | 'safety' | 'sideEffectClass' | 'requiredAuthority' | 'executionPlacement' | 'placements' | 'surfaces' | 'cli' | 'inputHints'>;
 
+// The API's admitting Machine holds the signed requester's content during replay.
+// Signed-in clients continue to execute the same effect with their captured Account.
+const apiAccountPlacement = {
+    executionPlacements: ['client', 'account'],
+    executionPlacementForInput: (_input, _caller, surface) => surface === 'api' ? 'account' : 'client',
+} satisfies Pick<PreNormalizedActionSpec, 'executionPlacements' | 'executionPlacementForInput'>;
+
 type UsageCoachActionSchemas = {
     [USAGE_COACH_APPLY_ACTION_ID]: { inputSchema: typeof UsageCoachApplyInputSchema; outputSchema: typeof UsageCoachApplyResultSchema };
     [USAGE_COACH_UNDO_ACTION_ID]: { inputSchema: typeof UsageCoachUndoInputSchema; outputSchema: typeof UsageCoachUndoResultSchema };
@@ -20,16 +27,16 @@ type UsageCoachActionSchemas = {
 };
 type UsageCoachActionSpec = {
     [Id in keyof UsageCoachActionSchemas]: ActionSpecProjectionMetadata & typeof common & Readonly<UsageCoachActionSchemas[Id]>
-        & Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput'> & Readonly<{
+        & Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput' | 'executionPlacements' | 'executionPlacementForInput'> & Readonly<{
         id: Id;
     }>;
 }[keyof UsageCoachActionSchemas];
 export const USAGE_COACH_ACTION_SPECS: readonly UsageCoachActionSpec[] = lazyActionSpecArray(() => [
-    { ...common, id: USAGE_COACH_APPLY_ACTION_ID, title: 'Apply a Coach remedy',
+    { ...common, ...apiAccountPlacement, id: USAGE_COACH_APPLY_ACTION_ID, title: 'Apply a Coach remedy',
         description: 'Re-read the exact authorized query and apply its current supported finding remedy through the canonical owner. Caller-supplied effects and confirmation flags are refused.',
         requesterAccountContentDemandForInput: () => true,
         bindings: { mcpToolName: 'usage_coach_apply' }, inputSchema: UsageCoachApplyInputSchema, outputSchema: UsageCoachApplyResultSchema },
-    { ...common, id: USAGE_COACH_UNDO_ACTION_ID, title: 'Undo a Coach remedy',
+    { ...common, ...apiAccountPlacement, id: USAGE_COACH_UNDO_ACTION_ID, title: 'Undo a Coach remedy',
         description: 'Restore an exact captured owner value under its atomic conditional mutation and captured Home/Account authority. Incompatible intervening writes refuse restoration even when the original finding is no longer reported.',
         requesterAccountContentDemandForInput: () => true,
         bindings: { mcpToolName: 'usage_coach_undo' }, inputSchema: UsageCoachUndoInputSchema, outputSchema: UsageCoachUndoResultSchema },
