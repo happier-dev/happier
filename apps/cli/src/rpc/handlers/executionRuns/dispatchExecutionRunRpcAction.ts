@@ -1,6 +1,6 @@
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -1404,7 +1404,8 @@ export function createExecutionRunRpcActionExecutor(
         && typeof input.runId === 'string' ? input.runId.trim() : '';
       const detachedRunAction = params.context.sessionId === null && actionId.startsWith('execution.run.');
       const requesterAttribution = projectRpcRequesterWorkAttribution(context, context?.serverId ?? params.context.serverId);
-      if (detachedRunAction && retainedRunId) {
+      // Get admits the exact Run in its read owner, then uses that record for the response.
+      if (detachedRunAction && retainedRunId && actionId !== EXECUTION_RUN_GET_ACTION_ID_V1) {
         if (!await params.manager.getForRequest(retainedRunId, null, requesterAttribution)) return executionRunNotFound();
       }
       const startsRun = actionId === EXECUTION_RUN_START_ACTION_ID_V1

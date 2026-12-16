@@ -19,6 +19,7 @@ export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, is
 export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
+export const EXECUTION_RUN_GET_ACTION_ID_V1 = 'execution.run.get' as const;
 export const EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 = 'execution.run.ensure_or_start' as const;
 export const REPORTS_BOARD_DIGEST_ACTION_ID_V1 = 'reports.board.digest' as const;
 export const PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 = 'plugins.sessionHooks.install' as const;
@@ -942,7 +943,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   execution_run_control: [
     EXECUTION_RUN_START_ACTION_ID_V1,
     'execution.run.list',
-    'execution.run.get',
+    EXECUTION_RUN_GET_ACTION_ID_V1,
     'execution.run.send',
     'execution.run.ensure',
     EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1,

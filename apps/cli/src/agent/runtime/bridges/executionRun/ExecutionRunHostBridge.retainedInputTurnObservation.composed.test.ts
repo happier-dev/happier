@@ -23,7 +23,7 @@ import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { createTestExecutionRunHostRuntime } from './testkit';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol';
-import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { finishExecutionRun } from './finishExecutionRun';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { stopExecutionRun } from './executionRunStop';
@@ -315,6 +315,28 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
 }
 
 describe('ExecutionRunHostBridge retained exact input observation', () => {
+    it('admits a plain detached Run Get once through the RPC executor', async () => {
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const runId = 'single-admission-run';
+        const cwd = process.cwd();
+        const { manager } = composeDetachedCustodyRun({ runId, cwd, backendId: 'codex', providerSessionId: 'provider-session-1', requester });
+        const executor = createExecutionRunRpcActionExecutor({ manager, context: { sessionId: null, cwd },
+            isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+                reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+        const getForRequest = vi.spyOn(manager, 'getForRequest');
+        const context = { surface: 'rpc', authority: 'present_user', requesterWorkAttributionV1: requester } as const;
+        const request = { sessionId: null, runId, includeStructured: false };
+        await expect(executor.execute('execution.run.get', request, context)).resolves.toMatchObject({
+            ok: true, result: { run: { runId, status: 'cancelled' } },
+        });
+        const admittedLookups = getForRequest.mock.calls.length;
+        const outsider = { ...context, requesterWorkAttributionV1: { ...requester, accountId: 'installed-custodian' } };
+        const denied = await executor.execute('execution.run.get', request, outsider);
+        expect(denied).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+        expect(denied).toEqual(await executor.execute('execution.run.get', { ...request, runId: 'absent-run' }, outsider));
+        expect(admittedLookups).toBe(1);
+    });
+
     it.each([
         { outcome: 'managed process exit', localInputId: 'original-open-code-input' },
         { outcome: 'inventory HTTP 503', localInputId: 'original-open-code-input' },
