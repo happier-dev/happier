@@ -455,9 +455,9 @@ describe("Polar billing end to end on a real database", () => {
             const opened = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers: { "x-test-user-id": account.id },
                 payload: { product: "voice_pack:200", returnUrl: "https://app.happier.dev/settings/plan" } });
             expect(opened.statusCode, opened.body).toBe(200);
-            const pack = { ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId, checkout_id: checkoutId,
+            const pack: FakeItem = { ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId, checkout_id: checkoutId,
                 net_amount: 1200, currency: "usd", refunded_amount: 0, ...reused };
-            const stranger = { ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId,
+            const stranger: FakeItem = { ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId,
                 net_amount: 1200, currency: "usd", customer_id: "cus_stranger", customer: { external_id: previous.id } };
             fake.state.orders.push(pack, stranger);
             const packPaidAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
@@ -470,7 +470,7 @@ describe("Polar billing end to end on a real database", () => {
                 .resolves.toEqual([{ accountId: account.id, seconds: 12_000, createdAt: new Date(packPaidAt) }]);
 
             // Ledger: a webhook renewal on the reused customer's own subscription belongs to the Account.
-            const renewal = { ...order(account.id, PLUS.id, "paid"), paid: true, net_amount: 699, currency: "usd",
+            const renewal: FakeItem = { ...order(account.id, PLUS.id, "paid"), paid: true, net_amount: 699, currency: "usd",
                 subscription_id: plus.id, billing_reason: "subscription_cycle", ...reused };
             fake.state.orders.push(renewal);
             expect((await deliver("order.paid", { id: renewal.id, metadata: renewal.metadata })).statusCode).toBe(200);
@@ -510,7 +510,7 @@ describe("Polar billing end to end on a real database", () => {
             ] }),
         };
         // Polar matched the buyer's email to a customer another Account created, so the nested external ID is stale.
-        const packOrder = {
+        const packOrder: FakeItem = {
             ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId, checkout_id: checkoutId,
             customer_id: "cus_reused", customer: { external_id: other.id },
         };
@@ -1279,7 +1279,7 @@ describe("Polar billing end to end on a real database", () => {
         const previous = await db.account.create({ data: { encryptionMode: "plain" } });
         const polar = createFakePolar();
         const code = "abcdefabcdefabcdefabcdefabcdef03";
-        const purchase = { ...order(code, "supporter", "paid"), paid: true, net_amount: 1000, currency: "usd", refunded_amount: 0,
+        const purchase: FakeItem = { ...order(code, "supporter", "paid"), paid: true, net_amount: 1000, currency: "usd", refunded_amount: 0,
             customer: { external_id: previous.id } };
         polar.state.orders.push(purchase);
         const app = await buildApp(CLOUD_ENV, async (input, init) =>
