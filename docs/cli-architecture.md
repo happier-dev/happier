@@ -1971,13 +1971,17 @@ with `workspaceRefs`, `usageQueryToAnalyticsRequest` with `projectScopeKeys`) se
 the whole scope, and Usage options and the work ledger roll member keys into the
 Project.
 
-For a protected Session, the runner requests its selected Project prompt through
-the daemon's `admitted_facts.read` service. The daemon checks the current runner
-and requester Home, then uses the Home's accepted Session association to render
-the Project stack. The response carries prompt text. Account rows and encryption
-material stay in the daemon's Account scope. A missing optional Project context
-produces a Session notice. Required prompt failures settle with a typed reason,
-and temporary transport failures can retry.
+For a protected Session in 0.3 development source, the runner requests its
+Prompt Library attachments and any selected Project prompt in one
+`admitted_facts.read` operation. The daemon checks the current runner and
+requester Home, reads the admitted Session, and renders the prompt layers in the
+requester's Account scope. The layers share one Prompt Doc reader for that
+preparation. The runner places Project text between inherited and Session
+attachments. Account rows and encryption material stay in the daemon. A missing
+optional Project context produces a Session notice. Required prompt failures
+settle with a typed reason, and temporary transport failures can retry. Runners
+that survive a daemon replacement can still send the two earlier requests to the
+same daemon owner.
 
 `projects.list` is an Account Action that lists the Projects the person added.
 A Project is listed when its organization row exists and is not hidden, or, with

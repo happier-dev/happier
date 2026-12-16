@@ -13767,16 +13767,11 @@ export async function startDaemonSessionControlRuntime(
                 bootstrap, signal: context.signal, isCurrent,
               }));
             }
-            if (demand.kind === 'prompt_library_sources') {
-              const { readAdmittedPromptLibrarySources } = await import('../agentRuntime/readAdmittedPromptLibrarySources');
-              return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedPromptLibrarySources({
-                sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
-              }));
-            }
-            if (demand.kind === 'session_project_prompt') {
-              const { readAdmittedSessionProjectPrompt } = await import('../agentRuntime/readAdmittedSessionProjectPrompt');
-              return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionProjectPrompt({
-                sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
+            if (demand.kind === 'session_prompt_sources' || demand.kind === 'prompt_library_sources'
+              || demand.kind === 'session_project_prompt') {
+              const { readAdmittedSessionPromptSources } = await import('../agentRuntime/readAdmittedSessionPromptSources');
+              return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionPromptSources({
+                demand, sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
               }));
             }
             if (demand.kind === 'selected_mcp') {

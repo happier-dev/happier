@@ -1,0 +1,164 @@
+import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { migrateRetainedSessionWorkContextV1, readSessionMemoryEnabledV1,
+  SessionDisabledInheritedEntryIdsV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, type AgentRuntimeDaemonServiceResponseV1,
+  type RunnerAdmittedFacts, type RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { prepareSessionPromptStackInputs } from '@/agent/prompting/coding/sessionPromptStack';
+import { classifySessionProjectPreparationRefusal, readSessionProjectDesignPrompt, readSessionProjectPromptContext,
+  type SessionProjectPreparationReason } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { HomeReadPreparationError, classifyHomeReadPreparationError, recordPromptPreparationFailure } from '@/agent/prompts/library/homeReadPreparationError';
+import { resolveCliPromptStackSystemAppendBlocks, withCliPromptLibraryArtifactReader,
+  type CliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+
+const StoredDisabledEntriesSchema = createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema);
+type Demand = Extract<RunnerAdmittedFactsDemand, { kind: 'session_prompt_sources' | 'session_project_prompt' | 'prompt_library_sources' }>;
+type Combined = Extract<RunnerAdmittedFacts, { kind: 'session_prompt_sources' }>;
+type Project = NonNullable<Combined['project']>;
+type Sources = NonNullable<Combined['sources']>;
+type Context = Readonly<{
+  sessionId: string;
+  machineId: string;
+  bootstrap: AdmittedRequesterSessionBootstrap;
+  signal?: AbortSignal;
+}>;
+
+function projectFailure(code: string, retryable = false): Extract<Project, { ok: false }> {
+  return { ok: false, error: { code, message: code, retryable } };
+}
+
+function classifyProjectFailure(error: unknown, terminalReason: SessionProjectPreparationReason): Project {
+  recordPromptPreparationFailure('project', error);
+  const retryable = error instanceof Error && (error.cause instanceof HomeReadPreparationError && error.cause.classification.retryable
+    || 'retryable' in error && error.retryable === true);
+  if (retryable || classifyServerEndpointError(error).retryable) return projectFailure('preparation_pending', true);
+  const refusal = classifySessionProjectPreparationRefusal(error instanceof Error && 'code' in error ? error.code : undefined);
+  return projectFailure(refusal?.reason ?? terminalReason);
+}
+
+function classifySourcesFailure(error: unknown): Sources {
+  recordPromptPreparationFailure('prompt-library.sources', error);
+  const classified = classifyHomeReadPreparationError(error);
+  if (classified instanceof PromptStackPreparationError) return { status: 'refused', reason: classified.reason };
+  if (error instanceof Error && 'status' in error && error.status === 'preparation_pending') {
+    return { status: 'refused', reason: 'unavailable' };
+  }
+  throw error;
+}
+
+async function renderProject(input: Context, projectKey: string | null | undefined, metadata: Record<string, unknown> | null,
+  reader: CliPromptLibraryArtifactReader): Promise<Project> {
+  const { sessionId, bootstrap, signal } = input;
+  if (projectKey === null) return { ok: true, blocks: [], designPrompt: null };
+  if (!projectKey || !metadata) return projectFailure('project_association_unavailable');
+  const { credentials, savedSecretOperationContext: operationContext, attribution: { serverId, accountId } } = bootstrap;
+  const projectInput = { credentials, metadata, machineId: input.machineId, signal, serverId, operationContext, admittedProjectKey: projectKey };
+  let terminalReason: SessionProjectPreparationReason = 'project_source_unavailable';
+  try {
+    const project = await readSessionProjectPromptContext(projectInput);
+    if (project.projectKey !== projectKey) return projectFailure('project_association_unavailable');
+    terminalReason = 'project_prompt_entry_unavailable';
+    const work = migrateRetainedSessionWorkContextV1(metadata.work);
+    const [{ blocks }, designPrompt] = await Promise.all([
+      resolveCliPromptStackSystemAppendBlocks({
+        surface: 'coding', credentials, signal, operationContext, scope: { serverId, accountId, sessionId, projectKey },
+        projectEntries: project.entries, memoryEnabled: readSessionMemoryEnabledV1(metadata),
+        disabledInheritedEntryIds: Array.isArray(work.disabledInheritedEntryIds)
+          ? StoredDisabledEntriesSchema.parse(work.disabledInheritedEntryIds) : [],
+      }, reader),
+      project.designSystem ? readSessionProjectDesignPrompt({
+        ...projectInput, designSystem: project.designSystem, designBreakpoints: project.designBreakpoints,
+      }) : null,
+    ]);
+    return { ok: true, blocks, designPrompt };
+  } catch (error) {
+    signal?.throwIfAborted();
+    return classifyProjectFailure(error, terminalReason);
+  }
+}
+
+async function renderSources(input: Context, metadata: Record<string, unknown>,
+  reader: CliPromptLibraryArtifactReader): Promise<Sources> {
+  const { sessionId, bootstrap: { credentials, savedSecretOperationContext: operationContext, attribution: { serverId } }, signal } = input;
+  try {
+    const prepared = await prepareSessionPromptStackInputs({ credentials, metadata, sessionId, machineId: input.machineId,
+      serverId, signal, operationContext, projectEntries: [] });
+    const render = (layers: Pick<typeof prepared, 'accountEntries' | 'profileEntries' | 'sessionEntries'>) =>
+      resolveCliPromptStackSystemAppendBlocks({ surface: 'coding', credentials, signal, operationContext,
+        scope: prepared.scope, memoryEnabled: prepared.memoryEnabled,
+        disabledInheritedEntryIds: prepared.disabledInheritedEntryIds, projectEntries: [], ...layers }, reader);
+    // Keep Project text between these two lists. Pass one reader across the layers.
+    const [inherited, session] = await Promise.all([
+      render({ accountEntries: prepared.accountEntries ?? [], profileEntries: prepared.profileEntries ?? [], sessionEntries: [] }),
+      render({ accountEntries: [], profileEntries: [], sessionEntries: prepared.sessionEntries }),
+    ]);
+    prepared.assertCurrentAccount();
+    const incomplete = [...inherited.admittedEntries, ...session.admittedEntries]
+      .some(entry => entry.outcome === 'unavailable' && entry.reason === 'not_found');
+    return { status: 'ready', inheritedBlocks: inherited.blocks, sessionBlocks: session.blocks, incomplete };
+  } catch (error) {
+    signal?.throwIfAborted();
+    return classifySourcesFailure(error);
+  }
+}
+
+/** Read the placed Session once with its own Account, then render the requested prompt layers. */
+export async function readAdmittedSessionPromptSources(input: Context & Readonly<{
+  demand: Demand;
+  isCurrent(): Promise<boolean>;
+}>): Promise<AgentRuntimeDaemonServiceResponseV1> {
+  const { demand, sessionId, bootstrap, signal } = input;
+  const { credentials, accountEncryptionMode, savedSecretOperationContext: operationContext } = bootstrap;
+  const unavailable: AgentRuntimeDaemonServiceResponseV1 = demand.kind === 'session_project_prompt'
+    ? projectFailure(REQUESTER_ADMITTED_FACTS_UNAVAILABLE) : { ok: false, error: {
+      code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Session facts are unavailable',
+    } };
+  const respond = (project: Combined['project'], sources: Combined['sources']): AgentRuntimeDaemonServiceResponseV1 => {
+    if (demand.kind === 'session_project_prompt') {
+      if (!project) return unavailable;
+      if (!project.ok) return project;
+      return { ok: true, result: { kind: 'admitted_facts', facts: {
+        kind: demand.kind, blocks: project.blocks, designPrompt: project.designPrompt,
+      } } };
+    }
+    if (demand.kind === 'prompt_library_sources') {
+      if (!sources) return unavailable;
+      return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, sources } } };
+    }
+    return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, project, sources } } };
+  };
+  const wantsProject = demand.kind === 'session_project_prompt' || demand.kind === 'session_prompt_sources' && demand.includeProject;
+  const wantsSources = demand.kind !== 'session_project_prompt' && !bootstrap.settingsWithheld;
+  if (!wantsProject && !wantsSources) return unavailable;
+  const current = async () => await bootstrap.isCurrent(signal) && await input.isCurrent();
+  let rawSession;
+  try {
+    rawSession = await fetchSessionById({
+      reason: 'session-control', token: credentials.token, sessionId, serverUrl: bootstrap.serverHttpBaseUrl, signal,
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!await current()) return unavailable;
+    return respond(wantsProject ? classifyProjectFailure(error, 'project_association_unavailable') : null,
+      wantsSources ? classifySourcesFailure(error) : null);
+  }
+  if (!rawSession || rawSession.id !== sessionId || readSessionAccessProjectionRoleV1(rawSession) !== 'owner'
+    || !await current()) return unavailable;
+  const { projectKey } = rawSession;
+  const metadata = wantsSources || projectKey !== null
+    ? tryDecryptSessionOwnerMetadataView({ rawSession, credentials, accountEncryptionMode }) : null;
+  const { serverId } = bootstrap.attribution;
+  const [project, sources] = await withCliPromptLibraryArtifactReader(reader => Promise.allSettled([
+    wantsProject ? renderProject(input, projectKey, metadata, reader) : null,
+    wantsSources && metadata ? renderSources(input, metadata, reader) : null,
+  ]), { credentials, operationContext, serverId, signal });
+  if (!await current()) return unavailable;
+  if (project.status === 'rejected') throw project.reason;
+  if (sources.status === 'rejected') throw sources.reason;
+  return respond(project.value, sources.value);
+}

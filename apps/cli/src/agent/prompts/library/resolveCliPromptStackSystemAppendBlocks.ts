@@ -283,6 +283,7 @@ export async function withCliPromptLibraryArtifactReader<T>(
 /** The Protocol owner composes and validates; this host only supplies transport. */
 export async function resolveCliPromptStackSystemAppendBlocks(
   args: CliPromptStackSystemAppendInput,
+  reader?: CliPromptLibraryArtifactReader,
 ): Promise<PromptStackSystemAppendResultV1> {
   const promptStacksV1 = PromptStacksV1Schema.parse(args.promptStacksV1);
   const resolve = async (reader: CliPromptLibraryArtifactReader) =>
@@ -299,5 +300,5 @@ export async function resolveCliPromptStackSystemAppendBlocks(
         ?? (args.readArtifact || args.readArtifactHeader ? undefined : reader.readSettledArtifactHeaders),
       readArtifacts: args.readArtifact ? args.readArtifacts : args.readArtifacts ?? reader.readArtifacts,
     });
-  return withCliPromptLibraryArtifactReader(resolve, { ...args, serverId: args.scope?.serverId ?? args.serverId });
+  return reader ? resolve(reader) : withCliPromptLibraryArtifactReader(resolve, { ...args, serverId: args.scope?.serverId ?? args.serverId });
 }

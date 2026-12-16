@@ -29,6 +29,7 @@ import { configuration } from '@/configuration';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SessionCapabilityNoticeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { logger } from '@/ui/logger';
 import { isSessionAgentChangeTitleToolAvailable, isSessionAgentToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 
@@ -214,16 +215,25 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       && toolDelivery !== 'unsupported' && isSessionHappierToolsEnabled(sessionMetadata);
     const requesterPlacement = readHostedSessionScope()?.protectedRequesterLaunch?.projection;
     const protectedPlacement = requesterPlacement?.sessionId === scope.sessionId ? requesterPlacement : undefined;
+    const admittedPromptSources = protectedProjectRead
+      ? params.daemonBridge?.readAdmittedFacts?.({
+          kind: 'session_prompt_sources', includeProject: admittedProjectKey !== null,
+        }, signal)
+      : undefined;
     const admittedProjectPrompt = protectedProjectRead && admittedProjectKey !== null
-      ? (async () => {
+      // The combined RPC's transport failure belongs to the prompt-library preparation below.
+      // Only a Project refusal carried in a successful response uses the Project policy.
+      ? Promise.resolve(admittedPromptSources).then(facts => {
           const omit = (code: SessionProjectPreparationReason | typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE) => {
             logger.warnLocalFile('[PROMPT] Protected Project prompt unavailable', { code });
             return null;
           };
           try {
-            const facts = await params.daemonBridge?.readAdmittedFacts?.({ kind: 'session_project_prompt' }, signal);
             signal.throwIfAborted();
-            return facts?.kind === 'session_project_prompt' ? facts : omit(REQUESTER_ADMITTED_FACTS_UNAVAILABLE);
+            const project = facts?.kind === 'session_prompt_sources' ? facts.project : null;
+            if (!project) return omit(REQUESTER_ADMITTED_FACTS_UNAVAILABLE);
+            if (!project.ok) throw new PluginError(project.error);
+            return project;
           } catch (error) {
             signal.throwIfAborted();
             if (!(error instanceof Error) || !('code' in error)) throw error;
@@ -236,17 +246,17 @@ export function createSessionPromptPlanResolver(params: Readonly<{
             if (refusal.requirement === 'required') return throwSessionProjectPreparationPending(refusal.reason);
             return omit(refusal.reason);
           }
-        })()
+        }, () => null)
       : undefined;
     // The daemon renders the Account, Profile and Session attachments with its requester's own key.
     const admittedLibrarySources = protectedProjectRead
       ? (async () => {
           try {
-            const facts = await params.daemonBridge?.readAdmittedFacts?.({ kind: 'prompt_library_sources' }, signal);
+            const facts = await admittedPromptSources;
             signal.throwIfAborted();
-            if (facts?.kind !== 'prompt_library_sources') return null;
-            if (facts.sources.status === 'refused') throw new PromptStackPreparationError(facts.sources.reason);
-            return facts.sources;
+            const sources = facts?.kind === 'session_prompt_sources' ? facts.sources : null;
+            if (sources?.status === 'refused') throw new PromptStackPreparationError(sources.reason);
+            return sources;
           } catch (error) {
             signal.throwIfAborted();
             if (error instanceof PromptStackPreparationError) throw error;

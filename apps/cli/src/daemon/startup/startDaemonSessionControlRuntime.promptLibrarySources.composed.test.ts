@@ -61,6 +61,7 @@ it('renders a placed Session runner’s Account and Session attachments with its
     ['account-doc', promptDoc('account-doc', 'ACCOUNT_RULE')],
     ['project-doc', promptDoc('project-doc', 'PROJECT_RULE')],
     ['session-doc', promptDoc('session-doc', 'SESSION_NOTE')],
+    ['shared-doc', promptDoc('shared-doc', 'COMMON_NOTE')],
   ]);
   const attribution = h.requester.bootstrap.attribution;
   const projectKey = 'project';
@@ -75,28 +76,36 @@ it('renders a placed Session runner’s Account and Session attachments with its
   const writeHome = vi.mocked(axios.post).getMockImplementation()!;
   let foreignOwner = false;
   let missingOptional = false;
+  let sessionReads = 0;
+  const sharedDocReads = { headers: 0, body: 0 };
   const libraryReaders: unknown[] = [];
   vi.mocked(axios.get).mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
-    if (path === `/v2/sessions/${h.sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
-      id: h.sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
-      projectKey, metadata: JSON.stringify({ ...metadata, work: { promptStack: missingOptional
-        ? [entry('session-doc'), entry('optional-missing', false)] : [entry('session-doc')] } }),
-      share: foreignOwner ? { accessLevel: 'view', canApprovePermissions: false } : null,
-    }) } };
+    if (path === `/v2/sessions/${h.sessionId}`) {
+      sessionReads++;
+      return { status: 200, data: { session: createSessionRecordFixture({
+        id: h.sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
+        projectKey, metadata: JSON.stringify({ ...metadata, work: { promptStack: [entry('session-doc'),
+          { ...entry('shared-doc'), id: 'session-shared' }, ...(missingOptional ? [entry('optional-missing', false)] : [])] } }),
+        share: foreignOwner ? { accessLevel: 'view', canApprovePermissions: false } : null,
+      }) } };
+    }
     if (path === '/v1/account/entity-rows/prompt-library') {
       libraryReaders.push(config?.headers?.Authorization);
       return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => {
         const record = emptyPromptLibraryRecordV1(key);
         return { key, revision: 1, content: { t: 'plain', v: record.key === 'coding'
-          ? { ...record, value: { ...record.value, entries: [entry('account-doc')] } } : record } };
+          ? { ...record, value: { ...record.value, entries: [entry('account-doc'), entry('shared-doc')] } } : record } };
       }) } };
     }
     return await readHome(url, config);
   });
   vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/artifacts/read') return artifactReadResponse(body, artifactId => docs.get(artifactId) ?? null);
+    if (path === '/v1/artifacts/read') return artifactReadResponse(body, artifactId => {
+      if (artifactId === 'shared-doc') sharedDocReads[body?.projection === 'headers' ? 'headers' : 'body']++;
+      return docs.get(artifactId) ?? null;
+    });
     if (path === '/v1/account/project-rows/read' || path === '/v1/account/project-rows/list') {
       expect(config?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
       return projectAccountRowsReadHttpResponse([workspaceRow, projectRow], String(url), body);
@@ -145,12 +154,17 @@ it('renders a placed Session runner’s Account and Session attachments with its
       },
     },
   })();
+  sessionReads = 0;
+  sharedDocReads.headers = 0;
+  sharedDocReads.body = 0;
   const prompt = await preparePrompt();
   const order = ['ACCOUNT_RULE', 'PROJECT_RULE', 'SESSION_NOTE'].map(text => prompt.indexOf(text));
   expect(order[0], 'admitted Account context').toBeGreaterThanOrEqual(0);
   expect(order[1], 'admitted Project context').toBeGreaterThanOrEqual(0);
   expect(order[2], 'admitted Session context').toBeGreaterThanOrEqual(0);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
+  expect.soft(sessionReads, 'Home Session GETs per protected prompt prepare').toBe(1);
+  expect.soft(sharedDocReads, 'Home projections per shared Prompt Doc').toEqual({ headers: 1, body: 1 });
   expect(enqueue).not.toHaveBeenCalled();
 
   missingOptional = true;

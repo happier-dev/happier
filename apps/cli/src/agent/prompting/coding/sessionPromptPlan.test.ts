@@ -126,15 +126,17 @@ describe('session prompt-plan producer', () => {
     const readProject = vi.fn<NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>>();
     const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
     onTestFinished(() => { warn.mockRestore(); });
-    const resolve = createProtectedPromptPlan(sessionId, enqueue, async (demand, signal) => demand.kind === 'prompt_library_sources'
-      ? { kind: 'prompt_library_sources', sources: { status: 'ready', inheritedBlocks: [], sessionBlocks: [], incomplete: false } }
-      : await readProject(demand, signal), workspaceId);
-    readProject.mockResolvedValueOnce({ kind: 'session_project_prompt', blocks: ['Use the Project fixtures.'], designPrompt: null });
+    const resolve = createProtectedPromptPlan(sessionId, enqueue, readProject, workspaceId);
+    const sources = { status: 'ready' as const, inheritedBlocks: [], sessionBlocks: [], incomplete: false };
+    const refusal = (code: string, retryable: boolean) => ({ kind: 'session_prompt_sources' as const, sources,
+      project: { ok: false as const, error: { code, message: code, retryable } } });
+    readProject.mockResolvedValueOnce({ kind: 'session_prompt_sources', sources,
+      project: { ok: true, blocks: ['Use the Project fixtures.'], designPrompt: null } });
     expect(await resolve()).toContain('Use the Project fixtures.');
 
 
     for (const code of ['project_association_unavailable', 'project_source_unavailable', 'requester_admitted_facts_unavailable']) {
-      readProject.mockRejectedValueOnce(new PluginError({ code, retryable: false }));
+      readProject.mockResolvedValueOnce(refusal(code, false));
       expect(await resolve()).not.toContain('Use the Project fixtures.');
       expect(warn).toHaveBeenCalledWith(expect.any(String), { code });
     }
@@ -142,9 +144,9 @@ describe('session prompt-plan producer', () => {
       v: 1, items: [expect.objectContaining({ code: 'project_prompt_unavailable' })],
     } }), undefined, { awaitDelivery: false });
 
-    readProject.mockRejectedValueOnce(new PluginError({ code: 'preparation_pending', retryable: true }));
+    readProject.mockResolvedValueOnce(refusal('preparation_pending', true));
     await expect(resolve()).rejects.toMatchObject({ code: 'preparation_pending', retryable: true });
-    readProject.mockRejectedValueOnce(new PluginError({ code: 'project_prompt_entry_unavailable', retryable: false }));
+    readProject.mockResolvedValueOnce(refusal('project_prompt_entry_unavailable', false));
     await expect(resolve()).rejects.toMatchObject({ code: 'project_prompt_entry_unavailable', retryable: false });
   });
 
@@ -154,21 +156,20 @@ describe('session prompt-plan producer', () => {
     const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
     onTestFinished(() => { warn.mockRestore(); });
     const readSources = vi.fn<NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>>();
-    const resolve = createProtectedPromptPlan(sessionId, enqueue, async (demand, signal) => demand.kind === 'session_project_prompt'
-      ? { kind: 'session_project_prompt', blocks: ['Project: use the fixtures.'], designPrompt: null }
-      : await readSources(demand, signal));
-    readSources.mockRejectedValueOnce(new PluginError({ code: 'requester_admitted_facts_unavailable', retryable: false }));
+    const resolve = createProtectedPromptPlan(sessionId, enqueue, readSources);
+    const project = { ok: true as const, blocks: ['Project: use the fixtures.'], designPrompt: null };
+    readSources.mockResolvedValueOnce({ kind: 'session_prompt_sources', project, sources: null });
     const omitted = await resolve();
     expect(omitted).not.toContain('Account: answer in French.');
     expect(omitted).toContain('Project: use the fixtures.');
-    expect(readSources).toHaveBeenCalledWith({ kind: 'prompt_library_sources' }, expect.any(AbortSignal));
+    expect(readSources).toHaveBeenCalledExactlyOnceWith({ kind: 'session_prompt_sources', includeProject: true }, expect.any(AbortSignal));
 
     // A refused attachment keeps the ordinary typed outcome: retry when unavailable, refuse otherwise.
-    readSources.mockResolvedValueOnce({ kind: 'prompt_library_sources', sources: { status: 'refused', reason: 'unavailable' } });
+    readSources.mockResolvedValueOnce({ kind: 'session_prompt_sources', project, sources: { status: 'refused', reason: 'unavailable' } });
     await expect(resolve()).rejects.toMatchObject({ code: 'preparation_pending', reason: 'unavailable' });
     readSources.mockRejectedValueOnce(new PluginError({ code: 'preparation_pending', retryable: true }));
     await expect(resolve()).rejects.toMatchObject({ code: 'preparation_pending', reason: 'unavailable' });
-    readSources.mockResolvedValueOnce({ kind: 'prompt_library_sources', sources: { status: 'refused', reason: 'locked' } });
+    readSources.mockResolvedValueOnce({ kind: 'session_prompt_sources', project, sources: { status: 'refused', reason: 'locked' } });
     await expect(resolve()).rejects.toMatchObject({ code: 'attachment_unavailable', reason: 'locked' });
   });
 
