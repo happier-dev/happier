@@ -13,7 +13,7 @@ import { planGraph, RELEASE_NODES, resolveReleaseGraphProducts } from './release
 import { runRelease } from './release-runner.mjs';
 import { createReleaseNodeExecutor } from './release-node.mjs';
 import { resolveReleaseResume } from './resolve-release-resume.mjs';
-import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedReleaseRequestFromEnvironment, materialize, projectHostedReleaseNodeInputs, runHostedNodes, runReleaseOperation, writeHostedReleaseStatus } from './run-release-operation.mjs';
+import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedRunIdentity, hostedReleaseRequestFromEnvironment, materialize, projectHostedReleaseNodeInputs, runHostedNodes, runReleaseOperation, writeHostedReleaseStatus } from './run-release-operation.mjs';
 import { prepareHostedRelease } from './prepare-hosted-release.mjs';
 import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
 
@@ -652,7 +652,10 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
     const node = planGraph(admitted).find(({ id }) => id === 'docker:publish');
     const inputs = projectHostedReleaseNodeInputs([node], admitted, () => undefined);
     await admitPlacement(inputs);
-    assert.deepEqual(JSON.parse(await readFile(output, 'utf8')).versions, { cli: '1.2.3' });
+    const transfer = JSON.parse(await readFile(output, 'utf8'));
+    assert.deepEqual(transfer.versions, { cli: '1.2.3' });
+    // A node's own checkpoint (the detached dev-ios coordinator) names the run as release.yml's run-name does.
+    assert.equal(hostedRunIdentity(transfer, { GITHUB_RUN_ID: '7' }).name, `RELEASE node (rel_docker_fixture, ${inputs.placement})`);
   });
   await t.test('only a Darwin desktop finalizer enables Xcode, Rust targets and Bun', async () => {
     const job = workflow.jobs.release_node_darwin;

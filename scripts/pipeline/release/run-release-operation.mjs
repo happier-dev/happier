@@ -223,9 +223,13 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
   };
 }
 
-function hostedRunIdentity(request, env) {
+// Mirrors release.yml's run-name, which GitHub does not expose to the job.
+export function hostedRunIdentity(request, env) {
   const id = Number(env.GITHUB_RUN_ID);
-  const name = request.inputs?.hmaint_operation_id
+  const placement = request.placement ?? (request.inputs?.nodes ? request.inputs.placement : undefined);
+  const name = placement
+    ? `RELEASE node (${request.operationId ?? request.inputs.hmaint_operation_id}, ${placement})`
+    : request.inputs?.hmaint_operation_id
     ? `RELEASE — Publish (${request.inputs.hmaint_operation_id}, ${request.inputs.hmaint_attempt_id})`
     : `RELEASE — Publish (${request.environment === 'dev' ? 'dev' : 'manual'})`;
   return { id, url: `https://github.com/${request.repository}/actions/runs/${id}`, name };
