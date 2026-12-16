@@ -740,7 +740,9 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
         const launchRead = input.operationContext.captureLaunchCatalogRead?.('skillRules');
         const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false });
         const snapshot = input.operationContext.readSnapshot();
-        if (!snapshot || !await input.operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead })) {
+        if (!snapshot || !await input.operationContext.commitPromptLibraryCatalog({
+          expectedSettingsVersion: snapshot.settingsVersion, catalog, launchReads: { skillRules: launchRead },
+        })) {
           return { status: 'unavailable' };
         }
       } else {
