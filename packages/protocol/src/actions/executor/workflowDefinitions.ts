@@ -42,6 +42,7 @@ import { resolveWorkflowDefinitionRefV1, resolveWorkflowPluginSourceV1 } from '.
 import type { CoordinationMessageRefV1 } from '../../discussions/messageRefs.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
 import { workflowStoredContentReadErrorCodeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { admitAgentStartV1 } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -589,8 +590,18 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         }
         accepted = receipt(existing);
       }
-      if (input.schedule) await saveWorkflowSchedule?.({ ...input.schedule, definitionId: input.definitionId,
-        definition: accepted.definition, metadata: accepted.metadata }, caller);
+      if (input.schedule) {
+        try {
+          await saveWorkflowSchedule?.({ ...input.schedule, definitionId: input.definitionId,
+            definition: accepted.definition, metadata: accepted.metadata }, caller);
+        } catch (error) {
+          if (!isConfirmedActionWriteRefusal(error)) throw error;
+          const failure = normalizeWorkflowActionThrownError(error, undefined, false, 'workflow.definition.create');
+          throw Object.assign(createActionExecuteFailureError({
+            ...failure, effectAttempted: true, workflowScheduleRecovery: { definitionId: accepted.definitionId },
+          }), { cause: error });
+        }
+      }
       return accepted;
     },
     update: async (input: UpdateInput, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {

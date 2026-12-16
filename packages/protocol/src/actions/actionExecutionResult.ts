@@ -12,6 +12,7 @@ import { ApprovalProfileResolutionV1Schema } from './approvalProfiles.js';
 import { ActionOperationIdentifierV1Schema } from './operations/identifierV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineSetupRetryV1Schema } from '../machines/setup/machineSetupOperationV1.js';
+import { WorkflowDefinitionIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { ActionFailureCauseV1Schema, ActionFailurePhaseV1Schema, readActionFailureCauseV1,
   readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
 export { ActionFailureCauseV1ProtocolSchema, ActionFailureCauseV1Schema, readActionFailureCauseV1,
@@ -217,6 +218,8 @@ export const ActionExecuteFailureSchema = lazyZodSchema(() => z.strictObject({
   details: z.optional(z.unknown()),
   /** Exact invocation for which the Workflow owner confirmed Retry is available. */
   setupRetry: z.optional(MachineSetupRetryV1Schema),
+  /** The definition was saved; the Home refused to arm its schedule. */
+  workflowScheduleRecovery: z.optional(z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema })),
   failureCause: z.optional(ActionFailureCauseV1Schema),
   goalControlFailure: z.optional(SessionGoalControlFailureV1Schema),
   automationNotices: z.optional(ActionAutomationNoticesV1Schema),
@@ -366,6 +369,7 @@ export function parseActionExecuteFailure(value: unknown): ActionExecuteFailure 
   if (result.ok !== false) return null;
   const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(result.goalControlFailure);
   const setupRetry = result.setupRetry === undefined ? undefined : MachineSetupRetryV1Schema.safeParse(result.setupRetry);
+  const workflowScheduleRecovery = ActionExecuteFailureSchema.shape.workflowScheduleRecovery.safeParse(result.workflowScheduleRecovery);
   const automationNotices = readActionAutomationNoticesV1(result.automationNotices);
   const projected = ActionExecuteFailureSchema.safeParse({
     ok: false,
@@ -377,6 +381,7 @@ export function parseActionExecuteFailure(value: unknown): ActionExecuteFailure 
     ...(result.failureCause === undefined ? {} : { failureCause: readActionFailureCauseV1(result.failureCause) }),
     ...(goalControlFailure.success ? { goalControlFailure: goalControlFailure.data } : {}),
     ...(setupRetry?.success ? { setupRetry: setupRetry.data } : {}),
+    ...(workflowScheduleRecovery.success && workflowScheduleRecovery.data ? { workflowScheduleRecovery: workflowScheduleRecovery.data } : {}),
     ...(automationNotices === undefined ? {} : { automationNotices }),
   });
   return projected.success ? projected.data : null;

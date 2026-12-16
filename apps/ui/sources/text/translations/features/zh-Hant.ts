@@ -22369,6 +22369,7 @@ const zhHant: WorkflowTriggersCopy = {
         openEditor: '在工作流程編輯器中開啟…',
         createAutomation: '建立自動化',
         open: '開啟',
+        openToEditAndArm: '開啟以編輯並啟用',
         tryAgain: '重試',
         createFailed: '無法建立自動化。未儲存任何內容。',
         offline: '離線。建立自動化將等待連線。',

@@ -31,6 +31,7 @@ export const en = {
         openEditor: 'Open in the workflow editor…',
         createAutomation: 'Create automation',
         open: 'Open',
+        openToEditAndArm: 'Open to edit and arm',
         tryAgain: 'Try again',
         createFailed: 'Couldn’t create the automation. Nothing was saved.',
         offline: 'Offline. Create automation waits for the connection.',

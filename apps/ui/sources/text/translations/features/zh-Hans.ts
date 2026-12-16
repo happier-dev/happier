@@ -22349,6 +22349,7 @@ const zhHans: WorkflowTriggersCopy = {
         openEditor: '在工作流编辑器中打开…',
         createAutomation: '创建自动化',
         open: '打开',
+        openToEditAndArm: '打开以编辑并启用',
         tryAgain: '重试',
         createFailed: '无法创建自动化。未保存任何内容。',
         offline: '离线。创建自动化将等待连接。',

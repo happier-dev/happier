@@ -22501,6 +22501,7 @@ const pl: WorkflowTriggersCopy = {
         openEditor: 'Otwórz w edytorze przepływów…',
         createAutomation: 'Utwórz automatyzację',
         open: 'Otwórz',
+        openToEditAndArm: 'Otwórz, aby edytować i aktywować',
         tryAgain: 'Spróbuj ponownie',
         createFailed: 'Nie udało się utworzyć automatyzacji. Nic nie zostało zapisane.',
         offline: 'Offline. Tworzenie automatyzacji czeka na połączenie.',

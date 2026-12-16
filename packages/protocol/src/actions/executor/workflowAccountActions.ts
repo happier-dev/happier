@@ -121,6 +121,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     errorCode: code,
     error: error instanceof Error ? error.message : code,
     ...causeFields,
+    ...(thrown && 'workflowScheduleRecovery' in thrown ? { workflowScheduleRecovery: thrown.workflowScheduleRecovery } : {}),
     ...(details !== undefined ? { details } : code === 'target_unavailable'
       ? { details: { code: 'target_unavailable', reason: 'selection_unavailable' } } : {}),
   });

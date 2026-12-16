@@ -44,6 +44,7 @@ import { readAutomationDefinitionDisplayV1 } from '../../automations/automationD
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '../../automations/automationApiV3.js';
 import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
+import { projectMachineActionRpcFailure, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { createAccountHealthCheckSourceReaderV1, createAccountWorkflowTriggerActions, readAccountStoredPluginEventTriggerV1 } from './workflowTriggerAccountHost.js';
 import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
@@ -90,13 +91,17 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
   });
   const { deps, rows } = fixture();
   const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-  const refusal = Object.assign(new Error('Home schedule conflicts with an existing create'), { code: 'automation_create_conflict' });
+  const refusal = Object.assign(new Error('Home schedule conflicts with an existing create'), { code: 'automation_create_conflict', status: 409 });
   let homeFailure = true;
+  let incumbent: AutomationDefinitionDetail | undefined;
   const homeCreate = deps.automations.create;
   let artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
   const triggers = createWorkflowTriggerActions({ ...deps, automations: { ...deps.automations, create: async (request) => {
     expect(artifact?.artifactId).toBe(definitionId);
-    if (homeFailure) throw refusal;
+    if (homeFailure) {
+      incumbent ??= await homeCreate({ ...request, enabled: false, triggers: [] });
+      throw refusal;
+    }
     return homeCreate(request);
   } } });
   const definitions = createWorkflowDefinitionActions({
@@ -114,11 +119,26 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
     saveWorkflowSchedule: (schedule, caller) => triggers.saveWorkflowSchedule(schedule, caller),
   });
 
-  await expect(definitions.create(input, undefined, caller)).rejects.toBe(refusal);
+  const createFailure = await definitions.create(input, undefined, caller).catch((error: unknown) => error);
+  const actionFailure = normalizeWorkflowActionThrownError(createFailure, undefined, false, 'workflow.definition.create');
+  const publicFailure = readActionFailureEnvelope(projectMachineActionRpcFailure(actionFailure));
+  expect(publicFailure).toMatchObject({
+    errorCode: 'currentness_conflict',
+    workflowScheduleRecovery: { definitionId },
+  });
+  expect(publicFailure?.failureCause).toEqual({
+    phase: 'workflow.definition.create', errorClass: 'Error', errorCode: 'automation_create_conflict', httpStatus: 409,
+  });
+  expect(createFailure).toMatchObject({ cause: refusal });
+  expect(artifact).toMatchObject({ artifactId: definitionId });
+  const corrected = { ...input, metadata: { title: 'Edited title' } };
+  await expect(definitions.create(corrected, undefined, caller)).rejects.toMatchObject({ code: 'currentness_conflict' });
   expect(normalizeWorkflowActionThrownError(refusal, undefined, false, 'workflow.definition.create')).toMatchObject({
     errorCode: 'currentness_conflict', failureCause: { errorCode: 'automation_create_conflict' },
   });
-  expect(rows.size).toBe(0);
+  expect(incumbent).toMatchObject({ id: definitionId, enabled: false, triggers: [] });
+  expect([...rows.values()]).toEqual([incumbent]);
+  rows.delete(definitionId);
   homeFailure = false;
   await expect(definitions.create(input, undefined, caller)).resolves.toMatchObject({ definitionId });
   expect([...rows.values()]).toMatchObject([{

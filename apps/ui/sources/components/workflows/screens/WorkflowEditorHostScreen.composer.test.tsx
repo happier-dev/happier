@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
@@ -39,7 +40,7 @@ const runBoundaries = new Map<string, Awaited<ReturnType<typeof createExternalAc
 const viewport = vi.hoisted(() => ({ width: 1280 }));
 const yamlWebView = vi.hoisted(() => ({ draft: '' }));
 const appliedHome = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a.example', generation: 0 }));
-const routeBoundary = vi.hoisted(() => ({ params: {} as Record<string, string>, platform: 'ios', credentials: null as { token: string } | null }));
+const routeBoundary = vi.hoisted(() => ({ pathname: '/workflows/new', params: {} as Record<string, string>, platform: 'ios', credentials: null as { token: string } | null }));
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'ios' }, {
@@ -54,7 +55,7 @@ vi.mock('react-native-unistyles', async () => {
 // Expo navigation is a platform boundary; Account, auth, workspace state and guards stay real.
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: '/workflows/new', params: () => routeBoundary.params }).module;
+    return createExpoRouterMock({ pathname: () => routeBoundary.pathname, params: () => routeBoundary.params }).module;
 });
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }));
 vi.mock('@/components/ui/code/editor/CodeEditor', async () => import('@/components/ui/code/editor/CodeEditor.native'));
@@ -971,6 +972,7 @@ describe('editor workflow composer', () => {
     });
 
     beforeEach(async () => {
+        routeBoundary.pathname = '/workflows/new';
         routeBoundary.params = {};
         routeBoundary.platform = 'ios';
         routeBoundary.credentials = null;
@@ -2223,6 +2225,128 @@ describe('editor workflow composer', () => {
                 resetServerFeaturesClientForTests();
             });
             recordingModule.dispose();
+        }
+    });
+
+    it('opens the saved Workflow from Composer recovery and arms it after editing', async () => {
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { buildNewSessionAuthoringDraftFromTempData } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { createNewSessionPromptStore } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
+        const { useNewSessionComposerDocument } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument');
+        const { useNewSessionAutomationCreation } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAutomationCreation');
+        const { NewSessionAutomationStatusLine } = await import('@/components/sessions/new/components/NewSessionAutomationStatusLine');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { WorkflowEditorRoute } = await import('./WorkflowEditorRoute');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
+        const serverId = appliedHome.serverId;
+        const homeIdentity = getServerProfileById(serverId)?.serverIdentityId;
+        if (!homeIdentity) throw new Error('Expected the Home identity advertised during restoration');
+        const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        home.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-1', status: 'found',
+            machine: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' }) }] } });
+        const automationHome = createWorkflowAutomationHttpBoundary();
+        for (const endpoint of ['POST /v3/automations', 'POST /v3/automations/query', 'GET /v3/automations']) {
+            home.answer(serverId, endpoint, { select: async (input, request) => {
+                if (AutomationSchedulePreviewRequestSchema.safeParse(input).success) {
+                    return { body: { status: 'ready', nextRunAt: Date.now() + 60_000 } };
+                }
+                const response = await automationHome.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected the Home Automation persistence boundary');
+                return { status: response.status, body: await response.json() as unknown };
+            } });
+        }
+        // Home rolls back the new schedule if the assignment became unavailable after the Composer read it.
+        automationHome.respondWith(() => Response.json({ error: 'Unknown machine assignments: machine-1' }, { status: 400 }));
+        await prepareSessionDraftPersistenceStorage();
+        const scope = { serverId, accountId: 'account-a' };
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime?.isCurrent()) throw new Error('Expected the signed-in Composer scope');
+        const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
+        const initial = { pendingAutomationId: definitionId, creationMode: 'composer', name: '', description: '', enabled: true,
+            triggers: [{ clientId: '7dc5735c-2924-4a63-ae9a-bd025ab40fdd', definition: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } } }] } as const;
+        const draftId = 'new-scheduled-draft';
+        const promptStore = createNewSessionPromptStore('Original review');
+        writeNewSessionDraft({ scope, draftId, patch: { text: promptStore.getPrompt() }, materializationIntent: 'userEdit' });
+        const authoring = buildNewSessionAuthoringDraftFromTempData({ prompt: promptStore.getPrompt(), directory: '/repo',
+            executionTarget: { kind: 'machine', target: { machineId: 'machine-1', serverId } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
+        const attachments = [] as const;
+        const attachmentEntries = {};
+        const canSubmitRef = { current: true };
+        let submit: (() => Promise<void>) | undefined;
+        function ComposerRecovery() {
+            const [draft, setDraft] = React.useState<import('@/sync/domains/automations/automationDraft').NewSessionAutomationDraft>(initial);
+            const composerDocument = useNewSessionComposerDocument({ draftId, draftScope: scope, scopeKey: scope.accountId, promptStore,
+                persistedAttachments: attachments, composerAttachmentEntriesById: attachmentEntries, canSubmitRef, isSubmitting: false });
+            const action = useNewSessionAutomationCreation({ availability: 'available', draft, setDraft, accountLifetime,
+                buildAuthoringDraft: () => authoring, readComposer: composerDocument.readCurrentDocumentSnapshot, composerDocument, router });
+            submit = action.automationSubmit?.submit;
+            return action.status ? <NewSessionAutomationStatusLine status={action.status} onOpen={action.openCreated}
+                onRetry={action.automationSubmit ? () => { void action.automationSubmit?.submit(); } : undefined} /> : null;
+        }
+        const screen = await renderScreen(<AppPaneProvider><ComposerRecovery /></AppPaneProvider>, {
+            createNodeMock: () => ({ getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
+                addEventListener: () => {}, removeEventListener: () => {}, scrollTo: () => {},
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            if (!submit) throw new Error('Expected the Composer Create action');
+            await act(submit);
+            expect(automationHome.creates).toHaveLength(1);
+            expect(automationHome.rows.size).toBe(0);
+            const saved = await getWorkflowDefinition({ definitionId });
+            expect(saved.definition.blocks[0]).toMatchObject({ document: { text: 'Original review' } });
+            await act(async () => { promptStore.setPrompt('Unsubmitted composer edit'); });
+            await screen.pressByTestIdAsync('new-session-automation-open');
+            const href = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+            if (typeof href !== 'string') throw new Error('Expected the recovery control to open the saved Workflow');
+            const destination = new URL(href, 'https://happier.invalid');
+            expect(destination.pathname).toBe(`/workflows/${definitionId}`);
+            expect(destination.searchParams.get('serverId')).toBe(homeIdentity);
+            routeBoundary.pathname = destination.pathname;
+            routeBoundary.params = { ...Object.fromEntries(destination.searchParams), id: decodeURIComponent(destination.pathname.split('/').at(-1)!) };
+            await screen.update(<AppPaneProvider><WorkflowEditorRoute /></AppPaneProvider>);
+            await waitForHomeGovernance(() => expect(screen.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            const stepId = screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks[0]?.id;
+            if (!stepId) throw new Error('Expected the saved step');
+            await screen.pressByTestIdAsync(`workflow-editor-step-${stepId}-summary-prompt`);
+            const changePrompt = screen.findByType(AgentInput).props.onChangeText;
+            if (!changePrompt) throw new Error('Expected the saved Workflow prompt to be editable');
+            await act(async () => changePrompt('Corrected Workflow prompt'));
+            const setProject = screen.findByType(WorkflowEditorBody).props.onChangeProjectTarget;
+            if (!setProject) throw new Error('Expected the Workflow placement control');
+            await act(async () => setProject({ machineId: 'machine-1', directory: '/repo' }));
+            await openWhenItRuns(screen);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-triggers-add')).not.toBeNull());
+            await screen.pressByTestIdAsync('workflow-editor-triggers-add');
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-editor-triggers-add:schedule')).not.toBeNull());
+            await screen.pressByTestIdAsync('workflow-editor-triggers-add:schedule');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-submit')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('workflows-column-new-trigger-popover-submit');
+            automationHome.respondWith(undefined);
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await waitForHomeGovernance(() => expect([...automationHome.rows.values()]).toMatchObject([{
+                enabled: true, workflowDefinitionId: definitionId, triggers: [{ kind: 'schedule', enabled: true }],
+            }]));
+            const corrected = await getWorkflowDefinition({ definitionId });
+            expect(corrected.revision.bodyVersion).toBeGreaterThan(saved.revision.bodyVersion);
+            expect(corrected.definition.blocks[0]).toMatchObject({ document: { text: 'Corrected Workflow prompt' } });
+            expect(startRequests()).toEqual([]);
+        } finally {
+            await screen.unmount();
         }
     });
 

@@ -22491,6 +22491,7 @@ const ca: WorkflowTriggersCopy = {
         openEditor: 'Obre a l’editor de fluxos…',
         createAutomation: 'Crea l’automatització',
         open: 'Obre',
+        openToEditAndArm: 'Obre per editar i activar',
         tryAgain: 'Torna-ho a provar',
         createFailed: 'No s’ha pogut crear l’automatització. No s’ha desat res.',
         offline: 'Sense connexió. Crear l’automatització espera la connexió.',

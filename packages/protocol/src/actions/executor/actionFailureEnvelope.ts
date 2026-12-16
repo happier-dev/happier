@@ -122,11 +122,14 @@ export function readActionFailureEnvelope(
   const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(record.goalControlFailure);
   const setupRetry = record.setupRetry === undefined ? undefined
     : ActionExecuteFailureSchema.shape.setupRetry.safeParse(record.setupRetry);
+  const workflowScheduleRecovery = ActionExecuteFailureSchema.shape.workflowScheduleRecovery.safeParse(record.workflowScheduleRecovery);
   const failureCause = record.failureCause === undefined ? undefined : readActionFailureCauseV1(record.failureCause);
   return carryActionFailureDiagnostic({ ok: false as const, errorCode, error, ...(details !== undefined ? { details } : {}),
     ...(typeof record.requestId === 'string' ? { requestId: record.requestId } : {}),
     ...(failureCause === undefined ? {} : { failureCause }),
     ...(typeof record.effectAttempted === 'boolean' ? { effectAttempted: record.effectAttempted } : {}),
     ...(goalControlFailure.success ? { goalControlFailure: goalControlFailure.data } : {}),
-    ...(setupRetry?.success ? { setupRetry: setupRetry.data } : {}) }, result);
+    ...(setupRetry?.success ? { setupRetry: setupRetry.data } : {}),
+    ...(workflowScheduleRecovery.success && workflowScheduleRecovery.data ? { workflowScheduleRecovery: workflowScheduleRecovery.data } : {}),
+  }, result);
 }

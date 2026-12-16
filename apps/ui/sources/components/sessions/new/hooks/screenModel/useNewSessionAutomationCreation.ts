@@ -21,6 +21,7 @@ import {
 } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
 import { randomUUID } from '@/platform/randomUUID';
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -108,6 +109,10 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const missing = React.useMemo(() => composerAutomation ? readNewSessionAutomationCreatePrerequisite(buildAuthoringDraft(draft)) : null,
         [buildAuthoringDraft, composerAutomation, draft]);
     const [created, setCreated] = React.useState<CreatedAutomation | null>(null);
+    const [savedWithoutSchedule, setSavedWithoutSchedule] = React.useState<Readonly<{
+        definitionId: WorkflowDefinitionCreateResultV1['definitionId'];
+        lifetime: ServerAccountScopeLifetime;
+    }> | null>(null);
     const [failure, setFailure] = React.useState<string | null>(null);
     const [pending, setPending] = React.useState(false);
     const inFlight = React.useRef(false);
@@ -163,9 +168,16 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             if (!accountLifetime.isCurrent() || !composerDocument.isCurrent()) return;
             composerDocument.clearAcceptedSnapshot(snapshot);
             setDraft((current) => current.pendingAutomationId === definitionId ? DEFAULT_NEW_SESSION_AUTOMATION_DRAFT : current);
+            setSavedWithoutSchedule(null);
             setCreated({ receipt, lifetime: accountLifetime, project: seed.project, triggers: seed.triggers });
         } catch (error) {
-            if (accountLifetime.isCurrent() && composerDocument.isCurrent()) setFailure(formatWorkflowProblemMessage(error));
+            if (accountLifetime.isCurrent() && composerDocument.isCurrent()) {
+                const recovery = error instanceof WorkflowActionError ? error.actionFailure?.workflowScheduleRecovery : undefined;
+                if (recovery?.definitionId === definitionId) {
+                    setSavedWithoutSchedule({ definitionId: recovery.definitionId, lifetime: accountLifetime });
+                }
+                setFailure(formatWorkflowProblemMessage(error));
+            }
         } finally {
             inFlight.current = false;
             setPending(false);
@@ -176,11 +188,15 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             || !accountLifetime?.isCurrent(), pending, submit }
         : undefined;
     const confirmation = created?.lifetime === accountLifetime && accountLifetime?.isCurrent() ? created : null;
+    const recovery = savedWithoutSchedule?.lifetime === accountLifetime
+        && savedWithoutSchedule.definitionId === draft.pendingAutomationId && accountLifetime?.isCurrent()
+        ? savedWithoutSchedule : null;
     const runNow = useWorkflowRunNowController(accountLifetime, confirmation?.receipt.definitionId);
     const openCreated = () => {
-        if (!confirmation?.lifetime.isCurrent()) return;
+        const definitionId = confirmation?.receipt.definitionId ?? recovery?.definitionId;
+        if (!definitionId || !accountLifetime?.isCurrent()) return;
         navigateWithBlurOnWeb(() => router.push(createWorkflowDefinitionRoute(
-            confirmation.receipt.definitionId, confirmation.lifetime.scope.serverId,
+            definitionId, accountLifetime.scope.serverId,
         )));
     };
     const runCreated = async () => {
@@ -195,9 +211,10 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     };
     const status = confirmation
         ? { kind: 'created' as const, when: formatTriggerSetSummary(confirmation.triggers.map(({ definition }) => definition), { form: 'clause' }) }
-        : automationSubmit && missing ? { kind: 'needs' as const, missing }
-            : automationSubmit && failure ? { kind: 'failed' as const, message: failure } : null;
+        : recovery && failure ? { kind: 'failed' as const, message: failure, savedDefinition: true }
+            : automationSubmit && missing ? { kind: 'needs' as const, missing }
+                : automationSubmit && failure ? { kind: 'failed' as const, message: failure } : null;
     return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: runNow.pendingRunId !== null && runNow.isPending(runNow.pendingRunId),
         runRejoin: runNow.retainedRequest?.unresolved === true,
-        dismissStatus: () => { setCreated(null); setFailure(null); } };
+        dismissStatus: () => { setCreated(null); setSavedWithoutSchedule(null); setFailure(null); } };
 }

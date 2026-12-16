@@ -21975,6 +21975,7 @@ const de: WorkflowTriggersCopy = {
         openEditor: 'Im Workflow-Editor öffnen…',
         createAutomation: 'Automatisierung erstellen',
         open: 'Öffnen',
+        openToEditAndArm: 'Zum Bearbeiten und Aktivieren öffnen',
         tryAgain: 'Erneut versuchen',
         createFailed: 'Die Automatisierung konnte nicht erstellt werden. Nichts wurde gespeichert.',
         offline: 'Offline. Automatisierung erstellen wartet auf die Verbindung.',

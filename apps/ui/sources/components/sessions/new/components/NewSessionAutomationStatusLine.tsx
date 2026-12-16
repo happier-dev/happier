@@ -13,7 +13,7 @@ import { t } from '@/text';
 export type NewSessionAutomationStatus =
     /** `when` reads as the summary line said it ("every weekday at 9:00"). */
     | Readonly<{ kind: 'created'; when: string }>
-    | Readonly<{ kind: 'failed'; message: string }>
+    | Readonly<{ kind: 'failed'; message: string; savedDefinition?: boolean }>
     /** Create automation can't start yet: names the missing choice before the press. */
     | Readonly<{ kind: 'needs'; missing: NewSessionAutomationCreatePrerequisite }>
     | Readonly<{ kind: 'offline' }>;
@@ -38,6 +38,8 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
     const { theme } = useUnistyles();
     const { status } = props;
     const failed = status.kind === 'failed';
+    const openLabel = status.kind === 'created' ? 'workflows.triggers.composerSentence.open'
+        : failed && status.savedDefinition ? 'workflows.triggers.composerSentence.openToEditAndArm' : null;
     const placementPicker = status.kind !== 'needs' || status.missing === 'agent_required' ? null
         : status.missing === 'folder_required' ? 'folder' : 'machine';
     const text = status.kind === 'created' ? t('workflows.triggers.composerSentence.created', { when: status.when })
@@ -53,8 +55,8 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
                 accessibilityRole={failed ? 'alert' : undefined} accessibilityLiveRegion="polite">
                 <Icon name={glyph} size={ICON_SIZE.xs} color={failed ? theme.colors.state.danger.foreground : theme.colors.text.secondary} />
                 <Text variant="body" style={styles.text} numberOfLines={2}>{text}</Text>
-                {status.kind === 'created' && props.onOpen ? <RoundButton size="small" display="inverted"
-                    testID="new-session-automation-open" title={t('workflows.triggers.composerSentence.open')} onPress={props.onOpen} /> : null}
+                {openLabel && props.onOpen ? <RoundButton size="small" display="inverted"
+                    testID="new-session-automation-open" title={t(openLabel)} onPress={props.onOpen} /> : null}
                 {status.kind === 'created' && props.onRunNow ? <RoundButton size="small" display="secondary"
                     testID="new-session-automation-run-now" title={t(props.runNowRejoin ? 'workflows.triggers.composerSentence.rejoinRun' : 'workflows.editor.runNow')}
                     loading={props.runNowPending === true} onPress={props.onRunNow} /> : null}

@@ -22409,6 +22409,7 @@ const ja: WorkflowTriggersCopy = {
         openEditor: 'ワークフローエディターで開く…',
         createAutomation: 'オートメーションを作成',
         open: '開く',
+        openToEditAndArm: '編集と有効化のために開く',
         tryAgain: '再試行',
         createFailed: 'オートメーションを作成できませんでした。何も保存されていません。',
         offline: 'オフラインです。オートメーションの作成は接続を待っています。',

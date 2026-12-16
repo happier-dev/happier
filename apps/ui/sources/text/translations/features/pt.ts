@@ -22459,6 +22459,7 @@ const pt: WorkflowTriggersCopy = {
         openEditor: 'Abrir no editor de fluxos…',
         createAutomation: 'Criar automação',
         open: 'Abrir',
+        openToEditAndArm: 'Abrir para editar e ativar',
         tryAgain: 'Tentar novamente',
         createFailed: 'Não foi possível criar a automação. Nada foi guardado.',
         offline: 'Offline. Criar automação aguarda a ligação.',
