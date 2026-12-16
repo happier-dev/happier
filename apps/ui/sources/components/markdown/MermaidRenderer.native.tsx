@@ -16,6 +16,7 @@ const MAX_MERMAID_WEBVIEW_HEIGHT_PX = 100_000;
 const MERMAID_WEBVIEW_RENDER_EVENT = 'happier-mermaid-render';
 // Document-end injection gives the page time to register its listener. Signal it even if runtime setup throws.
 const MERMAID_WEBVIEW_INJECTED_JAVASCRIPT = `
+    'use strict';
     try {
         ${MERMAID_WEBVIEW_BUNDLE_JS}
     } finally {
