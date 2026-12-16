@@ -302,6 +302,38 @@ describe('Environment project native activation', () => {
         } finally { await project.dispose(); await rm(root, { recursive: true, force: true }); }
     });
 
+    it('reviews a name as having no value only when neither Compose nor the launch supplies it', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-supplied-names-'));
+        const model = { services: { web: { image: 'app:latest', environment: {
+            DIRECTORY: '$PWD', PROJECT: '$COMPOSE_PROJECT_NAME', HOME_DIRECTORY: '$HOME', TOKEN: '$SESSION_TOKEN' } } } };
+        const source = { environmentId: 'env', environmentInstanceId: 'instance', deploymentId: 'deploy', machineId: 'machine',
+            installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest', async assertCurrent() {}, async commit() {}, async abort() {} };
+        const signal = new AbortController().signal;
+        // The daemon starts Docker with its own narrow environment, which has HOME.
+        const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true, environment: { HOME: root },
+            resolveExecutable: async () => ({ command: '/docker' }), resolvePath: async () => root,
+            systemTools: { async resolve(request) { return { grantId: 'docker-fixture', toolId: request.toolId, displayName: 'Docker fixture',
+                source: 'system', executablePath: '/docker', launch: { kind: 'binary', executablePath: '/docker' } }; } } });
+        const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal, isCurrent: () => true,
+            async prepare() { return { env: {}, secretValues: [], refs: [], async recheck() {}, dispose() {} }; } });
+        const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort, source,
+            files: ['compose.yaml'], services: ['web'], images: [], async settleNative() {},
+            io: { async resolveTool() { return { executablePath: '/docker', version: 'fixture' }; }, async run(request) {
+                if (request.args.includes('version')) return { exitCode: 0, stdout: request.args.includes('compose') ? '2.39.4' : 'linux/amd64' };
+                if (request.args.includes('info')) return { exitCode: 0, stdout: JSON.stringify({ ID: 'supplied-names-engine' }) };
+                if (request.args.includes('config')) return { exitCode: 0, stdout: JSON.stringify(model) };
+                throw new Error('Unexpected native effect');
+            } } });
+        try {
+            await writeFile(join(root, 'compose.yaml'), JSON.stringify(model));
+            const { review } = await project.render();
+            expect(review.composeVariables).toEqual({
+                used: ['COMPOSE_PROJECT_NAME', 'DIRECTORY', 'HOME', 'HOME_DIRECTORY', 'PROJECT', 'PWD', 'SESSION_TOKEN', 'TOKEN'],
+                withoutDefault: ['SESSION_TOKEN'],
+            });
+        } finally { await project.dispose(); await rm(root, { recursive: true, force: true }); }
+    });
+
     it('admits stored inline configs only on a capable Compose version before rendering their content', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-stored-inline-config-'));
         let version = '2.23.0';

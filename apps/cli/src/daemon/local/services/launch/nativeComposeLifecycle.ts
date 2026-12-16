@@ -1402,7 +1402,10 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 else if (sourceImages.has(service)) definition.image = sourceImages.get(service);
             }
             await writeFile(runtimeFile, JSON.stringify(normalized), { mode: 0o600 });
-            review = projectNativeComposeReview(model, input.source.rootPath, actualLaunch.secretRedactionLease.redact, composeVariables);
+            // Compose also reads the launch's own environment, and sets the first two names itself.
+            const suppliedNames = new Set(['PWD', 'COMPOSE_PROJECT_NAME', ...Object.keys(actualLaunch.env ?? {})]);
+            review = projectNativeComposeReview(model, input.source.rootPath, actualLaunch.secretRedactionLease.redact,
+                { ...composeVariables, withoutDefault: composeVariables.withoutDefault.filter(name => !suppliedNames.has(name)) });
             if (unresolvedImages.length) review = { ...review, inspection: 'unknown', risks: [...review.risks,
                 ...unresolvedImages.map(service => ({ kind: 'inspection_unknown' as const,
                     service: actualLaunch.secretRedactionLease!.redact(service) }))] };
