@@ -107,16 +107,21 @@ function readLabel(
     return label || null;
 }
 
-/** The list and Project migration read the same opened, non-archived workspace label. */
+/** Disclose membership only when the Home supplied its complete authorized roster. */
+export function readKnownSessionFolderMemberCount(complete: boolean | undefined, count: number | undefined): number | undefined {
+    return complete ? count ?? 0 : undefined;
+}
+
 /** Read the direct assignments only when this Home supplied its complete authorized roster. */
 export function readSessionFolderDirectMemberCount(
     viewState: SessionOrganizationListViewState,
     { serverId, sectionId }: SectionAddress,
 ): number | undefined {
-    if (viewState.sectionMembershipCompleteByServerId[serverId] !== true) return undefined;
-    return viewState.sectionMemberSessionKeysBySectionKey[buildSessionOrganizationServerKey(serverId, sectionId)]?.length ?? 0;
+    return readKnownSessionFolderMemberCount(viewState.sectionMembershipCompleteByServerId[serverId],
+        viewState.sectionMemberSessionKeysBySectionKey[buildSessionOrganizationServerKey(serverId, sectionId)]?.length);
 }
 
+/** The list and Project migration read the same opened, non-archived workspace label. */
 export function readSessionOrganizationWorkspaceLabel(label: UiSessionOrganizationLabel | undefined): string | undefined {
     if (!label || label.labelKind !== 'workspace' || label.archivedAt != null) return undefined;
     return readLabel(label.displayState, label.display) ?? undefined;
@@ -610,15 +615,26 @@ export function buildSessionOrganizationListViewState(params: Readonly<{
  * `buildSessionOrganizationListViewState`, so equal Home-local Session ids stay
  * distinct without introducing another store or merge cache.
  */
+type SessionFolderListPresentation = Pick<SessionOrganizationListViewState, 'sessionFoldersV1' | 'sessionFolderAssignmentsBySessionKey'>;
+
 export function buildSessionOrganizationListViewStateForServers(params: Readonly<{
     serverIds: readonly string[];
     projectionsByServerId: Readonly<Record<string, SessionOrganizationProjection | null | undefined>>;
-}>): SessionOrganizationListViewState {
-    const states = [...new Set(params.serverIds.map((serverId) => serverId.trim()).filter(Boolean))]
-        .map((serverId) => buildSessionOrganizationListViewState({
-            serverId,
-            projection: params.projectionsByServerId[serverId] ?? null,
-        }));
+    folderPresentationServerIds?: readonly string[];
+}>): SessionOrganizationListViewState & Readonly<{ folderPresentation: SessionFolderListPresentation }> {
+    const serverIds = [...new Set(params.serverIds.map(serverId => serverId.trim()).filter(Boolean))];
+    const states = serverIds.map(serverId => buildSessionOrganizationListViewState({
+        serverId,
+        projection: params.projectionsByServerId[serverId] ?? null,
+    }));
+    const mergeFolderPresentation = (sources: readonly SessionOrganizationListViewState[]): SessionFolderListPresentation => ({
+        sessionFoldersV1: { v: 1, folders: sources.flatMap(source => source.sessionFoldersV1.folders) },
+        sessionFolderAssignmentsBySessionKey: Object.assign({}, ...sources.map(source => source.sessionFolderAssignmentsBySessionKey)),
+    });
+    const allFolders = mergeFolderPresentation(states);
+    const enabled = params.folderPresentationServerIds ? new Set(params.folderPresentationServerIds) : null;
+    const folderPresentation = enabled && serverIds.some(id => !enabled.has(id))
+        ? mergeFolderPresentation(states.filter((_, index) => enabled.has(serverIds[index]!))) : allFolders;
     const mergeOrderedRecords = <T,>(
         records: readonly Readonly<Record<string, readonly T[] | undefined>>[],
     ): Record<string, readonly T[]> => {
@@ -644,14 +660,8 @@ export function buildSessionOrganizationListViewStateForServers(params: Readonly
         sectionMemberSessionKeysBySectionKey: Object.assign({}, ...states.map(state => state.sectionMemberSessionKeysBySectionKey)),
         sectionMembershipCompleteByServerId: Object.assign({}, ...states.map(state => state.sectionMembershipCompleteByServerId)),
         pinnedSessionKeysV1: states.flatMap((state) => state.pinnedSessionKeysV1),
-        sessionFoldersV1: {
-            v: 1,
-            folders: states.flatMap((state) => state.sessionFoldersV1.folders),
-        },
-        sessionFolderAssignmentsBySessionKey: Object.assign(
-            {},
-            ...states.map((state) => state.sessionFolderAssignmentsBySessionKey),
-        ),
+        ...allFolders,
+        folderPresentation,
         sessionTagIdsBySessionKey: Object.assign({}, ...states.map(state => state.sessionTagIdsBySessionKey)),
         sessionTagsV1: Object.assign({}, ...states.map((state) => state.sessionTagsV1)),
         attentionStandingOverridesBySessionKey: Object.assign(
@@ -675,3 +685,8 @@ export function buildSessionOrganizationListViewStateForServers(params: Readonly
         ),
     };
 }
+
+export const EMPTY_SESSION_ORGANIZATION_LIST_VIEW_STATE = buildSessionOrganizationListViewStateForServers({
+    serverIds: [],
+    projectionsByServerId: {},
+});

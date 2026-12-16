@@ -225,7 +225,7 @@ describe('createSessionOrganizationDomain', () => {
         const unsubscribe = harness.subscribe(() => { notifications += 1; });
         harness.get().applySessionFolderAssignments('srv-a', [{ sessionId: 's1', folderId: null }]);
         harness.get().applySessionOrganizationSnapshot('srv-a', emptySnapshot({ version: 1 }));
-        harness.get().reconcileSessionOrganizationFolderDelete('srv-a', ['missing'], null);
+        harness.get().confirmSessionOrganizationFolderDelete('srv-a', 'already-confirmed', ['missing'], null);
         harness.get().reconcileSessionOrganizationTagDelete('srv-a', 'missing');
         harness.get().rollbackSessionOrganizationOptimistic('missing');
         harness.get().commitSessionOrganizationOptimistic('missing');
@@ -360,7 +360,8 @@ describe('createSessionOrganizationDomain', () => {
             ],
         }), { includeAllFolderAssignments: true });
 
-        harness.get().reconcileSessionOrganizationFolderDelete('srv-a', ['deleted-folder'], null);
+        const operation = harness.get().deleteSessionOrganizationFolderOptimistic('srv-a', 'deleted-folder');
+        harness.get().confirmSessionOrganizationFolderDelete('srv-a', operation, ['deleted-folder'], null);
 
         expect(harness.get().sessionOrganizationFolderAssignmentsBySessionKey).toEqual({
             [buildSessionOrganizationSessionKey('srv-a', 's1')]: { sessionId: 's1', folderId: null },
@@ -384,8 +385,7 @@ describe('createSessionOrganizationDomain', () => {
         harness.get().applySessionOrganizationSnapshot('srv-b', snapshot, { includeAllFolderAssignments: true });
         const before = harness.get();
         const removed = harness.get().deleteSessionOrganizationFolderOptimistic('srv-a', 'removed');
-        harness.get().commitSessionOrganizationOptimistic(removed);
-        harness.get().reconcileSessionOrganizationFolderDelete('srv-a', ['removed'], 'parent');
+        harness.get().confirmSessionOrganizationFolderDelete('srv-a', removed, ['removed'], 'parent');
         const state = harness.get();
         expect(state.sessionOrganizationFoldersByFolderKey['["srv-a","child"]']).toMatchObject({
             parentFolderId: 'parent', parentFolderKey: 'parent-key',

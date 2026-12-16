@@ -53,9 +53,14 @@ export async function createSessionFolderWithPrompt<T>(
   return created;
 }
 
-export function confirmSessionFolderArchive(title: string, count: number | undefined): Promise<boolean> {
-  return Modal.confirm(t('sessionsList.sectionArchiveAll'),
-    count === undefined ? title : t('sessionsList.folderArchiveConfirm', { count }),
+function alertSessionFolderMemberCountUnavailable(): false {
+  Modal.alert(t('common.unavailable'), t('sessionsList.folderRemoveCountUnavailable'));
+  return false;
+}
+
+export async function confirmSessionFolderArchive(_title: string, count: number | undefined): Promise<boolean> {
+  if (count === undefined) return alertSessionFolderMemberCountUnavailable();
+  return Modal.confirm(t('sessionsList.sectionArchiveAll'), t('sessionsList.folderArchiveConfirm', { count }),
     { confirmText: t('sessionInfo.archive'), cancelText: t('common.cancel') });
 }
 
@@ -73,10 +78,7 @@ export async function confirmSessionSectionRemoval(
   remove: () => Promise<void>,
   projectTitle?: string,
 ): Promise<boolean> {
-  if (directMemberCount === undefined) {
-    Modal.alert(t('common.unavailable'), t('sessionsList.folderRemoveCountUnavailable'));
-    return false;
-  }
+  if (directMemberCount === undefined) return alertSessionFolderMemberCountUnavailable();
   const name = title || t('common.unavailable');
   const parent = folders.find(folder => folder.address.serverId === section?.address.serverId
     && folder.address.sectionId === section?.parentId);

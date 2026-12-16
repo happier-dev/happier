@@ -192,7 +192,7 @@ export function synthesizeSelectionListRenderPlan(
                     filtered = descriptor;
                 } else if (descriptor.filterOptions || descriptor.disableSubtitleRanking === true) {
                     const matchedOptions = descriptor.filterOptions?.(normalizedQuery) ?? rankOptionsByQuery(
-                        descriptor.options,
+                        descriptor.searchOptions ?? descriptor.options,
                         normalizedQuery,
                         true,
                     );
@@ -203,7 +203,7 @@ export function synthesizeSelectionListRenderPlan(
                         ...(descriptor.count === undefined ? {} : { count: descriptor.countMatches?.(matchedOptions) ?? matchedOptions.length }),
                     };
                 } else {
-                    filtered = descriptor;
+                    filtered = descriptor.searchOptions ? { ...descriptor, options: descriptor.searchOptions } : descriptor;
                 }
             } else {
                 filtered = staticByOriginalId?.get(descriptor.id);

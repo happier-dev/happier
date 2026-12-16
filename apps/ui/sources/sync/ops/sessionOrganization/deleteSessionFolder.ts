@@ -25,13 +25,9 @@ export async function deleteSessionFolder(params: Readonly<{
             request: params.request,
         });
         params.assertCurrent?.();
-        sessionOrganizationStoreFor(params).commitSessionOrganizationOptimistic(recordId);
-        for (const folderId of response.deletedFolderIds) {
-            const reconcileRecordId = sessionOrganizationStoreFor(params).deleteSessionOrganizationFolderOptimistic(params.serverId, folderId);
-            sessionOrganizationStoreFor(params).commitSessionOrganizationOptimistic(reconcileRecordId);
-        }
-        sessionOrganizationStoreFor(params).reconcileSessionOrganizationFolderDelete(
+        sessionOrganizationStoreFor(params).confirmSessionOrganizationFolderDelete(
             params.serverId,
+            recordId,
             response.deletedFolderIds,
             response.assignmentTargetFolderId,
             previousFolder?.parentFolderId === response.assignmentTargetFolderId ? previousFolder.parentFolderKey : undefined,

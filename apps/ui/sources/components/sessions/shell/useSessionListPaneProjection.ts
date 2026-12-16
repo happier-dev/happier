@@ -14,6 +14,7 @@ export function useSessionListPaneProjection(storageKind: SessionListStorageFilt
         ...options,
         collapseContextKey: buildSessionListCollapseContextKey(controller, layout),
         queryHomes: controller.pagingHomes,
+        organizationFilterHomes: controller.homeOptions,
         emptyQuerySelectionComplete: controller.emptyQuerySelectionComplete,
         workFilter: controller.displayFilters,
         spaceMembership: controller.spaceMembership,

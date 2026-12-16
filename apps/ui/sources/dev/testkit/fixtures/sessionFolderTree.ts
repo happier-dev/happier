@@ -1,3 +1,4 @@
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionOrganizationSnapshotResponse } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { applySessionFolderTreeToSessionListIndex } from '@/sync/domains/session/folders/sessionListFolders';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
@@ -21,9 +22,11 @@ export function renderSessionFolderTreeFixture(params: Readonly<{
     source: readonly SessionListIndexItem[];
     sections: readonly SessionSection[];
     assignmentsBySessionKey: Readonly<Record<string, string | null>>;
+    workspaceRefs?: readonly WorkspaceRefV1[];
 }>) {
     return applySessionFolderTreeToSessionListIndex({
         source: params.source,
+        workspaceRefs: params.workspaceRefs,
         assignmentsBySessionKey: params.assignmentsBySessionKey,
         collapsedGroupKeys: {},
         folders: { v: 1, folders: params.sections.map(section => ({

@@ -14,7 +14,7 @@ vi.mock('@/modal', async () => {
 });
 
 import { buildSessionOrganizationListViewState, readSessionFolderDirectMemberCount } from '@/sync/domains/session/organization/viewState';
-import { confirmSessionSectionRemoval } from './sessionSectionEditing';
+import { confirmSessionFolderArchive, confirmSessionSectionRemoval } from './sessionSectionEditing';
 
 const release: SessionSection = {
     address: { serverId: 'home', sectionId: 'release' },
@@ -61,6 +61,16 @@ describe('Folder removal confirmation', () => {
         setPreferredLanguageFromSettings('en');
         alert.mockClear();
         confirm.mockClear();
+    });
+
+    it('never asks to archive Sessions until their count is known', async () => {
+        confirm.mockResolvedValueOnce(true);
+        expect(await confirmSessionFolderArchive('Hotfixes', undefined)).toBe(false);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(alert.mock.lastCall?.[1]).toMatch(/session count.+try again/i);
+
+        expect(await confirmSessionFolderArchive('Hotfixes', 3)).toBe(true);
+        expect(confirm.mock.lastCall?.[1]).toMatch(/3 sessions.+subfolders/i);
     });
 
     it('can confirm a known empty folder but asks to retry when the roster is incomplete', async () => {

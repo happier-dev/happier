@@ -48,6 +48,7 @@ export function useSessionListFilterEditorOptions(
         homes,
         audiences,
         tags,
+        organizationProjectionsByServerId: organizationProjections,
         teamAudienceContext: GLOBAL_CONTEXT,
         queryEnabled,
         followingAvailable,

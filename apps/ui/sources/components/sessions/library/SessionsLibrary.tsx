@@ -108,6 +108,7 @@ export function SessionsLibrary() {
         layout: 'projects',
         workFilter: filters.displayFilters,
         queryHomes: filters.pagingHomes,
+        organizationFilterHomes: filters.homeOptions,
         emptyQuerySelectionComplete: filters.emptyQuerySelectionComplete,
         sessionListSurfaceDataActive: active,
         queryOnly: true,

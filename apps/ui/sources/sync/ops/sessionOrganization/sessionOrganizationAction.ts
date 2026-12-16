@@ -1,3 +1,5 @@
+import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions/organization/content';
@@ -80,7 +82,7 @@ function readMountedFolderMoveSnapshot(
 }
 
 function createResourceActionRunner(account: LazyActionAccountContext): NonNullable<ActionExecutorDeps['homeDomainAction']> {
-    return async ({ actionId, input, archiveSession }) => {
+    return async ({ actionId, input, archiveSession, context }) => {
         account.assertCurrent();
         const params = { credentials: account.credentials, serverId: account.serverId,
             requestAtEndpoint: account.request, assertCurrent: account.assertCurrent };
@@ -88,6 +90,12 @@ function createResourceActionRunner(account: LazyActionAccountContext): NonNulla
             return await executeSessionSectionActionV1(actionId, input, {
                 assertCurrent: account.assertCurrent,
                 allocateFolderId: () => allocateSessionOrganizationFolderId(account.serverId),
+                workspaceRefResolutionContext: workspaceRefResolutionContextV1(),
+                readWorkspaceRefs: async () => {
+                    const snapshot = await createUiProjectAccountRowsClient(account).read(context.signal, value => value.coverage === 'complete');
+                    account.assertCurrent();
+                    return snapshot.workspaceRefs;
+                },
                 readSessionProjects: async (sessionIds: readonly string[]) => {
                     const snapshots = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope,
                         activeRequest: account.request, ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}) },

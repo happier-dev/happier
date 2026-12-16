@@ -153,6 +153,7 @@ export function listSessionListEntityDropDestinations(params: Readonly<{
     context: CommitSessionListDragIntentContext;
     preview: (placement: SessionListDropPlacement) => EntityDropPreviewV1;
     folderPreview: (folderName: string | null) => EntityDropPreviewV1;
+    folderPlacementOnly?: boolean;
     spacePreview?: (spaceName: string, operation: SessionSpaceMembershipSetInputV1['operation']) => EntityDropPreviewV1;
 }>): readonly EntityDropSemanticDestination[] {
     const { item, context } = params;
@@ -161,6 +162,7 @@ export function listSessionListEntityDropDestinations(params: Readonly<{
         destination: { kind: 'folder-assignment', folderId: target.folderId, ...(target.depth ? { depth: target.depth } : {}) },
         label: params.folderPreview(target.folderId === null ? null : target.title).verb,
     }));
+    if (params.folderPlacementOnly && item.kind === 'session') return destinations;
     if (item.kind === 'session' && item.address.serverId === item.scope.serverId) {
         for (const target of context.spaceMembershipTargets ?? []) {
             destinations.push({ destination: { kind: 'space-membership', operation: 'add',
@@ -197,11 +199,12 @@ export function listSessionListEntityDropDestinations(params: Readonly<{
             label: params.preview(placement).verb });
     };
     for (const target of tree.rowMetadataById.values()) {
-        if (target.rowId === source.rowId || target.serverId !== item.scope.serverId) continue;
+        if (target.rowId === source.rowId || target.serverId !== item.scope.serverId
+            || (params.folderPlacementOnly && target.kind !== 'folder')) continue;
         const sameOrganization = source.kind === 'workspace-root'
             ? target.kind === 'workspace-root' && target.containerId === source.containerId
             : target.kind !== 'workspace-root';
-        if (sameOrganization) {
+        if (!params.folderPlacementOnly && sameOrganization) {
             for (const edge of ['top', 'bottom'] as const) {
                 append({ instruction: { kind: edge === 'top' ? 'reorder-before' : 'reorder-after',
                     targetId: target.rowId, containerId: target.containerId, parentId: target.parentRowId,

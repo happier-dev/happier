@@ -32,7 +32,7 @@ import {
     OLDER_SESSION_AGE_MS,
     resolveWorkflowRunParentSessionId,
 } from '@/sync/domains/session/listing/nestSessionListReports';
-import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionOrganizationProjections, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -183,14 +183,14 @@ import {
 } from '@/sync/domains/session/folders';
 import { openSessionFolderSelection } from '@/components/sessions/organization/SessionFolderSelection';
 import {
-    buildSessionOrganizationListViewStateForServers,
+    EMPTY_SESSION_ORGANIZATION_LIST_VIEW_STATE,
     readSessionFolderDirectMemberCount,
+    readKnownSessionFolderMemberCount,
     completeSessionOrganizationOrderItemAddresses,
     projectAvailableSessionTagLabels,
 } from '@/sync/domains/session/organization/viewState';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
 import { readSessionListProjectDisplay, type ProjectGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
-import { resolveSessionListOrganizationServerIds } from '@/sync/domains/session/organization/sessionListOrganizationServerIds';
 import {
     resolveSessionAttentionStanding,
     type SessionAttentionStandingPolicy,
@@ -527,6 +527,8 @@ export type SessionListViewStateOptions = Readonly<{
     projectOlderRows?: boolean;
 }>;
 
+const EMPTY_ORGANIZATION_PROJECTIONS = Object.freeze({});
+
 export function useSessionListViewState(
     storageKind: SessionListStorageFilter,
     options: SessionListViewStateOptions = {},
@@ -547,6 +549,7 @@ export function useSessionListViewState(
         sessionListSurfaceDataActive: surfaceOwnership.dataActive,
         attentionInteractionHeld: surfaceOwnership.interactive && attentionInteractionHeld,
         queryHomes: filterController.pagingHomes,
+        organizationFilterHomes: filterController.homeOptions,
         emptyQuerySelectionComplete: filterController.emptyQuerySelectionComplete,
         corpusStorage: options.corpusStorage ?? 'active',
         workFilter: filterController.displayFilters,
@@ -689,28 +692,7 @@ export function useSessionListViewStateFromPaneState(
     };
     const densityViewState = resolveSessionListDensityViewState(sessionRowLayout, { ...densityGeometry, sidebar: isSidebar });
     const rowHeight = densityViewState.rowHeight;
-    // The exact Homes this surface can present rows for. Resolved through the one
-    // organization owner both here and in the index hook, so a legacy/ordinary corpus
-    // cannot show a Home's rows while their organization state is never read.
-    const organizationServerIds = React.useMemo(() => resolveSessionListOrganizationServerIds({
-        queryHomeServerIds: filterController.pagingHomes?.map((home) => home.serverId),
-        allowedServerIds: selection.allowedServerIds,
-        activeServerId: selection.activeServerId,
-    }), [filterController.pagingHomes, selection.activeServerId, selection.allowedServerIds]);
-    const organizationProjectionServerIds = React.useMemo(
-        () => filterController.homeOptions.map((home) => home.serverId),
-        [filterController.homeOptions],
-    );
-    const selectedOrganizationProjectionsByServerId = useSessionOrganizationProjections(
-        organizationServerIds,
-    );
-    const organizationProjectionsByServerId = useSessionOrganizationProjections(
-        organizationProjectionServerIds,
-    );
-    const organizationListViewState = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
-        serverIds: organizationServerIds,
-        projectionsByServerId: selectedOrganizationProjectionsByServerId,
-    }), [organizationServerIds, selectedOrganizationProjectionsByServerId]);
+    const organizationListViewState = sessionListPaneState.organizationListViewState ?? EMPTY_SESSION_ORGANIZATION_LIST_VIEW_STATE;
     // A Home that answered the strict query already applied the tag predicate
     // before pagination, so its rows are authoritative. Only the legacy
     // owner/direct adapter, whose released GET cannot express tags, filters the
@@ -1208,7 +1190,7 @@ export function useSessionListViewStateFromPaneState(
     const spaceDropRef = React.useRef<SessionSpaceDrop | null>(null);
     const spaceChrome = useSessionListSpaceChrome({
         controller: filterController,
-        organizationProjectionsByServerId,
+        organizationProjectionsByServerId: sessionListPaneState.organizationProjectionsByServerId ?? EMPTY_ORGANIZATION_PROJECTIONS,
         spaceDropRef,
         filterResult,
         availableKinds: sessionListPaneState.availableKinds,
@@ -1451,6 +1433,7 @@ export function useSessionListViewStateFromPaneState(
         folderActionsEnabled: Boolean(folderActionsEnabled),
         isFolderActionsEnabledForServerId,
         sessionSections: organizationListViewState.sections,
+        workspaceRefs: sessionListPaneState.workspaceRefs,
         spaceMembershipSourceSpaceId: filterController.activeSpace?.id,
         spaceMembershipTargets: filterController.spacesEnabled && filterController.spaceSettingsScope
             ? filterController.spaces.map(space => ({ spaceId: space.id, name: space.name,
@@ -1847,6 +1830,7 @@ export function useSessionListViewStateFromPaneState(
             prepareSource: () => rowInteractions.prepareTreeRowSource(sourceRowId),
             folderChoices: {
                 serverId, sections: sources.sections,
+                targetId: rowInteractions.entityDragDrop.targetId,
                 currentSectionIds: [item.type === 'session' ? item.folderId ?? null : folder?.parentId ?? null],
                 projectTitle: readSessionListProjectDisplay(item, sources.projectDisplayByKey)?.title ?? null,
                 project: { projectKey, workspace: item.type === 'session' ? item.workspace : folderWorkspace,
@@ -1958,12 +1942,13 @@ export function useSessionListViewStateFromPaneState(
         const parentGroupKeys = new Set(sections.flatMap(section => section.parentId
             ? [buildSessionSectionGroupKey({ serverId: section.address.serverId, sectionId: section.parentId })] : []));
         return new Map(sections.map((section) => {
-            const complete = organizationListViewState.sectionMembershipCompleteByServerId[section.address.serverId] === true;
             const groupKey = buildSessionSectionGroupKey(section.address);
             const subtree = membership.get(groupKey);
+            const memberCount = readKnownSessionFolderMemberCount(
+                organizationListViewState.sectionMembershipCompleteByServerId[section.address.serverId], subtree?.count);
             return [groupKey, {
                 icon: section.display.status === 'available' ? section.display.value.icon : null,
-                ...(complete ? { memberCount: subtree?.count ?? 0 } : {}),
+                memberCount,
                 hasRowsInView: subtree?.hasVisibleMembers ?? false,
                 hasFolders: parentGroupKeys.has(groupKey),
             }] as const;

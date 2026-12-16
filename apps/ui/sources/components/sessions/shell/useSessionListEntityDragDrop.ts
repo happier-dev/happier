@@ -330,10 +330,11 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             scopeMode: 'source',
             acceptedKinds: ACCEPTED_KINDS,
             getBounds: () => inputRef.current.getListBounds(),
-            listDestinations: (item) => {
+            listDestinations: (item, query) => {
                 const context = buildContext(item.scope);
                 return context ? listSessionListEntityDropDestinations({ item, context, preview: previewForPlacement,
-                    folderPreview: previewForFolderAssignment, spacePreview: previewForSpaceMembership }) : [];
+                    folderPreview: previewForFolderAssignment, spacePreview: previewForSpaceMembership,
+                    folderPlacementOnly: query?.purpose === 'folder-placement' }) : [];
             },
             resolve,
             getDestinationKey: (_context, admission) => destinationKeysRef.current.get(admission.effect) ?? null,

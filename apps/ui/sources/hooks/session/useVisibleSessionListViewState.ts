@@ -40,7 +40,7 @@ import {
     resolveNextSessionAttentionReminderWakeAtMs,
     type SessionAttentionStandingPolicy,
 } from '@/sync/domains/session/organization/attentionStanding';
-import { buildSessionOrganizationListViewStateForServers } from '@/sync/domains/session/organization/viewState';
+import { buildSessionOrganizationListViewStateForServers, EMPTY_SESSION_ORGANIZATION_LIST_VIEW_STATE } from '@/sync/domains/session/organization/viewState';
 import { resolveSessionListOrganizationServerIds } from '@/sync/domains/session/organization/sessionListOrganizationServerIds';
 import { useSessionAttentionStandingInputs } from './useSessionAttentionStandingInputs';
 import {
@@ -89,6 +89,8 @@ const EMPTY_TEAM_QUERY_SERVER_IDS: ReadonlySet<string> = new Set();
 export type VisibleSessionListViewState = Readonly<{
     visibleSessionListIndex: ReadonlyArray<SessionListIndexItem> | null;
     folderProjection?: Pick<ReturnType<typeof buildFolderSessionListIndex>, 'foldersByHome' | 'assignmentsBySessionKey'>;
+    organizationListViewState: ReturnType<typeof buildSessionOrganizationListViewStateForServers>;
+    workspaceRefs?: VisibleSessionListProjectionInputs['workspaceRefs'];
     organizationProjectionsByServerId: ReturnType<typeof useSessionOrganizationProjections>;
     sessionTags?: ReturnType<typeof buildSessionOrganizationListViewStateForServers>['sessionTagsV1'];
     filterResult: EntityListFilterResultV1;
@@ -111,6 +113,7 @@ export type VisibleSessionListViewStateOptions = Readonly<{
     retainedVisibleSessionListIndex?: ReadonlyArray<SessionListIndexItem> | null;
     sessionListSurfaceDataActive?: boolean;
     queryHomes?: VisibleSessionListSourceStateOptions['queryHomes'];
+    organizationFilterHomes?: readonly Readonly<{ serverId: string }>[];
     emptyQuerySelectionComplete?: boolean;
     corpusStorage?: 'active' | 'archived';
     workFilter?: SessionListFilterV1;
@@ -127,12 +130,14 @@ export type VisibleSessionListViewStateOptions = Readonly<{
 
 function buildFolderSessionListIndex(params: Readonly<{
     source: ReadonlyArray<SessionListIndexItem>;
+    workspaceRefs?: VisibleSessionListProjectionInputs['workspaceRefs'];
     sessionFolders: SessionFolderList;
     sessionFolderAssignmentsBySessionKey: Readonly<Record<string, string | null>>;
 }>) {
     return applySessionFolderTreeToSessionListIndex({
         source: params.source,
         folders: params.sessionFolders,
+        workspaceRefs: params.workspaceRefs,
         collapsedGroupKeys: {},
         assignmentsBySessionKey: params.sessionFolderAssignmentsBySessionKey,
     });
@@ -664,9 +669,6 @@ export function useVisibleSessionListViewState(
         return source.some(item => item.type === 'session'
             && !item.projectKey && areProfileIdentifiersEquivalent(item.serverId, activeAccountScope.serverId, resolveScopeId));
     }, [activeAccountScope, source, surfaceDataActive]);
-    const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (hasVisibleKeylessRows
-        || [workFilter, options.spaceMembership?.filter].some(filter => Boolean(filter?.projects
-            && filter.projects.include.length + filter.projects.exclude.length > 0))));
     const viewerBindings = useServerCredentialAccountScopeBindings(surfaceDataActive ? workFilter.homeServerIds : EMPTY_SERVER_IDS);
     const previousViewerAccountIdsRef = React.useRef<Map<string, string> | null>(null);
     const viewerAccountIdByServerId = React.useMemo(() => {
@@ -855,7 +857,10 @@ export function useVisibleSessionListViewState(
         return next;
     }, [options.queryHomes, selection.activeServerId, selection.allowedServerIds]);
     const activeOrganizationServerIds = surfaceDataActive ? organizationServerIds : EMPTY_SERVER_IDS;
-    const organizationProjectionsByServerId = useSessionOrganizationProjections(activeOrganizationServerIds);
+    const organizationProjectionServerIds = React.useMemo(() => surfaceDataActive && options.organizationFilterHomes?.length
+        ? [...new Set([...activeOrganizationServerIds, ...options.organizationFilterHomes.map(home => home.serverId)])]
+        : activeOrganizationServerIds, [activeOrganizationServerIds, options.organizationFilterHomes, surfaceDataActive]);
+    const organizationProjectionsByServerId = useSessionOrganizationProjections(organizationProjectionServerIds);
     const folderFeatureSupportByServerId = useSessionListFeatureHomeSupportByServerId(
         'sessions',
         activeOrganizationServerIds,
@@ -875,19 +880,13 @@ export function useVisibleSessionListViewState(
         return filtered.length === 0 ? EMPTY_SERVER_IDS : filtered;
     }, [activeOrganizationServerIds, folderFeatureSupportByServerId]);
     const sessionFoldersFeatureEnabled = folderFeatureEnabledServerIds.length > 0;
-    const organizationListViewState = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
-        serverIds: activeOrganizationServerIds,
-        projectionsByServerId: organizationProjectionsByServerId,
-    }), [activeOrganizationServerIds, organizationProjectionsByServerId]);
-    const folderOrganizationListViewState = React.useMemo(() => (
-        folderFeatureEnabledServerIds === activeOrganizationServerIds
-            || areStringListsEqual(folderFeatureEnabledServerIds, activeOrganizationServerIds)
-            ? organizationListViewState
-            : buildSessionOrganizationListViewStateForServers({
-                serverIds: folderFeatureEnabledServerIds,
-                projectionsByServerId: organizationProjectionsByServerId,
-            })
-    ), [activeOrganizationServerIds, folderFeatureEnabledServerIds, organizationListViewState, organizationProjectionsByServerId]);
+    const organizationListViewState = React.useMemo(() => activeOrganizationServerIds.length === 0
+        ? EMPTY_SESSION_ORGANIZATION_LIST_VIEW_STATE
+        : buildSessionOrganizationListViewStateForServers({
+            serverIds: activeOrganizationServerIds,
+            projectionsByServerId: organizationProjectionsByServerId,
+            folderPresentationServerIds: folderFeatureEnabledServerIds,
+        }), [activeOrganizationServerIds, folderFeatureEnabledServerIds, organizationProjectionsByServerId]);
     // One owner for both halves of the Keep in Needs attention inputs: the band
     // mode the action depends on, and the account default joined with the
     // per-session overrides this projection already holds.
@@ -900,8 +899,12 @@ export function useVisibleSessionListViewState(
     const pinnedSessionKeysV1 = organizationListViewState.pinnedSessionKeysV1 as PinnedSessionKeysV1;
     const sessionListGroupOrderV1 = organizationListViewState.sessionListGroupOrderV1;
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1;
-    const sessionFolders = folderOrganizationListViewState.sessionFoldersV1;
-    const sessionFolderAssignmentsBySessionKey = folderOrganizationListViewState.sessionFolderAssignmentsBySessionKey;
+    const sessionFolders = organizationListViewState.folderPresentation.sessionFoldersV1;
+    const hasProjectFolders = React.useMemo(() => sessionFolders.folders.some(folder => folder.workspace !== null), [sessionFolders]);
+    const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (hasVisibleKeylessRows || hasProjectFolders
+        || [workFilter, options.spaceMembership?.filter].some(filter => Boolean(filter?.projects
+            && filter.projects.include.length + filter.projects.exclude.length > 0))));
+    const sessionFolderAssignmentsBySessionKey = organizationListViewState.folderPresentation.sessionFolderAssignmentsBySessionKey;
     const readsWorkflowFolders = includesWorkflowRuns && runServerId !== null && folderFeatureEnabledServerIds.includes(runServerId)
         && workflowRuns.some(run => run.summary.sourceArtifactId !== null);
     const accountLifetime = useActiveServerAccountScopeLifetime(readsWorkflowFolders);
@@ -927,10 +930,11 @@ export function useVisibleSessionListViewState(
         if (!surfaceDataActive || (!source && sessionFolders.folders.length === 0)) return undefined;
         return buildFolderSessionListIndex({
             source: source ?? EMPTY_SOURCE_ITEMS,
+            workspaceRefs,
             sessionFolders,
             sessionFolderAssignmentsBySessionKey,
         });
-    }, [sessionFolderAssignmentsBySessionKey, sessionFolders, source, surfaceDataActive]);
+    }, [sessionFolderAssignmentsBySessionKey, sessionFolders, source, surfaceDataActive, workspaceRefs]);
 
     const normalizedGroupOrder = React.useMemo(() => {
         if (!surfaceDataActive || !baseFolderSource) return sessionListGroupOrderV1;
@@ -1252,6 +1256,8 @@ export function useVisibleSessionListViewState(
     return React.useMemo(() => ({
         visibleSessionListIndex,
         folderProjection: baseFolderSource,
+        organizationListViewState,
+        workspaceRefs,
         organizationProjectionsByServerId,
         sessionTags: organizationListViewState.sessionTagsV1,
         filterResult,
@@ -1264,5 +1270,5 @@ export function useVisibleSessionListViewState(
         query,
         workflowRunWindow,
         workflowRunUnavailableHomes,
-    }), [availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, organizationListViewState.sessionTagsV1, organizationProjectionsByServerId, query, visibleSessionListIndex, workflowRunWindow, workflowRunUnavailableHomes]);
+    }), [availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, visibleSessionListIndex, workflowRunWindow, workflowRunUnavailableHomes, workspaceRefs]);
 }

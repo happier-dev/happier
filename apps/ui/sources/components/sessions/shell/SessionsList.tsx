@@ -240,6 +240,7 @@ function SessionsListViewWithResolvedPaneState(props: Readonly<{
         sessionListSurfaceDataActive: surfaceOwnership.dataActive,
         attentionInteractionHeld: surfaceOwnership.interactive && attentionInteractionHeld,
         queryHomes: props.filterController.pagingHomes,
+        organizationFilterHomes: props.filterController.homeOptions,
         emptyQuerySelectionComplete: props.filterController.emptyQuerySelectionComplete,
         corpusStorage: props.corpusStorage,
         workFilter: props.filterController.displayFilters,

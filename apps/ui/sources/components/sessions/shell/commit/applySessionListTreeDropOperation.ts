@@ -14,7 +14,9 @@ import type {
 } from '../drop-resolution/sessionListTreeTypes';
 import { resolveSessionListContainerMove, resolveSessionListDestinationFolderId, resolveSessionListPlacementChange } from '../drop-resolution/sessionListDestinationScope';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
-import { compareSessionFolderWorkspaceRefs } from '@/sync/domains/session/folders';
+import { createSessionFolderSiblingIdentityV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 
 type SessionListGroupOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
 type SessionWorkspaceOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
@@ -35,6 +37,7 @@ type SetSessionFolderAssignment = (assignment: Readonly<{
 
 export type ApplySessionListTreeDropOperationContext = Readonly<{
     sessionSections?: readonly SessionSection[];
+    workspaceRefs?: readonly WorkspaceRefV1[];
     sessionListGroupOrderV1: SessionListGroupOrderV1;
     sessionWorkspaceOrderV1?: SessionWorkspaceOrderV1;
     sessionListLayoutV1?: 'projects' | 'recent_activity';
@@ -233,15 +236,19 @@ export function readSessionListSectionOrderIds(params: Readonly<{
     tree: SessionListTreeModel;
     source: SessionListTreeDragSource;
     destination?: SessionListTreeDropDestination;
-    context?: Pick<ApplySessionListTreeDropOperationContext, 'sessionSections'>;
+    context?: Pick<ApplySessionListTreeDropOperationContext, 'sessionSections' | 'workspaceRefs'>;
 }>): string[] {
     const container = params.destination?.container ?? params.tree.containerMetadataById.get(params.source.metadata.containerId);
     if (!container) return [];
-    if (params.context?.sessionSections) return params.context.sessionSections
-        .filter(section => section.address.serverId === params.source.metadata.serverId && (section.parentId ?? null) === container.folderId
-            && (container.folderId !== null || (section.project && container.workspace
-                ? compareSessionFolderWorkspaceRefs(section.project, container.workspace) : !section.project && !container.workspace)))
-        .map(section => section.address.sectionId);
+    if (params.context?.sessionSections) {
+        const home = params.source.metadata.serverId;
+        const siblingIdentity = createSessionFolderSiblingIdentityV1(params.context.workspaceRefs, workspaceRefResolutionContextV1(),
+            [{ workspace: container.workspace, project: container.projectKey }]);
+        const target = siblingIdentity(home, container.folderId, container.projectKey ?? container.workspace);
+        return params.context.sessionSections.filter(section => section.address.serverId === home
+            && siblingIdentity(home, section.parentId ?? null, section.project ?? null) === target)
+            .map(section => section.address.sectionId);
+    }
     return [...params.tree.rowMetadataById.values()].filter(row => row.kind === 'folder'
         && row.serverId === params.source.metadata.serverId && row.containerId === container.containerId)
         .sort((left, right) => left.itemIndex - right.itemIndex).flatMap(row => row.folderId ? [row.folderId] : []);
@@ -252,7 +259,7 @@ export function resolveSessionListSectionBeforeId(params: Readonly<{
     tree: SessionListTreeModel;
     source: SessionListTreeDragSource;
     destination: SessionListTreeDropDestination;
-    context?: Pick<ApplySessionListTreeDropOperationContext, 'sessionSections'>;
+    context?: Pick<ApplySessionListTreeDropOperationContext, 'sessionSections' | 'workspaceRefs'>;
 }>): string | null {
     const { source, destination } = params;
     if (destination.beforeRowId) return resolveFolderSiblingTargetId(destination.target);

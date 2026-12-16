@@ -157,30 +157,72 @@ export function projectSessionOrganizationFolderTreeV1(
   return projected;
 }
 
-/** Root siblings share an Account's qualified Project, including retained checkout-scoped folder rows. */
-export function createSessionFolderSiblingIdentityV1(
+type SessionFolderWorkspaceScopeV1 = Extract<SessionFolderWorkspaceRefV1, { t: 'workspaceScope' }>;
+
+type SessionFolderProjectCheckoutV1 = Readonly<{
+  workspace: SessionFolderWorkspaceRefV1 | null;
+  project?: QualifiedProjectKeyV1 | null;
+}>;
+
+/** Resolve both the folder's canonical sibling key and the qualified Project that names it. */
+export function createSessionFolderWorkspaceIdentityV1(
   refs: readonly WorkspaceRefV1[] | undefined,
   context: WorkspaceRefResolutionContextV1 = {},
+  observedCheckouts: Iterable<SessionFolderProjectCheckoutV1> = [],
 ) {
   const anchorOf = createProjectAnchorOfKeyV1(refs, context);
   const checkoutOf = createWorkspaceRefResolverV1(refs, context);
   const normalizeHome = context.normalizeServerId ?? ((id: string) => id.trim());
   const normalizeRoot = context.normalizeRootPath ?? normalizeWorkspaceRootPathV1;
-  return (homeId: string | null, parentId: string | null, scope: SessionFolderWorkspaceRefV1 | QualifiedProjectKeyV1 | null): string => {
-    const home = homeId === null ? null : normalizeHome(homeId);
-    if (parentId !== null) return JSON.stringify([home, 'parent', parentId]);
-    if (scope === null) return JSON.stringify([home, 'sections']);
-    if ('projectKey' in scope) return JSON.stringify([normalizeHome(scope.serverId), 'project', anchorOf(scope.serverId, scope.projectKey)]);
+  const checkoutKey = (home: string | null, scope: SessionFolderWorkspaceScopeV1) =>
+    JSON.stringify([home, scope.t, scope.machineId, normalizeRoot(scope.rootPath) ?? scope.rootPath]);
+  const qualified = (serverId: string, projectId: string) => {
+    const projectKey = { serverId: normalizeHome(serverId), projectKey: anchorOf(serverId, projectId) };
+    return { key: JSON.stringify([projectKey.serverId, 'project', projectKey.projectKey]), projectKey };
+  };
+  // A held Project heading supplies its own concrete checkout until the census is available.
+  const observedByCheckout = new Map<string, ReturnType<typeof qualified> | null>();
+  for (const { workspace, project } of observedCheckouts) {
+    if (workspace?.t !== 'workspaceScope' || !project || !workspace.machineId) continue;
+    const identity = qualified(project.serverId, project.projectKey);
+    if (workspace.serverId !== null && normalizeHome(workspace.serverId) !== identity.projectKey.serverId) continue;
+    const key = checkoutKey(identity.projectKey.serverId, workspace);
+    const previous = observedByCheckout.get(key);
+    observedByCheckout.set(key, previous === undefined || previous?.key === identity.key ? identity : null);
+  }
+  return (homeId: string | null, scope: SessionFolderWorkspaceRefV1 | QualifiedProjectKeyV1): Readonly<{
+    key: string;
+    projectKey?: QualifiedProjectKeyV1;
+  }> => {
+    if ('projectKey' in scope) return qualified(scope.serverId, scope.projectKey);
     const serverId = scope.serverId ?? homeId;
     const workspaceHome = serverId === null ? null : normalizeHome(serverId);
-    if (scope.t === 'workspaceRef') return JSON.stringify([workspaceHome, 'project',
-      serverId === null ? scope.workspaceRefId : anchorOf(serverId, scope.workspaceRefId)]);
-    if (scope.t === 'managedSessions') return JSON.stringify([workspaceHome, scope.t, scope.machineId]);
+    if (scope.t === 'workspaceRef') return serverId === null
+      ? { key: JSON.stringify([workspaceHome, 'project', scope.workspaceRefId]) }
+      : qualified(serverId, scope.workspaceRefId);
+    if (scope.t === 'managedSessions') return { key: JSON.stringify([workspaceHome, scope.t, scope.machineId]) };
+    const key = checkoutKey(workspaceHome, scope);
     if (serverId !== null && scope.machineId) {
       const checkout = checkoutOf({ serverId, machineId: scope.machineId, rootPath: scope.rootPath });
-      if (checkout.kind === 'resolved') return JSON.stringify([workspaceHome, 'project', projectWorkspaceRefV1(checkout.ref).projectKey]);
+      if (checkout.kind === 'resolved') return qualified(serverId, projectWorkspaceRefV1(checkout.ref).projectKey);
+      if (checkout.kind === 'missing') return observedByCheckout.get(key) ?? { key };
     }
-    return JSON.stringify([workspaceHome, scope.t, scope.machineId, normalizeRoot(scope.rootPath) ?? scope.rootPath]);
+    return { key };
+  };
+}
+
+/** Root siblings share an Account's qualified Project, including retained checkout-scoped folder rows. */
+export function createSessionFolderSiblingIdentityV1(
+  refs: readonly WorkspaceRefV1[] | undefined,
+  context: WorkspaceRefResolutionContextV1 = {},
+  observedCheckouts?: Iterable<SessionFolderProjectCheckoutV1>,
+) {
+  const resolveWorkspace = createSessionFolderWorkspaceIdentityV1(refs, context, observedCheckouts);
+  const normalizeHome = context.normalizeServerId ?? ((id: string) => id.trim());
+  return (homeId: string | null, parentId: string | null, scope: SessionFolderWorkspaceRefV1 | QualifiedProjectKeyV1 | null): string => {
+    if (parentId === null && scope !== null) return resolveWorkspace(homeId, scope).key;
+    const home = homeId === null ? null : normalizeHome(homeId);
+    return parentId === null ? JSON.stringify([home, 'sections']) : JSON.stringify([home, 'parent', parentId]);
   };
 }
 

@@ -13,6 +13,7 @@ import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice,
 import { isComposerEntityDropDestination } from '@/components/ui/treeDragDrop/useEntityDragChooser';
 
 export type SessionListFolderMoveChoices = SessionSectionMoveMenuInput & Readonly<{
+    targetId?: string;
     readDestination: (entry: EntityDropDestination) => Readonly<{ folderId: string | null }> | null;
     onCreate?: () => void;
 }>;
@@ -30,7 +31,9 @@ export type SessionListMoveSheetProps = Readonly<{
 
 /** The mounted Session source offers every current applicable destination, with its owner's reason. */
 export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.ReactElement {
-    const chooser = useEntityDragChooser(props.runtime, props.sourceId);
+    const targetId = props.folderChoices?.targetId;
+    const destinationQuery = React.useMemo(() => targetId ? { targetId, purpose: 'folder-placement' as const } : undefined, [targetId]);
+    const chooser = useEntityDragChooser(props.runtime, props.sourceId, undefined, destinationQuery);
     // A phone opens on the places; its keyboard waits for a tap on the search.
     const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
     const onOpenChange = chooser.onOpenChange;

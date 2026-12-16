@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
+import * as pickerPresentation from '@happier-dev/plugin-ui/presentation';
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
@@ -12,6 +13,50 @@ vi.mock('react-native', async () => {
 });
 
 describe('SessionListMoveSheet runtime destinations', () => {
+    it('resolves destinations once on open and ranks a search once', async () => {
+        const runtime = createEntityDragDropRuntime();
+        const scope = { serverId: 'home', accountId: 'account' };
+        runtime.registerSource({ id: 'source', scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'session-folder', scope, folderId: 'source-folder' }) });
+        const listDestinations = vi.fn(() => [{ destination: { folderId: 'release' }, label: 'Release' }]);
+        const listOtherDestinations = vi.fn(() => [{ destination: { folderId: 'other' }, label: 'Other' }]);
+        const execute = vi.fn(async () => ({ status: 'applied' as const }));
+        runtime.registerTarget({ id: 'other-tree', scope, acceptedKinds: ['session-folder'], getBounds: () => null,
+            listDestinations: listOtherDestinations,
+            resolve: () => ({ status: 'refused', reason: { code: 'other-tree', message: 'Other tree' } }), execute });
+        runtime.registerTarget({ id: 'tree', scope, acceptedKinds: ['session-folder'], getBounds: () => null, listDestinations,
+            resolve: () => ({ status: 'allowed', effect: { actionId: 'session.folders.update', input: {},
+                preview: { verb: 'Move', target: 'Folder' } } }), execute });
+        const rank = vi.spyOn(pickerPresentation, 'rankHappierQueryMatches');
+        const sheet = <SessionListMoveSheet sourceLabel="Hotfixes" runtime={runtime} sourceId="source"
+            onCancel={vi.fn()} folderChoices={{ targetId: 'tree', serverId: 'home', projectTitle: null, currentSectionIds: [null], canCreate: false,
+                sections: [{ address: { serverId: 'home', sectionId: 'release' }, sortKey: null,
+                    display: { status: 'available', value: { name: 'Release', icon: null } } }],
+                readDestination: entry => ({ folderId: (entry.destination as { folderId: string }).folderId }) }} />;
+        const screen = await renderScreen(sheet);
+
+        try {
+            expect(screen.getTextContent()).toContain('Release');
+            expect.soft(listDestinations).toHaveBeenCalledOnce();
+            expect.soft(listOtherDestinations).not.toHaveBeenCalled();
+            rank.mockClear();
+            await act(async () => screen.changeTextByTestId('session-list-move-sheet:header:input', 'lea'));
+            expect(screen.getTextContent()).toContain('Release');
+            expect(rank.mock.calls.filter(([, query]) => query === 'lea')).toHaveLength(1);
+            await screen.pressByTestIdAsync('session-list-move-sheet:root:option:session.section.move:section:release');
+            expect(execute).toHaveBeenCalledOnce();
+            await screen.update(<React.Fragment />);
+            listDestinations.mockClear();
+            await screen.update(sheet);
+            expect(screen.getTextContent()).toContain('Release');
+            expect(listDestinations).toHaveBeenCalledOnce();
+            expect(listOtherDestinations).not.toHaveBeenCalled();
+        } finally {
+            rank.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('holds the open sheet at its measured height while search hides and restores destinations', async () => {
         const runtime = createEntityDragDropRuntime();
         const scope = { serverId: 'home', accountId: 'account' };

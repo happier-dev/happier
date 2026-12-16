@@ -102,6 +102,7 @@ export type CommitSessionListDragIntentContext = Readonly<{
     /** Mounted list's existing indexed projection; reused only for the exact current item array. */
     latestTree?: SessionListTreeModel;
     sessionSections?: readonly SessionSection[];
+    workspaceRefs?: ApplySessionListTreeDropOperationContext['workspaceRefs'];
     sessionSectionsByFolderKey?: ReadonlyMap<string, SessionSection>;
     /** Admitted catalog targets from the list's canonical Spaces binding. */
     spaceMembershipTargets?: readonly (SessionSpaceMembershipTargetV1 & Readonly<{
@@ -444,6 +445,7 @@ export async function commitSessionListDragIntent(params: Readonly<{
 
     const applyContext: ApplySessionListTreeDropOperationContext = {
         sessionSections: context.sessionSections,
+        workspaceRefs: context.workspaceRefs,
         sessionListGroupOrderV1: context.sessionListGroupOrderV1,
         sessionWorkspaceOrderV1: context.sessionWorkspaceOrderV1,
         sessionListLayoutV1: context.sessionListLayoutV1,

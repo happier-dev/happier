@@ -229,6 +229,7 @@ export function useSessionListSpaceChrome(
     audiences: audienceOptions,
     teamAudienceContext: viewContext,
     tags: tagOptions,
+    organizationProjectionsByServerId: organizationProjections,
     labels,
     fixedHomeServerIds: controller.fixedHomeServerIds,
     fixedAudienceKeys: controller.fixedAudienceKeys,
@@ -245,7 +246,7 @@ export function useSessionListSpaceChrome(
     baseIncludeInactive: controller.contextDefaultFilters.includeInactive ?? true,
     ...(titleMode ? { onSaveAsSpace: openSaveAs } : {}),
   }), [audienceOptions, controller, homeOptions, input.conditionValueCounts, input.filterResult,
-    input.onConditionValueCountRequest, labels, library, onOpenArchived, openSaveAs, tagOptions, titleMode, viewContext]);
+    input.onConditionValueCountRequest, labels, library, onOpenArchived, openSaveAs, organizationProjections, tagOptions, titleMode, viewContext]);
   const filter = useSessionListFilter(editorProps, filterOpen);
 
   const shortcutLabels = useKeyboardShortcutLabels();

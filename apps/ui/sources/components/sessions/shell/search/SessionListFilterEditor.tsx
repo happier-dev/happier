@@ -103,6 +103,7 @@ export type SessionListFilterEditorProps = Readonly<{
     homes: readonly SessionListFilterHomeOption[];
     audiences: readonly SessionListFilterAudienceOption[];
     tags: readonly SessionListFilterTagOption[];
+    organizationProjectionsByServerId?: Parameters<typeof useSessionListFilterLocalOptions>[4];
     /** Enables the canonical Teams directory and lazy per-Team Group producer. */
     teamAudienceContext?: SessionListViewContext;
     labels: SessionListFilterEditorCopy;
@@ -518,7 +519,8 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
     const baseIncludeInactive = props.baseIncludeInactive ?? true;
     const library = props.teamAudienceContext?.kind === 'sessionsLibrary';
     const localOptions = useSessionListFilterLocalOptions(props.homes, openedFieldId,
-        Boolean(props.filters.sections && props.filters.sections.include.length + props.filters.sections.exclude.length), library);
+        Boolean(props.filters.sections && props.filters.sections.include.length + props.filters.sections.exclude.length), library,
+        props.organizationProjectionsByServerId);
     const handleValuePickerChange = React.useCallback((request: CollectionConditionValueCountRequest | null) => {
         setOpenedFieldId(request?.fieldId ?? null);
         props.onConditionValueCountRequest?.(request);

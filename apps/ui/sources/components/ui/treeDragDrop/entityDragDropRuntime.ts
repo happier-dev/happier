@@ -667,14 +667,14 @@ export function createEntityDragDropRuntime(options: Readonly<{
             refresh();
             if (carry && !carry.dispatched && pointer && snapshot.admission?.status === 'allowed') carry.selected?.autoscroll?.(pointer);
         },
-        getDestinations: sourceId => {
+        getDestinations: (sourceId, query) => {
             const source = sources.get(sourceId);
             const item = source && readItem(source);
             if (!source || !item) return [];
             const active = startCarry(source, item, 'chooser');
             const candidates: EntityDropTarget[] = [];
             forEachCandidateTarget(active, target => {
-                if (targetCurrent(target) && itemFor(active, target) !== null) candidates.push(target);
+                if ((!query || target.id === query.targetId) && targetCurrent(target) && itemFor(active, target) !== null) candidates.push(target);
             });
             return candidates
                 .flatMap((target): EntityDropDestination[] => {
@@ -682,7 +682,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
                     if (!target.listDestinations || !matchesScope(target, offered)) {
                         return [{ targetId: target.id, admission: resolve(active, target) }];
                     }
-                    return target.listDestinations(offered).map(destination => ({
+                    return target.listDestinations(offered, query).map(destination => ({
                         ...destination, targetId: target.id,
                         admission: resolve({ ...active, destination: destination.destination }, target),
                     }));

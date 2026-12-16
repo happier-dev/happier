@@ -46,8 +46,9 @@ export function useSessionSectionMenu(
   const iconColor = actionsDisabled
     ? theme.colors.text.tertiary
     : theme.colors.text.secondary;
-  // Archive all works by the section's id, so a locked name does not stop it; a proven-empty section has nothing to archive.
-  const archiveDisabled = props.disabled === true || props.memberCount === 0;
+  // A locked display still permits archiving once the Home has supplied the subtree count.
+  const archiveCountUnavailable = props.memberCount === undefined;
+  const archiveDisabled = props.disabled === true || archiveCountUnavailable || props.memberCount === 0;
   const archiveIconColor = archiveDisabled
     ? theme.colors.text.tertiary
     : theme.colors.text.secondary;
@@ -117,6 +118,7 @@ export function useSessionSectionMenu(
               title: folder ? t('sessionsList.folderArchiveAll') : t('sessionsList.sectionArchiveAllInSection'),
               icon: <Icon name="archive" size={16} color={archiveIconColor} />,
               disabled: archiveDisabled,
+              ...(archiveCountUnavailable ? { subtitle: t('sessionsList.folderRemoveCountUnavailable') } : {}),
               category: 'remove',
             },
           ]
@@ -132,6 +134,7 @@ export function useSessionSectionMenu(
     ],
     [
       actionsDisabled,
+      archiveCountUnavailable,
       archiveDisabled,
       archiveIconColor,
       canChooseDestination,

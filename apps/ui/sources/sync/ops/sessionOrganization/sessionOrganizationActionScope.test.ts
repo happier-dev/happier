@@ -273,12 +273,23 @@ describe('Session organization Action scope', () => {
             assignments.clear();
             return { body: { deletedFolderIds: [folderId], assignmentTargetFolderId: null, affectedAssignmentCount } };
         } });
-        expect(await execute('session.folders.delete', { folderId }, context))
-            .toEqual({ ok: true, result: { folderId, removed: true, affectedAssignmentCount: 0 } });
         const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const publications: boolean[] = [];
+        const unsubscribe = getStorage().subscribe((current, previous) => {
+            if (current.sessionOrganizationFoldersByFolderKey !== previous.sessionOrganizationFoldersByFolderKey
+                || current.sessionOrganizationOptimisticRecords !== previous.sessionOrganizationOptimisticRecords)
+                publications.push(true);
+        });
+        try {
+            expect(await execute('session.folders.delete', { folderId }, context))
+                .toEqual({ ok: true, result: { folderId, removed: true, affectedAssignmentCount: 0 } });
+        } finally {
+            unsubscribe();
+        }
         const { buildSessionOrganizationServerKey } = await import('@/sync/domains/session/organization/keys');
         expect(getStorage().getState().sessionOrganizationFoldersByFolderKey[buildSessionOrganizationServerKey(serverId, 'legacy-child')])
             .toMatchObject({ parentFolderId: null, parentFolderKey: null });
+        expect(publications).toHaveLength(2);
     });
     it('admits section membership, tag-label assignment and attention through Actions before writing', async () => {
         const serverId = await home.addHome({ name: 'Info Home', serverUrl: 'https://info-home.example', accountId: 'account-a' });

@@ -5,7 +5,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
-import { useSessionListRowsByServerId, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
+import { useSessionListRowsByServerId } from '@/sync/domains/state/storage';
 import { projectSessionFolderPickerRows, projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
 import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
 import { useSessionListAgentTargetDemand } from '@/sync/domains/session/listing/useSessionListAgentTargetDemand';
@@ -56,17 +56,18 @@ export function buildSessionListFilterSectionOptions(homes: readonly SessionList
     });
 }
 
+const EMPTY_ORGANIZATION_PROJECTIONS = Object.freeze({});
+
 /** Agent choices demand current private target facts only while their value picker is open. */
 export function useSessionListFilterLocalOptions(homes: readonly SessionListFilterHomeOption[], openedFieldId: string | null,
-    hasSelectedSections: boolean, folderTree = false): Readonly<{
+    hasSelectedSections: boolean, folderTree = false,
+    organization: Readonly<Record<string, SessionOrganizationProjection>> = EMPTY_ORGANIZATION_PROJECTIONS): Readonly<{
     agents: readonly SessionListFilterAgentOption[];
     sections: readonly SessionListFilterSectionOption[];
 }> {
     const rowServerIds = React.useMemo(() => openedFieldId === 'agents' ? homes.map(home => home.serverId) : [], [homes, openedFieldId]);
     useSessionListAgentTargetDemand(rowServerIds, openedFieldId === 'agents');
-    const sectionServerIds = React.useMemo(() => openedFieldId === 'sections' || hasSelectedSections ? homes.map(home => home.serverId) : [], [homes, openedFieldId, hasSelectedSections]);
     const agentKeys = useSessionListRowsByServerId(rowServerIds, selectAgentTargets);
-    const organization = useSessionOrganizationProjections(sectionServerIds);
     return React.useMemo(() => {
         const agents = agentKeys.map(key => ({ agentTargetKey: key, label: readSessionListFilterAgentLabel(key) }));
         // A visible picked condition still needs its current name after its picker closes.

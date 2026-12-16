@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSectionSnapshotResponseFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import {
     buildSessionListIndexNodeId,
     type SessionListIndexItem,
@@ -14,6 +15,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { SessionListQueryHomeState } from '@/sync/domains/session/listing/sessionListQueryController';
 import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { storage } from '@/sync/domains/state/storageStore';
+import * as organizationViewState from '@/sync/domains/session/organization/viewState';
 
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import type { SessionListViewFilterController } from './search/useSessionListViewFilterController';
@@ -36,6 +38,7 @@ const memorySearchCalls = vi.hoisted(() => ({
     targets: [] as Array<{ sessionKey: string; serverId: string; accountId: string; sessionId: string; reasons: readonly ['transcript']; sourceMachineId: string | null }>,
 }));
 const universalSearchOpenSpy = vi.hoisted(() => vi.fn());
+const observeOrganization = vi.hoisted(() => vi.fn());
 
 vi.mock('./search/useSessionListMemorySearchAugmentation', () => ({
     SESSION_LIST_MEMORY_SEARCH_MIN_QUERY_LENGTH: 2,
@@ -99,7 +102,16 @@ installSessionShellCommonModuleMocks({
     },
     // The real store owns rows, membership and searchable text; this suite seeds it
     // through the canonical row writers rather than stubbing the projection.
-    storage: async (importOriginal) => await importOriginal(),
+    storage: async (importOriginal) => {
+        const actual = await importOriginal<typeof import('@/sync/domains/state/storage')>();
+        return {
+            ...actual,
+            useSessionOrganizationProjections(serverIds: readonly string[]) {
+                observeOrganization(serverIds);
+                return actual.useSessionOrganizationProjections(serverIds);
+            },
+        };
+    },
 });
 
 function renderableSession(id: string, name: string): SessionListRenderableSession {
@@ -299,6 +311,46 @@ async function renderMainListViewState(
 }
 
 describe('main-list contextual search structural membership', () => {
+    it('uses the pane’s organization projection when the sidebar mounts', async () => {
+        const { useSessionListPaneProjection } = await import('./useSessionListPaneProjection');
+        const { UniversalSearchRuntimeProvider } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
+        const { buildSessionListFilterHomeOptions } = await import('./search/useSessionListViewFilterController');
+        const base = buildFilterController();
+        const filterController = buildFilterController({
+            pagingHomes: base.queryHomes,
+            homeOptions: buildSessionListFilterHomeOptions([HOME, TEAM_HOME]),
+        });
+        storage.getState().applySessionOrganizationSnapshot(TEAM_HOME,
+            createSectionSnapshotResponseFixture({ folderId: 'studio-section', name: 'Studio' }).snapshot);
+        let paneState: VisibleSessionListPaneState | undefined;
+        const renderCounts: Array<{ projections: number; observations: number }> = [];
+        const build = vi.spyOn(organizationViewState, 'buildSessionOrganizationListViewStateForServers');
+
+        function Sidebar() {
+            const priorBuilds = build.mock.calls.length;
+            const priorObservers = observeOrganization.mock.calls.length;
+            const pane = useSessionListPaneProjection('persisted', filterController);
+            paneState = pane;
+            useSessionListViewStateFromPaneState('persisted', pane, filterController, { pathname: '/' });
+            renderCounts.push({ projections: build.mock.calls.length - priorBuilds, observations: observeOrganization.mock.calls.length - priorObservers });
+            return null;
+        }
+
+        const screen = await renderScreen(
+            <UniversalSearchRuntimeProvider value={{ open: universalSearchOpenSpy, buildCommands: () => [] } as never}>
+                <Sidebar />
+            </UniversalSearchRuntimeProvider>,
+        );
+        try {
+            expect.soft(renderCounts[0]).toEqual({ projections: 1, observations: 1 });
+            expect(paneState?.organizationProjectionsByServerId?.[TEAM_HOME]?.foldersById['studio-section']).toBeDefined();
+        } finally {
+            await screen.unmount();
+            build.mockRestore();
+            storage.getState().clearSessionOrganizationForServer(TEAM_HOME);
+        }
+    });
+
     beforeEach(() => {
         memorySearchCalls.lastEligibleSessionIds = undefined;
         memorySearchCalls.searchedServerIds = [];

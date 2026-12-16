@@ -30,6 +30,8 @@ export type VisibleSessionListPaneState = Readonly<{
     filterAttentionSupplementEntityIds?: ReadonlySet<string>;
     hasHiddenInactiveSessions: boolean;
     folderProjection?: VisibleSessionListViewState['folderProjection'];
+    organizationListViewState?: VisibleSessionListViewState['organizationListViewState'];
+    workspaceRefs?: VisibleSessionListViewState['workspaceRefs'];
     organizationProjectionsByServerId?: VisibleSessionListViewState['organizationProjectionsByServerId'];
     folderFeatureEnabledServerIds: VisibleSessionListViewState['folderFeatureEnabledServerIds'];
     showLoading: boolean;
@@ -53,6 +55,7 @@ export type VisibleSessionListPaneStateOptions = Readonly<{
     includeNeedsYouEverywhere?: boolean;
     fixedTeam?: VisibleSessionListViewStateOptions['fixedTeam'];
     queryHomes?: VisibleSessionListSourceStateOptions['queryHomes'];
+    organizationFilterHomes?: VisibleSessionListViewStateOptions['organizationFilterHomes'];
     emptyQuerySelectionComplete?: boolean;
     corpusStorage?: 'active' | 'archived';
     workFilter?: SessionListFilterV1;
@@ -110,7 +113,7 @@ export function useVisibleSessionListPaneState(
     const { summary: ordinarySummary } = useVisibleSessionListSummaryState(
         storageFilter, options.sessionListSurfaceDataActive !== false && !options.queryOnly,
     );
-    const { visibleSessionListIndex, folderProjection, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
+    const { visibleSessionListIndex, folderProjection, organizationListViewState, workspaceRefs, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
         layout: options.layout,
         conditionValueCountRequest: options.sessionListSurfaceDataActive === false ? undefined : conditionValueCountRequest ?? undefined,
         collapseContextKey: options.collapseContextKey,
@@ -123,6 +126,7 @@ export function useVisibleSessionListPaneState(
         includeNeedsYouEverywhere: options.includeNeedsYouEverywhere,
         fixedTeam: options.fixedTeam,
         queryHomes: options.queryHomes,
+        organizationFilterHomes: options.organizationFilterHomes,
         emptyQuerySelectionComplete: options.emptyQuerySelectionComplete,
         corpusStorage: options.corpusStorage,
         workFilter: options.workFilter,
@@ -187,6 +191,8 @@ export function useVisibleSessionListPaneState(
         filterAttentionSupplementEntityIds,
         hasHiddenInactiveSessions,
         folderProjection,
+        organizationListViewState,
+        workspaceRefs,
         organizationProjectionsByServerId,
         folderFeatureEnabledServerIds,
         // Query loading stays inside the mounted canonical list so search focus,
@@ -199,5 +205,5 @@ export function useVisibleSessionListPaneState(
         query,
         queryPresentation,
         workflowRunWindow,
-    }), [availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, organizationProjectionsByServerId, query, queryActive, queryPresentation, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow]);
+    }), [availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, queryActive, queryPresentation, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow, workspaceRefs]);
 }

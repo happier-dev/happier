@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { SelectionList, type SelectionListOption, type SelectionListStep } from '@/components/ui/selectionList';
-import { rankOptionsByQuery } from '@/components/ui/selectionList/SelectionListRenderPlan';
 import { Modal } from '@/modal';
 import type { SectionAddress, SessionSection } from '@/sync/domains/session/organization/sections';
 import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
@@ -99,7 +98,7 @@ export function buildSessionFolderMoveSelectionStep(params: Readonly<{
             });
             return {
                 kind: 'static', id: `folders:${index}`, ...(group.title ? { title: group.title } : {}), options,
-                filterOptions: (query: string) => rankOptionsByQuery(matches, query),
+                searchOptions: matches,
             };
         }),
     };

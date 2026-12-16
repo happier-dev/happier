@@ -1,7 +1,8 @@
-import { createContext, createElement, use, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, createElement, use, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
+import { entityDragKindV1 } from '@happier-dev/protocol/plugins/ui';
 import { createEntityDragDropRuntime } from './entityDragDropRuntime';
-import type { EntityDragDropRuntime, EntityDragDropSnapshot, EntityDragSource, EntityDropDestination, EntityDropTarget } from './entityDragDropTypes';
+import type { EntityDragDropRuntime, EntityDragDropSnapshot, EntityDragSource, EntityDropDestination, EntityDropDestinationQuery, EntityDropTarget } from './entityDragDropTypes';
 
 // Every mounted consumer in this UI realm uses this owner, including hosted plugin adapters.
 const realmRuntime = createEntityDragDropRuntime();
@@ -85,10 +86,8 @@ export function useEntityDragDropRuntime(): EntityDragDropRuntime {
     }
 }
 
-const NOOP_UNSUBSCRIBE = () => {};
 const EMPTY_DESTINATIONS: readonly EntityDropDestination[] = Object.freeze([]);
 const IDLE_PHASE: EntityDragDropSnapshot['phase'] = 'idle';
-const getServerEmptyKey = () => '';
 const getServerIdlePhase = (): EntityDragDropSnapshot['phase'] => IDLE_PHASE;
 const getServerNullSnapshot = (): EntityDragDropSnapshot | null => null;
 
@@ -113,38 +112,39 @@ export function useEntityDragPointer(runtime: EntityDragDropRuntime = realmRunti
 }
 
 /** Only an open chooser observes destination semantics; pointer frames do not rerender its host. */
-export function useEntityDragDestinations(runtime: EntityDragDropRuntime, sourceId: string, enabled: boolean) {
-    const subscribe = useCallback((listener: () => void) => {
-        if (!enabled) return NOOP_UNSUBSCRIBE;
-        if (!runtime.subscribeDestinations) return runtime.subscribe(listener);
-        const stopDestinations = runtime.subscribeDestinations(listener);
-        if (!runtime.subscribeSource) return stopDestinations;
+export function useEntityDragDestinations(runtime: EntityDragDropRuntime, sourceId: string, enabled: boolean, query?: EntityDropDestinationQuery) {
+    const [destinations, setDestinations] = useState(EMPTY_DESTINATIONS);
+    useLayoutEffect(() => {
+        if (!enabled) {
+            setDestinations(EMPTY_DESTINATIONS);
+            return;
+        }
+        const update = () => setDestinations(runtime.getDestinations(sourceId, query));
+        if (!runtime.subscribeDestinations) {
+            const unsubscribe = runtime.subscribe(update);
+            update();
+            return unsubscribe;
+        }
         let lastSnapshot = runtime.getSnapshot();
-        const stopSource = runtime.subscribeSource(sourceId, () => {
+        // The general chooser also accepts destinations for the source's enclosing item.
+        const kind = query && lastSnapshot.item ? entityDragKindV1(lastSnapshot.item) : undefined;
+        const stopDestinations = runtime.subscribeDestinations(update, kind);
+        const stopSource = runtime.subscribeSource?.(sourceId, () => {
             const nextSnapshot = runtime.getSnapshot();
-            // Pointer-hover target/admission changes within the same carry do not alter chooser destinations;
-            // source mount/unmount (same snapshot ref) or phase/source/item transitions still refresh them.
-            if (nextSnapshot !== lastSnapshot
-                && nextSnapshot.phase === lastSnapshot.phase
-                && nextSnapshot.sourceId === lastSnapshot.sourceId
-                && nextSnapshot.item === lastSnapshot.item) {
-                lastSnapshot = nextSnapshot;
-                return;
-            }
+            const sourceChanged = nextSnapshot === lastSnapshot
+                || nextSnapshot.phase !== lastSnapshot.phase
+                || nextSnapshot.sourceId !== lastSnapshot.sourceId
+                || nextSnapshot.item !== lastSnapshot.item;
             lastSnapshot = nextSnapshot;
-            listener();
+            if (sourceChanged) update();
         });
+        update();
         return () => {
             stopDestinations();
-            stopSource();
+            stopSource?.();
         };
-    }, [runtime, sourceId, enabled]);
-    const getSnapshot = useCallback(
-        () => (enabled ? JSON.stringify(runtime.getDestinations(sourceId)) : ''),
-        [runtime, sourceId, enabled],
-    );
-    const key = useSyncExternalStore(subscribe, getSnapshot, getServerEmptyKey);
-    return useMemo(() => (enabled ? runtime.getDestinations(sourceId) : EMPTY_DESTINATIONS), [runtime, sourceId, enabled, key]);
+    }, [runtime, sourceId, enabled, query]);
+    return enabled ? destinations : EMPTY_DESTINATIONS;
 }
 
 export function useEntityDragSourceState(runtime: EntityDragDropRuntime, sourceId: string) {

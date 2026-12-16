@@ -1086,6 +1086,44 @@ Search extends it narrowly:
   and never as a global error. Raw scores from different providers are never
   compared or displayed as one ranking.
 
+### Show more choices while searching
+
+App pickers can give a static section a compact set of `options` for browsing
+and a larger set of `searchOptions` for a nonempty query. Include every row that
+should match in `searchOptions`. The search-enabled App `SelectionList` ranks
+and activates the results. A section with its own `filterOptions` supplies its
+own results. The [Move to sheet](../apps/ui/sources/components/sessions/shell/move-sheet/SessionListMoveSheet.tsx)
+uses this pattern for available and unavailable destinations.
+
+This App picker opens with Quick review. Typing `release` reveals Release
+review, which opens through the same selection handler. Clearing the search
+restores the compact list.
+
+```tsx
+import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
+
+const quickReview = { id: 'quick-review', label: 'Quick review' };
+const reviewTemplateStep: SelectionListStep = {
+  id: 'choose-review-template',
+  inputMode: 'search',
+  inputPlaceholder: 'Search review templates',
+  sections: [{
+    kind: 'static',
+    id: 'review-templates',
+    title: 'Review templates',
+    options: [quickReview],
+    searchOptions: [quickReview, { id: 'release-review', label: 'Release review' }],
+  }],
+};
+
+function ReviewTemplatePicker({ openTemplate, close }: {
+  openTemplate: (id: string) => void;
+  close: () => void;
+}) {
+  return <SelectionList rootStep={reviewTemplateStep} onSelect={openTemplate} onRequestClose={close} />;
+}
+```
+
 ## Plugin search providers
 
 Plugins declare `contributes.searchProviders` with a minimal descriptor

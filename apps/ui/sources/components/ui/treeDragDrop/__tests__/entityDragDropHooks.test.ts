@@ -112,3 +112,29 @@ it('a target retargeted to another Account cannot execute before passive registr
     expect(await released).toBeNull();
     expect(effects).toEqual([]);
 });
+
+it('refreshes an open plugin chooser when an enclosing-page destination mounts and leaves', async () => {
+    const runtime = createEntityDragDropRuntime();
+    const scope = { serverId: 'home', accountId: 'account' };
+    runtime.registerSource({ id: 'entry', scope, isCurrent: () => true,
+        getItem: () => ({ kind: 'plugin', scope, contribution: { pluginId: 'acme.triage', localId: 'entry' }, reference: { id: 'e-42' } }),
+        getEnclosingItem: () => ({ kind: 'destination', scope, href: '/plugins/acme.triage/inbox/entry/e-42' }) });
+    const hook = await renderHook(() => useEntityDragChooser(runtime, 'entry'));
+    try {
+        act(() => hook.getCurrent().onOpenChange(true));
+        expect(hook.getCurrent().destinations.map(entry => entry.targetId)).not.toContain('pane');
+        let unregister!: () => void;
+        act(() => {
+            unregister = runtime.registerTarget({ id: 'pane', scope, acceptedKinds: ['destination'], getBounds: () => null,
+                listDestinations: () => [{ destination: null, label: 'Open page' }],
+                resolve: () => ({ status: 'allowed', effect: { actionId: 'workspace.tabs.open', input: {},
+                    preview: { verb: 'Open', target: 'Pane' } } }), execute: async () => ({ status: 'applied' }) });
+        });
+        expect(hook.getCurrent().destinations.map(entry => entry.targetId)).toContain('pane');
+        act(unregister);
+        expect(hook.getCurrent().destinations.map(entry => entry.targetId)).not.toContain('pane');
+    } finally {
+        act(() => hook.getCurrent().onOpenChange(false));
+        await hook.unmount();
+    }
+});

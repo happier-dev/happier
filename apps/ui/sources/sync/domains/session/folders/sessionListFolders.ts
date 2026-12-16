@@ -1,3 +1,6 @@
+import { createSessionFolderSiblingIdentityV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionListLayoutChoice } from '@/sync/domains/session/listing/sessionListLayout';
 
@@ -16,9 +19,7 @@ import type {
     SessionFolderWorkspaceRefV1,
 } from './types';
 import {
-    buildNormalizedSessionFolderWorkspaceRefKey,
     buildSessionFolderWorkspaceRefKey,
-    readSessionListHeaderProjectRef,
     resolveDurableWorkspaceRefForSessionListHeader,
 } from './workspaceRefs';
 
@@ -272,15 +273,15 @@ function hasAnyCollapsedEntry(record: Readonly<Record<string, boolean>>): boolea
 export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
     source: ReadonlyArray<SessionListIndexItem>;
     folders: SessionFolderList;
+    workspaceRefs?: readonly WorkspaceRefV1[];
     assignmentsBySessionKey: Readonly<Record<string, string | null | undefined>>;
     collapsedGroupKeys: Readonly<Record<string, boolean>>;
 }>): SessionListFolderTreeProjection {
     const out: SessionListIndexItem[] = [];
 
-
     // Pre-index all folders once in O(F) instead of scanning all F folders per group in O(G * F).
     const folderByIdByServer = new Map<string, Map<string, SessionFolderListItem>>();
-    const foldersByWorkspaceKey = new Map<string, SessionFolderListItem[]>();
+    const projectFolders: SessionFolderListItem[] = [];
     const unlockedWorkspaceNullByServer = new Map<string, SessionFolderListItem[]>();
     const sectionMembersByServer = new Map<string, Map<string, Extract<SessionListIndexItem, { type: 'session' }>[]>>();
 
@@ -295,15 +296,7 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
         serverMap.set(folder.id, folder);
 
         if (folder.workspace) {
-            const workspaceKey = buildNormalizedSessionFolderWorkspaceRefKey(folder.workspace);
-            if (workspaceKey !== null) {
-                let bucket = foldersByWorkspaceKey.get(workspaceKey);
-                if (!bucket) {
-                    bucket = [];
-                    foldersByWorkspaceKey.set(workspaceKey, bucket);
-                }
-                bucket.push(folder);
-            }
+            projectFolders.push(folder);
         } else {
             let bucket = unlockedWorkspaceNullByServer.get(folder.serverId);
             if (!bucket) {
@@ -350,6 +343,16 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
         for (const node of tree.rootNodes) pushFolderNode(node, context);
     }
     const groups = splitProjectGroups(unfiled);
+    const observedCheckouts = groups.flatMap(({ header, workspace }) => header?.headerKind === 'project' && header.projectKey
+        ? [{ workspace, project: header.projectKey }] : []);
+    const siblingIdentity = createSessionFolderSiblingIdentityV1(params.workspaceRefs, workspaceRefResolutionContextV1(), observedCheckouts);
+    const foldersByWorkspaceKey = new Map<string, SessionFolderListItem[]>();
+    for (const folder of projectFolders) {
+        const key = siblingIdentity(folder.serverId, null, folder.workspace);
+        const bucket = foldersByWorkspaceKey.get(key);
+        if (bucket) bucket.push(folder);
+        else foldersByWorkspaceKey.set(key, [folder]);
+    }
 
     for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
         const group = groups[groupIndex]!;
@@ -362,9 +365,8 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
         const groupWorkspace = group.workspace;
         const groupServerId = groupWorkspace.serverId;
         const headerServerId = group.header.serverId;
-        const workspaces = [groupWorkspace, group.header.workspace, readSessionListHeaderProjectRef(group.header)];
-        const workspaceKeys = new Set(workspaces.map(buildNormalizedSessionFolderWorkspaceRefKey).filter(key => key !== null));
-        const tree = buildSessionFolderTreeFromFilteredFolders([...workspaceKeys].flatMap(key => foldersByWorkspaceKey.get(key) ?? EMPTY_FOLDER_ITEMS));
+        const workspaceKey = siblingIdentity(headerServerId ?? groupServerId, null, group.header.projectKey ?? groupWorkspace);
+        const tree = buildSessionFolderTreeFromFilteredFolders(foldersByWorkspaceKey.get(workspaceKey) ?? EMPTY_FOLDER_ITEMS);
         const knownFolderIds = tree.nodesById;
 
         const sessionsByFolderId = new Map<string, Array<Extract<SessionListIndexItem, { type: 'session' }>>>();
@@ -426,6 +428,7 @@ export function resolveFolderAwareSessionListSourceForLayout(params: Readonly<{
     foldersFeatureEnabled: boolean;
     folderViewModeV1: unknown;
     folders: SessionFolderList;
+    workspaceRefs?: readonly WorkspaceRefV1[];
     assignmentsBySessionKey: Readonly<Record<string, string | null | undefined>>;
     collapsedGroupKeys: Readonly<Record<string, boolean>>;
 }>): FolderAwareSessionListIndexResult {

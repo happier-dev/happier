@@ -45,6 +45,8 @@ export type EntityDropSemanticDestination = Readonly<{
 type EntityDropTargetScope =
     | Readonly<{ scope: EntityDragScopeV1; scopeMode?: 'target' }>
     | Readonly<{ scopeMode: 'source'; scope?: never }>;
+export type EntityDropDestinationQuery = Readonly<{ targetId: string; purpose: 'folder-placement' }>;
+
 export type EntityDropTarget = EntityDropTargetScope & Readonly<{
     id: string;
     acceptedKinds: readonly EntityDragKindV1[];
@@ -66,7 +68,7 @@ export type EntityDropTarget = EntityDropTargetScope & Readonly<{
     containsPointer?: (pointer: WindowPointer, bounds: WindowBounds) => boolean;
     isCurrent?: () => boolean;
     /** Current domain destinations, including virtualized/unmounted rows. Admission stays in resolve. */
-    listDestinations?: (item: EntityDragItemV1) => readonly EntityDropSemanticDestination[];
+    listDestinations?: (item: EntityDragItemV1, query?: EntityDropDestinationQuery) => readonly EntityDropSemanticDestination[];
     resolve: (context: EntityDropResolveContext) => EntityDropAdmissionV1;
     /** Local identity of an admitted discrete place. Null keeps continuous movement quiet inside this target. */
     getDestinationKey?: (context: EntityDropResolveContext, admission: Extract<EntityDropAdmissionV1, { status: 'allowed' }>) => string | null;
@@ -124,7 +126,7 @@ export type EntityDragDropRuntime = Readonly<{
     /** Scroll/layout owners refresh native target coordinates for the current pointer carry. */
     refreshMeasurements: () => Promise<void>;
     autoscroll: () => void;
-    getDestinations: (sourceId: string) => readonly EntityDropDestination[];
+    getDestinations: (sourceId: string, query?: EntityDropDestinationQuery) => readonly EntityDropDestination[];
     perform: (sourceId: string, targetId: string, destination?: PluginUiJsonValueV1, input?: 'chooser' | 'action') => Promise<EntityDropOutcomeV1 | null>;
     getSnapshot: () => EntityDragDropSnapshot;
     subscribe: (listener: () => void) => () => void;

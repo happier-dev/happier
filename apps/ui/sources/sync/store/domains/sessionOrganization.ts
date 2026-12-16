@@ -116,7 +116,7 @@ export type SessionOrganizationDomain = {
     upsertSessionOrganizationLabelOptimistic: (serverId: string, label: UiSessionOrganizationLabel) => string;
     deleteSessionOrganizationLabelOptimistic: (serverId: string, labelKind: UiSessionOrganizationLabel['labelKind'], scopeKey: string) => string;
     applySessionOrganizationOrderEntriesOptimistic: (serverId: string, entries: readonly SessionOrganizationOrderEntry[]) => string;
-    reconcileSessionOrganizationFolderDelete: (serverId: string, deletedFolderIds: readonly string[], assignmentTargetFolderId: string | null, assignmentTargetFolderKey?: string | null) => void;
+    confirmSessionOrganizationFolderDelete: (serverId: string, recordId: string, deletedFolderIds: readonly string[], assignmentTargetFolderId: string | null, assignmentTargetFolderKey?: string | null) => void;
     reconcileSessionOrganizationTagDelete: (serverId: string, tagId: string) => void;
     rollbackSessionOrganizationOptimistic: (recordId: string) => void;
     commitSessionOrganizationOptimistic: (recordId: string) => void;
@@ -1213,19 +1213,25 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
             }) as Partial<S>);
             return record.id;
         },
-        reconcileSessionOrganizationFolderDelete: (serverId, deletedFolderIds, assignmentTargetFolderId, assignmentTargetFolderKey) => {
+        confirmSessionOrganizationFolderDelete: (serverId, recordId, deletedFolderIds, assignmentTargetFolderId, assignmentTargetFolderKey) => {
             const deletedFolders = new Set(
                 deletedFolderIds.map((folderId) => String(folderId ?? '').trim()).filter(Boolean),
             );
-            if (deletedFolders.size === 0) return;
             set((state) => {
+                const records = removeRecordKeys(state.sessionOrganizationOptimisticRecords, [recordId]);
+                if (deletedFolders.size === 0) {
+                    return records === state.sessionOrganizationOptimisticRecords
+                        ? state : { sessionOrganizationOptimisticRecords: records } as Partial<S>;
+                }
+                const folders = removeRecordKeys(state.sessionOrganizationFoldersByFolderKey,
+                    [...deletedFolders].map(folderId => buildSessionOrganizationServerKey(serverId, folderId)));
                 const updates: Array<readonly [string, SessionOrganizationFolderAssignmentEntry]> = [];
                 const parentKey = assignmentTargetFolderId === null ? null
                     : state.sessionOrganizationFoldersByFolderKey[buildSessionOrganizationServerKey(serverId, assignmentTargetFolderId)]?.folderKey
                         ?? assignmentTargetFolderKey;
                 const folderUpdates: Array<readonly [string, UiSessionOrganizationFolder]> = [];
                 if (parentKey !== undefined) {
-                    for (const [key, folder] of Object.entries(state.sessionOrganizationFoldersByFolderKey)) {
+                    for (const [key, folder] of Object.entries(folders)) {
                         if (key !== buildSessionOrganizationServerKey(serverId, folder.folderId)
                             || folder.parentFolderId === null || !deletedFolders.has(folder.parentFolderId)) continue;
                         folderUpdates.push([key, { ...folder, parentFolderId: assignmentTargetFolderId, parentFolderKey: parentKey }]);
@@ -1237,14 +1243,15 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                         || !deletedFolders.has(assignment.folderId)) continue;
                     updates.push([key, { sessionId: assignment.sessionId, folderId: assignmentTargetFolderId }] as const);
                 }
-                if (updates.length === 0 && folderUpdates.length === 0) return state;
+                const assignments = mergeRecordEntries(state.sessionOrganizationFolderAssignmentsBySessionKey, updates);
+                const nextFolders = mergeRecordEntries(folders, folderUpdates);
+                if (records === state.sessionOrganizationOptimisticRecords
+                    && assignments === state.sessionOrganizationFolderAssignmentsBySessionKey
+                    && nextFolders === state.sessionOrganizationFoldersByFolderKey) return state;
                 return {
-                    sessionOrganizationFolderAssignmentsBySessionKey: updates.length
-                        ? mergeRecordEntries(state.sessionOrganizationFolderAssignmentsBySessionKey, updates)
-                        : state.sessionOrganizationFolderAssignmentsBySessionKey,
-                    sessionOrganizationFoldersByFolderKey: folderUpdates.length
-                        ? mergeRecordEntries(state.sessionOrganizationFoldersByFolderKey, folderUpdates)
-                        : state.sessionOrganizationFoldersByFolderKey,
+                    sessionOrganizationOptimisticRecords: records,
+                    sessionOrganizationFolderAssignmentsBySessionKey: assignments,
+                    sessionOrganizationFoldersByFolderKey: nextFolders,
                 } as Partial<S>;
             });
         },

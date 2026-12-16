@@ -86,6 +86,7 @@ export type UseSessionListRowInteractionsInput = Readonly<{
     folderActionsEnabled: boolean;
     isFolderActionsEnabledForServerId: (serverId: string | null | undefined) => boolean;
     sessionSections: readonly SessionSection[];
+    workspaceRefs?: SessionListBaseCommitContext['workspaceRefs'];
     spaceMembershipTargets?: SessionListBaseCommitContext['spaceMembershipTargets'];
     spaceMembershipSourceSpaceId?: SessionListBaseCommitContext['spaceMembershipSourceSpaceId'];
     sessionTagIdsBySessionKey?: SessionListBaseCommitContext['sessionTagIdsBySessionKey'];
@@ -185,11 +186,13 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const workspaceOrderRef = React.useRef(input.currentWorkspaceOrderMap);
     workspaceOrderRef.current = input.currentWorkspaceOrderMap;
     const sectionsRef = React.useRef(input.sessionSections);
+    const workspaceRefsRef = React.useRef(input.workspaceRefs);
     const sessionSectionsByFolderKey = React.useMemo(() => new Map(input.sessionSections.map(section => [
         buildSessionOrganizationServerKey(section.address.serverId, section.address.sectionId), section,
     ])), [input.sessionSections]);
     const sectionsByFolderKeyRef = React.useRef(sessionSectionsByFolderKey);
     sectionsRef.current = input.sessionSections;
+    workspaceRefsRef.current = input.workspaceRefs;
     sectionsByFolderKeyRef.current = sessionSectionsByFolderKey;
     const spaceMembershipTargetsRef = React.useRef(input.spaceMembershipTargets);
     spaceMembershipTargetsRef.current = input.spaceMembershipTargets;
@@ -406,6 +409,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             latestItems: listItemsRef.current,
             latestTree: latestTreeRef.current,
             sessionSections: sectionsRef.current,
+            workspaceRefs: workspaceRefsRef.current,
             sessionSectionsByFolderKey: sectionsByFolderKeyRef.current,
             spaceMembershipTargets: spaceMembershipTargetsRef.current,
             spaceMembershipSourceSpaceId: spaceMembershipSourceSpaceIdRef.current,

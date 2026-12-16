@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { EntityDragCarry, EntityDragDropRuntime, EntityDropDestination } from './entityDragDropTypes';
+import type { EntityDragCarry, EntityDragDropRuntime, EntityDropDestination, EntityDropDestinationQuery } from './entityDragDropTypes';
 import { useEntityDragDestinations, useEntityDragSourceState } from './entityDragDropHooks';
 import { t } from '@/text';
 
@@ -21,17 +21,17 @@ export function isComposerEntityDropDestination(destination: EntityDropDestinati
 }
 
 /** Keep one staged carry through async admission and selection; dismiss never dispatches it. */
-export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: string, onApplied?: () => void) {
+export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: string, onApplied?: () => void, query?: EntityDropDestinationQuery) {
     const [open, setOpen] = useState(false);
     const state = useEntityDragSourceState(runtime, sourceId);
-    const currentDestinations = useEntityDragDestinations(runtime, sourceId, open && state.phase === 'carrying');
+    const currentDestinations = useEntityDragDestinations(runtime, sourceId, open && state.phase === 'carrying', query);
     const destinations = useMemo(() => {
-        if (!open || state.phase !== 'carrying' || currentDestinations.some(isComposerEntityDropDestination)) return currentDestinations;
+        if (query || !open || state.phase !== 'carrying' || currentDestinations.some(isComposerEntityDropDestination)) return currentDestinations;
         const item = runtime.getSnapshot().item;
         if (!item || !COMPOSER_MENTIONABLE_ENTITY_KINDS.has(item.kind)) return currentDestinations;
         return [...currentDestinations, { targetId: 'unavailable-composer', label: t('entityDragDrop.composer.mentionInComposer'),
             admission: { status: 'refused' as const, reason: { code: 'composerUnavailable', message: t('entityDragDrop.composer.unavailable') } } }];
-    }, [currentDestinations, open, runtime, state.phase]);
+    }, [currentDestinations, open, query, runtime, state.phase]);
     const carry = useRef<EntityDragCarry | null>(null);
     const applied = useRef(onApplied); applied.current = onApplied;
     const onOpenChange = useCallback((value: boolean) => {

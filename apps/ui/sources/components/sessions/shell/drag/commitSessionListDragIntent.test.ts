@@ -1,7 +1,8 @@
 import { renderSessionFolderTreeFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexFromViewData, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListViewData } from '@/sync/domains/session/listing/sessionListViewData';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { ENTITY_DROP_UNCHANGED_CODES } from '@/components/ui/treeDragDrop/entityDropNoChange';
 import type { SessionFolderWorkspaceRefV1, SessionFoldersV1 } from '@/sync/domains/session/folders';
@@ -359,6 +360,68 @@ describe('Account section destinations', () => {
         expect(reorderSessionSection.mock.calls).toEqual([[{ serverId: 'server-a', sectionId: 'moved', beforeSectionId: 'hidden' }]]);
     });
 
+    it('keeps a retained nested folder filed under its observed Project before the checkout census arrives', () => {
+        const serverId = 'server-a';
+        const projectKey = { serverId, projectKey: 'project-a' };
+        const source = buildSessionListIndexFromViewData(buildSessionListViewData({
+            filed: createSessionListRenderableSessionFixture({ id: 'filed', createdAt: 1, ownerAccountId: 'viewer',
+                projectKey: projectKey.projectKey, metadata: { machineId: 'machine-a', path: '/repo/a' } }),
+        }, {}, {
+            layoutV1: 'projects', serverScope: { serverId }, viewerAccountId: 'viewer', workspaceRefsServerId: serverId,
+            workspaceRefs: [{ id: 'checkout', serverId, machineId: 'machine-a', rootPath: '/repo/a',
+                projectKey: projectKey.projectKey, createdAtMs: 1 }],
+        })) ?? [];
+        expect(source).toContainEqual(expect.objectContaining({ headerKind: 'project', projectKey,
+            workspaceScopeHint: { serverId, rootPath: '/repo/a', machineId: 'machine-a' } }));
+        const section = (sectionId: string, parentId: string | null) => ({
+            address: { serverId, sectionId }, parentId, project: workspaceA, sortKey: null,
+            display: { status: 'available' as const, value: { name: sectionId, icon: null } },
+        });
+        const folderTree = {
+            source,
+            sections: [section('release', null), section('hotfixes', 'release')],
+            assignmentsBySessionKey: { [buildSessionFolderAssignmentKey(serverId, 'filed')]: 'hotfixes' },
+        };
+        const { items } = renderSessionFolderTreeFixture(folderTree);
+        expect(items.filter(item => item.type === 'session' || (item.type === 'header' && (item.headerKind === 'project' || item.headerKind === 'folder')))).toEqual([
+            expect.objectContaining({ headerKind: 'project', projectKey }),
+            expect.objectContaining({ headerKind: 'folder', folderId: 'release', folderDepth: 0 }),
+            expect.objectContaining({ headerKind: 'folder', folderId: 'hotfixes', folderDepth: 1 }),
+            expect.objectContaining({ sessionId: 'filed', folderId: 'hotfixes', folderDepth: 2 }),
+        ]);
+        const successor = renderSessionFolderTreeFixture({ ...folderTree, workspaceRefs: [{
+            id: 'checkout', serverId, machineId: 'machine-a', rootPath: '/repo/a', projectKey: 'other-project', createdAtMs: 1,
+        }] });
+        expect(successor.items.some(item => item.type === 'header' && item.headerKind === 'folder')).toBe(false);
+    });
+
+    it('resolves a Project after-edge through retained checkout and qualified Project siblings', async () => {
+        const serverId = 'server-a';
+        const projectKey = { serverId, projectKey: 'project-a' };
+        const project = { t: 'workspaceRef' as const, serverId, workspaceRefId: projectKey.projectKey };
+        const workspaceRefs = [{ ...workspaceA, id: 'checkout-a', machineId: 'machine-a', serverId,
+            projectKey: projectKey.projectKey, createdAtMs: 1 }];
+        const sections = ['moved', 'imported', 'next'].map((sectionId, index) => ({
+            address: { serverId, sectionId }, project: sectionId === 'imported' ? workspaceA : project,
+            display: { status: 'available' as const, value: { name: sectionId, icon: null } }, sortKey: `a${index}`,
+        }));
+        const fixture = { source: [{ ...projectHeader(), projectKey }], sections, workspaceRefs, assignmentsBySessionKey: {} };
+        const latestItems = renderSessionFolderTreeFixture(fixture).items;
+        expect(latestItems.flatMap(item => item.type === 'header' && item.folderId ? [item.folderId] : []))
+            .toEqual(['moved', 'imported', 'next']);
+        const reorderSessionSection = vi.fn(async () => {});
+        const overrides = { latestItems, workspaceRefs, reorderSessionSection, sessionSections: sections };
+        const { context } = makeContext(overrides);
+        const tree = buildSessionListTreeRows({ items: latestItems });
+        const source = tree.rowMetadataById.get(treeRowId.folder(serverId, 'moved'))!;
+        expect(await commitSessionListDragIntent({ context, intent: {
+            ...sectionIntent(), sourceRowId: source.rowId, sourceKind: 'container',
+            instructionKind: 'reorder-after', targetRowId: treeRowId.folder(serverId, 'imported'),
+            containerId: source.containerId, depth: 0, edge: 'bottom',
+        } })).toEqual({ ok: true });
+        expect(reorderSessionSection.mock.calls).toEqual([[{ serverId, sectionId: 'moved', beforeSectionId: 'next' }]]);
+    });
+
     it('admits the same section through pointer and staged keyboard movement', async () => {
         const latestItems = [section, projectHeader(), sessionItem('root-a', projectGroupKey, null, 0)];
         const tree = buildSessionListTreeRows({ items: latestItems, rowBoundsById: new Map([
@@ -571,6 +634,19 @@ describe('admitted session-list destination identity', () => {
 });
 
 describe('session list chooser destinations independent of folder presentation', () => {
+    it('produces only filing destinations for a Session Move to in a populated Project', () => {
+        const scope = { serverId: 'server-a', accountId: 'account' };
+        const item = { kind: 'session' as const, scope, address: { serverId: scope.serverId, sessionId: 'root-a' } };
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true,
+            latestItems: [...items(), ...Array.from({ length: 10 }, (_, index) => sessionItem(`other-${index}`, projectGroupKey, null, 0))] });
+        const preview = vi.fn(() => ({ verb: 'Move row', target: 'Project' }));
+        const read = { item, context, preview, folderPlacementOnly: true,
+            folderPreview: (name: string | null) => ({ verb: 'File', target: name ?? 'Project' }) };
+        const destinations = listSessionListEntityDropDestinations(read);
+        expect.soft(preview.mock.calls.length).toBe(0);
+        expect(destinations.map(entry => readSessionListFolderAssignmentDestination(entry.destination)))
+            .toEqual([null, 'folder-a', 'folder-b'].map(folderId => expect.objectContaining({ folderId })));
+    });
     it('offers Space membership independently of hierarchy and preserves exact catalog scope', () => {
         const scope = { serverId: 'server-a', accountId: 'account' };
         const spaceSettingsTarget = { serverId: 'catalog-home', accountId: 'catalog-account' };

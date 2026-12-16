@@ -42,7 +42,7 @@ export function filterSelectionListSections(
             continue;
         }
         const matchedOptions = section.filterOptions?.(normalized) ?? rankOptionsByQuery(
-            section.options,
+            section.searchOptions ?? section.options,
             normalized,
             section.disableSubtitleRanking === true,
         );

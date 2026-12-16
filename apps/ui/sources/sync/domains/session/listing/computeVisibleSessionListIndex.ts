@@ -56,7 +56,8 @@ import { buildProjectGroupDisplayIndex, projectGroupIdentityKey } from '@/sync/d
 import { buildSessionProjectGroupingIdentity, resolveSessionProjectGroupingKeyParts, sessionProjectGroupingIdentityKey } from './sessionListProjectGroupingKeys';
 import { buildSessionWorkspaceFallbackOrderKey, readSessionWorkspaceFallbackIdentity } from './sessionWorkspaceOrderKeys';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
-import { buildSessionFolderWorkspaceRefKey, normalizeSessionFolderWorkspaceRef } from '@/sync/domains/session/folders/workspaceRefs';
+import { createSessionFolderWorkspaceIdentityV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { normalizeSessionFolderWorkspaceRef } from '@/sync/domains/session/folders/workspaceRefs';
 import { applySessionFolderTreeToSessionListIndex, type SessionListFolderTreeProjection } from '@/sync/domains/session/folders/sessionListFolders';
 import {
     buildSessionListSessionOrderingKey,
@@ -1609,13 +1610,13 @@ function projectWorkflowRunRows(
         sessionItems.forEach(addFolderHeader);
         const catalog = params.foldersByHome?.get(filing.serverId) ?? (filingHome ? params.foldersByHome?.get(filingHome) : undefined);
         const missingProjects = new Map<string, WorkflowRunGroup['header']>();
+        const folderWorkspaceIdentity = createSessionFolderWorkspaceIdentityV1(params.workspaceRefs, workspaceRefResolutionContextV1(resolveScopeId));
         for (const { serverId, summary } of runs) {
             const folderId = assignedToRun(serverId, summary);
             const workspace = folderId && !folderHeaders.has(folderId) ? catalog?.get(folderId)?.workspace : undefined;
             if (!workspace) continue;
-            const key = buildSessionFolderWorkspaceRefKey(workspace);
+            const { key, projectKey } = folderWorkspaceIdentity(serverId, workspace);
             if (missingProjects.has(key)) continue;
-            const projectKey = workspace.t === 'workspaceRef' ? { serverId, projectKey: workspace.workspaceRefId } : undefined;
             const fallback = workspace.t === 'workspaceScope' ? { machineId: workspace.machineId ?? undefined, path: workspace.rootPath } : null;
             const groupKey = projectKey ? projectGroupIdentityKey(projectKey) : fallback
                 ? sessionProjectGroupingIdentityKey(buildSessionProjectGroupingIdentity(serverId, resolveSessionProjectGroupingKeyParts(fallback))) : key;
@@ -1626,6 +1627,7 @@ function projectWorkflowRunRows(
             // A Project can have a filed Run before any of its Sessions have paged in.
             const seeded = applySessionFolderTreeToSessionListIndex({
                 source: [...missingProjects.values()],
+                workspaceRefs: params.workspaceRefs,
                 folders: { v: 1, folders: [...catalog.values()].filter(folder => folder.workspace !== null) },
                 assignmentsBySessionKey: {}, collapsedGroupKeys: {},
             }).items;

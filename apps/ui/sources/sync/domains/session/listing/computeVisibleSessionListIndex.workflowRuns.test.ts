@@ -124,6 +124,40 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         ]);
     });
 
+    it('keeps one Project tree for Runs filed in imported and Project-scoped sibling folders', () => {
+        const workspaceRefs = [{ id: 'checkout', serverId: 'home', machineId: workspace.machineId,
+            rootPath: workspace.rootPath, projectKey: 'release-project', label: 'Release project', createdAtMs: 1 }];
+        const folders = [
+            { id: 'imported', serverId: 'home', workspace, parentId: null, name: 'Imported', createdAt: 1, updatedAt: 1 },
+            { id: 'new-folder', serverId: 'home', workspace: { t: 'workspaceRef', serverId: 'home', workspaceRefId: 'release-project' },
+                parentId: null, name: 'New folder', createdAt: 1, updatedAt: 1 },
+        ] as const;
+        const { foldersByHome, items } = applySessionFolderTreeToSessionListIndex({
+            source: [], workspaceRefs, folders: { v: 1, folders }, assignmentsBySessionKey: {}, collapsedGroupKeys: {},
+        });
+        const workflowRuns = folders.map((folder, index) => ({ serverId: 'home', summary: {
+            ...summary(`run-${folder.id}`, 'user'), sourceArtifactId: `10000000-0000-4000-8000-00000000000${index + 1}`,
+        } }));
+        const result = computeVisibleSessionListIndex({
+            source: items, foldersByHome, resolveSessionRow,
+            hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            presentation: { enabled: false, presentation: 'grouped' },
+            workspaceRefsServerId: 'home', workspaceRefs,
+            workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], homeServerIds: ['home'] }),
+            workflowRuns,
+            workflowFolderAssignments: { serverId: 'home', assignments: Object.fromEntries(workflowRuns.map(
+                ({ summary }, index) => [summary.sourceArtifactId, folders[index]!.id],
+            )) },
+        })!;
+        expect(result.filter(item => item.type === 'header' && item.headerKind === 'project')).toEqual([
+            expect.objectContaining({ title: 'Release project', projectKey: { serverId: 'home', projectKey: 'release-project' } }),
+        ]);
+        expect(result.flatMap(item => item.type === 'header' && item.headerKind === 'folder' ? [item.folderId] : []).sort())
+            .toEqual(['imported', 'new-folder']);
+        expect(result.flatMap(item => item.type === 'workflow_run' ? [[item.runId, item.folderId]] : []).sort())
+            .toEqual([['run-imported', 'imported'], ['run-new-folder', 'new-folder']]);
+    });
+
     it('keeps held kind availability before kind selection and applies the selected Space membership', () => {
         const project = (spaceMembership?: Parameters<typeof computeVisibleSessionListProjection>[0]['spaceMembership']) =>
             computeVisibleSessionListProjection({

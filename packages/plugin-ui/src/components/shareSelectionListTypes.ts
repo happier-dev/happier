@@ -333,6 +333,8 @@ export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Re
     /** One quiet destination at the header's trailing edge ("New machine · Presets"); never an option. */
     action?: SelectionListSectionAction;
     options: ReadonlyArray<SelectionListOption<TInvocation, TContext>>;
+    /** Alternate rows for a nonempty query. The list matches them and observes the step's `searchAcrossSections` setting. */
+    searchOptions?: ReadonlyArray<SelectionListOption<TInvocation, TContext>>;
     /** Query projection for grouped rows (for example, matches inside a closed disclosure).
      * Owns matching and ordering for a nonempty query; empty input keeps `options` as authored.
      */
