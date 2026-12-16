@@ -56,7 +56,7 @@ import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../en
 import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
 import { PluginUiScrollActivityProvider } from '../presentationHost/scrollActivity.js';
 import { HappierCollectionDetailWidthContext, HappierCollectionLayoutContext, resolveHappierCollectionLayoutState } from '../presentation/collection/collectionLayout.js';
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, resolveHappierCatalogDirectoryRowEdges } from '../presentation/collection/CollectionList.js';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, resolveHappierCatalogDirectoryRowEdges, useHappierCollectionListRow } from '../presentation/collection/CollectionList.js';
 import { ListItemTrailingValue } from '../presentation/collection/ListItemFrame.js';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
 import { resolveHappierTypeLineMetrics, resolveHappierTypeScale } from '../presentation/text/typeScale.js';
@@ -3041,7 +3041,14 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const stageEdgeInsetPx = pageSections || sheetTable ? pageSheetInsetPx : pageGutterInsetPx;
   // Resting as the list (a phone), that table's rows stand on the same page text edge from wherever the stage stands.
   const restingOnPageSheet = wrapTitles && stageOnSheetEdge && !pageSections;
-  const restingTextInsetPx = resolveRestingTextInsetPx(restingOnPageSheet ? columnEdgePx + stageEdgeInsetPx : columnEdgePx);
+  // Listed in a navigation column (inside a `HappierCollectionList`, not a section's sheet), the resting list stands on
+  // the column's edges as the column's own rows and group labels do: fills on its row gutter, row text and group
+  // headings on its content inset, under the column's title (L2: they stood at 12 and 4 under a title at 20).
+  const inColumnList = useHappierCollectionListRow() && enclosingPageSheet === null;
+  const restingTextInsetPx = inColumnList ? HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset
+    : resolveRestingTextInsetPx(restingOnPageSheet ? columnEdgePx + stageEdgeInsetPx : columnEdgePx);
+  // A group heading is not inside a row's gutter, so in a column it takes the whole content inset.
+  const restingHeadingInsetPx = inColumnList ? HAPPIER_COLLECTION_LIST_METRICS.contentInset : restingTextInsetPx;
   const restingStyles = useMemo(() => restingListContentStyles(restingTextInsetPx), [restingTextInsetPx]);
   // A page-section list's `listColumn` fields stand as end columns where the row has room (never on a phone, where the
   // byline carries them); a page table keeps its own bar. A card's rows (a widget body's edge) take them the same way
@@ -3572,7 +3579,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
         // On the page's text edge, with its rows' marks and trailing facts (`resolveRestingTextInsetPx`); a ruled list
         // keeps its rows' own inset; a catalog side list stands on its rows' mark edge.
-        paddingHorizontal: catalogSideList ? CATALOG_SIDE_INSET : ruledInsetPx ?? restingTextInsetPx,
+        paddingHorizontal: catalogSideList ? CATALOG_SIDE_INSET : ruledInsetPx ?? restingHeadingInsetPx,
         // Pinned over scrolling rows, so on an opaque ground it paints that ground (the page role); a translucent
         // material's plane is its own, and the heading is not pinned there.
         ...(containingMaterial === undefined ? { backgroundColor: palette?.page ?? theme.colors.surface } : {}),
@@ -3612,7 +3619,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {header}
       </driver.AnimatedView>
     ),
-  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedRows, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, pageScroll, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions]);
+  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedRows, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, pageScroll, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions, restingHeadingInsetPx]);
 
   // ---- Escape returns to the table from anywhere inside the Collection (web keyboard) ----
   const rootRef = useRef<View | null>(null);
