@@ -2786,7 +2786,7 @@ function workerRowProjects(lane, scope, dirs) {
  * Unreachable or failed: every package is null (INCOMPLETE in verdicts.log); never a controller compile.
  */
 export function workerTreeRows({ repo, state, env = process.env, log = message => process.stderr.write(`${message}\n`), scope = 'packages',
-  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal, pinned = false, activeWorkers, queueFirst = false }) {
+  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal, pinned = false, activeWorkers, queueFirst = false, verifyInstalledLockfile = !lane }) {
   const dispatch = gitTreeWorker({ repo, state, env, log, workers, lane, entry, transport, pinned,
     resourceClass: lane === GATE_LANE ? GATE_PACKAGE_CHECK_CLASS : 'compilation',
     rankingScope: scope, activeWorkers,
@@ -2818,7 +2818,8 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     const run = await dispatch(treeIds, { label, unavailable: code => code, signal,
       projects: !lane && isAppScope(scope) ? undefined : workerRowProjects(lane, scope, dirs) ?? '.',
       retry: !lane || lane === ATTRIBUTION_LANE ? retry : undefined,
-      args: ['--worker-rows', ...(lane ? [`--lane=${lane}`] : []), ...(queueFirst ? ['--queue-first'] : []), `--scope=${scope}`,
+      args: ['--worker-rows', ...(lane ? [`--lane=${lane}`] : []), ...(queueFirst ? ['--queue-first'] : []),
+        ...(lane && verifyInstalledLockfile ? ['--verify-installed-lockfile'] : []), `--scope=${scope}`,
         `--tree=${treeIds.join(',')}`, `--packages=${dirs.join(',')}`, `--side=${sides.join(',')}`] });
     if (typeof run === 'string') return unavailable(run);
     if (run.failure?.code === WORKER_ROUND_SUPERSEDED) return unavailable(WORKER_ROUND_SUPERSEDED);
@@ -3414,7 +3415,7 @@ async function workerRows(argv, entry) {
   const retireOnFinish = lane && lane !== GATE_LANE && lane !== ATTRIBUTION_LANE;
   const request = { trees: option('tree').split(',').filter(Boolean), packages: option('packages').split(',').filter(Boolean),
     sides: option('side').split(','), repo: join(slugState, 'repo.git'), ref: option('ref') || 'rolling',
-    gate: lane === GATE_LANE, verifyInstalledLockfile: !lane };
+    gate: lane === GATE_LANE, verifyInstalledLockfile: !lane || argv.includes('--verify-installed-lockfile') };
   if (!request.trees.length || !request.packages.length) { console.error('[rolling-head-typecheck] --worker-rows needs --slug, --tree and --packages'); return 2; }
   // A scoped Git runner has a temporary root. Keep the broker's entry identity stable.
   const workerEntry = relative(process.cwd(), entry);
@@ -4331,14 +4332,17 @@ function rollingBatchComparison({ repo, state, env, revision, verified, baseline
   const scopes = rollingCompilerScopes(repo, git, verified, tree);
   let files;
   let lockfile;
-  const judgeScope = async (scope, dirs, onAccepted) => {
-    const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers, queueFirst: true });
+  const judgeScope = async (scope, dirs, onCurrent, afterHistory) => {
+    const override = remoteForScope?.(scope);
+    const remote = override ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers, queueFirst: true });
     const { rowsAt } = treeTypechecker({ repo, state, env, log, remote });
     let rows;
     try {
       rows = await rowsAt(tree, dirs, 'head');
     } catch (error) {
       log(`[rolling-head-typecheck] ${scope} worker failed at ${revision}: ${error.message}`);
+      onCurrent([]);
+      await afterHistory();
       return { scope, red: [], failures: [`${scope}: worker-execution-failed`] };
     }
     const red = [];
@@ -4384,11 +4388,17 @@ function rollingBatchComparison({ repo, state, env, revision, verified, baseline
         }
       }
     }
-    onAccepted(accepted);
+    onCurrent(accepted);
+    await afterHistory();
     if (red.length && baselineTree !== EMPTY_TREE) {
       let baselineRows;
       try {
-        baselineRows = await rowsAt(baselineTree, red, 'base');
+        // Historical comparisons share the attribution worktree and leave the
+        // rolling head worktree and its priority available to a newer tip.
+        const history = override ?? workerTreeRows({ repo, state, env, log, scope,
+          lane: ATTRIBUTION_LANE, verifyInstalledLockfile: true });
+        const { rowsAt: historicalRowsAt } = treeTypechecker({ repo, state, env, log, remote: history });
+        baselineRows = await historicalRowsAt(baselineTree, red, 'base');
       } catch (error) {
         log(`[rolling-head-typecheck] ${scope} baseline worker failed at ${baseline}: ${error.message}`);
         return { scope, red: [], failures: [...failures, `${scope}: baseline-worker-execution-failed`], mismatches, dependencies };
@@ -4453,18 +4463,30 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
       let onAccepted;
       const sameTurn = (turn, { revision, baseline }, dirs) =>
         turn?.revision === revision && turn.baseline === baseline && isDeepStrictEqual(turn.dirs, dirs);
-      const runScope = (comparison, scope, dirs) => {
+      const runScope = (comparison, scope, dirs, currentFinished) => {
         const { revision, baseline } = comparison;
         const previous = scopeTurns.get(scope);
         if (sameTurn(previous, comparison, dirs)) return previous.result;
         const reported = previous?.reported ?? new Map();
-        const turn = { revision, baseline, dirs, active: true, reported };
+        const current = Promise.withResolvers();
+        const turn = { revision, baseline, dirs, active: true, reported, current: current.promise };
+        const releaseCurrent = () => {
+          if (!turn.active) return;
+          turn.active = false;
+          current.resolve();
+          queueMicrotask(currentFinished);
+        };
+        // Apply each scope's historical results in observation order. Reading
+        // current rows does not depend on that history, and a second comparison
+        // can reuse baseline rows from the one already in flight.
+        const afterHistory = () => previous && Promise.allSettled([previous.result]);
         const judge = async () => {
           const clean = [];
           const verdict = await comparison.judgeScope(scope, dirs, accepted => {
             for (const { dir, diagnostics } of accepted) if (!diagnostics.length) clean.push(dir);
             onAccepted(revision, scope, accepted);
-          });
+            releaseCurrent();
+          }, afterHistory);
           // Only complete comparisons change a workspace's report history.
           // An unavailable sibling can leave different prior revisions in one scope.
           for (const dir of reported.keys()) if (!dirs.includes(dir)) reported.delete(dir);
@@ -4498,7 +4520,10 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           }
           return { ...verdict, clean };
         };
-        turn.result = judge().finally(() => { turn.active = false; });
+        turn.result = judge().finally(async () => {
+          releaseCurrent();
+          await afterHistory();
+        });
         scopeTurns.set(scope, turn);
         return turn.result;
       };
@@ -4583,6 +4608,15 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             announce('CLAIM', `Rolling ${scope} ${status} at ${checked.slice(0, 11)}`,
               [`Exact revision: ${checked}. ${diagnostics.length} compiler diagnostic(s).`,
                 ...diagnostics.slice(0, 5).map(row => `- ${formatRollingDiagnostic(row)}`)].join('\n'));
+          } else {
+            const red = fresh.filter(({ diagnostics }) => diagnostics.length);
+            if (red.length) {
+              const total = red.reduce((count, { diagnostics }) => count + diagnostics.length, 0);
+              announce('CLAIM', `Rolling packages current diagnostics at ${checked.slice(0, 11)}`,
+                [`Exact revision: ${checked}. ${total} compiler diagnostic(s) across ${red.length} workspaces.`,
+                  ...red.slice(0, 5).map(({ dir, diagnostics }) => `- ${inlineCode(dir)} — ${formatRollingDiagnostic(diagnostics[0])}`)].join('\n'),
+                'TYPECHECK-TRIAGE-1214 (act)');
+            }
           }
           if (refreshOnResult) refreshFreshness();
         };
@@ -4625,7 +4659,7 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           const busy = [];
           for (const [scope, dirs] of required) {
             const turn = scopeTurns.get(scope);
-            if (turn?.active && !sameTurn(turn, comparison, dirs)) busy.push(turn.result);
+            if (turn?.active && !sameTurn(turn, comparison, dirs)) busy.push(turn.current);
           }
           if (busy.length) {
             await Promise.allSettled(busy);
@@ -4661,11 +4695,15 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
               if (!changedScopes.get(checked).get(scope)?.length) continue;
               nextComparison ??= comparisonAt(newest);
               const dirs = nextComparison.scopes.get(scope);
-              if (dirs?.length) runScope(nextComparison, scope, dirs).then(advanceFreeScopes).catch(logLookaheadError);
+              if (dirs?.length) runScope(nextComparison, scope, dirs, reportCurrent).catch(logLookaheadError);
               else if (turn) turn.reported = undefined;
             }
           };
           const logLookaheadError = error => log(`[rolling-head-typecheck] scope lookahead failed: ${error.message}`);
+          const reportCurrent = () => {
+            try { advanceFreeScopes(); }
+            catch (error) { logLookaheadError(error); }
+          };
           const watchLookahead = async () => {
             while (!stopLookahead.signal.aborted) {
               const observed = head();
@@ -4679,11 +4717,7 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           };
           let verdicts;
           const exact = Promise.all(required.map(([scope, dirs]) =>
-            runScope(comparison, scope, dirs).then(verdict => {
-              try { advanceFreeScopes(); }
-              catch (error) { logLookaheadError(error); }
-              return verdict;
-            })));
+            runScope(comparison, scope, dirs, reportCurrent)));
           const watcher = watchLookahead().catch(logLookaheadError);
           try {
             verdicts = await exact;

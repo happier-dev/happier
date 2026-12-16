@@ -4249,6 +4249,67 @@ test('a free rolling scope names a new diagnostic before an older sibling finish
     'the exact verdict reuses the reported scope rows without replaying the intermediate cut');
 });
 
+test('rolling CLI publishes the newest current diagnostics while its historical comparison waits', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/rolling-state');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const tree = revision => git('rev-parse', revision + '^{tree}');
+  const baseline = git('rev-parse', 'HEAD');
+  const clean = dirs => new Map(dirs.map(dir => [dir, []]));
+  const options = { repo, env, log: () => {}, post: () => {} };
+  assert.equal(await runRollingHeadBatches({ ...options, remoteForScope: () => async (_tree, dirs) => clean(dirs) }), 0);
+  await rm(join(state, 'results', tree(baseline), 'apps__cli.json'));
+  const file = 'apps/cli/src/index.ts';
+  const older = await commit(file, 'export const value: number = "first";');
+  const historyStarted = Promise.withResolvers();
+  const resumeHistory = Promise.withResolvers();
+  const latestReceipt = Promise.withResolvers();
+  const checked = [];
+  let latest;
+  let historyRequests = 0;
+  let timer;
+  const running = runRollingHeadBatches({
+    ...options,
+    post: entry => {
+      if (latest && entry.includes('Rolling apps/cli RED') && entry.includes(latest)) latestReceipt.resolve(entry);
+    },
+    remoteForScope: scope => async (requested, dirs, side) => {
+      if (scope !== 'apps/cli') return clean(dirs);
+      if (side === 'base') {
+        historyRequests++;
+        historyStarted.resolve();
+        await resumeHistory.promise;
+        return clean(dirs);
+      }
+      checked.push(requested);
+      const olderHead = requested === tree(older);
+      return new Map([[scope, [{ file, line: 1, column: 14, code: olderHead ? 2322 : 2345,
+        text: olderHead ? 'first current diagnostic' : 'latest current diagnostic' }]]]);
+    },
+  });
+  try {
+    await Promise.race([historyStarted.promise, running]);
+    latest = await commit(file, 'export const value: number = "latest";');
+    const receipt = await Promise.race([
+      latestReceipt.promise,
+      new Promise(resolve => { timer = setTimeout(resolve, 3000); }),
+    ]);
+    assert.ok(receipt, 'the latest current CLI receipt should arrive while historical attribution is waiting');
+    assert.match(receipt, /latest current diagnostic/u);
+    assert.deepEqual(checked, [tree(older), tree(latest)]);
+    assert.equal(historyRequests, 1);
+    assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), baseline);
+  } finally {
+    clearTimeout(timer);
+    resumeHistory.resolve();
+    await running;
+  }
+  assert.equal(await running, 10);
+  assert.equal(historyRequests, 1);
+});
+
 test('rolling follower reports a diagnostic again after its scope reverts to the verified tree', async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
