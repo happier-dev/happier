@@ -2512,6 +2512,18 @@ export function createAdmissionBroker({ root,
   };
 }
 
+// A user service survives the launching SSH scope, but logind can stop the
+// whole manager at last logout. Report that host condition once per winner.
+async function reportBrokerLinger() {
+  const uid = process.getuid();
+  const value = await execFileAsync('loginctl', ['show-user', String(uid), '-p', 'Linger', '--value'])
+    .then(({ stdout }) => stdout.trim(), () => 'unknown');
+  if (value !== 'yes') console.warn(JSON.stringify({
+    code: 'HSTACK_ADMISSION_BROKER_LINGER', uid, linger: value === 'no' ? 'no' : 'unknown',
+    message: 'Admission broker may stop on last logout. Check user lingering on this worker.',
+  }));
+}
+
 export async function serveAdmissionBroker(broker) {
   let started = false;
   try {
@@ -2520,7 +2532,10 @@ export async function serveAdmissionBroker(broker) {
     if (process.argv.includes('--notify-ready', 4)) {
       await execFileAsync('systemd-notify', ['--ready']);
     } else process.stdout.write('ready\n');
-    if (started) return true;
+    if (started) {
+      if (process.platform === 'linux') void reportBrokerLinger();
+      return true;
+    }
   } catch {
     process.stderr.write('HSTACK_ADMISSION_BROKER_UNAVAILABLE\n');
     process.exitCode = 76;

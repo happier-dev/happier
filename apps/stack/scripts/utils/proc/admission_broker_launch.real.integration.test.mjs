@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { lstat, mkdir, readFile, readlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -131,4 +131,36 @@ test('a managed admission caller reports a user manager startup failure', { skip
     process.execPath, fixture.path('client.mjs'), root], { signal: t.signal });
   assert.equal(stdout.trim(), 'HSTACK_ADMISSION_BROKER_STARTUP');
   await assert.rejects(lstat(brokerAddress(root)), { code: 'ENOENT' });
+});
+
+for (const linger of ['no', 'yes', 'unknown']) test(`cold broker reports user-manager lifetime without refusing admission (linger=${linger})`, {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'broker-linger-', parentDir: '/tmp' });
+  const root = fixture.path('broker');
+  await mkdir(root, { mode: 0o700 });
+  await writeFile(fixture.path('loginctl'), `#!/bin/sh
+[ "$*" = "show-user $(id -u) -p Linger --value" ] || exit 2
+${linger === 'unknown' ? 'exit 1' : 'echo ' + linger}
+`, { mode: 0o755 });
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./admission_broker.mjs', import.meta.url)), '--serve',
+    root, `--old-lock-path=${fixture.path('old.lock')}`], {
+    env: { ...process.env, PATH: `${fixture.path()}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  });
+  let diagnostics = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { diagnostics += chunk; });
+  const lines = createInterface({ input: child.stdout });
+  assert.equal(await Promise.race([once(lines, 'line').then(([line]) => line), closed.then(() => diagnostics)]), 'ready');
+  assert.equal((await requestAdmissionSample(root)).kind, 'sample');
+  // Let the real socket watcher retire the broker, including diagnostics
+  // intentionally independent of the readiness path.
+  await unlink(brokerAddress(root));
+  assert.deepEqual(await closed, [0, null]);
+  const warnings = diagnostics.split('\n').filter(line => line.includes('HSTACK_ADMISSION_BROKER_LINGER'));
+  assert.deepEqual(warnings.map(line => JSON.parse(line).linger), linger === 'yes' ? [] : [linger]);
 });
