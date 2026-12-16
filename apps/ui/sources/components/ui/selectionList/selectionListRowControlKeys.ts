@@ -15,6 +15,18 @@ export function selectionListRowButtonDomId(optionDomId: string): string {
     return `${optionDomId}:control`;
 }
 
+/** The option a grid cell belongs to rides on the cell: its DOM id is the option's `testID` when it has one, so it cannot be turned back into an id. */
+const CELL_OPTION_ID_DATA_SET_KEY = 'selectionListOptionId';
+
+/** The `dataSet` that names `optionId` on its grid cell, read back by `readSelectionListCellOptionId`. */
+export function selectionListCellDataSet(optionId: string): Readonly<Record<string, string>> {
+    return { [CELL_OPTION_ID_DATA_SET_KEY]: optionId };
+}
+
+export function readSelectionListCellOptionId(cell: HTMLElement): string | undefined {
+    return cell.dataset[CELL_OPTION_ID_DATA_SET_KEY];
+}
+
 /** The option whose hosted control holds `target`, or null when the target is the row's own button or no row at all. */
 export function resolveSelectionListRowControlCell(list: Element, target: EventTarget | null): HTMLElement | null {
     if (!(target instanceof Element) || !list.contains(target)) return null;

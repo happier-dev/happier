@@ -80,7 +80,7 @@ import {
   isSelectionListRowReached,
 } from './SelectionListOptionStateContext';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
-import { selectionListRowButtonDomId } from './selectionListRowControlKeys';
+import { selectionListCellDataSet, selectionListRowButtonDomId } from './selectionListRowControlKeys';
 import { SelectionListScrollIntoViewContext } from './SelectionListScrollIntoViewContext';
 import { selectionListTestId } from './_shared';
 import { sectionReservesLeadingSlot, type SectionRenderPlan } from './SelectionListRenderPlan';
@@ -905,6 +905,8 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       </HappierControlsInTabOrderContext.Provider>
     </SelectionListOptionStateContext.Provider>
   );
+  // The list reads the option from the cell when focus enters one of the option's controls.
+  const cellOptionProps = isGridCell ? { dataSet: selectionListCellDataSet(props.option.id) } : null;
   return (
     <View
       testID={optionWrapperTestId}
@@ -914,11 +916,12 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         string,
         never
       >)}
+      {...(wrapperCellAria === null ? null : cellOptionProps)}
     >
       {innerCellAria === null ? (
         optionOwnedContent
       ) : (
-        <View {...(innerCellAria as unknown as Record<string, never>)}>
+        <View {...(innerCellAria as unknown as Record<string, never>)} {...cellOptionProps}>
           {optionOwnedContent}
         </View>
       )}

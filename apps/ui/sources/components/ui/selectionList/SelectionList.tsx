@@ -34,7 +34,7 @@ import { SelectionListMeasureHost } from './SelectionListMeasureHost';
 import { synthesizeSelectionListRenderPlan, type SectionRenderPlan } from './SelectionListRenderPlan';
 import { useSelectionListSectionDisclosures } from './selectionListSectionDisclosure';
 import { activateSelectionListRow } from './SelectionListRowActivation';
-import { handleSelectionListRowControlKey, resolveSelectionListRowControlCell, selectionListRowButtonDomId } from './selectionListRowControlKeys';
+import { handleSelectionListRowControlKey, readSelectionListCellOptionId, resolveSelectionListRowControlCell, selectionListRowButtonDomId } from './selectionListRowControlKeys';
 import { SelectionListSearchHeader } from './SelectionListSearchHeader';
 import { resolveSelectionListA11yPattern } from './buildSelectionListOptionA11yProps';
 import {
@@ -778,16 +778,21 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     // Pointer events consume the current list; they do not publish a new context value per key/focus.
     const pointerFocusInputsRef = React.useRef({ focus, visibleIndexById: optionIndex.visibleIndexById, virtualizedOptionSource });
     pointerFocusInputsRef.current = { focus, visibleIndexById: optionIndex.visibleIndexById, virtualizedOptionSource };
-    const applyPointerFocus = React.useCallback((optionId: string) => {
-        const { focus, visibleIndexById, virtualizedOptionSource } = pointerFocusInputsRef.current;
-        if (optionId === focus.focusedOptionId) return;
-        const index = virtualizedOptionSource
+    // The one place an option id becomes a focus index, for a static plan and a direct virtualized source alike.
+    const findFocusableOptionIndex = React.useCallback((optionId: string): number => {
+        const { visibleIndexById, virtualizedOptionSource } = pointerFocusInputsRef.current;
+        return virtualizedOptionSource
             ? virtualizedOptionSource.findOptionIndexById(optionId)
             : (visibleIndexById.get(optionId) ?? -1);
+    }, []);
+    const applyPointerFocus = React.useCallback((optionId: string) => {
+        const { focus } = pointerFocusInputsRef.current;
+        if (optionId === focus.focusedOptionId) return;
+        const index = findFocusableOptionIndex(optionId);
         if (index < 0) return;
         pointerFocusedOptionIdRef.current = optionId;
         focus.setFocusedIndex(index);
-    }, []);
+    }, [findFocusableOptionIndex]);
     const focusOptionFromPointer = React.useCallback((optionId: string | null) => {
         pointerHoveredOptionIdRef.current = optionId;
         if (optionId !== null && pointerMovedRef.current) applyPointerFocus(optionId);
@@ -1569,15 +1574,13 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         // The row whose control takes focus, by Tab or by a press, is the list's active row.
         onFocus: (event: React.FocusEvent<HTMLElement>) => {
             const cell = resolveSelectionListRowControlCell(event.currentTarget, event.target);
-            if (cell === null) return;
-            for (const [optionId, index] of optionIndex.visibleIndexById) {
-                const option = optionIndex.optionById.get(optionId);
-                if (!option || resolveSelectionListOptionDomId({ option, rootTestID: resolvedTestId, stepId: currentStep.id }) !== cell.id) continue;
-                // A press leaves Space and Tab to the search field, as a hover does; the keyboard brings its row along.
-                pointerFocusedOptionIdRef.current = isHappierFocusVisible(event.target) ? null : optionId;
-                focus.setFocusedIndex(index);
-                return;
-            }
+            const optionId = cell === null ? undefined : readSelectionListCellOptionId(cell);
+            if (optionId === undefined) return;
+            const index = findFocusableOptionIndex(optionId);
+            if (index < 0) return;
+            // A press leaves Space and Tab to the search field, as a hover does; the keyboard brings its row along.
+            pointerFocusedOptionIdRef.current = isHappierFocusVisible(event.target) ? null : optionId;
+            focus.setFocusedIndex(index);
         },
     } : null;
     const listKeyHandler: Record<string, unknown> = rowControlHandlers !== null ? rowControlHandlers : !showSearchHeader

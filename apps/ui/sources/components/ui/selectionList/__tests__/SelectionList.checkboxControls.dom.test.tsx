@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 
+import type { SelectionListOption, SelectionListStep, SelectionListVirtualizedOptionSource } from '../_types';
+
 // Real React Native Web in a DOM: focus, key propagation and the press responder are what these tests are about.
 vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -489,5 +491,51 @@ describe('SelectionList multiple selection without inline controls', () => {
         expect(onSelect).not.toHaveBeenCalled();
         dom.key(input, 'Enter');
         expect(onSelect.mock.calls.map(([id]) => id)).toEqual(['b']);
+    });
+});
+
+describe('SelectionList row controls take the row that hosts them, whichever way the rows are supplied', () => {
+    const ROWS = 12;
+    // A row's DOM id is its own `testID`, which says nothing of its option id: the cell has to carry the option.
+    const row = (index: number): SelectionListOption => ({
+        id: `row-${index}`,
+        testID: `custom-cell-${index}`,
+        label: `Row ${index}`,
+        rightAccessoryOutsidePressable: true,
+        rightAccessory: () => (
+            <IconButton testID={`details:row-${index}`} variant="plain" iconName="caret-right" accessibilityLabel={`Details, row ${index}`} onPress={() => {}} />
+        ),
+    });
+    const rows = Array.from({ length: ROWS }, (_, index) => row(index));
+    const directSource = (): SelectionListVirtualizedOptionSource => ({
+        items: rows.map((option, optionIndex) => ({ kind: 'option', key: option.id, optionIndex, positionInSet: optionIndex + 1 })),
+        optionCount: rows.length,
+        stateKey: 'direct',
+        getOption: (index) => rows[index]!,
+        getOptionId: (index) => rows[index]?.id ?? '',
+        findItemIndexByOptionIndex: (index) => (index >= 0 && index < rows.length ? index : -1),
+        findOptionIndexById: (id) => rows.findIndex((option) => option.id === id),
+        getFirstFocusableOptionIndex: () => 0,
+        getNextFocusableOptionIndex: (current, direction) => (current + direction + rows.length) % rows.length,
+        isFocusableOptionIndex: (index) => index >= 0 && index < rows.length,
+        getHeader: () => ({ id: 'rows' }),
+    });
+    const steps: Record<string, () => SelectionListStep> = {
+        'a static section': () => ({ id: 'root', inputPlaceholder: 'Search', sections: [{ kind: 'static', id: 'rows', options: rows }] }),
+        'a direct virtualized source': () => ({ id: 'root', inputPlaceholder: 'Search', sections: [], virtualizedOptionSource: directSource() }),
+    };
+
+    it.each(Object.keys(steps))('makes the row of a control that took focus the active row, across rows, in %s', (name) => {
+        const dom = mount(
+            <SelectionList testID="rows" rootStep={steps[name]!()} selection={{ kind: 'multiple', selectedIds: new Set() }} selectionMark="checkbox"
+                optionsHostInlineControls onSelect={() => {}} onRequestClose={() => {}} keyboardHintsEnabled={false} disableTransitions />,
+        );
+        const active = () => document.getElementById(dom.must('rows:header:input').getAttribute('aria-activedescendant') ?? '');
+        const cellOf = (index: number) => dom.must(`rows:root:option-wrapper:row-${index}`).querySelector<HTMLElement>('[role="gridcell"]')!;
+        for (const index of [ROWS - 2, 3, ROWS - 1]) {
+            act(() => dom.must(`details:row-${index}`).focus());
+            expect(cellOf(index).id).toBe(`custom-cell-${index}`);
+            expect(active()).toBe(cellOf(index));
+        }
     });
 });
