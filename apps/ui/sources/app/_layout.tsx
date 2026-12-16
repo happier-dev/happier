@@ -29,6 +29,9 @@ import { ModalProvider } from '@/modal/ModalProvider';
 import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { PostHogProvider } from 'posthog-react-native';
 import { tracking } from '@/track/tracking';
+// Register synchronous cold-boot local warm-cache hydration before restoreConnectionToActiveServer
+// runs while SyncEngine loads in parallel (keeps connectionManager free of storage/UI stylesheets).
+import '@/sync/localHydration';
 import { restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { storage } from '@/sync/domains/state/storage';
 import {

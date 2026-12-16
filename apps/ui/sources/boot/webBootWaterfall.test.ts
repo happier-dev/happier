@@ -165,6 +165,19 @@ describe('B2 web boot waterfall & pre-React boot invariants', () => {
         expect(graph.has('sync/api/session/apiSocket.ts')).toBe(false);
     });
 
+    it('keeps localHydration, storage, and unistyles off connectionManager static graph while registering localHydration in root _layout before restore', () => {
+        const connectionGraph = collectStaticLocalGraph(resolve(SOURCES_ROOT, 'sync/runtime/orchestration/connectionManager.ts'));
+        expect(connectionGraph.has('sync/localHydration.ts')).toBe(false);
+        expect(connectionGraph.has('sync/domains/state/storage.ts')).toBe(false);
+        expect(connectionGraph.has('sync/domains/state/storageStore.ts')).toBe(false);
+        for (const relFile of connectionGraph) {
+            const src = readFileSync(resolve(SOURCES_ROOT, relFile), 'utf8');
+            expect(src, `${relFile} imported react-native-unistyles via connectionManager.ts`).not.toContain('react-native-unistyles');
+        }
+        const layoutSource = readFileSync(resolve(SOURCES_ROOT, 'app/_layout.tsx'), 'utf8');
+        expect(layoutSource).toMatch(/^\s*import\s+['"]@\/sync\/localHydration['"];?/m);
+    });
+
     it('starts syncEngine load in parallel with bootWebRuntime in web index.ts without awaiting syncEngine before mountRouter', () => {
         const indexSource = readFileSync(resolve(UI_ROOT, 'index.ts'), 'utf8');
         expect(indexSource).toContain("import('./sources/boot/bootWebRuntime')");
