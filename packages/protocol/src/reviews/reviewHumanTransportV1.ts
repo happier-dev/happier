@@ -68,6 +68,8 @@ export function createReviewHumanActionExecutorV1(context: Readonly<{
   accountId: string;
   request: (method: string, path: string, body?: unknown) => Promise<unknown>;
   resolveResource: (reviewId: string) => Promise<ReviewHumanResourceV1>;
+  /** Locally opened in this Account. The Home still checks the bound revision on submit. */
+  openedState?: ReviewHumanStateV1;
 }>): (actionId: ReviewHumanActionIdV1, input: unknown) => Promise<ReviewHumanActionStateV1> {
   return async (actionId, input) => {
     // Capture the Artifact codec lazily, once for both authoring and opening all returned history.
@@ -85,10 +87,12 @@ export function createReviewHumanActionExecutorV1(context: Readonly<{
     if (actionId === REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict) {
       const verdict = ReviewVerdictActionInputV1Schema.parse(input);
       const { body, ...withoutBody } = verdict;
-      // Revision is needed only when prose is bound to ciphertext; prose-free verdicts need no read.
+      const opened = context.openedState;
+      // Only a matching opened round can supply the prose's original revision.
       const transport = body === undefined ? withoutBody
         : await prepareReviewVerdictTransportInputV1(verdict, { accountId: context.accountId,
-          state: await send(REVIEW_HUMAN_ACTION_IDS_V1.get, { reviewId }),
+          state: opened?.reviewId === reviewId && opened.roundOrdinal === verdict.roundOrdinal
+            ? opened : await send(REVIEW_HUMAN_ACTION_IDS_V1.get, { reviewId }),
           seal: async value => (await readResource()).seal(value) });
       state = await send(actionId, transport, true);
     } else {

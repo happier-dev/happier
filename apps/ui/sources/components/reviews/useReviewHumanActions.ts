@@ -8,20 +8,29 @@ import type {
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { refreshReviewDetail } from '@/sync/engine/reviews/detail';
 
 /** Shared Review host controls use the opened round and the viewer's mounted Account binding. */
 export function useReviewHumanActions(scope: ServerAccountScope | null, human: ReviewHumanStateV1 | null) {
-    const { execute, ready, approval } = useMountedActionExecution(human === null ? null : scope);
+    const { execute, ready, approval, isCurrent } = useMountedActionExecution(human === null ? null : scope);
     const reviewId = human?.reviewId;
     const roundOrdinal = human?.roundOrdinal;
     const binding = React.useMemo(() => reviewId === undefined || roundOrdinal === undefined ? null
         : { reviewId, roundOrdinal }, [reviewId, roundOrdinal]);
-    const actions = React.useMemo(() => binding === null ? null : {
+    const actions = React.useMemo(() => binding === null || !human || !scope ? null : {
         setReviewers: (reviewers: readonly ReviewRequestedReviewerInputV1[]) =>
             execute(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers, { ...binding, reviewers }),
-        submitVerdict: (verdict: ReviewVerdictKindV1, body?: string) =>
-            execute(REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict, { ...binding, verdict, ...(body === undefined ? {} : { body }) }),
-    }, [binding, execute]);
+        submitVerdict: async (verdict: ReviewVerdictKindV1, body?: string) => {
+            const result = await execute(REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict,
+                { ...binding, verdict, ...(body === undefined ? {} : { body }) },
+                body === undefined ? undefined : { executorOptions: { openedReviewHumanState: { scope, state: human } } });
+            if (!result.ok && result.errorCode === 'review_verdict_revision_mismatch' && isCurrent()) {
+                // Refresh the opened view for a new explicit submission. Preserve this refusal and its draft.
+                void refreshReviewDetail(scope, binding.reviewId).catch(() => { /* The detail owner presents its read failure. */ });
+            }
+            return result;
+        },
+    }, [binding, execute, human, isCurrent, scope]);
 
     return { ready, approval, setReviewers: actions?.setReviewers, submitVerdict: actions?.submitVerdict };
 }

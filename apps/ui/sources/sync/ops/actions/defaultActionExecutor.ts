@@ -971,6 +971,7 @@ function deferActionPort<T>(create: () => T): () => T {
   artifactView?: ArtifactViewCapture;
   hostedArtifactBinary?: import('@/sync/api/plugins/data/hostedWebArtifactBinary').HostedWebArtifactBinary;
   openedReviewCommentListContent?: import('@/sync/engine/artifacts/syncArtifacts').OpenedArtifactViewContent;
+  openedReviewHumanState?: Readonly<{ scope: ServerAccountScope; state: import('@happier-dev/protocol/reviews/reviewHumanV1').ReviewHumanStateV1 }>;
   /** Optional Session human-discussion family port bound by a mounted surface. */
   discussionAction?: NonNullable<ActionExecutorDeps['discussionAction']>;
   /** Exact mounted canvas for local pane interactions; external callers use the focused publication. */
@@ -1863,7 +1864,12 @@ function deferActionPort<T>(create: () => T): () => T {
   });
   const scmActionExecute = opts?.scmActionExecute ?? createUiScmAction(accountContext, { onDispatched: opts?.onScmDispatched });
   const readRawHomeDomainAction = () => opts?.homeDomainAction ?? readCapturedFamilyPorts?.()?.homeDomainAction;
-  const readReviewHumanAction = deferActionPort(() => accountContext ? createReviewHumanHttpActionExecutor(accountContext) : undefined);
+  const readReviewHumanAction = deferActionPort(() => {
+    if (!accountContext) return undefined;
+    const opened = opts?.openedReviewHumanState;
+    return createReviewHumanHttpActionExecutor(accountContext,
+      opened && areServerAccountScopesEqual(opened.scope, accountContext.accountOnlyLifetime.scope) ? opened.state : undefined);
+  });
   const homeDomainAction = opts?.homeDomainAction || readCapturedFamilyPorts
     ? ((args: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
       if (isReviewHumanActionIdV1(args.actionId)) {

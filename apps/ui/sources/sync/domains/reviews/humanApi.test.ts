@@ -89,34 +89,45 @@ describe('Review human answering-client transport', () => {
         expect(resourceReads).toBe(1);
     });
 
-    it('seals person-authored prose at the actual HTTP boundary and opens the returned bound verdict', async () => {
+    it.each(['absent', 'other review', 'other round', 'opened'] as const)(
+        'seals person-authored prose with %s state and opens the bound verdict', async observation => {
         const key = new ArtifactEncryption(new Uint8Array(32).fill(7));
         const state: ReviewHumanStateV1 = { reviewId: 'review', roundOrdinal: 2, requests: [], verdicts: [],
             needsYou: { reviewId: 'review', roundOrdinal: 2, reason: 'review_needs_you', requestedVerdict: true,
                 pendingDecisions: false, needsYou: true, canSubmitVerdict: true } };
+        const opened = observation === 'opened';
+        const openedState = observation === 'absent' ? undefined : {
+            ...state,
+            reviewId: observation === 'other review' ? 'another-review' : state.reviewId,
+            roundOrdinal: observation === 'other round' ? 1 : state.roundOrdinal,
+            verdicts: [{ accountId: 'person', roundOrdinal: 2, verdict: 'comment' as const, revision: 6, submittedAt: 1 }],
+        };
+        const revision = opened ? 7 : 1;
         let posted: unknown;
-        const execute = createReviewHumanActionExecutorV1({ accountId: 'person',
+        let humanReads = 0;
+        const execute = createReviewHumanActionExecutorV1({ accountId: 'person', openedState,
             resolveResource: async () => ({ mode: 'e2ee',
                 seal: async value => ({ t: 'encrypted', c: await key.encryptHeader(ReviewVerdictContentV1Schema.parse(value)) }),
                 open: async content => content.t === 'encrypted' ? key.decryptHeaderRaw(content.c) : content.v,
             }),
             // The HTTP transport is the system boundary; crypto and the complete domain adapter remain real.
             request: async (method, path, body) => {
-                if (method === 'GET' && path === '/v1/reviews/review/human') return state;
+                if (method === 'GET' && path === '/v1/reviews/review/human') { humanReads++; return state; }
                 if (method !== 'POST' || path !== '/v1/reviews/review/verdicts') throw new Error('unexpected_request');
                 posted = body;
                 const value = body as Record<string, unknown>;
                 return { ...state, verdicts: [{ accountId: 'person', roundOrdinal: 2,
-                    verdict: value.verdict, content: value.content, revision: 1, submittedAt: 1 }] };
+                    verdict: value.verdict, content: value.content, revision, submittedAt: 1 }] };
             },
         });
         const result = await execute(REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict,
             { reviewId: 'review', roundOrdinal: 2, verdict: 'approve', body: 'Private reviewer prose' });
-        expect(posted).toMatchObject({ expectedRevision: 0, verdict: 'approve', content: { t: 'encrypted' } });
+        expect(humanReads).toBe(opened ? 0 : 1);
+        expect(posted).toMatchObject({ expectedRevision: revision - 1, verdict: 'approve', content: { t: 'encrypted' } });
         expect(JSON.stringify(posted)).not.toContain('Private reviewer prose');
         expect(posted).not.toHaveProperty('accountId');
         expect(posted).not.toHaveProperty('body');
         expect(result.verdicts).toEqual([{ accountId: 'person', roundOrdinal: 2, verdict: 'approve',
-            body: 'Private reviewer prose', revision: 1, submittedAt: 1 }]);
+            body: 'Private reviewer prose', revision, submittedAt: 1 }]);
     });
 });
