@@ -9,7 +9,6 @@ import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/se
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
@@ -40,7 +39,10 @@ export async function prepareSessionLifecyclePoolSelections(params: Readonly<{
     transport: SessionLifecyclePoolTransport;
 }>): Promise<SessionLifecyclePoolSelections> {
     const candidates = await inReadSnapshot(async tx => {
-        const session = await tx.session.findUnique({ where: { id: params.sessionId } }).then(row => row && decodeSessionStoredContent(row));
+        const session = await tx.session.findUnique({
+            where: { id: params.sessionId },
+            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true },
+        });
         if (!session) return [];
         const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [session]);
         return rows;
