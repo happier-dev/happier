@@ -339,7 +339,7 @@ export function buildExecutionRunConfiguration(input: Readonly<{
     const resolvedModelSelectionSource = input.modelSelectionSource ?? 'inherited';
     const hasResolvedRunModel = modelSelection !== undefined || modelId !== undefined;
     const resolvedPermissionIntent = permissionMode(input.permissionMode);
-    const workspaceWrites = input.workspaceWrites === 'deny' || sessionConfiguration?.workspaceWrites === 'deny'
+    const workspaceWrites: AgentSessionConfigurationSnapshot['workspaceWrites'] = input.workspaceWrites === 'deny' || sessionConfiguration?.workspaceWrites === 'deny'
         ? 'deny'
         : input.workspaceWrites ?? sessionConfiguration?.workspaceWrites;
     const unlistedTools = noTools || input.unlistedTools === 'deny' || sessionConfiguration?.unlistedTools === 'deny'
