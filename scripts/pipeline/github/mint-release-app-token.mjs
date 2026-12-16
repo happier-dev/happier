@@ -34,7 +34,11 @@ export function createReleaseAppTokenProvider(repository, credentials, mode) {
   return async () => {
     // A watch poll can run every 30 seconds. Refresh within a minute of the API expiry.
     if (!current || current.expiresAt - Date.now() <= 60_000) {
-      minting ??= mintReleaseAppToken(repository, credentials(), mode === 'hosted' ? 'read' : 'write')
+      // Local publishers create tags and refs. GitHub refuses one on a source whose workflow files
+      // no branch still has, unless the token can also write workflows.
+      minting ??= (mode === 'hosted'
+        ? mintReleaseAppToken(repository, credentials(), 'read')
+        : mintReleaseAppToken(repository, credentials(), 'write', { workflows: 'write' }))
         .then((result) => { current = result; })
         .finally(() => { minting = undefined; });
       await minting;

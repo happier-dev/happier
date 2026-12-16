@@ -223,21 +223,17 @@ test('stable terminal issue writes use the hosted issue-label identity after npm
   assert.equal(writer.environment, 'release-shared');
 });
 
-test('the release-shared placement requests workflows write for branch and deploy refs without exposing the App key', () => {
+test('the release-shared placement can create refs and tags without exposing the App key', () => {
   const { steps } = workflow('release').jobs.release_node_linux_release_shared;
   const token = steps.find(({ id }) => id === 'app_token');
   const runner = steps.find((step) => step.env?.GH_TOKEN === '${{ steps.app_token.outputs.token }}');
   assert.equal(token.with.repositories, '${{ github.event.repository.name }}');
-  for (const [ids, workflowWriter, permission] of [
-    ['terminal:main', true, 'write'], ['terminal:sync-dev', true, 'write'],
-    ['deploy:ref-server', true, 'write'], ['server:publish', false, ''],
-  ]) {
-    const inputs = { placement: 'linux-release-shared', nodes: JSON.stringify({ ids }) };
-    const steps = { admit: { outputs: { workflow_writer: String(workflowWriter), cross_repo_app: 'false' } } };
-    assert.equal(evaluate(token.with['permission-workflows'], inputs, {}, {}, steps), permission, ids);
-    const secrets = { RELEASE_BOT_PRIVATE_KEY: 'secret-fixture' };
-    assert.equal(evaluate(runner.env.RELEASE_BOT_PRIVATE_KEY, inputs, {}, {}, steps, {}, {}, secrets), '', ids);
-  }
+  // Every publisher here creates a ref or a tag on a source that can be older than the branch tip.
+  assert.equal(token.with['permission-workflows'], 'write');
+  const inputs = { placement: 'linux-release-shared', nodes: JSON.stringify({ ids: 'server:publish' }) };
+  const secrets = { RELEASE_BOT_PRIVATE_KEY: 'secret-fixture' };
+  const admitted = { admit: { outputs: { cross_repo_app: 'false' } } };
+  assert.equal(evaluate(runner.env.RELEASE_BOT_PRIVATE_KEY, inputs, {}, {}, admitted, {}, {}, secrets), '');
 });
 
 test('a dispatched CLI verification records a false verdict when a selected suite has no evidence', (t) => {

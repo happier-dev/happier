@@ -541,7 +541,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-actions: read
-          permission-workflows: ${{ steps.admit.outputs.workflow_writer == 'true' && 'write' || '' }}
+          permission-workflows: write
       - name: Run admitted placement nodes
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
