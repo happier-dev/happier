@@ -555,3 +555,165 @@ it('admits a durable failure on heartbeat expiry and recovers after a new accept
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
     }
 });
+
+it('fences a stale replica whose probe outlives its claim deadline so it cannot overwrite newer state or emit stale transitions', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const machineId = randomUUID();
+    await db.machine.create({ data: { id: machineId, accountId: account.id, installationId: randomUUID(), metadata: '{}' } });
+    const automation = await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({
+        automationId: randomUUID(), name: 'Cross-replica timeout fence', enabled: true,
+        executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+            target: { kind: 'contributedAction', action: { pluginId: 'com.example.jobs', localId: 'investigate' } },
+            template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'eventPayload' } } } },
+        assignments: [{ machineId }], triggers: [],
+    }) });
+    const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+    const intervalSeconds = 10;
+    const intervalMs = intervalSeconds * 1_000;
+    let clock = Date.now();
+    expect(await setHomeMonitor({ accountId: account.id, now: new Date(clock), input: {
+        placement: 'server', automationId: automation.id, triggerId, expectedRevision: null,
+        definition: { kind: 'http', target: { endpoint: 'https://example.com/cross-replica-timeout', expectStatus: 200 },
+            intervalSeconds, timeoutMs: intervalMs, consecutiveFailuresBeforeAlerting: 2 },
+    } })).toMatchObject({ ok: true, placement: 'server' });
+
+    const timersA = new Map<number, () => void>();
+    const timersB = new Map<number, () => void>();
+    let replicaAProbe: ReturnType<typeof holdProbe> | null = null;
+    let replicaAProbeStarted: (() => void) | null = null;
+    let replicaAStatus = 200;
+    let replicaBStatus = 200;
+
+    const replicaA = startHomeMonitorWorker({
+        now: () => clock,
+        arm: (at, wake) => {
+            timersA.set(at, wake);
+            return () => { timersA.delete(at); };
+        },
+        http: async () => {
+            if (replicaAProbe) {
+                replicaAProbeStarted?.();
+                await replicaAProbe.pending;
+            }
+            return replicaAStatus;
+        },
+    });
+    const replicaB = startHomeMonitorWorker({
+        now: () => clock,
+        arm: (at, wake) => {
+            timersB.set(at, wake);
+            return () => { timersB.delete(at); };
+        },
+        http: async () => replicaBStatus,
+    });
+
+    const readTrigger = async () => {
+        const row = await db.automationTrigger.findUniqueOrThrow({
+            where: { id: triggerId },
+            select: { scheduledAt: true, definitionEnvelope: true },
+        });
+        return { scheduledAt: row.scheduledAt, state: JSON.parse(row.definitionEnvelope!) };
+    };
+    const readRuns = () => db.automationRun.findMany({
+        where: { automationId: automation.id },
+        orderBy: { causeOccurredAt: 'asc' },
+        select: { causeEventLocalId: true },
+    });
+    const wakeReplica = (timers: Map<number, () => void>, at: number) => {
+        clock = Math.max(clock, at);
+        const due = [...timers.entries()].find(([armedAt]) => armedAt <= clock);
+        expect(due?.[1]).toBeTypeOf('function');
+        due?.[1]();
+    };
+
+    try {
+        // 1. Prime monitor to { previousStatus: 'up', consecutiveFailures: 1 } (one failure shy of 'failed' transition).
+        await replicaA.settled();
+        await replicaB.settled();
+        expect((await readTrigger()).state).toMatchObject({ previousStatus: 'up', consecutiveFailures: 0 });
+
+        replicaBStatus = 503;
+        const tPrime = (await readTrigger()).scheduledAt!.getTime();
+        wakeReplica(timersB, tPrime);
+        await replicaB.settled();
+        expect((await readTrigger()).state).toMatchObject({ previousStatus: 'up', consecutiveFailures: 1 });
+        expect(await readRuns()).toEqual([]);
+
+        // 2. Stale transition race: Replica A claims at t0 and stalls past nextDeadlineA;
+        //    Replica B re-claims at nextDeadlineA and commits healthy 200 ({ previousStatus: 'up', consecutiveFailures: 0 });
+        //    Replica A's late 503 tries to settle a 'failed' transition and must be fenced out.
+        const t0 = (await readTrigger()).scheduledAt!.getTime();
+        replicaAStatus = 503;
+        replicaAProbe = holdProbe();
+        const aStarted1 = new Promise<void>(resolve => { replicaAProbeStarted = resolve; });
+        wakeReplica(timersA, t0);
+        await aStarted1;
+
+        const nextDeadlineA1 = (await readTrigger()).scheduledAt!.getTime();
+        expect(nextDeadlineA1).toBe(t0 + intervalMs);
+
+        replicaBStatus = 200;
+        wakeReplica(timersB, nextDeadlineA1);
+        await replicaB.settled();
+
+        const afterB1 = await readTrigger();
+        const nextDeadlineB1 = afterB1.scheduledAt!.getTime();
+        expect(nextDeadlineB1).toBe(nextDeadlineA1 + intervalMs);
+        expect(afterB1.state).toMatchObject({ previousStatus: 'up', consecutiveFailures: 0 });
+        expect(afterB1.state.pending).toBeUndefined();
+        expect(await readRuns()).toEqual([]);
+
+        const releaseA1 = replicaAProbe;
+        replicaAProbe = null;
+        replicaAProbeStarted = null;
+        releaseA1.release();
+        await replicaA.settled();
+
+        const afterLateA1 = await readTrigger();
+        expect(afterLateA1.scheduledAt?.getTime()).toBe(nextDeadlineB1);
+        expect(afterLateA1.state).toMatchObject({ previousStatus: 'up', consecutiveFailures: 0 });
+        expect(afterLateA1.state.pending).toBeUndefined();
+        expect(await readRuns()).toEqual([]);
+
+        // 3. Stale non-transition overwrite race: Replica A claims at nextDeadlineB1 (snapshot: up/0) and stalls;
+        //    Replica B re-claims twice with 503 -> commits { previousStatus: 'down', consecutiveFailures: 2 } + 1 'failed' Run;
+        //    Replica A's late 503 tries to write { previousStatus: 'up', consecutiveFailures: 1 } and must be fenced out.
+        replicaAStatus = 503;
+        replicaAProbe = holdProbe();
+        const aStarted2 = new Promise<void>(resolve => { replicaAProbeStarted = resolve; });
+        wakeReplica(timersA, nextDeadlineB1);
+        await aStarted2;
+
+        const nextDeadlineA2 = (await readTrigger()).scheduledAt!.getTime();
+        expect(nextDeadlineA2).toBe(nextDeadlineB1 + intervalMs);
+
+        replicaBStatus = 503;
+        wakeReplica(timersB, nextDeadlineA2);
+        await replicaB.settled();
+        expect((await readTrigger()).state).toMatchObject({ previousStatus: 'up', consecutiveFailures: 1 });
+
+        const nextDeadlineB2 = (await readTrigger()).scheduledAt!.getTime();
+        wakeReplica(timersB, nextDeadlineB2);
+        await replicaB.settled();
+        const afterB3 = await readTrigger();
+        const nextDeadlineB3 = afterB3.scheduledAt!.getTime();
+        expect(afterB3.state).toMatchObject({ previousStatus: 'down', consecutiveFailures: 2 });
+        expect(await readRuns()).toEqual([{ causeEventLocalId: HOME_MONITOR_EVENT_REFS_V1.failed.localId }]);
+
+        const releaseA2 = replicaAProbe;
+        replicaAProbe = null;
+        replicaAProbeStarted = null;
+        releaseA2.release();
+        await replicaA.settled();
+
+        const afterLateA2 = await readTrigger();
+        expect(afterLateA2.scheduledAt?.getTime()).toBe(nextDeadlineB3);
+        expect(afterLateA2.state).toMatchObject({ previousStatus: 'down', consecutiveFailures: 2 });
+        expect(await readRuns()).toEqual([{ causeEventLocalId: HOME_MONITOR_EVENT_REFS_V1.failed.localId }]);
+    } finally {
+        replicaAProbe?.release();
+        await replicaA.stop();
+        await replicaB.stop();
+        await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
+    }
+});
