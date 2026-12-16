@@ -1102,6 +1102,25 @@ describe('startExecutionRun', () => {
         listExecutionRunMarkers.mockResolvedValue([]);
     });
 
+    it('retains the attached reviewer’s typed runner refusal and definite no-Run result', async () => {
+        const failureCause = { phase: 'session.rpc.routing', errorClass: 'RpcError',
+            errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null } as const;
+        const details = { executionRunStart: { v: 1, runCreation: 'noRunCreated' } };
+        callSessionRpc.mockResolvedValueOnce({ ok: false, errorCode: 'execution_run_target_unavailable',
+            error: 'Session runner unavailable', requestId: 'refused-reviewer-start', effectAttempted: false,
+            failureCause, details });
+
+        const result = await startExecutionRun({
+            token: 'token', sessionId: 'parent-session', mode: 'plain', ctx: null,
+            request: { intent: 'review' },
+        });
+
+        expect(readFanoutStartError(result)).toMatchObject({
+            errorCode: 'execution_run_target_unavailable', error: 'Session runner unavailable',
+            requestId: 'refused-reviewer-start', effectAttempted: false, failureCause, details,
+        });
+    });
+
     it('keeps the effectful start request under execution-run lifecycle ownership', async () => {
         callSessionRpc.mockResolvedValueOnce({ ok: true, data: { runId: 'run-1' } });
 

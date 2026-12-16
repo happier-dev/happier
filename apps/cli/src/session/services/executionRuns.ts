@@ -563,7 +563,8 @@ export async function startExecutionRun(
             executionRunStart: true,
             transportTimeoutMs: null,
         });
-        if (result.ok || !isFallbackSafeExecutionRunServiceError(result)) return result;
+        // A typed refusal from the exact receiver already settled this Start.
+        if (result.ok || result.failureCause || !isFallbackSafeExecutionRunServiceError(result)) return result;
         return executionRunStartUnavailable(
             readExecutionRunStartRunCreation(result.details),
             classifyExecutionRunServiceFallback(result) ?? 'execution_run_not_allowed',
