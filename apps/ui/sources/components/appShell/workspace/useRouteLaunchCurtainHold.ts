@@ -1,5 +1,5 @@
 import { useLaunchCurtainHold } from '@/boot/launchCurtain';
-import { useActiveHomeUnavailable, useReportedHomeServerId, useRequestedHomeAdmission } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { useActiveHomeUnavailable, useReportedHomeServerId } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 
@@ -10,11 +10,9 @@ export function useRouteLaunchCurtainHold(active: boolean, routeServerId: string
     const destinationFocused = useDestinationInstanceFacts()?.focused !== false;
     const sceneFocused = useOptionalScreenIsFocused();
     const activeHomeUnavailable = useActiveHomeUnavailable();
-    // Before the Home is applied, its restore verdict is what the page shows in place of this loading.
-    const homeAdmissionUnavailable = (useRequestedHomeAdmission()?.summary ?? null) !== null;
     const reportedHomeServerId = useReportedHomeServerId();
-    // Only the reported Home's own state can explain an outage for this route.
-    const routeHomeUnavailable = (activeHomeUnavailable || homeAdmissionUnavailable)
+    // Only the applied Home's connection summary can explain an outage for this route.
+    const routeHomeUnavailable = activeHomeUnavailable
         && (routeServerId === null || areServerProfileIdentifiersEquivalent(routeServerId, reportedHomeServerId));
     useLaunchCurtainHold(active && destinationFocused && sceneFocused && !routeHomeUnavailable);
 }

@@ -45,6 +45,8 @@ export type WorkspaceNavigationContextValue = Readonly<{
     overlayActive?: boolean;
     /** The admitted route belongs here even while its retained workspace is hydrating. */
     ownsRoute?: boolean;
+    /** The addressed body's path the launch waits for; whatever stands in for that body marks this exact path. */
+    launchPathname?: string;
     /** Present only on a phone, where the workspace owns the tab set but not navigation. */
     phone?: WorkspacePhoneControls | null;
     state: WorkspaceState;

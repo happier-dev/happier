@@ -6,12 +6,14 @@ import {
 import { WorkspaceProvider } from './WorkspaceProvider';
 import { WorkspaceLocalChromeContext, WorkspaceShellWillHostRoutesContext } from './WorkspaceRouteHostingContext';
 import { useWorkspacePresentation } from './useWorkspaceShellEnabled';
+import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useIsDataReady } from '@/sync/domains/state/storage';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { AppWindowWorkspace } from '@/desktop/window/AppWindowWorkspace';
 import { revealHomeRetryAfterPaint } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { AppLaunchState } from './AppLaunchState';
+import { markLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import type { AppWindowRecord } from '@/desktop/window/appWindowBoot';
 import { readCurrentRouteAddress, useCurrentRoutePathname, useCurrentRouteSegments } from './currentRouteLocation';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -23,6 +25,18 @@ import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionRe
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 
 const workspacePresentationStyle = { flex: 1 } as const;
+
+const selectLaunchPathname = (workspace: WorkspaceNavigationContextValue | null) => workspace?.launchPathname;
+
+/** Over a prepainted tab, the Home's card stands in for the addressed body the workspace's launch waits for. */
+function PrepaintHomeReachability({ returnTo }: Readonly<{ returnTo: string }>) {
+    const launchPathname = useOptionalWorkspaceNavigation(selectLaunchPathname);
+    const revealCard = React.useCallback(() => {
+        revealHomeRetryAfterPaint();
+        markLaunchDestinationBodyMounted(launchPathname);
+    }, [launchPathname]);
+    return <HomeReachabilityGate variant="line" accountRestoring={{ returnTo }} onUnavailable={revealCard}>{null}</HomeReachabilityGate>;
+}
 
 /** Above the palette and rail so every workspace launcher reaches the same owner. */
 const EMPTY_RETAINED_ROWS_SCOPE = Object.freeze({ sessionListRowsByServerId: Object.freeze([]) });
@@ -177,8 +191,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
                 <AppLaunchState testID="workspace-account-restoring" />
             </HomeReachabilityGate>
             : <WorkspaceShellWillHostRoutesContext.Provider value={Platform.OS === 'web' && requestedPresentation === 'shell'}>
-                {inputPending ? <HomeReachabilityGate variant="line" accountRestoring={{ returnTo: pathname }}
-                    onUnavailable={revealHomeRetryAfterPaint}>{null}</HomeReachabilityGate> : null}
+                {inputPending ? <PrepaintHomeReachability returnTo={pathname} /> : null}
                 <View style={workspacePresentationStyle} pointerEvents={inputPending ? 'none' : 'auto'}
                     accessibilityElementsHidden={inputPending}
                     importantForAccessibility={inputPending ? 'no-hide-descendants' : 'auto'}

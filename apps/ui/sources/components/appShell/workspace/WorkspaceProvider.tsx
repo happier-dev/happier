@@ -900,6 +900,7 @@ export function WorkspaceProvider(props: Readonly<{
         // must not replace the background destination or withdraw its column.
         overlayActive: newSessionOverlay,
         ownsRoute,
+        launchPathname,
         sectionPathname: runtime.adapter.sectionPathname,
         phone: phoneControls,
         inputPending,
@@ -912,7 +913,7 @@ export function WorkspaceProvider(props: Readonly<{
         openHref, navigationForTab,
         findOpenHref, registerBackStep, activateTab,
         closeTab, closeTabs: closeTabsTogether, dispatch, back, forward,
-    }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, phoneControls, owner.isRestored, displayedState, inputPending, owner.tabSyncStatus, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, renderCatalog, runtime, scope]);
+    }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, launchPathname, phoneControls, owner.isRestored, displayedState, inputPending, owner.tabSyncStatus, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, renderCatalog, runtime, scope]);
     hostsActiveRoute.current = navigation.active;
     return <WorkspaceRouteHostingContext.Provider value={ownsHref}>
         <CurrentRouteLocationProvider value={currentRouteLocation}>

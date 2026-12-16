@@ -55,12 +55,8 @@ export function useActiveHomeUnavailable(): boolean {
         readAppliedHomeUnavailable, readAppliedHomeUnavailable);
 }
 
-/**
- * The requested Home's own restore verdict and the summary its recovery card shows (null while it is still being
- * reached). Before a runtime is applied this is the only connection evidence: the cold shell draws its card in place of
- * loading, and a loading surface behind that card lets the launch curtain go.
- */
-export function useRequestedHomeAdmission(): Readonly<{ admission: HomeAdmissionSnapshot; summary: HomeConnectionSummary | null }> | null {
+/** The requested Home's own restore verdict and the summary its recovery card shows (null while it is still being reached). */
+function useRequestedHomeAdmission(): Readonly<{ admission: HomeAdmissionSnapshot; summary: HomeConnectionSummary | null }> | null {
     const requested = useActiveServerSnapshot();
     const admission = useStorage(state => selectHomeAdmission(state.homeAdmission, requested));
     return React.useMemo(() => admission
