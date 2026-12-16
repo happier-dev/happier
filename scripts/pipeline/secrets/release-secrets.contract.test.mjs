@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -46,9 +46,8 @@ printf '\\n' >> "$CALLS"
   const body = readFileSync(calls, 'utf8');
   assert.ok(body.includes(JSON.stringify({ BASE_KEY: commonValue })));
   assert.ok(body.includes(JSON.stringify({ DEV_KEY: devValue })));
-  // Re-imports replace the item through the trusted security CLI, so the Swift writer only ever adds
-  // (modifying an item whose ACL trusts only /usr/bin/security would prompt).
-  assert.match(readFileSync(`${calls}.deletes`, 'utf8'), /^delete-generic-password -s \S+ -a base$/m);
+  // The writer updates the item in place; it never deletes first, so a rejected write keeps the old bundle.
+  assert.equal(existsSync(`${calls}.deletes`), false);
   const argv = readFileSync(`${calls}.argv`, 'utf8');
   assert.match(argv, /\bdev\b/);
   assert.doesNotMatch(argv, /fixture-(?:base|dev)-secret/);
