@@ -15,7 +15,7 @@ import { commitMissingNames } from './commitMissingNames.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { acquireCommitPreparation, PUBLICATION_LOCK_WAIT_NOTICE_MS, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
-import { installCommitIndexExitSignals, registerCommitIndexScratch } from './commitGateScratch.mjs';
+import { COMMIT_GATE_DISK_LOW, installCommitIndexExitSignals, registerCommitIndexScratch, waitForCommitGateDisk } from './commitGateScratch.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
@@ -328,10 +328,10 @@ async function finalizeAdmittedCommit({
   const changedPaths = changedRows.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged,
-    defersSharedBundledPluginRender, isRollingDeferredPluginOutput,
+    isRollingDeferredProductOutput,
     isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
   const rollingOutput = path => isRollingGeneratedOutput(path)
-    || (rollingGeneratedInputs?.length > 0 && isRollingDeferredPluginOutput(path));
+    || (rollingGeneratedInputs?.length > 0 && isRollingDeferredProductOutput(path));
   if (rollingGeneratedOutputs && (mergeParents.length || !changedPaths.length
     || !changedPaths.every(rollingOutput))) {
     return { gate: refusal('rolling generated outputs', ['The rolling writer may publish only registered outputs from its renderer.',
@@ -427,8 +427,9 @@ async function finalizeAdmittedCommit({
         const started = performance.now();
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env };
-          const bundled = preparedBundle ?? (defersSharedBundledPluginRender(changedPaths)
-            ? undefined : await renderBundledProductOutputs({ ...options, scopedOnly, previous: previousRuntime?.bundled }));
+          const bundled = preparedBundle ?? await renderBundledProductOutputs({
+            ...options, scopedOnly, previous: previousRuntime?.bundled,
+          });
           if (bundled?.requiresFullPreparation) return bundled;
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,
@@ -461,7 +462,7 @@ async function finalizeAdmittedCommit({
             inline = { tree: bundledTree, paths, translations, entries, inputs: rendered.inputs, verified: rendered.verified };
           }
           const inlineTree = replaceOutputs(bundledTree, inline.entries, env);
-          const projections = await renderRegisteredProductOutputs({ ...options, tree: inlineTree }, previousRuntime?.dto);
+          const projections = await renderRegisteredProductOutputs({ ...options, tree: inlineTree, rollingOwnsOutputs: true }, previousRuntime?.dto);
           const projectedEntries = projections.entries.map(([path, output]) => [
             path, output === null ? null : decodeOutput(output),
           ]);
@@ -488,7 +489,7 @@ async function finalizeAdmittedCommit({
         } catch (error) {
           const staleTooling = currentTooling('runtime-generated');
           if (staleTooling) return staleTooling;
-          if (dependencyRefreshWriterBusy(error)) throw error;
+          if (dependencyRefreshWriterBusy(error) || error?.code === COMMIT_GATE_DISK_LOW) throw error;
           return { gate: refusal('runtime generated outputs', [
             error.message, ...suppliedProducts.map(path => `${path}: not verified`),
           ]) };
@@ -647,6 +648,12 @@ async function finalizeAdmittedCommit({
       // reuse checked output under the lock, or trigger a new render here.
       const head = readHead();
       const prepared = await prepareHead(head);
+      if (prepared.error?.code === COMMIT_GATE_DISK_LOW && !dry) {
+        reportCommitPublicationSegment('preparation-queued', { candidate, head, reason: prepared.error.message });
+        await waitForCommitGateDisk(process.env, prepared.error.path);
+        result = { retryOrigin: true };
+        continue;
+      }
       if (dependencyRefreshWriterBusy(prepared.error)) {
         await waitForRenderDependencies();
         result = { retryOrigin: true };

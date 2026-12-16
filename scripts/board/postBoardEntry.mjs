@@ -535,9 +535,19 @@ export function commitMessageLane(git, message) {
   return singleCommitLane(values);
 }
 
+const laneFormat = '%(trailers:key=Lane,valueonly,unfold,separator=%x00)';
+
 export function commitLane(git, commit) {
-  const values = git(['show', '-s', '--format=%(trailers:key=Lane,valueonly,unfold,separator=%x00)', commit]);
+  const values = git(['show', '-s', '--format=' + laneFormat, commit]);
   return singleCommitLane(values.split('\0'));
+}
+
+export function commitLanesSince(git, base, head) {
+  const range = base ? [base + '..' + head] : ['-1', head];
+  return git(['log', '--first-parent', '--format=%H%x09' + laneFormat, ...range]).trimEnd().split('\n').map(row => {
+    const [commit, ...values] = row.split('\t');
+    return { commit, lane: singleCommitLane(values.join('\t').split('\0')) };
+  });
 }
 
 // Already-running report drainers spawn this writer for every publication.

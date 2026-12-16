@@ -31,12 +31,19 @@ export function sdkApiPathsTouched(paths) {
         || /^packages\/plugin-sdk\/scripts\/(?:apiSurface|publicationSpec)/u.test(path))));
 }
 
+const dtoGenerators = [
+  ACTION_TYPE_MAP_ENTRY, SDK_ROOT + '/scripts/deriveActionDtos.mjs', SDK_ROOT + '/scripts/projectCatalogMetadata.mjs',
+  SDK_ROOT + '/scripts/readActionCatalog.mjs', SDK_ROOT + '/scripts/shareActionDtoStructures.mjs',
+  SDK_ROOT + '/scripts/shareWorkflowDtoStructures.mjs',
+];
+
+export function canDeferSdkDeclarations(paths) {
+  return !paths.some(path => dtoGenerators.includes(path) || isActionDtoOutput(path));
+}
+
 export function actionDtoPathsTouched(paths, revisions) {
   const inputs = [
-    'packages/protocol/src', ...PROTOCOL_POLICY_INPUTS, ACTION_TYPE_MAP_ENTRY,
-    SDK_ROOT + '/scripts/deriveActionDtos.mjs', SDK_ROOT + '/scripts/projectCatalogMetadata.mjs',
-    SDK_ROOT + '/scripts/readActionCatalog.mjs', SDK_ROOT + '/scripts/shareActionDtoStructures.mjs',
-    SDK_ROOT + '/scripts/shareWorkflowDtoStructures.mjs', SDK_ROOT + '/package.json',
+    'packages/protocol/src', ...PROTOCOL_POLICY_INPUTS, ...dtoGenerators, SDK_ROOT + '/package.json',
     'packages/protocol/package.json', 'pnpm-lock.yaml',
   ];
   const sources = paths.filter(path => !TEST_OR_DOC.test(path));

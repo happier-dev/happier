@@ -1,3 +1,4 @@
+import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { removeHappierTempDir } from '../../packages/cli-common/tempDirOwnership.mjs';
 import { resolve } from 'node:path';
 import { hostname, tmpdir } from 'node:os';
@@ -18,8 +19,22 @@ export function assertCommitGateDisk(env, ...paths) {
       throw Object.assign(
         new Error(`${COMMIT_GATE_DISK_LOW}: ${path} has ${availableBytes} bytes available; requires ${CONTROLLER_DISK_FLOOR_BYTES}`
           + ` host=${hostname()} sampledAt=${new Date().toISOString()}`),
-        { code: COMMIT_GATE_DISK_LOW },
+        { code: COMMIT_GATE_DISK_LOW, path },
       );
+    }
+  }
+}
+
+// A filesystem does not signal when arbitrary writers free space. Only a
+// refused writer polls, without retaining its capture or dependency admission.
+export async function waitForCommitGateDisk(env, path) {
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, DEFAULT_FILE_CHANGE_CATCH_UP_MS));
+    try {
+      assertCommitGateDisk(env, path);
+      return;
+    } catch (error) {
+      if (error?.code !== COMMIT_GATE_DISK_LOW) throw error;
     }
   }
 }

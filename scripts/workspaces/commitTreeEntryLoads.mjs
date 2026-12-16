@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
-import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, canDeferSdkDeclarations, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { readBundledPluginPublicationFailures } from './bundledPluginPublicationFailure.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
@@ -1181,9 +1181,9 @@ function selectGeneratedOutputChecks(paths, hasWorkspace, revisions) {
   const website = sourceTouched([...WEBSITE_ACTION_CATALOG_PATHS, 'apps/cli/package.json', 'pnpm-workspace.yaml',
     protocolSource, ...PROTOCOL_POLICY_INPUTS, 'packages/deployment-protocol/src', 'packages/brand/src'])
     && hasWorkspace('apps/website/package.json');
-  const api = sdkApiPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`);
-  const toolchain = sdkToolchainPathsTouched(paths) && hasWorkspace(SDK_TOOLCHAIN_ENTRY);
   const dto = (actionDtoPathsTouched(paths, revisions) || paths.some(isActionDtoOutput)) && hasWorkspace(ACTION_TYPE_MAP_ENTRY);
+  const api = (sdkApiPathsTouched(paths) || dto) && hasWorkspace(SDK_API_SURFACE_ENTRY);
+  const toolchain = sdkToolchainPathsTouched(paths) && hasWorkspace(SDK_TOOLCHAIN_ENTRY);
   const protocolExports = sourceTouched(['packages/protocol', 'packages/plugin-sdk', 'packages/plugin-ui',
     'packages/plugins', 'apps/cli/package.json', ...PROTOCOL_POLICY_INPUTS])
     && hasWorkspace(PROTOCOL_EXPORTS_ENTRY);
@@ -1280,7 +1280,8 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
       && contains(PLUGIN_TRANSLATION_KEYS) && contains(BUNDLED_MANIFEST_GRAPH.entry),
     routes: (actionCatalogChanged || paths.includes(ACTION_ROUTING_ENTRY)) && contains(ACTION_ROUTING_ENTRY),
     toolchain: (archivesDiffer || sdkToolchainPathsTouched(paths)) && contains(SDK_TOOLCHAIN_ENTRY),
-    dto: actionCatalogChanged && contains(CATALOG_METADATA_ENTRY) && !contains(ACTION_TYPE_MAP_ENTRY),
+    dto: actionCatalogChanged && contains(CATALOG_METADATA_ENTRY)
+      && (canDeferSdkDeclarations(paths) || !contains(ACTION_TYPE_MAP_ENTRY)),
     api: (archivesDiffer || sdkApiPathsTouched(paths)) && contains(SDK_BROWSER_OUTPUT) && contains(SDK_API_SURFACE_ENTRY),
   };
 }
@@ -1412,18 +1413,20 @@ export function recordedGeneratedInputsChanged(inputs, paths) {
 
 export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs, git = gitAt(repo) }) {
   if (recordedGeneratedInputsChanged(inputs, paths) || paths.some(isRollingGeneratedOutput)) return true;
-  const { website, workflowStarters, api } = registeredGeneratedOutputChecks(git, tree, paths);
-  return website || workflowStarters || api;
+  const { website, workflowStarters, api, dto } = registeredGeneratedOutputChecks(git, tree, paths);
+  return website || workflowStarters || api || dto;
 }
 
-// Temporary recovery for the saturated publication queue. Edits to plugin
-// source, membership, generators or product files still render in the gate.
-export function defersSharedBundledPluginRender(paths) {
-  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
-  return sharedRoots.size > 0 && !selected.size && !generatorChanged && !paths.some(isPluginProductOutput);
+// Other writers share the capture but do not contribute to the SDK census.
+export function rollingApiInputsChanged(repo, tree, paths) {
+  return sdkApiPathsTouched(paths) || paths.some(path => path.endsWith('/package.json') || /^[^/]+\.(?:json|d\.[cm]?ts)$/u.test(path))
+    || recordedGeneratedInputsChanged(
+      [...generatedOutputInputs(gitAt(repo), tree, { api: true }), 'pnpm-lock.yaml', 'patches', '.npmrc'], paths);
 }
 
-export const isRollingDeferredPluginOutput = isPluginProductOutput;
+const isActionDeclaration = path => isActionDtoOutput(path) && !isRuntimeGeneratedOutput(path);
+// The rolling writer also repairs manifests from the last shared-source backlog.
+export const isRollingDeferredProductOutput = path => isPluginProductOutput(path) || isActionDeclaration(path);
 
 export async function publicationRenderScope({ repo, base, tree, paths }) {
   const git = gitAt(repo);
@@ -1434,10 +1437,14 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
     const publication = await planBundledManifestPublication({ repo, base, tree, paths, selection: { selected } });
     if (publication?.outputs.length === selected.size) return 'scoped';
   }
-  if (!defersSharedBundledPluginRender(paths)
-    && (selected.size || sharedRoots.size || generatorChanged || paths.some(isBundledProductEntry))) return 'full';
+  if (selected.size || generatorChanged || paths.some(isPluginProductOutput)) return 'full';
   const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, base);
-  return dto || protocolExports ? 'full' : runtimeInputScope({ repo, base, tree, paths, git });
+  if (dto || protocolExports) return 'full';
+  const scope = runtimeInputScope({ repo, base, tree, paths, git });
+  // A shared edit can reach a plugin through an import. Use scoped admission
+  // for selection, and return to full preparation if multiple plugins read it.
+  return scope === 'none' && sharedRoots.size && git(['ls-tree', '--name-only', tree, '--', BUNDLED_MANIFEST_GRAPH.entry]).length
+    ? 'scoped' : scope;
 }
 
 // A retry may have captured entire apps just to resolve imports. Compare the
@@ -1486,7 +1493,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
     ? await planBundledManifestPublication({ repo, base, tree, paths, includeOutputChanges: true, selection: plan }) : undefined;
   const scoped = publication && publication.outputs.length === plan.selected.size;
   // A new parent can retire the selected workspace while admission waits.
-  if (scopedOnly && !scoped) return { requiresFullPreparation: true };
+  if (scopedOnly && (!scoped || plan.selected.size !== 1)) return { requiresFullPreparation: true };
   const workspaceArgs = scoped
     ? [...publication.selected].sort().flatMap(name => ['--workspace', name]) : [];
 
@@ -1541,7 +1548,10 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
 export async function renderRegisteredProductOutputs(options, previousDto) {
   const { repo, tree, paths, env } = options;
   const git = gitAt(repo);
-  const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, options.base);
+  const selected = registeredGeneratedOutputChecks(git, tree, paths, options.base);
+  const { protocolExports } = selected;
+  const dto = selected.dto && !(options.rollingOwnsOutputs && canDeferSdkDeclarations(paths)
+    && git(['ls-tree', '--name-only', tree, '--', CATALOG_METADATA_ENTRY]).length);
   const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({
     ...options, productFamilies: { dto, protocolExports, previousDto },
   }) : [];
@@ -1555,15 +1565,15 @@ export async function renderRegisteredProductOutputs(options, previousDto) {
 
 export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, onIsolation, ...options }) {
   const pending = registeredGeneratedOutputChecks(gitAt(options.repo), options.tree, options.paths);
-  const { api, website, workflowStarters } = pending;
-  const informational = { api, website, workflowStarters };
+  const { api, website, workflowStarters, dto } = pending;
+  const informational = { dto, api, website, workflowStarters };
   const families = Object.keys(informational).filter(family => informational[family]
     && (catalogOnly === undefined || (family === 'website') === catalogOnly));
   if (!families.length) return null;
   try {
     return await renderSelectedGeneratedOutputs({ ...options, rollingFamilies: families });
   } catch (error) {
-    if (!onFailure) throw error;
+    if (!onFailure || error?.code === COMMIT_GATE_DISK_LOW) throw error;
     if (families.length === 1) {
       onFailure(error);
       return [];
@@ -1746,7 +1756,8 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
         drift(pendingProtocolDrift.check, pendingProtocolDrift.paths);
       }
     }
-    return render ? [...rendered].filter(([path]) => !rollingFamilies || isRollingGeneratedOutput(path)) : findings;
+    return render ? [...rendered].filter(([path]) => !rollingFamilies || isRollingGeneratedOutput(path)
+      || (dto && isActionDeclaration(path))) : findings;
   };
   return { context, run };
 }

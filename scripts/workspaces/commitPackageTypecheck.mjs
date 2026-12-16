@@ -47,15 +47,16 @@ import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/d
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock,
   isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
-import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
+import { BOARD_PATH, commitLane, commitLanesSince } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { generatedOutputDriftRepair, affectsBundledPluginCompile, readCommitTreeWorkspacePackages,
   selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT,
   reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, isRollingGeneratedOutput,
-  isRollingDeferredPluginOutput, renderBundledProductOutputs } from './commitTreeEntryLoads.mjs';
+  isRollingDeferredProductOutput, renderBundledProductOutputs, rollingApiInputsChanged } from './commitTreeEntryLoads.mjs';
+import { SDK_API_CENSUS } from './actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
-import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
+import { COMMIT_GATE_DISK_LOW, waitForCommitGateDisk } from './commitGateScratch.mjs';
 import { createFileChangeObserver } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
 import { reportWorkerRowsProgress, startWorkerRowsCpuProgress, watchGitWorkerTransport, WORKER_ROWS_STALLED } from './workerRowsProgress.mjs';
@@ -3813,7 +3814,7 @@ function treeWithGeneratedOutputs(git, tree, outputs) {
     const env = { ...gitEnv(), GIT_INDEX_FILE: join(dir, 'index') };
     git(['read-tree', tree], { env });
     for (const [path, output] of outputs) {
-      if (!isRollingGeneratedOutput(path) && !isRollingDeferredPluginOutput(path)) throw new Error(`Unexpected rolling output: ${path}`);
+      if (!isRollingGeneratedOutput(path) && !isRollingDeferredProductOutput(path)) throw new Error(`Unexpected rolling output: ${path}`);
       if (output === null) git(['update-index', '--force-remove', '--', path], { env });
       else {
         const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(output.content, 'base64') }).trim();
@@ -3849,6 +3850,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   const { withCommittedCommitGate } = await import('./commitGateBootstrap.mjs');
   const { reconcileExactTreeCheckout } = await import('../git/commitFromPrivateIndex.mjs');
   let attempted;
+  let publishedApi;
   const run = async () => {
     let previousBundle;
     for (;;) {
@@ -3856,17 +3858,22 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
       const recorded = existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8').trim() : '';
       if (recorded === revision) return 0;
       let unresolvedImportsFrom = / importsFrom=([a-f0-9]+) /u.exec(lastGeneratedVerdict() ?? '')?.[1];
+      let hasBaseline;
       try {
-        const hasBaseline = recorded && spawnSync('git', ['merge-base', '--is-ancestor', recorded, revision],
+        hasBaseline = recorded && spawnSync('git', ['merge-base', '--is-ancestor', recorded, revision],
           { cwd: repo, env: gitEnv() }).status === 0;
-        const paths = pathsBetween(hasBaseline ? recorded : EMPTY_TREE, revision);
+        const paths = pathsBetween(hasBaseline ? recorded : EMPTY_TREE, revision)
+          .filter(path => revision !== publishedApi || path !== SDK_API_CENSUS);
         const sourceTree = git(['rev-parse', `${revision}^{tree}`]).trim();
         let tree = sourceTree;
         const failures = [];
         const generatedImportFindings = [];
         const inputs = new Set();
         const recordInputs = paths => paths.forEach(path => inputs.add(path));
-        const onFailure = error => failures.push(error.message);
+        const onFailure = error => {
+          if (error?.code === COMMIT_GATE_DISK_LOW) throw error;
+          failures.push(error.message);
+        };
         const renderOptions = { repo, env, onFailure, recordInputs,
           onIsolation: error => log(`[rolling-generated] isolating output families: ${redactFailureDiagnostic(error.message, env)}`),
         };
@@ -3893,8 +3900,20 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree, paths });
         const renderedTree = catalog?.length ? treeWithGeneratedOutputs(git, tree, catalog) : tree;
         let landed;
+        let checked = revision;
         if (renderedTree !== sourceTree) {
-          const candidate = generatedFollowupCommit(git, revision, renderedTree);
+          let parent = revision;
+          let outputTree = renderedTree;
+          const current = head();
+          if (current !== revision && sdk?.some(([path]) => path === SDK_API_CENSUS) && !failures.length
+            && pathsBetween(sourceTree, renderedTree).every(path => path === SDK_API_CENSUS)
+            && !rollingApiInputsChanged(repo, sourceTree, pathsBetween(revision, current))) {
+            // Only the API document changed. Publish it on the newer source,
+            // then check intervening changes before advancing the checkpoint.
+            parent = current;
+            outputTree = treeWithGeneratedOutputs(git, current, sdk.filter(([path]) => path === SDK_API_CENSUS));
+          }
+          const candidate = generatedFollowupCommit(git, parent, outputTree);
           let gate;
           const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling, publication) => {
             gate = loaded;
@@ -3911,6 +3930,8 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
               ? gate.formatCommitGateIncomplete(result.gate) : gate.formatCommitGateRefusal(result.gate));
           }
           landed = result.commit;
+          if (parent !== revision) publishedApi = landed;
+          else checked = landed;
           generatedImportFindings.push(...(result.importFindings ?? []));
           try {
             await reconcileExactTreeCheckout({ repo, commit: landed });
@@ -3928,7 +3949,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           if (landed) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-PARTIAL head=${revision} commit=${landed}\n`);
           throw new Error([...new Set([...generatedImportFindings, ...failures])].join('\n'));
         }
-        writeFileSync(`${checkpoint}.tmp`, landed ?? revision);
+        writeFileSync(`${checkpoint}.tmp`, checked);
         renameSync(`${checkpoint}.tmp`, checkpoint);
         previousBundle = undefined;
         const status = landed ? `LANDED head=${revision} commit=${landed}` : `GREEN head=${revision}`;
@@ -3938,6 +3959,13 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         }
       } catch (error) {
         const diagnostic = redactFailureDiagnostic(error.message, env).replace(/\s+/gu, ' ').trim();
+        if (error?.code === COMMIT_GATE_DISK_LOW) {
+          const line = `ROLLING-GENERATED-NOT-RUN head=${revision} ${diagnostic}`;
+          log(`[rolling-generated] ${line}`);
+          appendFileSync(ledger, `${new Date().toISOString()} ${line}\n`);
+          await waitForCommitGateDisk(env, error.path);
+          continue;
+        }
         const failure = createHash('sha256').update(diagnostic).digest('hex');
         const detail = diagnostic.slice(0, 1000);
         const importBaseline = unresolvedImportsFrom ? ` importsFrom=${unresolvedImportsFrom}` : '';
@@ -3947,9 +3975,13 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         appendFileSync(ledger, `${new Date().toISOString()} ${line}\n`);
         if (!sameFailure) {
           try {
-            postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED', rows: [detail],
+            const window = commitLanesSince(git, hasBaseline && recorded, revision);
+            const lanes = new Set(window.map(({ lane }) => lane).filter(Boolean));
+            const commits = window.map(({ commit, lane }) => `- ${commit.slice(0, 12)} ${lane ?? 'no unique lane'}`);
+            await postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED', rows: [detail],
+              lane: [...lanes].map(lane => lane + ' (act)').join(', '),
               subject: `Rolling generated outputs RED at ${revision.slice(0, 11)}`,
-              body: `${detail}\n\nLane: P03-COMMIT-CHECKS`, post });
+              body: `${detail}\n\nPlease check these changes. The failing input is still unconfirmed.\n${commits.join('\n')}\n\nLane: P03-COMMIT-CHECKS`, post });
           } catch (postError) {
             log(`[rolling-generated] board post failed: ${postError.message}`);
           }
