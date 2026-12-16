@@ -4,10 +4,12 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, type RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import nacl from 'tweetnacl';
 
 import { startDaemonControlServer } from '@/daemon/controlServer';
@@ -17,7 +19,10 @@ import type { ExternalActionExecutor } from '@/daemon/externalActions/executeExt
 import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createBrowserRoutePublication } from '../control/routePublication';
 import type { BrowserDaemonControlRoutes } from '../control/routes';
-import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
+import {
+  createExtensionBridgeActionHandler,
+  type BrowserBridgeActionHandler,
+} from './extensionBridgeActionHandler';
 import {
   createExtensionCdpControlTransport,
   type ExtensionBridgeCapturePayload,
@@ -54,6 +59,56 @@ async function readNdjsonStream(
   } catch {
     // Stream aborted when disconnecting the simulated extension bridge.
   }
+}
+
+type BrowserBridgeContext = NonNullable<Parameters<BrowserBridgeActionHandler['execute']>[2]>;
+type BrowserBridgeAuthorization = SocketRpcSessionBrowserAuthorizationContext;
+type BrowserRuntimeActionContext = BrowserBridgeContext
+  & RuntimeActionExecuteArgs['context']
+  & Readonly<{ authorization: BrowserBridgeAuthorization }>;
+type BrowserFixtureAccessLevel = BrowserBridgeAuthorization['effectiveAccess']['level'];
+
+function createBrowserRuntimeActionContext(input: Readonly<{
+  actorAccountId: string;
+  custodianAccountId: string;
+  sessionId: string;
+  userBrowserExtension?: BrowserBridgeAuthorization['userBrowserExtension'];
+  machineId?: string;
+  installationId?: string;
+  accessLevel?: BrowserFixtureAccessLevel;
+  canApprovePermissions?: boolean;
+}>): BrowserRuntimeActionContext {
+  const accessLevel = input.accessLevel ?? (input.actorAccountId === input.custodianAccountId ? 'owner' : 'view');
+  const effectiveAccess: BrowserBridgeAuthorization['effectiveAccess'] = accessLevel === 'owner'
+    ? {
+      v: 1,
+      level: accessLevel,
+      sources: [{ kind: 'owner' }],
+      capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }),
+    }
+    : {
+      v: 1,
+      level: accessLevel,
+      sources: [{ kind: 'direct', shareId: 'fixture-share' }],
+      capabilities: projectSessionAccessCapabilitiesV1({
+        owner: false,
+        grants: [{ accessLevel, canApprovePermissions: input.canApprovePermissions === true }],
+      }),
+    };
+  return {
+    authorization: {
+      kind: 'session.browser',
+      sessionId: input.sessionId,
+      actorAccountId: input.actorAccountId,
+      custodianAccountId: input.custodianAccountId,
+      machineId: input.machineId ?? 'machine-browser-fixture',
+      installationId: input.installationId ?? 'installation-browser-fixture',
+      effectiveAccess,
+      ...(input.userBrowserExtension !== undefined
+        ? { userBrowserExtension: input.userBrowserExtension }
+        : {}),
+    },
+  };
 }
 
 describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring', () => {
@@ -145,20 +200,16 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       featureGate: { isEnabled: () => true, refresh: async () => {} },
     });
 
-    const custodianContext = {
-      authorization: {
-        kind: 'session.browser' as const,
-        actorAccountId: custodianAccountId,
-        custodianAccountId,
-      },
-    };
-    const guestContext = {
-      authorization: {
-        kind: 'session.browser' as const,
-        actorAccountId: guestAccountId,
-        custodianAccountId,
-      },
-    };
+    const custodianContext = createBrowserRuntimeActionContext({
+      actorAccountId: custodianAccountId,
+      custodianAccountId,
+      sessionId: 'sess-bridge-1',
+    });
+    const guestContext = createBrowserRuntimeActionContext({
+      actorAccountId: guestAccountId,
+      custodianAccountId,
+      sessionId: 'sess-bridge-1',
+    });
 
     const controlServer = await startDaemonControlServer({
       getChildren: () => [],
@@ -449,13 +500,11 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       const statusResult = await execute({
         actionId: 'browser.bridge.status',
         input: {},
-        context: {
-          authorization: {
-            kind: 'session.browser',
-            actorAccountId: custodianAccountId,
-            custodianAccountId,
-          },
-        },
+        context: createBrowserRuntimeActionContext({
+          actorAccountId: custodianAccountId,
+          custodianAccountId,
+          sessionId: 'sess-published-bridge',
+        }),
       });
       expect(statusResult).toEqual({ status: expect.stringMatching(/^(not_installed|disconnected)$/), attachedTabCount: 0 });
     } finally {
@@ -542,12 +591,12 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           },
         },
         context: {
-          defaultSessionId: 'sess-ext-only',
-          authorization: {
-            kind: 'session.browser',
+          ...createBrowserRuntimeActionContext({
             actorAccountId: custodianAccountId,
             custodianAccountId,
-          },
+            sessionId: 'sess-ext-only',
+          }),
+          defaultSessionId: 'sess-ext-only',
         },
       });
 
@@ -565,13 +614,16 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
 
   it('delivers redacted captures through both subscribeCaptures and captureToTarget when bound, and fails honestly with capture_target_unavailable when unbound', async () => {
     const custodianAccountId = 'acct-capture-sink-custodian';
-    const custodianContext = {
-      authorization: {
-        kind: 'session.browser' as const,
-        actorAccountId: custodianAccountId,
-        custodianAccountId,
-      },
-    };
+    const unboundCustodianContext = createBrowserRuntimeActionContext({
+      actorAccountId: custodianAccountId,
+      custodianAccountId,
+      sessionId: 'sess-unbound',
+    });
+    const boundCustodianContext = createBrowserRuntimeActionContext({
+      actorAccountId: custodianAccountId,
+      custodianAccountId,
+      sessionId: 'sess-bound',
+    });
 
     // (a) Unbound: neither captureToTarget nor capture_submit may falsely report captured: true
     const unboundBridge = createExtensionCdpControlTransport({ custodianAccountId });
@@ -601,7 +653,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           url: 'https://app.example.com/page?token=secret',
           payload: { text: 'hello' },
         },
-        custodianContext,
+        unboundCustodianContext,
       );
       expect(unboundActionResult).toMatchObject({
         status: 'failed',
@@ -762,7 +814,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
             sensitiveValues: ['api-secret-token'],
           },
         },
-        context: custodianContext,
+        context: boundCustodianContext,
       });
       expect(actionRes).toEqual({
         status: 'captured',
@@ -784,15 +836,12 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
 
   it('enforces canonical feature gating and userBrowserExtension Team policy (allow | capture_only | deny) at admission while preserving status and detach', async () => {
     const custodianAccountId = 'acct-custodian-policy';
-    const custodianContext = {
-      authorization: {
-        kind: 'session.browser' as const,
-        sessionId: 'sess-policy',
-        userBrowserExtension: 'allow' as 'allow' | 'capture_only' | 'deny',
-        actorAccountId: custodianAccountId,
-        custodianAccountId,
-      },
-    };
+    const custodianContext = createBrowserRuntimeActionContext({
+      actorAccountId: custodianAccountId,
+      custodianAccountId,
+      sessionId: 'sess-policy',
+      userBrowserExtension: 'allow',
+    });
     const bridge = createExtensionCdpControlTransport({ custodianAccountId });
     const acceptedCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
 
@@ -940,17 +989,15 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       const result = await handler.execute(
         'browser.bridge.installHost',
         { browsers: ['chrome', 'firefox'] },
-        {
-          authorization: {
-            kind: 'session.browser',
-            sessionId: 'sess-fresh-install',
-            actorAccountId: custodianAccountId,
-            custodianAccountId,
-            machineId: 'machine-fresh-install',
-            installationId: 'install-fresh-install',
-            effectiveAccess: 'admin',
-          },
-        },
+        createBrowserRuntimeActionContext({
+          actorAccountId: custodianAccountId,
+          custodianAccountId,
+          sessionId: 'sess-fresh-install',
+          machineId: 'machine-fresh-install',
+          installationId: 'install-fresh-install',
+          accessLevel: 'admin',
+          canApprovePermissions: true,
+        }),
       );
       expect(result).toMatchObject({
         status: 'installed',
