@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
-import { CollectionCellText, HostCollection as Collection, resolveHappierCollectionTreeShown, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { CollectionCellText, HostCollection as Collection, resolveHappierCollectionTreeShown, useHappierCollection, type HostCollectionProps } from '@happier-dev/plugin-ui';
 import { CollectionSessionsGroupingSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
@@ -179,7 +179,7 @@ export function SessionsLibrary() {
         openKey: null,
         onOpenChange: open,
     });
-    const anatomy = React.useMemo((): CollectionAnatomy<SessionsLibraryRow> => {
+    const anatomy = React.useMemo((): HostCollectionProps<SessionsLibraryRow>['anatomy'] => {
         const titleOf = (row: SessionsLibraryRow) => row.item.type === 'header' ? row.item.title : row.session ? getSessionName(row.session, row.item.serverId, { snapshotOnly: true })
             : row.item.type === 'workflow_run' ? runTitle(row.item)
             : t('sessionsList.sessionFallbackLabel');

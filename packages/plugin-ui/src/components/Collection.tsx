@@ -404,12 +404,6 @@ export type CollectionAnatomy<Item> = Readonly<{
   accessibilityHint?: (item: Item) => string | undefined;
   testID?: (item: Item) => string;
   /**
-   * The tree step a nested row stands at, where its domain's tree places it differently from its depth here: a
-   * Sessions group is a Section, whose own rows keep its edge while its first folder stands one step in. Omitted, a
-   * row stands at its depth (`parentKey`). It moves only the row's indent; its tree facts follow the nesting.
-   */
-  treeLevel?: (item: Item) => number;
-  /**
    * The title column's narrowest readable width at normal text size, for a table whose titles are short codes
    * (a size, a version) so its comparison columns are not dropped for room the titles never use. Omitted, a title
    * keeps the room a sentence needs. A page list's end columns (`listColumn`) also give way before its title
@@ -912,13 +906,18 @@ type CollectionView = Readonly<{
   scrollRequest: Readonly<{ offset: number }> | null;
 }>;
 
+type HostCollectionAnatomy<Item> = CollectionAnatomy<Item> & Readonly<{
+  /** Override the visual indent for a host tree row. Its nesting and accessibility level still follow parentKey. */
+  treeLevel?: (item: Item) => number;
+}>;
+
 type CollectionStage<Item> = Readonly<{
   composition: HappierCollectionComposition;
   geometry: 'table' | 'list';
   transition: CollectionTransition | null;
   progress: HappierCollectionMotionValue;
   metrics: RowMetrics;
-  anatomy: CollectionAnatomy<Item>;
+  anatomy: HostCollectionAnatomy<Item>;
   rowRole: HappierCollectionRowRole;
   /**
    * The two model facts a row reads. Never the model itself: it is a new object on every Collection render
@@ -2665,6 +2664,7 @@ function CollectionChoiceMark(): ReactElement {
 }
 
 export type HostCollectionProps<Item> = CollectionProps<Item> & Readonly<{
+  anatomy: HostCollectionAnatomy<Item>;
   /** Keep nested rows and their disclosure when the Collection draws responsive list rows. */
   responsiveBranches?: boolean;
   /** Keep host interaction anchors mounted beyond the visible page window. */
@@ -2686,9 +2686,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // The person's Columns choice picks and orders the fields once, here; the table, the list's end columns and the
   // byline then draw the chosen fields unchanged, and the width owner still decides which of them fit.
   const { fields: shownFields, pinnedKeys } = useCollectionShownFields(props.anatomy.fields, props.columns);
-  const chosenAnatomy = useMemo<CollectionAnatomy<Item>>(() => shownFields === props.anatomy.fields ? props.anatomy
+  const chosenAnatomy = useMemo<HostCollectionAnatomy<Item>>(() => shownFields === props.anatomy.fields ? props.anatomy
     : { ...props.anatomy, fields: shownFields }, [props.anatomy, shownFields]);
-  const anatomy = useMemo<CollectionAnatomy<Item>>(() => singleChoice === undefined ? chosenAnatomy : {
+  const anatomy = useMemo<HostCollectionAnatomy<Item>>(() => singleChoice === undefined ? chosenAnatomy : {
     ...chosenAnatomy,
     destination: undefined,
     ...(ringMarksChoice ? {} : { glyph: () => <CollectionChoiceMark /> }),

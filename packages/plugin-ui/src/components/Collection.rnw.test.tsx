@@ -136,6 +136,7 @@ import {
   type CollectionAnatomy,
   type CollectionProps,
   type CollectionRowActions,
+  type HostCollectionProps,
 } from './Collection.js';
 import { CollectionToolbar, CollectionToolbarCompactContext } from './CollectionToolbar.js';
 import type { CollectionFilter } from './CollectionConditionEditor.js';
@@ -8029,7 +8030,7 @@ type TreeHarnessProps = Readonly<{
   ungrouped?: boolean;
   /** Both groups are parts of one page section. */
   sectioned?: boolean;
-  anatomy?: CollectionAnatomy<Proc>;
+  anatomy?: HostCollectionProps<Proc>['anatomy'];
   onOpenChange: (key: string | null) => void;
 }>;
 

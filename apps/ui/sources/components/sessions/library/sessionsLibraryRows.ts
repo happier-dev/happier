@@ -17,7 +17,7 @@ export type SessionsLibraryRow = Readonly<{
     item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' | 'header' }>;
     session: SessionListRenderableSession | null;
     folder: SessionListFolderPlacement | null;
-    /** The row's tree step in its group (`CollectionAnatomy.treeLevel`). */
+    /** The row's visual tree step in its group. */
     treeLevel: number;
 }>;
 
