@@ -16,8 +16,10 @@ import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessio
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { SessionListSelectionCheckbox } from '@/components/sessions/shell/selection/SessionListSelectionCheckbox';
+import { useSessionListRowViewModelInput } from '@/components/sessions/shell/row/useSessionListRowViewModelInput';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
-import type { SessionSelectionRow } from './projectSessionSelectionRows';
+import { projectSessionSelectionRows, type SessionSelectionRow } from './projectSessionSelectionRows';
 
 const styles = StyleSheet.create(theme => ({
     sessionMeta: { alignItems: 'flex-end', gap: theme.space.s2, marginLeft: theme.space.s12, minWidth: 48, maxWidth: 128 },
@@ -72,6 +74,18 @@ function RowStatusLine({ row }: Readonly<{ row: SessionSelectionRow }>) {
     );
 }
 
+const LiveSessionRowDetails = React.memo(function LiveSessionRowDetails({ row }: Readonly<{ row: SessionSelectionRow }>) {
+    const gate = useLayoutPresentationSignal();
+    const item = React.useMemo(() => ({ type: 'session' as const, ...row.address }), [row.address]);
+    const { session } = useSessionListRowViewModelInput(item, gate);
+    const live = React.useMemo(() => session ? projectSessionSelectionRows([{ ...session, serverId: row.address.serverId }])[0] ?? row : row,
+        [row, session]);
+    return <View>
+        <Text variant="label" numberOfLines={1}>{live.label}</Text>
+        <RowStatusLine row={live} />
+    </View>;
+});
+
 type SessionSelectionDisplayRow = SessionSelectionRow & Readonly<{ botFace?: SessionBotFaceFacts }>;
 
 export type SessionSelectionSection = Readonly<{
@@ -97,6 +111,8 @@ export type SessionSelectionListProps = (
     selectedOptionId?: string;
     /** `inline`: one line carries status and place, for a popover too narrow for a meta column (lab `sc`). */
     rowPresentation?: 'meta' | 'inline';
+    /** In-process picker rows can repaint from their exact bodyless list projection. */
+    liveRowDetails?: true;
     /** Titles the `focused` and `recent` row groups; without it the rows stand in one section. */
     groupTitles?: Readonly<{ focused: string; recent: string }>;
     inputSuffix?: React.ReactNode;
@@ -123,6 +139,7 @@ export type SessionSelectionListProps = (
 export const SessionSelectionList = React.memo(function SessionSelectionList(props: SessionSelectionListProps) {
     const { theme } = useUnistyles();
     const inline = props.rowPresentation === 'inline';
+    const live = inline && props.liveRowDetails === true;
     const multiple = props.selectionMode?.kind === 'multiple' ? props.selectionMode : null;
     const multipleSelectedIds = multiple?.selectedIds ?? null;
     const onToggle = multiple?.onToggle;
@@ -130,6 +147,7 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
     const toOption = React.useCallback((row: SessionSelectionDisplayRow): SelectionListOption => ({
         id: row.id, testID: `${props.testID}-option-${row.address.sessionId}`,
         label: row.label,
+        ...(live ? { labelContent: <LiveSessionRowDetails row={row} />, searchText: row.place } : {}),
         disabled: Boolean(row.disabledReason) || props.disabled === true || props.pendingOptionId != null,
         ...(props.pendingOptionId === row.id ? { loading: true } : {}),
         icon: multipleSelectedIds && onToggle
@@ -141,7 +159,7 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
             : <SessionAgentCatalogIdentityIcon agentId={row.agentId} machineId={row.machineId}
                 serverId={row.address.serverId} size={20} color={theme.colors.text.secondary}
                 testID={`${props.testID}-agent-logo-${row.address.sessionId}`} />,
-        ...(inline ? {
+        ...(live ? {} : inline ? {
             subtitle: [readRowStatusLine(row), row.place].filter(Boolean).join(' · '),
             subtitleContent: <RowStatusLine row={row} />,
             subtitleLines: 1,
@@ -149,7 +167,7 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
             subtitle: row.disabledReason ?? row.subtitle,
             rightAccessory: <RowMeta row={row} testID={props.testID} />,
         }),
-    }), [inline, multipleSelectedIds, onToggle, props.disabled, props.pendingOptionId, props.testID, theme.colors.text.secondary]);
+    }), [inline, live, multipleSelectedIds, onToggle, props.disabled, props.pendingOptionId, props.testID, theme.colors.text.secondary]);
     const sections = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
         const { groupTitles } = props;
         const leading = isMultiple ? [] : (props.leadingOptions ?? []).map(option => props.pendingOptionId != null

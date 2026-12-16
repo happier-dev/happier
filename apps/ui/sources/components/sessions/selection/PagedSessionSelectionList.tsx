@@ -6,7 +6,7 @@ import { SessionSelectionList } from './SessionSelectionList';
 import type { SessionSelectionPageReader } from './readSessionSelectionPage';
 
 type ListProps = Pick<React.ComponentProps<typeof SessionSelectionList>,
-    'title' | 'testID' | 'searchPlaceholder' | 'emptyStateLabel' | 'maxHeight' | 'layout'
+    'title' | 'testID' | 'searchPlaceholder' | 'emptyStateLabel' | 'maxHeight' | 'layout' | 'rowPresentation' | 'liveRowDetails'
     | 'leadingOptions' | 'onSelectOption' | 'onSelectSession' | 'onRequestClose'>;
 type Page = Awaited<ReturnType<SessionSelectionPageReader>>;
 
