@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { assertSupporterCheckoutLinks } from '../../../vite.config';
-import { productionSupporterCheckoutProblem } from './supporterCheckout';
+import { assertSupporterCheckoutLinks } from './vite.config';
+import { productionSupporterCheckoutProblem } from './src/r11/engines/supporterCheckout';
 
 const LIVE = 'https://buy.polar.sh/fixture-once';
 const LIVE_MONTHLY = 'https://buy.polar.sh/fixture-monthly';
