@@ -15,20 +15,23 @@ import {
 import {
     openPublicShareDataKeyV1} from '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0';
 import {
+    ArtifactHttpHeaderReadV1Schema,
     type ArtifactAccessGrantRowV1,
     type ArtifactRecipientKeyEnvelopeCommitInputV1,
 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createAccountEncryptionCurrentnessFixtureForCredentials, createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest } from '@/sync/domains/artifacts/artifactTypes';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { captureLazyActionAccountContext } from './actionAccountContext';
@@ -43,13 +46,14 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/home';
 import { buildWidgetDefinitionArtifactHeaderV1, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
-import { createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactReadBatchHttpResponse, projectArtifactBoundaryReadRow, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { Encryption } from '@/sync/encryption/encryption';
 import { fetchArtifactWithBodyFromApi } from '@/sync/engine/artifacts/syncArtifacts';
 import { readReviewAttentionV1, readOneReviewAttentionV1, getReviewV1, scanReviewsV1 } from '../../../../../../packages/plugins/triage/src/reviews/source';
 import { createRegisteredReviewSourceTestkit } from '../../../../../../packages/plugins/triage/src/reviews/attention.testkit';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, ReviewGetHttpResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -71,10 +75,15 @@ afterEach(() => {
 
 async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Record<string, unknown>; body: string }>, siblingArtifactIds: readonly string[] = []) {
     const home = await upsertAndActivateServer({ serverUrl: `https://document-sharing-${mode}.test`, scope: 'tab' });
+    const homeId = `srv_document_sharing_${mode}`;
+    await setServerProfileIdentityForUrl(home.serverUrl, homeId);
     await upsertAndActivateServer({ serverUrl: `https://focused-sharing-${mode}.test`, scope: 'tab' });
     const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'owner' })), 'base64url')}.signature`;
-    const credentials = mode === 'plain'
-        ? { token } : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') };
+    const ownerSecret = new Uint8Array(32).fill(24);
+    const credentials = mode === 'plain' ? { token } : { token, secret: encodeBase64(ownerSecret, 'base64url') };
+    const currentness = mode === 'e2ee'
+        ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: ownerSecret, homeId, accountId: 'owner' })
+        : createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
     getStorage().setState({ settingsScope: { serverId: home.id, accountId: 'owner' } });
     let stored: Artifact | undefined;
@@ -104,6 +113,9 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     });
     const fingerprint = verifyAccountContentKeyBindingV1({ accountSigningPublicKey: signingPublic, contentPublicKey, signature })!.contentPublicKeyFingerprint;
     const projection = () => ({ artifactId: 'document', ownerAccountId: 'owner', access, grants });
+    const signedReviewRecipient = document?.header.kind === 'review.v1' && mode === 'e2ee'
+        ? await makeSignedAccountResourceRecipient({ homeId, accountId: 'recipient', recoverySecret: recipientSecret })
+        : null;
     const recipientCensus = () => {
         if (!stored) throw new Error('Expected stored Artifact');
         return {
@@ -114,7 +126,8 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
             recipients: grants.length ? [{ recipientAccountId: 'recipient',
                 contentKey: { status: 'available', accountSigningPublicKey: encodeHex(signingPublic),
                     contentPublicKey: encodeBase64(contentPublicKey), contentPublicKeySignature: encodeBase64(signature) },
-                contentPublicKeyFingerprint: fingerprint, encryptedDataKey: null, encryptedProvenanceDataKey: null,
+                ...signedReviewRecipient?.projection,
+                contentPublicKeyFingerprint: signedReviewRecipient?.verified.bindingFingerprint ?? fingerprint, encryptedDataKey: null, encryptedProvenanceDataKey: null,
                 recipientContentPublicKeyFingerprint: null,
             }] : [],
         };
@@ -128,7 +141,10 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         requests.push(`${init?.method ?? 'GET'} ${target.pathname}`);
         if (target.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (target.pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
-        if (target.pathname === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+        if (target.pathname === '/v1/account/encryption/currentness') return Response.json(currentness);
+        if (target.pathname === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') {
+            return Response.json({ content: null, version: 0 });
+        }
         if (target.pathname === '/v1/public-shares') {
             if (init?.method === 'POST') {
                 publicLinkBody = JSON.parse(String(init.body));
@@ -151,8 +167,10 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
             return Response.json({ totalBytes: 345, artifactLimitBytes: null, unmeasuredKinds: ['avatars'],
                 byKind: { artifacts: 321, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 24, pluginCollections: 0 } });
         if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
-            const input = JSON.parse(String(init.body)) as ArtifactCreateRequest;
-            stored = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access, encryptionMode: mode, publicAudience: 'none',
+            const { id, kind, header, body, dataEncryptionKey, provenance, provenanceDataEncryptionKey } =
+                JSON.parse(String(init.body)) as ArtifactCreateRequest;
+            stored = { id, header, body, dataEncryptionKey, provenance, provenanceDataEncryptionKey,
+                ...projectArtifactStoredKind(kind), ownerAccountId: 'owner', access, encryptionMode: mode, publicAudience: 'none',
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
             return Response.json(stored);
         }
@@ -236,7 +254,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         onPublicLinkIssued: link => { issuedPublicLinks.push(link); } }), requests, artifactBatches, artifactUpdateAuthorities, envelopes, recipientSecret, fingerprint, issuedPublicLinks,
         publicLinkBody: () => publicLinkBody,
         publicLinkUpdateBodies,
-        stored: () => stored!, setAccess: (value: typeof access) => { access = value; },
+        home, homeId, stored: () => stored!, setAccess: (value: typeof access) => { access = value; },
         setGrantStatus: (value: number) => { grantStatus = value; }, setCensusCallerEnvelope: (value: string) => { censusCallerEnvelope = value; },
         failEnvelopePublications: (count: number) => { envelopeFailures = count; },
         setRestoreQuota: () => { restoreQuota = { error: 'quota_exceeded', budget: 'document', limitBytes: 10, usedBytes: 20 }; },
@@ -393,19 +411,45 @@ describe('UI Artifact sharing Action front door', () => {
 
             // Start a distinct recipient Account context: only its retained key pair
             // and its grant envelope are available to the real Artifact opener.
-            const recipientHome = await upsertAndActivateServer({ serverUrl: 'https://review-recipient.test', scope: 'tab' });
+            const recipientHome = f.home;
+            f.account.dispose();
+
             const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'recipient' })), 'base64url')}.signature`;
-            vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue({ token, encryption: {
-                publicKey: encodeBase64(x25519.getPublicKey(f.recipientSecret)), machineKey: encodeBase64(f.recipientSecret),
-            } });
+            vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue({ token, secret: encodeBase64(f.recipientSecret, 'base64url') });
+            await setActiveServer({ serverId: recipientHome.id, scope: 'tab' });
+            const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
+                secret: f.recipientSecret, homeId: f.homeId, accountId: 'recipient',
+            });
             getStorage().setState({ settingsScope: { serverId: recipientHome.id, accountId: 'recipient' } });
+            let hasReviewGrant = true;
+            const review = { reviewId: 'document', createdAt: 1, updatedAt: 2, projectSourceId: null, workflowId: null,
+                subjectKind: 'comparison', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
+                startedAt: 1, finishedAt: 2, counts: { total: 2, needsDecision: 2 }, needsYou: {
+                    reviewId: 'document', roundOrdinal: 1, reason: 'review_needs_you', needsYou: true,
+                    requestedVerdict: true, pendingDecisions: true, canSubmitVerdict: true } } as const;
             const recipientReads: unknown[] = [];
+            const { needsYou, ...reviewDetail } = review;
+            const { body: _body, ...storedHeader } = projectArtifactBoundaryReadRow(stored);
+            const headerArtifact = ArtifactHttpHeaderReadV1Schema.parse(storedHeader);
             setRuntimeFetch(async (url, init) => {
                 const target = new URL(String(url));
                 if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
+                if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
                 expect(target.origin).toBe(recipientHome.serverUrl);
                 expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
                 if (target.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+                if (target.pathname === '/v1/account/encryption/currentness') return Response.json(currentness);
+                if (target.pathname === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') {
+                    return Response.json({ content: null, version: 0 });
+                }
+                if (target.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
+                if (target.pathname === '/v1/reviews/get' && init?.method === 'POST') {
+                    expect(target.searchParams.get(REVIEW_GET_HEADER_ARTIFACT_QUERY_V1)).toBe('true');
+                    expect(JSON.parse(String(init.body))).toEqual({ reviewId: 'document' });
+                    return Response.json(ReviewGetHttpResponseV1Schema.parse({
+                        review: reviewDetail, human: { reviewId: review.reviewId, roundOrdinal: needsYou.roundOrdinal, requests: [], verdicts: [], needsYou }, headerArtifact,
+                    }));
+                }
                 if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
                     const input: unknown = JSON.parse(String(init.body));
                     recipientReads.push(input);
@@ -416,12 +460,6 @@ describe('UI Artifact sharing Action front door', () => {
             });
             const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async () => true });
             const context = { ...f.context, serverId: recipientHome.id };
-            let hasReviewGrant = true;
-            const review = { reviewId: 'document', createdAt: 1, updatedAt: 2, projectSourceId: null, workflowId: null,
-                subjectKind: 'comparison', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
-                startedAt: 1, finishedAt: 2, counts: { total: 2, needsDecision: 2 }, needsYou: {
-                    reviewId: 'document', roundOrdinal: 1, reason: 'review_needs_you', needsYou: true,
-                    requestedVerdict: true, pendingDecisions: true, canSubmitVerdict: true } } as const;
             expect(JSON.stringify(review)).not.toContain(title);
             // Review permission facts are the host transport boundary. The source,
             // Action admission, Account binding and Artifact cryptography stay real.
@@ -441,6 +479,10 @@ describe('UI Artifact sharing Action front door', () => {
                     localRef: { kindId: 'review', collisionScope: 'reviews', entryId: 'document' },
                 }] });
                 expect(recipientReads).toEqual([{ artifactIds: ['document'], projection: 'headers' }]);
+                const detail = await executor.execute('review.get', { reviewId: 'document', includeHeaderArtifact: true }, context);
+                expect(detail).toMatchObject({ ok: true, result: { reviewHeader: { title } } });
+                if (detail.ok) expect(detail.result).not.toHaveProperty('headerArtifact');
+                expect(recipientReads).toHaveLength(1);
                 hasReviewGrant = false;
                 await expect(kit.invokeAction('test-read', input)).resolves.toMatchObject({ items: [] });
                 expect(recipientReads).toHaveLength(1);

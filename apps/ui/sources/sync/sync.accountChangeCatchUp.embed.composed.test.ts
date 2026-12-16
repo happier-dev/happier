@@ -196,6 +196,24 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
             token: expectedToken, expiresAt: new Date(Date.now() + 900_000).toISOString(),
         } });
         expect(runtime.getSnapshot()).toMatchObject({ phase: 'ready', displayedSessionId: 'embed' });
+        if (!approvalGranted) {
+            const { captureLazyActionAccountContext } = await import('./ops/actions/actionAccountContext');
+            const { ArtifactHttpHeaderReadV1Schema } = await import('@happier-dev/protocol/artifacts/artifactAccessV1');
+            const { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+            const title = 'Private title from the Account Artifact';
+            const { body: _body, ...header } = projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture({
+                id: 'outside-embed-review', title, isDecrypted: true,
+                header: { v: 1, kind: 'review.v1', title, reviewId: 'outside-embed-review' },
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            }, 'another-account'));
+            const admittedHeader = ArtifactHttpHeaderReadV1Schema.parse(header);
+            const account = await captureLazyActionAccountContext('http://localhost:53288');
+            try {
+                await expect(account.openArtifactHeader(admittedHeader)).rejects.toMatchObject({
+                    ok: false, errorCode: 'content_unavailable',
+                });
+            } finally { account.dispose(); }
+        }
         if (approvalGranted) {
             // Readiness no longer waits for the independent approval inventory.
             // Its existing pushed owner must still publish the admitted card.

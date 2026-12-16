@@ -1,7 +1,7 @@
 import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import type { ArtifactHttpLockedListItemV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ArtifactCallerAccessV1, ArtifactHttpLockedListItemV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -26,7 +26,7 @@ export interface Artifact {
     /** Authenticated sharing and owner Account-mode projection from HTTP. */
     ownerAccountId: string;
     ownerDisplayName?: string | null;
-    access: 'owner' | 'view' | 'edit' | 'admin';
+    access: ArtifactCallerAccessV1;
     encryptionMode: 'plain' | 'e2ee';
     publicAudience?: ArtifactPublicAudienceV1;
     sharedTeamIds?: readonly string[];
@@ -93,7 +93,7 @@ export interface DecryptedArtifactBase {
     kind?: ArtifactCoarseKindV1 | null;
     kindHint?: string | null;
     /** HTTP grant projection; content-only socket events do not carry authority. */
-    access?: 'owner' | 'view' | 'edit' | 'admin';
+    access?: ArtifactCallerAccessV1;
     ownerAccountId?: string;
     ownerDisplayName?: string | null;
     sharedTeamIds?: readonly string[];

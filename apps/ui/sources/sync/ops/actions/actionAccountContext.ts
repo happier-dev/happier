@@ -230,6 +230,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readArtifact: async (_artifactId: string, _options?: ArtifactReadOptions): Promise<DecryptedArtifact | null> => artifactUnavailable(),
             prepareArtifactView: async (_artifact: DecryptedArtifact, _signal?: AbortSignal): Promise<ArtifactViewRead> => artifactUnavailable(),
             readArtifactHeader: async (_artifactId: string, _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<DecryptedArtifact | null> => artifactUnavailable(),
+            openArtifactHeader: async (_artifact: Artifact, operationSignal?: AbortSignal): Promise<Readonly<Record<string, unknown>> | null> => {
+                assertCurrent();
+                throwIfAborted(operationSignal);
+                const error = artifactContentUnavailable();
+                throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.message });
+            },
             readArtifactHeaders: async (_artifactIds: readonly string[], _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> => artifactUnavailable(),
             resolveReviewResourceContext: async (_reviewId: string, _signal?: AbortSignal): Promise<ReviewHumanResourceV1 & Readonly<{
                 associatedContentCommitment: (domain: string, components: readonly string[]) => string;
