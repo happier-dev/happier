@@ -327,6 +327,23 @@ describe('useNewSessionCapabilities', () => {
         expect(result).toMatchObject({ ok: false, errorCode: reason, details: { ok: false, reason } });
     });
 
+    it('shows pending Project association through the mounted preview Action', async () => {
+        transport.mockImplementation(async input => isPreviewRequest(input)
+            ? { ok: false, errorCode: 'preparation_pending', error: 'project_association_unavailable', reason: 'project_association_unavailable' }
+            : previewResponse);
+        const { useNewSessionCapabilities } = await import('./useNewSessionCapabilities');
+        const hook = await renderHook(() => {
+            const [selection, setSelection] = React.useState<SessionCapabilitySelectionV1>({});
+            return useNewSessionCapabilities({ machineId: 'machine-1', directory: '/repo', agentId: 'codex',
+                targetServerId: serverId, selection, setSelection });
+        });
+        await act(async () => { hook.getCurrent().demandPreview(); await flushHookEffects(); });
+        expect(hook.getCurrent()).toMatchObject({ previewStatus: 'error', unsupported: false, error: 'project_association_unavailable' });
+        transport.mockResolvedValue(previewResponse);
+        await act(async () => hook.getCurrent().refresh());
+        expect(hook.getCurrent()).toMatchObject({ previewStatus: 'ready', error: null });
+    });
+
     it.each(['throw', 'result'] as const)('preserves missing-method truth and retry through the real preview Action (%s)', async carrier => {
         const { useNewSessionCapabilities } = await import('./useNewSessionCapabilities');
         const hook = await renderHook(() => {

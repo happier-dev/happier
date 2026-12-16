@@ -1,8 +1,12 @@
-import { DaemonMcpServersPreviewResponseSchema } from '@happier-dev/protocol/mcp/servers/previewV1';
+import { DaemonMcpServersPreviewResponseSchema, readPendingProjectMcpPreviewFailureV1 } from '@happier-dev/protocol/mcp/servers/previewV1';
 
 /** Released Action presentation is a projection of the canonical machine producer. */
 export function projectSpawnMcpServersPreviewInventory(raw: unknown, limit?: number) {
   const preview = DaemonMcpServersPreviewResponseSchema.parse(raw);
+  if (!preview.ok) {
+    const pending = readPendingProjectMcpPreviewFailureV1(preview);
+    if (pending) return { ...pending, items: [], preview };
+  }
   const entries = preview.ok ? [...preview.builtIn, ...preview.managed, ...preview.detected] : [];
   const items = entries.map(entry => ({ value: entry.key, label: entry.title ?? entry.name,
     selected: entry.selected, selectable: entry.selectable, sourceKind: entry.sourceKind,

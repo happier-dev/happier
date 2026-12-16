@@ -1,4 +1,5 @@
 import { completeActionResult } from '../resultProjection.js';
+import { parseActionExecuteFailure } from '../../actionExecutionResult.js';
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 } from '../../actionIds.js';
 import { listAgentBackendsWithReadinessV1 } from './agentBackendReadiness.js';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallCancelRequestSchema } from '../../../daemon/agentInstallJobs.js';
@@ -213,13 +214,13 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
           const admitted = await resolveProfileSkillSeedsAtAdmissionV1(data, deps, ctx);
           if (!admitted.ok) return completeActionResult({ ok: false, reason: 'invalid_input' });
           ctx.signal?.throwIfAborted();
-          return completeActionResult(SpawnCapabilitiesPreviewOutputV1Schema.parse(await deps.spawnCapabilitiesPreview(
-            SpawnCapabilitiesPreviewInputV1Schema.parse(admitted.input), ctx)));
+          const output = await deps.spawnCapabilitiesPreview(SpawnCapabilitiesPreviewInputV1Schema.parse(admitted.input), ctx);
+          return parseActionExecuteFailure(output) ?? completeActionResult(SpawnCapabilitiesPreviewOutputV1Schema.parse(output));
         }
         if (actionId === 'session.capabilities.get') {
           if (!deps.sessionCapabilitiesGet) return completeActionResult({ ok: false, code: 'session_unavailable' });
-          return completeActionResult(SessionCapabilitiesGetOutputV1Schema.parse(await deps.sessionCapabilitiesGet(
-            parsed.data as AdmittedActionInputById[typeof actionId], ctx)));
+          const output = await deps.sessionCapabilitiesGet(parsed.data as AdmittedActionInputById[typeof actionId], ctx);
+          return parseActionExecuteFailure(output) ?? completeActionResult(SessionCapabilitiesGetOutputV1Schema.parse(output));
         }
         if (actionId === 'session.capabilities.set') {
           if (!deps.sessionCapabilities) return completeActionResult({ ok: false, code: 'session_unavailable' });

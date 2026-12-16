@@ -7,6 +7,7 @@ import { SpawnCapabilitiesPreviewOutputV1Schema, SessionCapabilitiesGetOutputV1S
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { resolveSessionCapabilityItemIdentityV1, resolveSessionCapabilitiesGetFailureV1, type SessionCapabilitiesActionPortV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readPendingProjectMcpPreviewFailureV1 } from '@happier-dev/protocol/mcp/servers/previewV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -156,7 +157,7 @@ export function createUiSessionCapabilityActionDeps(account: LazyActionAccountCo
                 method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, payload: input, operationTimeoutMs: null, signal }));
             assertCurrent(context);
             const response = record(readMachineActionRpcResult(raw));
-            if (response?.ok !== true) return { ok: false, reason: 'invalid_input' };
+            if (response?.ok !== true) return readPendingProjectMcpPreviewFailureV1(response) ?? { ok: false, reason: 'invalid_input' };
             const parsed = SpawnCapabilitiesPreviewOutputV1Schema.safeParse({ ok: true, machinePlatform: response.machinePlatform,
                 mcp: response.mcp, skills: response.skills, applyTiming: response.applyTiming });
             return parsed.success ? parsed.data : { ok: false, reason: 'invalid_input' };
@@ -180,7 +181,7 @@ export function createUiSessionCapabilityActionDeps(account: LazyActionAccountCo
                     method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, payload: { machineId, sessionId: input.sessionId, agentId,
                         ...(metadata.path ? { directory: metadata.path } : {}) }, operationTimeoutMs: null, signal })));
                 assertCurrent(context);
-                if (response?.ok !== true) return resolveSessionCapabilitiesGetFailureV1(response);
+                if (response?.ok !== true) return readPendingProjectMcpPreviewFailureV1(response) ?? resolveSessionCapabilitiesGetFailureV1(response);
                 const mcp = record(response?.mcp);
                 const pending = readCapabilitySelectionApplyV1(metadata);
                 const detail = pending.mcp ?? pending.skills;

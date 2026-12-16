@@ -192,6 +192,21 @@ export const DaemonMcpServersPreviewRequestSchema = lazyZodSchema(() => z.looseO
 }));
 export type DaemonMcpServersPreviewRequest = z.infer<typeof DaemonMcpServersPreviewRequestSchema>;
 
+const PendingProjectMcpPreviewV1Schema = lazyZodSchema(() => z.looseObject({
+  ok: z.literal(false),
+  errorCode: z.literal('preparation_pending'),
+  reason: z.literal('project_association_unavailable'),
+  error: z.string().check(z.minLength(1)),
+}));
+
+/** Forward the Project resolver's recovery cause through the existing Action failure envelope. */
+export function readPendingProjectMcpPreviewFailureV1(value: unknown) {
+  const pending = PendingProjectMcpPreviewV1Schema.safeParse(value);
+  if (!pending.success) return null;
+  const { reason, errorCode } = pending.data;
+  return { ok: false as const, errorCode: reason, error: reason, details: { status: errorCode, reason } };
+}
+
 export const DaemonMcpServersPreviewResponseSchema = lazyZodSchema(() => z.union([
   z.looseObject({
     ok: z.literal(true),
@@ -209,5 +224,6 @@ export const DaemonMcpServersPreviewResponseSchema = lazyZodSchema(() => z.union
     errorCode: z.enum(['invalid_request', 'internal_error']),
     error: z.string().check(z.minLength(1)),
   }),
+  PendingProjectMcpPreviewV1Schema,
 ]));
 export type DaemonMcpServersPreviewResponse = z.infer<typeof DaemonMcpServersPreviewResponseSchema>;

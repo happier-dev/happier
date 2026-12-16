@@ -16,6 +16,8 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineMcpServersRpcHandlers } from '@/api/machine/rpcHandlers.mcpServers';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { createMcpOwnerRpcContext } from '@/api/machine/mcpServers.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createSessionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -25,6 +27,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema, ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createCliActionDeps } from './createCliActionDeps';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -75,6 +78,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
       let sessionActive = false;
       let accountSessionReadable = true;
       let acceptedCheckoutReadable = true;
+      let projectRowsUnavailable = false;
       let projectStatusReads = 0;
       let acknowledgeNextRead = false;
       let relayMethodNotFound = false;
@@ -95,6 +99,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 };
         else if (path === '/v1/account/encryption') result = { mode: 'plain', updatedAt: 0 };
         else if (path === '/v2/account/settings') result = { version: 1, content: { t: 'plain', v: {} } };
+        else if (path === '/v1/features') result = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
         else if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
           projectStatusReads++;
           const serverId = configuration.activeServerId;
@@ -106,7 +111,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
           if (path.endsWith('/read')) {
             expect(ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(text))).toEqual({ key });
             result = ProjectAccountRowReadResponseV1Schema.parse(rows.rows[0] ? { status: 'present', row: rows.rows[0] } : { status: 'absent' });
-          } else result = rows;
+          } else result = projectRowsUnavailable ? { status: 'invalid-stored-content' } : rows;
         }
         else if (path === '/v1/account/entity-rows/mcp') result = { status: 'present', revision: catalogRevision, content: { t: 'plain', v: catalog } };
         else if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
@@ -128,7 +133,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
           else { status = 404; result = { error: 'not_found' }; }
         }
         else if (path === `/v1/machines/${machineId}`) result = { machine: { id: machineId, kind: 'persistent', active: machineOnline,
-          storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } };
+          managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } };
         else if (path === `/v2/sessions/${sessionId}` && request.method === 'GET') {
           const row = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
           if (!row) throw new Error('Missing test Session');
@@ -160,12 +165,25 @@ describe('Session capabilities composed Account and Machine seam', () => {
         response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(result));
       })().catch(error => { failures.push(error); response.writeHead(500); response.end('{}'); }); });
       const socketServer = new Server(server, { path: '/v1/updates/' });
-      const manager = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => undefined });
+      const ownerAdmission = createMcpOwnerRpcContext();
+      const machineAdmission = { ...ownerAdmission.machineAdmission!, machineId,
+        actorAccountId: 'capabilities-account', custodianAccountId: 'capabilities-account' };
+      const homeServerIdentityId = 'capabilities-home';
+      const manager = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId,
+        encryptionMode: 'plain', logger: () => undefined,
+        authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId,
+          resolveCustodianAccountId: async () => machineAdmission.custodianAccountId,
+          resolveInstallationId: () => machineAdmission.installationId,
+          resolveHomeServerIdentityId: async () => homeServerIdentityId,
+          verifyMachineAdmission: async () => true,
+        }) });
       socketServer.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, (request, ack) => {
         if (!machineOnline) { ack({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' }); return; }
         if (relayMethodNotFound) { ack({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }); return; }
         if (relayRequestTimeout) { ack({ ok: false, error: 'Deadline exceeded', errorCode: 'RPC_REQUEST_TIMEOUT' }); return; }
-        void manager.handleRequest(request).then(result => { rpcResponses.push(result); ack({ ok: true, result }); }, error => ack({
+        // Home stamps its authenticated owner admission at the relay boundary.
+        void manager.handleRequest({ ...request, callerAuthority: ownerAdmission.callerAuthority,
+          machineAdmission }, undefined, 'authenticated_home_socket').then(result => { rpcResponses.push(result); ack({ ok: true, result }); }, error => ack({
           ok: false, error: error instanceof Error ? error.message : 'RPC call failed',
           ...(readRpcErrorCode(error) ? { errorCode: readRpcErrorCode(error) } : {}),
         }));
@@ -179,8 +197,9 @@ describe('Session capabilities composed Account and Machine seam', () => {
       try {
         env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: base, HAPPIER_WEBAPP_URL: base }); reloadConfiguration();
         resetInMemoryAccountSettingsContextForTests();
-        runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController, runtimeOptions: { pluginIds: ['codex'] } });
+        runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
         registerMachineMcpServersRpcHandlers({ rpcHandlerManager: manager, deps: { readCredentials: async () => credentials,
+          hostHomeServerIdentityId: homeServerIdentityId, serverHttpBaseUrl: base,
           detectProviderMcpServers: async () => { await waitForDetection?.(); return { servers: [], warnings: [] }; },
           bootstrapAccountSettingsContext: input => runWithServerHttpBaseUrl(base, () => bootstrapAccountSettingsContext(input)),
         } });
@@ -224,6 +243,21 @@ describe('Session capabilities composed Account and Machine seam', () => {
         } });
         if (projectPreview.ok) SpawnCapabilitiesPreviewSuccessV1Schema.parse(projectPreview.result);
         if (projectSession.ok) SessionCapabilitiesGetOutputV1Schema.parse(projectSession.result);
+        try {
+          projectRowsUnavailable = true;
+          for (const result of [
+            await executor.execute('sessions.spawn.capabilities.preview', { machineId, agentId: 'codex', directory: home }, context),
+            await executor.execute('session.capabilities.get', { sessionId }, context),
+          ]) {
+            expect(result).toMatchObject({
+              ok: false,
+              errorCode: 'project_association_unavailable',
+              details: { status: 'preparation_pending', reason: 'project_association_unavailable' },
+            });
+          }
+        } finally {
+          projectRowsUnavailable = false;
+        }
         for (const bindings of [[], [{ ...defaultBindings[0]!, target: { t: 'machine' as const, machineId: 'elsewhere' } }],
           [{ ...defaultBindings[0]!, agentId: 'gemini' }]]) {
           catalog.bindings = bindings; catalogRevision++;
@@ -269,8 +303,8 @@ describe('Session capabilities composed Account and Machine seam', () => {
         sessionActive = true;
         relayRequestTimeout = true;
         const timedOut = await executor.execute('session.capabilities.get', { sessionId }, context);
-        expect(timedOut).toMatchObject({ ok: true, result: { ok: false, code: 'preview_timeout' } });
-        if (timedOut.ok) SessionCapabilitiesGetOutputV1Schema.parse(timedOut.result);
+        expect(timedOut, JSON.stringify({ timedOut, failures: failures.map(error => error instanceof Error ? error.message : error) }))
+          .toMatchObject({ ok: false, errorCode: 'preview_timeout', details: { ok: false, code: 'preview_timeout' } });
         relayRequestTimeout = false;
         let releaseDetection!: () => void;
         let enteredDetection = 0;
@@ -347,7 +381,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
         const beforeNameRefusal = persistedMetadata();
         for (const id of ['review', 'missing-skill']) {
           expect(await executor.execute('session.capabilities.set', { sessionId, kind: 'skill', id, state: 'on' }, context))
-            .toMatchObject({ ok: true, result: { ok: false, code: 'not_found' } });
+            .toMatchObject({ ok: false, errorCode: 'not_found', details: { ok: false, code: 'not_found' } });
           expect(persistedMetadata()).toEqual(beforeNameRefusal);
         }
         const changed = await executor.execute('session.capabilities.set', { sessionId, kind: 'mcp_server', id: 'linear', state: 'on' }, context);
@@ -360,26 +394,26 @@ describe('Session capabilities composed Account and Machine seam', () => {
         expect(persistedMetadata()).toMatchObject({ hostPid: 42,
           skillSelectionV1: { excludeNativeSkillNames: ['native-from-offline-machine'] } });
         expect(await executor.execute('session.capabilities.get', { sessionId }, context))
-          .toMatchObject({ ok: true, result: { ok: false, code: 'session_unavailable' } });
+          .toMatchObject({ ok: false, errorCode: 'session_unavailable', details: { ok: false, code: 'session_unavailable' } });
         machineOnline = true;
         expect(await executor.execute('session.capabilities.get', { sessionId }, context))
           .toMatchObject({ ok: true, result: { ok: true, mcp: { items: [{ id: 'mcp-linear', selected: true, reason: 'session_added' }] } } });
         const beforeReadFailure = persistedMetadata();
         accountSessionReadable = false;
         expect(await executor.execute('session.capabilities.get', { sessionId }, context))
-          .toMatchObject({ ok: true, result: { ok: false, code: 'session_unavailable' } });
+          .toMatchObject({ ok: false, errorCode: 'session_unavailable', details: { ok: false, code: 'session_unavailable' } });
         expect(await executor.execute('session.capabilities.set', { sessionId, kind: 'mcp_server', id: 'linear', state: 'off' }, context))
-          .toMatchObject({ ok: true, result: { ok: false, code: 'session_unavailable' } });
+          .toMatchObject({ ok: false, errorCode: 'session_unavailable', details: { ok: false, code: 'session_unavailable' } });
         expect(persistedMetadata()).toEqual(beforeReadFailure);
         accountSessionReadable = true;
         relayMethodNotFound = true;
         expect(await executor.execute('sessions.spawn.capabilities.preview', { machineId, agentId: 'codex' }, context))
-          .toMatchObject({ ok: true, result: { ok: false, reason: 'invalid_input' } });
+          .toMatchObject({ ok: false, errorCode: 'invalid_input', details: { ok: false, reason: 'invalid_input' } });
         relayMethodNotFound = false;
         manager.unregisterHandler(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW);
         expect(await executor.execute('sessions.spawn.capabilities.preview', { machineId, agentId: 'codex' }, context))
-          .toMatchObject({ ok: true, result: { ok: false, reason: 'invalid_input' } });
-        expect(failures).toEqual([]);
+          .toMatchObject({ ok: false, errorCode: 'invalid_input', details: { ok: false, reason: 'invalid_input' } });
+        expect(failures, JSON.stringify(failures.map(error => error instanceof Error ? error.message : error))).toEqual([]);
       } finally {
         await runtime?.dispose();
         env.restore(); reloadConfiguration(); resetInMemoryAccountSettingsContextForTests();

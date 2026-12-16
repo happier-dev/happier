@@ -15,7 +15,7 @@ import type { McpServerConfig } from '@/agent';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
-import { resolveSessionCapabilitiesForDirectory } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
+import { resolveSessionCapabilitiesForDirectory, SessionCapabilityProjectPendingError } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
 import { readMcpRequestAuthFailureCode } from '@/mcp/runtime/mcpRequestAuth';
 import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
@@ -788,6 +788,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
       } catch (error) {
         context?.signal?.throwIfAborted();
         await assertCurrent();
+        if (error instanceof SessionCapabilityProjectPendingError) {
+          return { ok: false, errorCode: error.code, reason: error.reason, error: error.reason };
+        }
         return { ok: false, errorCode: 'internal_error', error: redactErrorText(error) };
       } finally {
         await custodianSettings.dispose();

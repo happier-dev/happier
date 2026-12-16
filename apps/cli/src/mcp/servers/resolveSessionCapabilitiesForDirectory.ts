@@ -35,6 +35,16 @@ export function hasExplicitlyEmptyManagedMcpSelection(metadata: unknown): boolea
     forceIncludeServerIds: [] });
 }
 
+export class SessionCapabilityProjectPendingError extends Error {
+  readonly code = 'preparation_pending';
+  readonly status = this.code;
+
+  constructor(readonly reason: Extract<SessionProjectKeyResolution, { kind: 'pending' }>['reason']) {
+    super(reason);
+    this.name = 'SessionCapabilityProjectPendingError';
+  }
+}
+
 /** Real filesystem comparison and Account Project association at the machine boundary. */
 export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject: DirectoryCapabilitySessionProject }>): Promise<DirectoryCapabilityResult>;
 export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject?: never }>): DirectoryCapabilityResult;
@@ -81,9 +91,7 @@ async function resolveForSession(params: DirectoryCapabilityParams, sessionProje
   if (params.projectKey !== undefined || !needsProjectAssociation(params)) return resolveForContext(params);
   const project = await (sessionProject.readAssociation?.() ?? resolveSessionProjectKey({ ...sessionProject, machineId: params.machineId,
     ...(params.directory === null ? {} : { directory: params.directory }) }));
-  if (project.kind === 'pending') throw Object.assign(new Error(project.reason), {
-    code: 'preparation_pending', status: 'preparation_pending', reason: project.reason,
-  });
+  if (project.kind === 'pending') throw new SessionCapabilityProjectPendingError(project.reason);
   return resolveForContext({ ...params, projectKey: project.kind === 'resolved' ? project.projectKey : null });
 }
 

@@ -608,6 +608,29 @@ describe('Machine MCP catalog admission', () => {
     expect(await preview({ ...target, projectKey: 1 })).toMatchObject({ ok: false, errorCode: 'invalid_request' });
   });
 
+  it('returns pending preparation for an unavailable Home Project association', async () => {
+    const { rpcHandlerManager } = register({ project: true });
+    // The running daemon publishes its Account before the finite preview borrows it.
+    await runWithServerHttpBaseUrl('https://home.example.test', () => bootstrapAccountSettingsContext({
+      credentials: { token: 'rpc-mcp-account', encryption: null }, mode: 'blocking', refresh: 'force', publication: 'active',
+      honorAccountSettingsModeEnv: false,
+    }));
+    const post = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, ...args) =>
+      new URL(String(url)).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+        ? { status: 200, data: { status: 'invalid-stored-content' } }
+        : post(url, ...args));
+    const result = await rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, {
+      machineId: 'm1', directory: 'C:\\workspace', agentId: 'claude',
+    });
+    const admittedProjectRead = vi.mocked(axios.post).mock.calls.some(([url]) =>
+      new URL(String(url)).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`);
+    expect(result, JSON.stringify({ result, admittedProjectRead })).toMatchObject({
+      ok: false, errorCode: 'preparation_pending', reason: 'project_association_unavailable',
+    });
+    expect(admittedProjectRead).toBe(true);
+  });
+
   it('previews a Project-scoped plugin MCP server only in an accepted checkout for that Project', async () => {
     const pluginId = 'acme.project-scoped-mcp';
     const serverId = mcpPluginItemIdV1({ pluginId, localId: 'tools' });

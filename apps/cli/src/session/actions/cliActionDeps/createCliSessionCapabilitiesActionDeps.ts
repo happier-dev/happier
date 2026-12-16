@@ -4,6 +4,7 @@ import { SpawnCapabilitiesPreviewSuccessV1Schema } from '@happier-dev/protocol/a
 import { readCapabilityLaunchRestartFromMetadataV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { readPendingCapabilityApplyV1, readCapabilitySelectionApplyV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { SkillRulesActionPortV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
+import { readPendingProjectMcpPreviewFailureV1 } from '@happier-dev/protocol/mcp/servers/previewV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliActionDepsParams } from './types';
 import type { StoredCredentials } from '@/persistence';
@@ -63,7 +64,8 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
         effectActionId: 'sessions.spawn.capabilities.preview', exactMachine: true, timeoutMs: null, signal: context.signal });
       const wire = result !== null && typeof result === 'object' ? result as Record<string, unknown> : {};
       // A machine reply proves reachability; preserve machine_unreachable when reported.
-      if (wire.ok !== true) return { ok: false, reason: wire.reason === 'machine_unreachable' ? 'machine_unreachable' : 'invalid_input' } as const;
+      if (wire.ok !== true) return readPendingProjectMcpPreviewFailureV1(wire)
+        ?? { ok: false, reason: wire.reason === 'machine_unreachable' ? 'machine_unreachable' : 'invalid_input' } as const;
       const output = SpawnCapabilitiesPreviewSuccessV1Schema.safeParse({ ok: true, machinePlatform: wire.machinePlatform,
         mcp: wire.mcp, skills: wire.skills, applyTiming: wire.applyTiming });
       return output.success ? output.data : { ok: false, reason: 'invalid_input' } as const;
@@ -85,7 +87,7 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
           method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, agentId: agent.backendId, sessionId: input.sessionId },
           context, effectActionId: 'session.capabilities.get', exactMachine: true, timeoutMs: null, signal: context.signal });
         const result = wire !== null && typeof wire === 'object' ? wire as Record<string, unknown> : {};
-        if (result.ok !== true) return resolveSessionCapabilitiesGetFailureV1(result);
+        if (result.ok !== true) return readPendingProjectMcpPreviewFailureV1(result) ?? resolveSessionCapabilitiesGetFailureV1(result);
         const generic = SpawnCapabilitiesPreviewSuccessV1Schema.parse({ ok: true, machinePlatform: result.machinePlatform,
           mcp: result.mcp, skills: result.skills, applyTiming: result.applyTiming });
         const apply = readCapabilitySelectionApplyV1(session.metadata);
