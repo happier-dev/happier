@@ -1,3 +1,4 @@
+import { projectSavedDatabaseQueryConnection } from './savedQueryMigrationArtifact.js';
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { computeSavedDatabaseQueryContentDigestV1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryV1Schema, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
@@ -6,6 +7,8 @@ import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefin
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
+import { resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { describe, expect, it } from 'vitest';
 import {
@@ -47,8 +50,29 @@ async function storeRevision(collection: QueryCollection, value: SavedDatabaseQu
         ...(certification ? [{ kind: 'verified', byAccountId: certification.certifierAccountId, at: certification.certifiedAtMs, contentDigest } as const] : []),
         ...(deprecatedAtMs === undefined ? [] : [{ kind: 'deprecated', byAccountId: body.ownerAccountId, at: deprecatedAtMs, contentDigest } as const]),
     ];
-    await collection.put({ rowId: value.rowId, body, events }, { expectedRevision: 'absent' });
+    await collection.put({ rowId: value.rowId, ...projectSavedDatabaseQueryConnection(body), body, events }, { expectedRevision: 'absent' });
 }
+
+it('migrates a retained saved-query revision without changing certification or execution content', async () => {
+    const declaration = workbenchPlugin.manifest.contributes.accountCollections.find(
+        collection => collection.id === savedDatabaseQueries.id,
+    );
+    if (!declaration) throw new Error('Missing saved-query Collection declaration');
+    const chain = resolvePluginCollectionMigrationChainV1({ sourceSchemaVersion: 1,
+        targetSchemaVersion: declaration.schemaVersion, readableSchemaVersions: declaration.readableSchemaVersions ?? [],
+        migrations: declaration.migrations ?? [] });
+    expect(chain).toHaveLength(1);
+    const migration = workbenchPlugin.collectionMigrations[savedDatabaseQueries.id]?.find(step => step.id === chain?.[0]?.id);
+    if (!migration) throw new Error('Missing executable migration for the retained revision');
+    const body = { ownerAccountId: 'query-owner', rowId: 'report:2', revision: 2, queryId: 'report', label: 'Report',
+        connectionRef: { ownerAccountId: 'database-owner', connectionId: 'sales' },
+        sql: 'SELECT count(*) FROM orders', parameters: [], visibility: 'private' };
+    const legacy = { rowId: body.rowId, body, events: [{ kind: 'verified', byAccountId: 'query-owner', at: 9,
+        contentDigest: computeSavedDatabaseQueryContentDigestV1(body) }] };
+    const migrated = await migration.migrate(legacy, { currentRevision: 7 });
+    expect(migrated).toEqual({ ...legacy, connectionOwnerAccountId: 'database-owner', connectionId: 'sales' });
+    expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(declaration.schema), migrated)).toBe(true);
+});
 
 describe('saved database query sharing Action', () => {
     it('offers agents sharing with approval required by default', () => {
@@ -314,10 +338,21 @@ it('returns only revisions for the requested connection while keeping account-wi
     await storeRevision(collection, value);
     await storeRevision(collection, { ...value, rowId: 'inventory-v1', queryId: 'inventory',
         connectionRef: { ...connectionRef, connectionId: 'inventory' } });
+    await storeRevision(collection, { ...value, rowId: 'shared-sales-v1', queryId: 'shared-sales',
+        connectionRef: { ...connectionRef, ownerAccountId: 'another-owner' } });
+    const rowsRead: number[] = [];
+    const observed: QueryCollection = {
+        ...collection,
+        async query(input, options) {
+            const page = await collection.query(input, options);
+            rowsRead.push(page.rows.length);
+            return page;
+        },
+    };
     const storage: PluginAccountStorageScope = {
         get kv(): never { throw new Error('Saved queries must not read account KV'); },
         collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
-            return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection);
+            return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, observed);
         },
     };
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
@@ -325,9 +360,10 @@ it('returns only revisions for the requested connection while keeping account-wi
     try {
         const action = SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1;
         const request = { requesterAccount: { accountId: value.ownerAccountId } };
-        await expect(kit.invokeAction(action, {}, request)).resolves.toMatchObject({ queries: [expect.anything(), expect.anything()] });
+        await expect(kit.invokeAction(action, {}, request)).resolves.toMatchObject({ queries: [expect.anything(), expect.anything(), expect.anything()] });
         await expect(kit.invokeAction(action, { connectionRef }, request)).resolves.toMatchObject({
             queries: [{ rowId: value.rowId }],
         });
+        expect(rowsRead).toEqual([3, 1]);
     } finally { await kit.dispose(); }
 });

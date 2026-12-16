@@ -1,3 +1,4 @@
+import { projectSavedDatabaseQueryConnection } from './savedQueryMigrationArtifact.js';
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -54,10 +55,11 @@ async function fixture(options: {
         connectionRef, sql, parameters: [], visibility: 'private' as const };
     const contentDigest = computeSavedDatabaseQueryContentDigestV1({ connectionRef, sql, parameters: [] });
     const events = options.status ? [{ kind: options.status, contentDigest, byAccountId: options.certifier ?? installedAccountId, at: 100 }] : [];
-    await queryRows.put({ rowId: savedQuery.rowId, body, events }, { expectedRevision: 'absent' });
+    await queryRows.put({ rowId: savedQuery.rowId, ...projectSavedDatabaseQueryConnection(body), body, events }, { expectedRevision: 'absent' });
     if (options.contentOwner) {
         await queryRows.put({
-            rowId: goodQuery.rowId, body: { ...body, ...goodQuery, queryId: 'other-analysis' }, events: [],
+            rowId: goodQuery.rowId, ...projectSavedDatabaseQueryConnection(body),
+            body: { ...body, ...goodQuery, queryId: 'other-analysis' }, events: [],
         }, { expectedRevision: 'absent' });
     }
     const connection = { ...connectionRef, engine: 'sqlite', label: 'Analytics', savedSecretRef: 'opaque-ref',
@@ -192,7 +194,7 @@ describe('saved-query execution through the registered database Action', () => {
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, { teamId }, editor))
                 .resolves.toMatchObject({ queries: [{ ...savedQuery, access: 'edit', status: 'verified' }] });
             const amended = { ...verified.value.body, sql: 'SELECT 17 AS value' };
-            await queryRows.put({ ...verified.value, body: amended }, { expectedRevision: verified.revision });
+            await queryRows.put({ ...verified.value, ...projectSavedDatabaseQueryConnection(amended), body: amended }, { expectedRevision: verified.revision });
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, savedQuery, editor))
                 .resolves.toMatchObject({ ...savedQuery, access: 'edit', status: 'draft', sql: amended.sql });
 

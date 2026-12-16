@@ -12874,14 +12874,20 @@ The Workbench reads the pinned revision for the requester and binds the range
 using the declared `from` and `to` parameter defaults to select the value
 types. Existing positional requests keep their behavior. The Analytics Views
 series Action and Workbench must use matching 0.3 builds because earlier strict
-statement input schemas reject the field.
+statement input schemas reject the field. Read-only saved-query runs can also
+carry the open Workbench's `subscriptionId`. The daemon resolves the pinned
+revision for the requester and the held demand admits its exact connection.
+Omit `subscriptionId` for standalone execution.
 
 In unreleased 0.3, the Database Workbench `queries/list` Action accepts an
-optional `connectionRef`. The Workbench filters each authorized Collection page
-after decryption and returns its continuation cursor even when no revision in
-the page matches. Omitting the field preserves the account-wide or Team list.
-Use the matching Workbench UI, daemon and bundled Action declaration for scoped
-requests. Saved Collection rows and their indexes keep their formats.
+optional `connectionRef`. The saved-query Collection v2 migration derives two
+server-readable connection identifiers from each existing revision. The
+connection index applies the authorized Account or Team scope before reading
+the matching page. The saved SQL and certification content keep their existing
+format. Omitting the field uses the Account-wide or Team list. On upgrade,
+restart pagination from its first page if a retained cursor belongs to the old
+Collection contract. Use matching Workbench UI, daemon, and bundled Action and
+Collection declarations.
 
 The unreleased 0.3 `database.statement.run` result includes optional
 `durationMs` for each statement. The executor measures the statement call

@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
+import { collectionMigrations, projectSavedDatabaseQueryConnection, SAVED_DATABASE_QUERY_MIGRATION_ARTIFACT_ID } from './savedQueryMigrationArtifact.js';
 
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
@@ -36,20 +37,33 @@ const queryEventSchema = defineProtocolObject({
     at: defineProtocolNumber({ integer: true, minimum: 0 }),
 }, closed);
 type QueryEvent = ReturnType<typeof queryEventSchema.parse>;
-const kindIndex = 'by-row';
+const rowIndex = 'by-row';
+const connectionIndex = 'by-connection';
 
 export const savedDatabaseQueries = defineAccountCollection({
     id: SAVED_DATABASE_QUERY_COLLECTION_ID_V1,
-    schemaVersion: 1,
+    schemaVersion: 2,
+    readableSchemaVersions: [1],
     schema: defineProtocolObject({
         rowId: text,
+        connectionOwnerAccountId: text,
+        connectionId: text,
         body: SavedDatabaseQueryRevisionContentV1Schema,
         events: defineProtocolArray(queryEventSchema),
     }, closed),
     rowIdField: 'rowId',
     identityFields: ['rowId'],
-    serverReadable: ['rowId'],
-    indexes: [{ id: kindIndex, fields: [{ field: 'rowId', direction: 'asc' }] }],
+    serverReadable: ['rowId', 'connectionOwnerAccountId', 'connectionId'],
+    indexes: [
+        { id: rowIndex, fields: [{ field: 'rowId', direction: 'asc' }] },
+        { id: connectionIndex, fields: [
+            { field: 'connectionOwnerAccountId', direction: 'asc' },
+            { field: 'connectionId', direction: 'asc' },
+            { field: 'rowId', direction: 'asc' },
+        ] },
+    ],
+    migrations: collectionMigrations()[SAVED_DATABASE_QUERY_COLLECTION_ID_V1],
+    migrationArtifact: { artifactId: SAVED_DATABASE_QUERY_MIGRATION_ARTIFACT_ID, exportName: 'collectionMigrations' },
 });
 
 type QueryCollection = PluginAccountCollectionForDefinition<typeof savedDatabaseQueries>;
@@ -212,7 +226,7 @@ export const saveSavedDatabaseQueryAction = {
         const revision = (earlier?.revision ?? 0) + 1;
         const rowId = `${queryId}:${revision}`;
         const value: AssembledRevision['value'] = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
-        await collection.put({ rowId, body: value, events: [] }, { expectedRevision: 'absent', signal: context.signal });
+        await collection.put({ rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] }, { expectedRevision: 'absent', signal: context.signal });
         return projectSavedDatabaseQuery({ value, contentDigest: computeSavedDatabaseQueryContentDigestV1(value), status: 'draft', access: 'owner' });
     },
 } satisfies PluginActionDefinition;
@@ -291,7 +305,9 @@ export const listSavedDatabaseQueriesAction = {
 export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQueriesInput.parse>, context: PluginInvocationContext) {
     const { teamId, cursor, connectionRef } = input;
     const { collection, accountId } = queryAccount(context);
-    const query = { index: kindIndex, order: 'desc', cursor } as const;
+    const query = connectionRef
+        ? { index: connectionIndex, prefix: [connectionRef.ownerAccountId, connectionRef.connectionId], order: 'desc', cursor } as const
+        : { index: rowIndex, order: 'desc', cursor } as const;
     const options = { signal: context.signal };
     const page = teamId
         ? await collection.sharing.sharedWithMe({ sharedWithTeamId: teamId, query }, options)

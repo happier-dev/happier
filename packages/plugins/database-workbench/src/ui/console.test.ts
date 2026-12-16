@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
-import { createConsole, type WorkbenchConsoleHost } from './console.js';
+import { createConsole, createConsoleSavedState, type WorkbenchConsoleHost } from './console.js';
 import { createConsoleState } from './consoleState.js';
 
 const descriptor = createDatabaseDescriptorV1Fixture();
@@ -16,7 +16,7 @@ it('uses the held read connection for Run and Explain without borrowing it for w
             return 'held-connection';
         },
     };
-    const console = createConsole({ consoleState: () => text, target: () => descriptor,
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: databaseStatementRangesV1, client }, 'target');
     const gesture = { signal: new AbortController().signal };
     await console.setText('select 1');
@@ -32,16 +32,23 @@ it('uses the held read connection for Run and Explain without borrowing it for w
     expect(reads).toEqual([descriptor.target, descriptor.target]);
 });
 
-it('runs a reopened saved revision without borrowing demand or parameters from the previous Console statement', async () => {
+it.each([true, false])('runs the saved revision with its own parameters and matching held demand (%s)', async (sameConnection) => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
-    let demandReads = 0;
+    const savedConnection = { ownerAccountId: 'owner', connectionId: 'connection' };
+    const target = { kind: 'connection' as const, ...(sameConnection ? savedConnection : { ...savedConnection, connectionId: 'neighbor' }) };
+    const demandReads: typeof target[] = [];
     const console = createConsole({
         consoleState: () => text,
-        target: () => descriptor,
+        consoleSavedState: () => createConsoleSavedState(),
+        target: () => ({ ...descriptor, target }),
         statementRanges: databaseStatementRangesV1,
         client: {
             presentDeviceStorageError(error) { throw error; },
-            async readDemandSubscriptionId() { demandReads++; return 'held-connection'; },
+            async readDemandSubscriptionId(requested) {
+                expect(requested).toEqual(target);
+                demandReads.push(target);
+                return 'held-connection';
+            },
         },
     }, 'target');
     await console.setText('select $1');
@@ -59,8 +66,9 @@ it('runs a reopened saved revision without borrowing demand or parameters from t
             operation: 'statement.run', mode: 'read',
             savedQuery: { ownerAccountId: 'owner', rowId: 'query:1', revision: 1 },
             parameters: [],
+            ...(sameConnection ? { subscriptionId: 'held-connection' } : {}),
         },
-        demandReads: 0,
+        demandReads: sameConnection ? [target] : [],
     });
 });
 
@@ -68,6 +76,7 @@ it('runs the highlighted SQL fragment instead of the full saved revision', async
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const console = createConsole({
         consoleState: () => text,
+        consoleSavedState: () => createConsoleSavedState(),
         target: () => descriptor,
         statementRanges: databaseStatementRangesV1,
         client: { presentDeviceStorageError(error) { throw error; } },
@@ -90,7 +99,7 @@ it('runs the highlighted SQL fragment instead of the full saved revision', async
 
 it('binds only the parameters used by the current Console statement', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
-    const console = createConsole({ consoleState: () => text, target: () => descriptor,
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: databaseStatementRangesV1,
         client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
     const binding = console.run();
@@ -113,7 +122,7 @@ it('binds only the parameters used by the current Console statement', async () =
 
 it.each(['run', 'explain'] as const)('prepares %s for the selected SQL while the remaining draft is unfinished', async (action) => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
-    const console = createConsole({ consoleState: () => text, target: () => ({ ...descriptor, engine: 'postgresql' }),
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => ({ ...descriptor, engine: 'postgresql' }),
         statementRanges: databaseStatementRangesV1,
         client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
     const fragment = 'select 1;';
@@ -129,7 +138,7 @@ it('prepares current SQL only when the host control asks and keeps parameters ou
     let dispatched = 0;
     const client = { commit: async () => { dispatched++; return { ok: true as const, operation: 'statement.run' as const, results: [] }; },
         presentDeviceStorageError: (error: unknown) => { throw error; } };
-    const host: WorkbenchConsoleHost = { consoleState: () => text, target: () => descriptor,
+    const host: WorkbenchConsoleHost = { consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: sql => [{ start: 0, end: sql.length }], client };
     const console = createConsole(host, 'target');
     await console.setText('select $1');
@@ -150,7 +159,7 @@ it('explains the caret statement with read access and projects Unicode engine po
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const client = { commit: async () => { throw new Error('Only the host control may execute'); },
         presentDeviceStorageError(error: unknown) { throw error; } };
-    const console = createConsole({ consoleState: () => text, target: () => descriptor, client,
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor, client,
         statementRanges: () => [{ start: 0, end: start - 2 }, { start, end: sql.length }] }, 'target');
     await console.setText(sql);
     console.setMode('write');
@@ -167,7 +176,7 @@ it('explains the caret statement with read access and projects Unicode engine po
 
 it('keeps the typed phase and request of a failed mounted Console write without claiming rollback', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
-    const console = createConsole({ consoleState: () => text, target: () => descriptor,
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: sql => [{ start: 0, end: sql.length }],
         client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
     await console.setText('update selected set flag = 1');
@@ -185,7 +194,7 @@ it('keeps the typed phase and request of a failed mounted Console write without 
 
 it('keeps the native write outcome unknown when the driver loses the COMMIT acknowledgement', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
-    const console = createConsole({ consoleState: () => text, target: () => descriptor,
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: sql => [{ start: 0, end: sql.length }],
         client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
     await console.setText('update selected set flag = 1');
@@ -203,7 +212,7 @@ it('keeps the native write outcome unknown when the driver loses the COMMIT ackn
 
 it('stops the exact host control signal and leaves the same console ready for another deliberate run', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
-    const console = createConsole({ consoleState: () => text, target: () => descriptor,
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: sql => [{ start: 0, end: sql.length }],
         client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
     await console.setText('select 1');
@@ -227,7 +236,7 @@ it('stops the exact host control signal and leaves the same console ready for an
 it('publishes typed parameter inputs locally and submits them without persisting values', async () => {
     const writes: unknown[] = [];
     const text = createConsoleState({ read: async () => null, write: async value => { writes.push(value); } });
-    const console = createConsole({ consoleState: () => text, target: () => descriptor,
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
         statementRanges: sql => [{ start: 0, end: sql.length }], client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
     await console.setText('select $1, $2');
     console.setParameterInputs([[{ type: 'integer', text: 'invalid private value' }]]);

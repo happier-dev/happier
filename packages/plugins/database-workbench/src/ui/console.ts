@@ -17,6 +17,7 @@ import { createKeyedState } from './state.js';
 import { readConsoleStatementLayout, selectConsoleStatements, type ConsoleSelection } from './consoleSelection.js';
 import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
+import { workbenchTargetKey } from '../targetIdentity.js';
 import { normalizeSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
 
 export type ConsoleExecution = Readonly<{
@@ -87,7 +88,10 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                     && normalizeSavedQuerySql(sql) === held.sql
                     && (selected.start === selected.end || normalizeSavedQuerySql(statements[0]!.sql) === held.sql)
                     ? held : null;
-                const subscriptionId = !savedOperand && (explainMode || mode === 'read')
+                const demandMatches = !savedOperand || workbenchTargetKey(target) === workbenchTargetKey({
+                    kind: 'connection', ...savedOperand.connectionRef,
+                });
+                const subscriptionId = demandMatches && (explainMode || mode === 'read')
                     ? await instance.client.readDemandSubscriptionId?.(target, signal)
                     : undefined;
                 if (closed || signal.aborted || execution.get('run').running) return null;
@@ -96,7 +100,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 submittedSql = sql;
                 execution.set('run', { mode: execution.get('run').mode, running: true });
                 return { input: projectNativeJsonValueForTransport(savedOperand
-                    ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: values[0] ?? [] }
+                    ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: values[0] ?? [], ...demand }
                     : explainMode
                     ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read', ...demand }
                     : mode === 'read' ? { operation: 'statement.run', target, mode, statement: operands[0]!, ...demand }

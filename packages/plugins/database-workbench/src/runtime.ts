@@ -152,6 +152,7 @@ export function createDatabaseRuntime(options: Readonly<{
                 const { connectionRef, statement, status } = await resolveSavedStatement(input, context);
                 const { result } = await executeResolvedOperation({ operation: input.operation, mode: input.mode,
                     target: { kind: 'connection', ...connectionRef }, statement, demand: input.demand,
+                    ...(input.subscriptionId === undefined ? {} : { subscriptionId: input.subscriptionId }),
                 }, context);
                 return result.ok && result.operation === 'statement.run'
                     ? { ...result, provenance: { savedQuery: input.savedQuery, status } }

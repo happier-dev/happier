@@ -1,3 +1,4 @@
+import { projectSavedDatabaseQueryConnection } from './savedQueryMigrationArtifact.js';
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
 import { reserveEphemeralPort } from '../../../../apps/cli/src/testkit/http/portUtils.js';
@@ -65,17 +66,23 @@ const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 describe('semantic database Action runtime', () => {
     it('runs a Draft exact revision with parameters and completeness through the existing statement Action', async () => {
         const native = await createNativeFindingFixture();
+        async function openFixtureConnection() {
+            const { descriptor, connection } = await native.resolve();
+            return { descriptor, connection: { ...connection, async execute(operation: Parameters<typeof connection.execute>[0]) {
+                return fitDatabaseOperationResult(operation, await connection.execute(operation));
+            } } };
+        }
         const savedQuery = { ownerAccountId: 'alice', rowId: 'first-query:1', revision: 1 };
         const connectionRef = { ownerAccountId: 'bob', connectionId: 'test-connection' };
         const { collection } = createWorkbenchAccountCollectionFixture({
             definition: savedDatabaseQueries, pluginId: databasePlugin.manifest.id,
         });
-        await collection.put({ rowId: savedQuery.rowId, events: [],
+        await collection.put({ rowId: savedQuery.rowId, ...projectSavedDatabaseQueryConnection({ connectionRef }), events: [],
             body: { ...savedQuery, connectionRef, sql: 'SELECT ? AS answer UNION ALL SELECT 99',
                 label: 'First query', queryId: 'first-query', parameters: [{ name: 'answer' }], visibility: 'private' },
         }, { expectedRevision: 'absent' });
         const rangedQuery = { ...savedQuery, rowId: 'range-query:1' };
-        await collection.put({ rowId: rangedQuery.rowId, events: [], body: {
+        await collection.put({ rowId: rangedQuery.rowId, ...projectSavedDatabaseQueryConnection({ connectionRef }), events: [], body: {
             ...rangedQuery, connectionRef, sql: 'SELECT ? AS end_at, ? AS status, ? AS start_at',
             label: 'Range query', queryId: 'range-query', visibility: 'private',
             parameters: [
@@ -90,18 +97,37 @@ describe('semantic database Action runtime', () => {
             return collection.get(...args);
         } };
         const observed: unknown[] = [];
+        const savedTarget = { kind: 'connection' as const, ...connectionRef };
+        let heldOpens = 0;
+        const demand = createDatabaseConnectionResourceRuntime({ async resolve() {
+            heldOpens++;
+            const opened = await openFixtureConnection();
+            return { ...opened, descriptor: { ...opened.descriptor, target: savedTarget } };
+        } });
+        const heldContext = createTestResourceInvocationContext({ requesterAccount: { accountId: 'alice' },
+            secrets: { async readSavedSecret() { throw new Error('The SQLite fixture already holds the connection address'); } },
+            context: { kind: 'surface', mountInstanceKey: 'saved-query', launchInput: { operation: 'describe', target: savedTarget } } });
+        const producer = await demand.createProducer!(heldContext);
+        const resources: ResourcesService = { ...heldContext.resources, async invokeDemand(input, options) {
+            expect(input.subscriptionId).toBe('saved-pane');
+            expect(input.resourceId).toBe(DATABASE_CONNECTION_RESOURCE_ID_V1);
+            return producer.invoke!(input.input, { signal: options?.signal ?? heldContext.signal });
+        } };
+        let directOpens = 0;
         const runtime = createDatabaseRuntime({
-            async admit() { throw new Error('A direct operation is admitted by its resolver'); },
+            async admit({ input, context }) {
+                expect(input.target).toEqual(savedTarget);
+                expect(context.requesterAccount?.accountId).toBe('alice');
+                return undefined;
+            },
             async resolveSavedStatement(operand, context) {
                 observed.push(context.requesterAccount?.accountId);
                 return resolveSavedDatabaseQueryStatementForRequester(operand, context);
             },
             async resolve({ input, context, access }) {
+                directOpens++;
                 observed.push({ target: input.target, requester: context.requesterAccount?.accountId, access });
-                const { descriptor, connection } = await native.resolve();
-                return { descriptor, connection: { ...connection, async execute(operation) {
-                    return fitDatabaseOperationResult(operation, await connection.execute(operation));
-                } } };
+                return openFixtureConnection();
             },
         });
         const account: PluginAccountStorageScope = {
@@ -113,7 +139,7 @@ describe('semantic database Action runtime', () => {
         const plugin = definePlugin({ id: databasePlugin.manifest.id, version: '0.0.0', hostAccess: databaseAccountStorageAccess,
             accountCollections: { [savedDatabaseQueries.id]: savedDatabaseQueries }, actions: createDatabaseActions({ ...runtime, useAccountStorage: true }) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
-            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+            services: { resources, storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
         const invocation = { requesterAccount: { accountId: 'alice' }, authority: 'present_user' as const };
         const input = { operation: 'statement.run', mode: 'read', savedQuery,
             parameters: [{ type: 'integer', value: '42' }], demand: { rows: 1 } } as const;
@@ -140,7 +166,14 @@ describe('semantic database Action runtime', () => {
                 .rejects.toMatchObject({ code: 'range_parameters_not_declared' });
             expect(reads).toEqual([savedQuery.rowId, rangedQuery.rowId, savedQuery.rowId]);
             expect(observed).toHaveLength(5); // The last read refused before connection admission.
-        } finally { await kit.dispose(); await native.dispose(); }
+            await producer.read(heldContext);
+            const before = directOpens;
+            await expect(kit.invokeAction(runId, { ...input, subscriptionId: 'saved-pane' }, invocation)).resolves.toMatchObject({
+                ok: true, provenance: { savedQuery, status: 'draft' },
+                results: [{ rows: [{ cells: [{ type: 'integer', value: '42' }] }], completeness: { complete: false } }],
+            });
+            expect({ repeatedDirectOpens: directOpens - before, heldOpens }).toEqual({ repeatedDirectOpens: 0, heldOpens: 1 });
+        } finally { await kit.dispose(); await producer.dispose(); await native.dispose(); }
     });
     it('publishes the selected statistics demand only after standalone enablement commits', async () => {
         const postgres = { ...descriptor, engine: 'postgresql' as const };
