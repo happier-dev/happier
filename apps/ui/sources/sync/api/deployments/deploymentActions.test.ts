@@ -143,9 +143,16 @@ it('uses the Environment Artifact key for collectorless setup on an encrypted En
         environment: createDeploymentEnvironmentHeaderV1({ id: input.environmentId, contentArtifactId: stored.artifactId,
             contentHeaderVersion: stored.revision.headerVersion, contentBodyVersion: stored.revision.bodyVersion }), targetLinks: [],
     } });
+    const artifacts = homes.artifacts(serverId);
     let sealedContent: DeploymentHostedTelemetrySetStorageInputV1['sealedContent'];
-    homes.answer(serverId, `POST ${environmentPath}/telemetry`, { select: payload => {
+    homes.answer(serverId, `POST ${environmentPath}/telemetry`, { select: async payload => {
         sealedContent = DeploymentHostedTelemetrySetStorageInputV1Schema.parse(payload).sealedContent;
+        if (!sealedContent) throw new Error('Expected encrypted Environment content');
+        const committed = await artifacts.handle(`/v1/artifacts/${stored.artifactId}`, {
+            method: 'POST',
+            body: JSON.stringify({ body: sealedContent.body, expectedBodyVersion: stored.revision.bodyVersion }),
+        });
+        if (!committed?.ok) throw new Error('Expected the Environment Artifact CAS to commit');
         return { body: { ok: true, state: 'saved', environmentId: input.environmentId, revision: 2 } };
     } });
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -161,6 +168,21 @@ it('uses the Environment Artifact key for collectorless setup on an encrypted En
     expect(sealedContent?.eventsPublicKeyHash).toBe(createHash('sha256').update(key).digest('hex'));
     expect(JSON.stringify(sealedContent)).not.toContain(key);
     expect(sealedContent?.body).not.toContain('private-ref');
+
+    writer.dispose();
+    account = await captureLazyActionAccountContext(serverId);
+    const reopened = await requireAccount().readArtifactContent(stored.artifactId, { fresh: true });
+    expect(reopened?.revision).toEqual({ headerVersion: stored.revision.headerVersion,
+        bodyVersion: stored.revision.bodyVersion + 1 });
+    if (typeof reopened?.body !== 'string') throw new Error('Expected the reopened Environment JSON body');
+    expect(JSON.parse(reopened.body)).toMatchObject({
+        name: 'Production',
+        definition: { kind: 'repository', ref: 'private-ref' },
+        retainPreviousDeployments: 1,
+        bindings: [],
+        telemetry: { events: true },
+        eventsPublicKey: key,
+    });
 });
 
 it.each(['deploy', 'rollback'] as const)('preserves the broker refusal for a legacy zero-Machine %s', async operation => {

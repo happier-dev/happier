@@ -106,6 +106,7 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
     /** Local capability bound to this admitted resource's exact mode/key; never serialized. */
     openAssociatedContent?: (content: Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>) => Promise<unknown>;
     sealAssociatedContent?: (value: unknown) => Promise<Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>>;
+    sealArtifactJsonBody?: (body: string) => Promise<string>;
     associatedContentCommitment?: (domain: string, components: readonly string[]) => string;
     storageMode: 'plain' | 'e2ee';
     ownerDisplayName?: DecryptedArtifact['ownerDisplayName'];
@@ -948,6 +949,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const c = await new ArtifactEncryption(associatedDataKey).encryptHeader(value as Record<string, unknown>);
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 return { t: 'encrypted' as const, c };
+            }, sealArtifactJsonBody: async (body: string) => {
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                if (storageMode !== 'e2ee' || !associatedDataKey) throw artifactContentUnavailable();
+                const sealed = await new ArtifactEncryption(associatedDataKey).encryptBody({ body });
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                return sealed;
             }, associatedContentCommitment: (domain: string, components: readonly string[]) => {
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 if (storageMode === 'plain') return computeCanonicalDomainSeparatedDigest(domain, [artifactId, ...components]);
