@@ -1,4 +1,8 @@
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
+import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
+import { signInitialAccountMlDsa65Proof } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import { expect } from "vitest";
@@ -7,6 +11,8 @@ import {
     AccountEncryptionMigrateBadRequestResponseSchema,
     attachAccountEncryptionMigrateProofSignatureV1,
     createAccountEncryptionMigrateProofSigningInputV1,
+    createAccountEncryptionMigrateRequestBindingDigestV1,
+    createAccountEncryptionMigrationContinuationV1,
     type AccountEncryptionMigrateRequest,
     type AccountEncryptionMigrateUnsignedRequest,
     type AccountEncryptionMigrateSettingsHistoryDirective,
@@ -17,6 +23,8 @@ import { AccountSettingsStoredContentEnvelopeSchema, type AccountSettingsStoredC
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { accountSettingsSnapshotToContent } from "@/app/accountSettings/accountSettingsHistoryContent";
 import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
+import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
@@ -40,6 +48,51 @@ export function createSignedAccountContentBinding(
             contentPublicKey,
         }),
     };
+}
+
+export async function createAccountPqMigrationRecipient(encryptionMode: 'plain' | 'e2ee', marker: number, settingsVersion = 0) {
+    const homeId = await getOrCreateServerIdentityId();
+    const recoverySecret = new Uint8Array(32).fill(marker);
+    const randomBytes = (length: number) => new Uint8Array(length).fill(marker + 1);
+    const signing = deriveEd25519KeyPair(recoverySecret);
+    const identity = {
+        ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, signing),
+        publicKey: privacyKit.encodeHex(signing.publicKey),
+    };
+    const { id, seq } = await db.account.create({ data: { encryptionMode, settingsVersion, ...identity }, select: { id: true, seq: true } });
+    const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: id, homeId, recoverySecret, randomBytes });
+    await db.account.update({ where: { id }, data: {
+        pqSigningPublicKey: privacyKit.decodeBase64(enrollment.binding.mlDsa65Pk, 'base64url'),
+        xWingContentPublicKey: privacyKit.decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url'),
+        pqEnrollmentIncumbentSignature: privacyKit.decodeBase64(enrollment.incumbentSignature, 'base64url'),
+        pqEnrollmentPossessionSignature: privacyKit.decodeBase64(enrollment.possessionSignature, 'base64url'),
+        pqEnrollmentPredecessorInstallations: enrollment.binding.predecessorInstallations,
+    } });
+    return { id, seq, signing, identity, enrollment, recoverySecret, randomBytes };
+}
+
+export async function signAccountPqModeConversion(
+    unsigned: AccountEncryptionMigrateUnsignedRequest,
+    owner: Awaited<ReturnType<typeof createAccountPqMigrationRecipient>>,
+): Promise<AccountEncryptionMigrateRequest> {
+    const keyProof = {
+        v: 1 as const,
+        publicKey: privacyKit.encodeBase64(owner.signing.publicKey),
+        contentPublicKey: privacyKit.encodeBase64(owner.identity.contentPublicKey),
+        contentPublicKeySig: privacyKit.encodeBase64(owner.identity.contentPublicKeySig),
+    };
+    const request = { ...unsigned, targetAccountRecipient: owner.enrollment, keyProof };
+    const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
+        request, accountId: owner.id, sourceMode: 'plain',
+    }));
+    const challenge = await issueKeyChallengeV2({ purpose: 'account', expectedAccountId: owner.id, continuation, env: process.env });
+    if (!challenge) throw new Error('Missing retained Account migration challenge');
+    const input = createKeyChallengeProofSigningInputV3({
+        proofSuite: 'ml-dsa-65', purpose: continuation.kind, credentialKind: 'account', locator: owner.signing.publicKey,
+        challenge: { ...challenge, expectedAccountId: owner.id }, continuation: continuation.digest,
+    });
+    return { ...request, keyProof: { ...keyProof, proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
+        signature: privacyKit.encodeBase64(await signInitialAccountMlDsa65Proof(input, owner.recoverySecret, owner.randomBytes)) } };
 }
 
 type HistoryContractTransport = Readonly<{

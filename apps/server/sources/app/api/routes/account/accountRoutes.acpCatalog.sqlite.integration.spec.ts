@@ -10,15 +10,13 @@ import { writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSett
 import { prepareAcpCatalogTransferV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createAccountPqMigrationRecipient, createSignedAccountContentBinding, signAccountPqModeConversion } from '@/testkit/accountEncryption';
 import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1, ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AccountEncryptionMigrateAcpCatalogDirectiveV1Schema,
     sealAcpCatalogContentV1, openAcpCatalogContentV1, type AcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
 import tweetnacl from 'tweetnacl';
-import { encodeBase64, encodeHex } from 'privacy-kit';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { signAccountContentKeyBindingV1, attachAccountEncryptionMigrateProofSignatureV1, createAccountEncryptionMigrateProofSigningInputV1,
-    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     type AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol';
 
 const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'configured', name: 'configured', title: 'Configured',
@@ -28,12 +26,6 @@ const predecessorDefinitions = record.definitions.map(({ launch, ...fields }) =>
     if (launch.kind !== 'command') throw new Error('Expected command fixture');
     return { ...fields, command: launch.command, args: launch.args };
 });
-
-function createSigningKeyPair() {
-    const keys = tweetnacl.sign.keyPair();
-    // TweetNaCl's boundary types permit SharedArrayBuffer; persisted fixture bytes use owned ArrayBuffers.
-    return { publicKey: new Uint8Array(keys.publicKey), secretKey: new Uint8Array(keys.secretKey) };
-}
 
 describe('Account configured ACP catalog (SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -291,43 +283,37 @@ describe('Account configured ACP catalog (SQLite)', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('guards a singleton tombstone capture during conversion without resurrecting or advancing it (%s)', async fromMode => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' });
-        const signing = createSigningKeyPair();
-        const recipient = new Uint8Array(tweetnacl.box.keyPair().publicKey);
-        const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient });
-        const account = await db.account.create({ data: { encryptionMode: fromMode, publicKey: encodeHex(signing.publicKey),
-            contentPublicKey: recipient, contentPublicKeySig } });
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://acp-migration.example.test' });
+        const account = await createAccountPqMigrationRecipient(fromMode, fromMode === 'plain' ? 43 : 53);
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         const tombstone = await db.userKVStore.create({ data: { accountId: account.id, key: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, version: 9, value: null } });
-        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account.identity);
         const base = { toMode, expectedAccountVersion: account.seq,
             expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
             expectedSettingsVersion: 0, settingsContent: null, connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' },
             machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' }, artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
             reviewComments: { action: 'assert_empty' }, sessionOrganization: { action: 'assert_empty' }, pets: { action: 'assert_empty' } } satisfies AccountEncryptionMigrateUnsignedRequest;
-        const buildRequest = (acpCatalog?: { expectedRevision: number; content: null }) => {
+        const buildRequest = async (acpCatalog?: { expectedRevision: number; content: null }) => {
             const request = { ...base, ...(acpCatalog ? { acpCatalog } : {}) };
-            if (toMode === 'plain') return request;
-            const unsigned: AccountEncryptionMigrateUnsignedRequest = { ...request, keyProof: { v: 1, publicKey: encodeBase64(signing.publicKey),
-                contentPublicKey: encodeBase64(recipient), contentPublicKeySig: encodeBase64(contentPublicKeySig) } };
-            return attachAccountEncryptionMigrateProofSignatureV1({ request: unsigned, signature: encodeBase64(new Uint8Array(tweetnacl.sign.detached(
-                createAccountEncryptionMigrateProofSigningInputV1({ request: unsigned, accountId: account.id, sourceMode: 'plain' }), signing.secretKey))) });
+            return toMode === 'plain' ? request : signAccountPqModeConversion(request, account);
         };
         const app = createAuthenticatedTestApp() as Fastify; accountRoutes(app);
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id,
             ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } };
         try {
             for (const acpCatalog of [undefined, { expectedRevision: 8, content: null }]) {
-                const response = await app.inject({ ...options, payload: buildRequest(acpCatalog) });
+                const response = await app.inject({ ...options, payload: await buildRequest(acpCatalog) });
                 expect(response.statusCode, response.body).toBe(400);
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe(fromMode);
                 expect(await db.userKVStore.findUniqueOrThrow({ where: { id: tombstone.id } })).toEqual(tombstone);
             }
-            const response = await app.inject({ ...options, payload: buildRequest({ expectedRevision: 9, content: null }) });
+            const payload = await buildRequest({ expectedRevision: 9, content: null });
+            const response = await app.inject({ ...options, payload });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ acpCatalog: { row: { revision: 9, content: null } } });
             expect(await db.userKVStore.findUniqueOrThrow({ where: { id: tombstone.id } })).toEqual(tombstone);
-            const replay = await app.inject({ ...options, payload: buildRequest({ expectedRevision: 9, content: null }) });
+            const replay = await app.inject({ ...options, payload });
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(response.json());
         } finally { await app.close(); }
@@ -335,12 +321,9 @@ describe('Account configured ACP catalog (SQLite)', () => {
 
     it.each(['plain', 'e2ee'] as const)('preserves harmless stored ACP metadata through Account conversion and exact replay (%s)', async fromMode => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
-            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const signing = createSigningKeyPair();
-        const recipient = new Uint8Array(tweetnacl.box.keyPair().publicKey);
-        const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient });
-        const account = await db.account.create({ data: { encryptionMode: fromMode, publicKey: encodeHex(signing.publicKey),
-            contentPublicKey: recipient, contentPublicKeySig, settings: null } });
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://acp-migration.example.test' });
+        const account = await createAccountPqMigrationRecipient(fromMode, fromMode === 'plain' ? 44 : 54);
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(43) };
         const rawRecord = { ...record, catalogMetadata: { label: 'Retained catalog', weights: [1, 2] },
             definitions: record.definitions.map(definition => ({ ...definition,
@@ -357,19 +340,14 @@ describe('Account configured ACP catalog (SQLite)', () => {
         const content = { ...(toMode === 'plain' ? plain : encrypted), envelopeMetadata };
         const row = await db.userKVStore.create({ data: { accountId: account.id, key: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, version: 5,
             value: new TextEncoder().encode(JSON.stringify(source)) } });
-        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account.identity);
         const base = { toMode, expectedAccountVersion: account.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
             expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: 0, settingsContent: null,
             connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const }, machines: { action: 'assert_empty' as const },
             todos: { action: 'assert_empty' as const }, artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const },
             reviewComments: { action: 'assert_empty' as const }, sessionOrganization: { action: 'assert_empty' as const }, pets: { action: 'assert_empty' as const },
             acpCatalog: AccountEncryptionMigrateAcpCatalogDirectiveV1Schema.parse({ expectedRevision: 5, content }) };
-        const request = toMode === 'plain' ? base : (() => {
-            const unsigned: AccountEncryptionMigrateUnsignedRequest = { ...base, keyProof: { v: 1,
-                publicKey: encodeBase64(signing.publicKey), contentPublicKey: encodeBase64(recipient), contentPublicKeySig: encodeBase64(contentPublicKeySig) } };
-            return attachAccountEncryptionMigrateProofSignatureV1({ request: unsigned, signature: encodeBase64(new Uint8Array(tweetnacl.sign.detached(
-                createAccountEncryptionMigrateProofSigningInputV1({ request: unsigned, accountId: account.id, sourceMode: 'plain' }), signing.secretKey))) });
-        })();
+        const request = toMode === 'plain' ? base : await signAccountPqModeConversion(base, account);
         const app = createAuthenticatedTestApp() as Fastify; accountRoutes(app);
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id,
             ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) }, payload: request };
@@ -395,31 +373,24 @@ describe('Account configured ACP catalog (SQLite)', () => {
 
     it.each(['plain', 'e2ee'] as const)('reseals the populated ACP catalog atomically, rejecting missing, stale and wrong-mode coverage (%s)', async fromMode => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
-            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const signing = createSigningKeyPair();
-        const recipient = new Uint8Array(tweetnacl.box.keyPair().publicKey);
-        const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient });
-        const account = await db.account.create({ data: { encryptionMode: fromMode, publicKey: encodeHex(signing.publicKey),
-            contentPublicKey: recipient, contentPublicKeySig, settings: null } });
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://acp-migration.example.test' });
+        const account = await createAccountPqMigrationRecipient(fromMode, fromMode === 'plain' ? 45 : 55);
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(43) };
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         const source = sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: fromMode, accountScopedWriteV2At: null }), record, mode: fromMode, material: fromMode === 'plain' ? null : material });
         const content = sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: toMode, accountScopedWriteV2At: null }), record, mode: toMode, material: toMode === 'plain' ? null : material });
         const row = await db.userKVStore.create({ data: { accountId: account.id, key: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, version: 5,
             value: new TextEncoder().encode(JSON.stringify(source)) } });
-        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
-        const buildRequest = (directive?: { expectedRevision: number; content: AcpCatalogContentV1 | null }) => {
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account.identity);
+        const buildRequest = async (directive?: { expectedRevision: number; content: AcpCatalogContentV1 | null }) => {
             const base = { toMode, expectedAccountVersion: account.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
                 expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: 0, settingsContent: null,
                 connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const }, machines: { action: 'assert_empty' as const },
                 todos: { action: 'assert_empty' as const }, artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const },
                 reviewComments: { action: 'assert_empty' as const }, sessionOrganization: { action: 'assert_empty' as const }, pets: { action: 'assert_empty' as const },
                 ...(directive === undefined ? {} : { acpCatalog: AccountEncryptionMigrateAcpCatalogDirectiveV1Schema.parse(directive) }) };
-            if (toMode === 'plain') return base;
-            const request: AccountEncryptionMigrateUnsignedRequest = { ...base, keyProof: { v: 1,
-                publicKey: encodeBase64(signing.publicKey), contentPublicKey: encodeBase64(recipient), contentPublicKeySig: encodeBase64(contentPublicKeySig) } };
-            return attachAccountEncryptionMigrateProofSignatureV1({ request, signature: encodeBase64(new Uint8Array(tweetnacl.sign.detached(
-                createAccountEncryptionMigrateProofSigningInputV1({ request, accountId: account.id, sourceMode: 'plain' }), signing.secretKey))) });
+            return toMode === 'plain' ? base : signAccountPqModeConversion(base, account);
         };
         const app = createAuthenticatedTestApp() as Fastify; accountRoutes(app);
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id,
@@ -428,16 +399,17 @@ describe('Account configured ACP catalog (SQLite)', () => {
             for (const directive of [undefined, { expectedRevision: 4, content }, { expectedRevision: 5, content: source }, { expectedRevision: 5, content: null }]) {
                 // A malformed wire candidate cannot pass the canonical signer; tamper only at the HTTP boundary.
                 const payload = directive?.content && directive.content.t !== (toMode === 'plain' ? 'plain' : 'encrypted')
-                    ? { ...buildRequest(), acpCatalog: directive } : buildRequest(directive);
+                    ? { ...await buildRequest(), acpCatalog: directive } : await buildRequest(directive);
                 const refused = await app.inject({ ...options, payload });
                 expect(refused.statusCode, refused.body).toBe(400);
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe(fromMode);
                 expect(await db.userKVStore.findUniqueOrThrow({ where: { id: row.id } })).toEqual(row);
             }
-            const response = await app.inject({ ...options, payload: buildRequest({ expectedRevision: 5, content }) });
+            const payload = await buildRequest({ expectedRevision: 5, content });
+            const response = await app.inject({ ...options, payload });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ mode: toMode, acpCatalog: { row: { revision: 6, content } } });
-            const replay = await app.inject({ ...options, payload: buildRequest({ expectedRevision: 5, content }) });
+            const replay = await app.inject({ ...options, payload });
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(response.json());
             expect((await app.inject({ method: 'GET', url: ACP_CATALOG_ROWS_ROUTE_V1, headers: { 'x-test-user-id': account.id } })).json())
