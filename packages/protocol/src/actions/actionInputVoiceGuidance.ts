@@ -197,7 +197,7 @@ const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanc
     requiresActionIds: ['approval.request.list', 'approval.request.get'],
   }],
   'approval.request.decide': [{
-    text: 'Use approval_request_decide with the discovered artifactId for an Account request. For a native Session permission request, use session_permission_respond with its sessionId and requestId. The person’s spoken request confirms the decision when Voice approvals are enabled; read back the request before deciding. When disabled, explain that a tap in the request UI is required. The canonical permission policy still applies',
+    text: 'Use approval_request_decide with the discovered artifactId for an Account request. For a native Session permission request, use session_permission_respond with its sessionId and requestId. The person’s spoken request confirms the decision when Voice approvals are enabled; read back the request before deciding. When approval_request_get returns automaticChecksDecision override, say that an automatic check failed and that approving approves it anyway. When disabled, explain that a tap in the request UI is required. The canonical permission policy still applies',
     requiresActionIds: ['approval.request.list', 'approval.request.get', 'approval.request.decide', 'session.permission.respond'],
   }],
   'review.start': [{ text: 'Use listReviewEngines before choosing engineId for engine entries in reviewers', requiresActionIds: ['review.engines.list'] }],

@@ -1043,6 +1043,49 @@ describe('Voice Action reference catalog', () => {
     expect(SessionTargetPreviewV1Schema.parse(outcome.result)).toEqual({ coverage: 'complete',
       addresses: [{ serverId, sessionId: 'current-session' }], error: null });
   });
+  it('tells Voice a check failed, so Approve means approving anyway, when it reads a request held after a failed check', async () => {
+    const serverId = await home.addHome({ name: 'Failed check Voice Home', serverUrl: 'https://voice-failed-check.test',
+      accountId: 'alice', currentAccount: true });
+    const { createApprovalChecksSceneFixture } = await import('@/dev/testkit/fixtures/approvalAutomaticChecksFixtures');
+    const { createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+    const { approval } = createApprovalChecksSceneFixture('aoverride', { serverId, accountId: 'alice', nowMs: Date.now() });
+    const artifactId = 'held-after-failed-check';
+    // The approval owner published the failed check on the request; it reaches this client across the Home boundary.
+    home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id: artifactId,
+      header: buildApprovalRequestArtifactHeaderV1(approval), title: approval.summary ?? '', body: JSON.stringify(approval),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true }, 'alice'));
+    const { storage } = await import('@/sync/domains/state/storage');
+    const voice = storage.getState().settings.voice;
+    storage.getState().applySettingsLocal({ voice: { ...voice, privacy: { ...voice.privacy, sharePermissionRequests: true } } });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
+    const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
+    const mountedAccount = await captureLazyActionAccountContext(serverId);
+    try {
+      const handle: import('@/voice/agent/types').VoiceAgentHandle = {
+        client: new DaemonVoiceAgentClient(mountedAccount.accountLifetime.scope),
+        accountLifetime: mountedAccount.accountLifetime, voiceAgentId: 'voice-run', rpcSessionId: 'voice-session',
+        backend: 'daemon', transcriptEpoch: 0, metadataSessionId: null, agentBackendId: 'codex',
+        actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
+        toolTurnContext: {},
+      };
+      const read = await createVoiceRunActionReverseHandler(handle, 'voice-control')({ v: 1, actionId: 'approval.request.get',
+        input: { artifactId },
+        voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId,
+          occurrenceId: 'voice-occurrence', turnId: 'voice-turn', actionRequestId: 'voice-read-held-request' },
+      }, { signal: new AbortController().signal });
+      // The provider-bound result carries the same decision the approval page shows ("A check failed. Approve anyway?"),
+      // and nothing of the check's own results.
+      expect(read.execution, JSON.stringify(read)).toMatchObject({ ok: true,
+        result: { artifactId, request: { status: 'open', automaticChecksDecision: 'override' } } });
+      expect(JSON.stringify(read)).not.toContain(approval.automaticChecks!.results[0]!.reason!);
+      expect(JSON.stringify(read)).not.toContain(approval.automaticChecks!.results[0]!.runId);
+    } finally {
+      mountedAccount.dispose();
+      storage.getState().applySettingsLocal({ voice });
+    }
+  });
   it('reads and dismisses an owned notice through Voice and the existing approved Artifact CAS writer', async () => {
     const serverId = await home.addHome({ name: 'Notice Voice Home', serverUrl: 'https://notice-voice.test', accountId: 'alice', currentAccount: true });
     const artifacts = createArtifactActionsClient({ serverId, accountId: 'alice' });

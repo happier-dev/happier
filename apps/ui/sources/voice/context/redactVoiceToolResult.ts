@@ -4,6 +4,8 @@ import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInp
 import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { readApprovalAutomaticChecksDecision } from '@/components/approvals/approvalAutomaticChecksDecision';
+import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { SESSION_AWARENESS_OPERATIONAL_PRIMARY_PRECEDENCE_V1, SessionAwarenessProjectionV1Schema, type SessionOperationalReasonV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionActivityCompatibilityResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
@@ -347,11 +349,17 @@ function projectAccountRequestForProvider(value: unknown): unknown {
   const request = record.request;
   if (!request || typeof request !== 'object' || Array.isArray(request)) return value;
   const { status, actionId, qualifiedActionId, summary } = request as Readonly<Record<string, unknown>>;
+  // The decision the approval page offers (a failed check makes Approve an override),
+  // without the checks' own results, subjects or reasons.
+  const read = ApprovalRequestPublicReadSchema.safeParse(request);
+  const automaticChecksDecision = read.success && 'automaticChecks' in read.data
+    ? readApprovalAutomaticChecksDecision(read.data.automaticChecks)?.kind : undefined;
   // Request sharing admits its presentation and state. Voice still forces
   // raw tool-argument redaction, including previews and stored effect results.
   return { ...record, request: { status, summary,
     ...(actionId === undefined ? {} : { actionId }),
     ...(qualifiedActionId === undefined ? {} : { qualifiedActionId }),
+    ...(automaticChecksDecision === undefined ? {} : { automaticChecksDecision }),
   } };
 }
 
