@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import YAML from 'yaml';
 
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 
 const root = new URL('../../', import.meta.url);
@@ -20,9 +21,9 @@ function requiresProviderSelection(expression) {
   }
 }
 function requiresActorAdmission(job) {
+  assert.ok(job.if.includes(inherited), 'provider jobs must bind inherited admission to the trusted caller');
   const direct = job.if.replaceAll(inherited, 'false');
   assert.ok(everyTruthyPathRequires(direct, (atom) => atom === 'false' || atom === "needs.release_actor_guard.result == 'success'"));
-  assert.ok(everyTruthyPathRequires(job.if, (atom) => atom === "needs.trusted_ref_guard.result == 'success'"));
   requiresProviderSelection(job.if);
 }
 
@@ -98,15 +99,28 @@ test('every provider secret consumer requires successful canonical actor admissi
   }
 });
 
-test('pool-mapped jobs consume neither environments nor secrets', () => {
-  const mappedJobs = Object.entries(tests.jobs).filter(([, job]) =>
-    /needs\.trusted_ref_guard\.outputs\./u.test(JSON.stringify([job['runs-on'], job.strategy?.matrix])),
-  );
-  assert.ok(mappedJobs.length > 0, 'pool resolver must have consumers');
-  for (const [id, job] of mappedJobs) {
-    assert.equal(job.environment, undefined, `${id} cannot request environment credentials`);
-    assert.equal(job.secrets, undefined, `${id} cannot inherit or map secrets`);
-    assert.doesNotMatch(JSON.stringify(job), /secrets\./u, `${id} cannot reference secrets`);
+test('a skipped actor guard admits providers only for the already admitted release caller', () => {
+  const inputs = { select_jobs_explicitly: true, run_providers: true };
+  const needs = { release_actor_guard: { result: 'skipped' } };
+  const github = {
+    repository: 'happier-dev/happier',
+    event_name: 'workflow_dispatch',
+    actor: 'admin',
+    triggering_actor: 'admin',
+    ref: 'refs/heads/v0.3',
+    workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/v0.3',
+  };
+
+  const condition = tests.jobs.providers.if;
+  assert.equal(evaluate(condition, inputs, needs, github), true);
+  assert.equal(evaluate(condition, inputs, { release_actor_guard: { result: 'failure' } }, github), false);
+  for (const change of [
+    { repository: 'fork/happier', workflow_ref: 'fork/happier/.github/workflows/release.yml@refs/heads/v0.3' },
+    { triggering_actor: 'another-person' },
+    { workflow_ref: 'happier-dev/happier/.github/workflows/tests-dispatch.yml@refs/heads/v0.3' },
+    { ref: 'refs/heads/untrusted', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/untrusted' },
+  ]) {
+    assert.equal(evaluate(condition, inputs, needs, { ...github, ...change }), false, JSON.stringify(change));
   }
 });
 

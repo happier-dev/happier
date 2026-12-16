@@ -605,12 +605,6 @@ test('ordinary CI runs the pinned Go source on macOS, Linux, and Windows and com
   const workflow = YAML.parse(raw);
   const job = workflow.jobs?.['cliproxyapi-managed-runtime'];
   assert.ok(job, 'expected cliproxyapi-managed-runtime CI job');
-  assert.deepEqual(job.needs, ['trusted_ref_guard']);
-  assert.equal(
-    workflow.jobs?.trusted_ref_guard?.outputs?.ubuntu_2404,
-    '${{ steps.runner_pool.outputs.ubuntu_2404 }}',
-    'the semantic Linux runner matrix must consume the trusted runner-pool owner',
-  );
   assert.deepEqual(
     job.strategy?.matrix?.include?.map(({ platform_key, runner, go_target }) => ({
       platform_key,
@@ -620,7 +614,7 @@ test('ordinary CI runs the pinned Go source on macOS, Linux, and Windows and com
     [
       {
         platform_key: 'linux-amd64',
-        runner: '${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}',
+        runner: 'ubuntu-24.04',
         go_target: 'linux-amd64',
       },
       { platform_key: 'darwin-arm64', runner: 'macos-15', go_target: 'darwin-arm64' },

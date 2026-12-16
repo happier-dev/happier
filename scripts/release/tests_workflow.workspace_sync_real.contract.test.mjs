@@ -36,7 +36,6 @@ const GATED_ON_NON_SELECTION = "${{ !inputs.select_jobs_explicitly && steps.chan
 test('the real workspace-sync lane invokes the canonical runner exactly once', () => {
   const job = workspaceSyncRealJob();
   assert.equal(job.name, 'Workspace sync (Mutagen + Iroh real)');
-  assert.deepEqual(job.needs, ['trusted_ref_guard']);
 
   const invocations = job.steps.filter((step) => String(step.run ?? '').includes('test:workspace-sync:real'));
   assert.equal(invocations.length, 1, 'exactly one step may invoke the canonical real workspace-sync runner');

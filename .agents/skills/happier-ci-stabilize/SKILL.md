@@ -23,7 +23,7 @@ Read [failure-collection.md](references/failure-collection.md) for a failing run
 4. **Cluster before fixing.** Collapse aggregator failures and many test symptoms into their originating signature and canonical owner. One stale shared harness can fail dozens of scenarios; do not count those as dozens of defects.
 5. **Classify from evidence.** Use the shared testing taxonomy: production defect, stale test/expectation, harness/mock defect, release-control/setup defect, external service/configuration defect, resource/timeout defect, or inconclusive. Record dependent symptoms separately from the earliest cause. A timeout is a symptom until logs and step timing establish the cause.
 6. **Correct one coherent batch.** Reproduce the smallest owner-level failure locally, prove RED for the intended contract, fix the canonical owner, and update or remove only assertions/harnesses invalidated by that same cause. Preserve unrelated dirty work.
-7. **Validate once per widening boundary.** Run all corrected focused tests together, then each affected package/lane, then canonical CI once for the coherent batch. Default to GitHub-hosted runners. Use a manual Blacksmith pool only with explicit current approval and confirmed remaining included budget; keep runner-sensitive, secret-bearing, macOS, and Windows lanes on their proven runners.
+7. **Validate once per widening boundary.** Run all corrected focused tests together, then each affected package/lane, then canonical CI once for the coherent batch. Use only GitHub's free hosted runners and the owner's own machines.
 8. **Recover instead of rebuilding.** Choose native failed-job rerun, verified-candidate resume, or fresh release from the decision table in `nightly-recovery.md`. Never reuse artifacts after candidate/source bytes change.
 9. **Monitor proportionally.** Poll ordinary transitions in roughly 1-2 minutes only when a result is expected immediately. Poll dependency installs, full suites, builds, signing, notarization, store submission, and publication every 5-20 minutes. Long duration alone is not failure evidence.
 10. **Close from independent evidence.** Require the canonical CI result for the exact SHA. For a nightly, also inspect `happier-release-status`, immutable candidate identities, promoted-reference verification, rolling tags, and the terminal status owner. A green top-level badge alone is not the release proof.
@@ -34,11 +34,8 @@ After one complete terminal collection, reproduce every deterministic cluster
 with the smallest owner-level command, run all corrected focused suites
 together, and then run each affected package lane. When the local environment
 cannot represent the hosted boundary, dispatch the existing manual workflow
-with only the affected custom checks/specs on the corrected exact SHA. Use
-`runner_pool=github` by default. A Blacksmith pool is only for explicitly
-approved, budget-checked, non-secret Linux lanes; do not copy the workflow graph
-or assume a paid fallback. Run the required full/release profile once after the
-coherent correction batch is ready.
+with only the affected custom checks/specs on the corrected exact SHA. Run the
+required full/release profile once the coherent correction batch is ready.
 
 A native failed-job rerun retries the same workflow bytes and SHA. It is the
 right tool for a safe transient failure, but cannot validate a fix that exists

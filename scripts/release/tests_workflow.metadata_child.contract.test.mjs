@@ -21,7 +21,7 @@ test('ordinary source CI admits core E2E and routes UI integration through the a
           || (branch.startsWith('hotfix/') && event_name === 'push');
         const jobId = affectedGate && id === 'ui-integration' ? 'gate-unit' : id;
         assert.equal(admitted({ select_jobs_explicitly: false }, github), jobId === id, `${id}: ${event_name} ${branch}`);
-        for (const dependency of workflow.jobs[jobId].needs) {
+        for (const dependency of workflow.jobs[jobId].needs ?? []) {
           const dependencyExpression = workflow.jobs[dependency].if?.replace(/^\$\{\{\s*|\s*\}\}$/g, '') ?? 'true';
           const prerequisiteAdmitted = Function('inputs', 'github', `const startsWith = (value, prefix) => value.startsWith(prefix); return (${dependencyExpression});`);
           assert.equal(prerequisiteAdmitted({ select_jobs_explicitly: false }, github), true, `${id}: ${dependency} must run`);

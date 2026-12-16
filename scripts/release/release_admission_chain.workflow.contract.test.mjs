@@ -44,14 +44,7 @@ test('reusable children skip duplicate trusted-ref runners only for the admitted
   for (const file of readdirSync(new URL('../../.github/workflows/', import.meta.url))) {
     const w = workflow(file);
     if (!seen.has(file) || !w.jobs?.trusted_ref_guard) continue;
-    const producer = w.jobs.trusted_ref_guard;
-    if (file === 'tests.yml' && !producer.steps.some(step => step.name === 'Admit trusted workflow control ref')) {
-      assert.equal(producer.if, undefined);
-      assert.equal(producer.steps.find(step => step.id === 'runner_pool').if, undefined, 'runner outputs must survive nested calls');
-      checked.add(file);
-      continue;
-    }
-    const guard = file === 'tests.yml' ? producer.steps.find(step => step.name === 'Admit trusted workflow control ref') : producer;
+    const guard = w.jobs.trusted_ref_guard;
     assert.ok(guard.if?.includes('github.workflow_ref'), file);
     assert.ok(guard.if.includes('github.triggering_actor == github.actor'), file);
     const github = { repository: 'happier-dev/happier', event_name: 'workflow_dispatch', actor: 'admin', triggering_actor: 'admin', ref: 'refs/heads/dev', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev' };

@@ -16,7 +16,7 @@ test('provider-only reusable calls do not inherit unrelated default lanes', () =
   const required = jobsForSelectedInputs({
     inputs: { ...defaults, select_jobs_explicitly: true, run_providers: true },
   });
-  assert.deepEqual([...required].sort(), ['providers', 'release_actor_guard', 'trusted_ref_guard']);
+  assert.deepEqual([...required].sort(), ['providers', 'release_actor_guard']);
 });
 
 test('explicit CLI selection owns the managed runtime without spilling into other callers', () => {
@@ -27,9 +27,9 @@ test('explicit CLI selection owns the managed runtime without spilling into othe
     ['run_mobile_e2e_android', ['mobile-e2e-android']],
   ]) {
     assert.deepEqual([...jobsForSelectedInputs({ inputs: { select_jobs_explicitly: true, [selector]: true } })].sort(),
-      [...jobs, 'trusted_ref_guard'].sort());
+      [...jobs].sort());
   }
-  assert.deepEqual([...jobsForSelectedInputs({ inputs: { select_jobs_explicitly: true } })], ['trusted_ref_guard']);
+  assert.deepEqual([...jobsForSelectedInputs({ inputs: { select_jobs_explicitly: true } })], []);
 });
 
 test('every run selector resolves to its complete job set', () => {
@@ -71,7 +71,6 @@ test('explicit selection requires every selected job while leaving unrelated ski
   });
   assert.deepEqual([...required].sort(), [
     'action-map-drift',
-    'trusted_ref_guard',
     'ui',
     'ui-integration',
     'ui-unit',
@@ -86,7 +85,6 @@ test('explicit selection requires every selected job while leaving unrelated ski
       // run_shared_packages owns this job; a UI-only selection skips it.
       'shared-packages-unit': { result: 'skipped' },
       'workspace-sync-real': { result: 'skipped' },
-      trusted_ref_guard: { result: 'success' },
       'cliproxyapi-managed-runtime': { result: 'success' },
     },
     requiredJobs: required,

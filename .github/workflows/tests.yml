@@ -36,11 +36,6 @@ on:
         required: false
         default: false
         type: boolean
-      runner_pool:
-        description: "Runner pool for approved non-secret Linux test lanes"
-        required: false
-        default: github
-        type: string
       run_ui_e2e:
         required: false
         default: false
@@ -1227,7 +1222,6 @@ jobs:
 
   cliproxyapi-managed-runtime:
     if: ${{ !(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3'))) && (!inputs.select_jobs_explicitly || inputs.run_cli) }}
-    needs: [trusted_ref_guard]
     name: CLIProxyAPI managed runtime (${{ matrix.platform_key }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -1235,7 +1229,7 @@ jobs:
       matrix:
         include:
           - platform_key: linux-amd64
-            runner: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+            runner: ubuntu-24.04
             go_target: linux-amd64
             wrapper_name: happier-cliproxyapi-managed
           - platform_key: darwin-arm64
@@ -1307,13 +1301,12 @@ jobs:
 
   ui-e2e:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_ui_e2e) }}
-    needs: [trusted_ref_guard]
     name: UI E2E (Playwright) / shard ${{ matrix.shard }}/18
     strategy:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]') }}
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     outputs:
       command_executed: ${{ inputs.select_jobs_explicitly || github.event_name == 'schedule' || steps.changes.outputs.ui_e2e == 'true' }}
@@ -1435,9 +1428,8 @@ jobs:
 
   workspace-sync-real:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_workspace_sync_real || inputs.run_workspace_sync_performance) }}
-    needs: [trusted_ref_guard]
     name: Workspace sync (Mutagen + Iroh real)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
     outputs:
       command_executed: ${{ inputs.select_jobs_explicitly || steps.changes.outputs.workspace_sync_real == 'true' }}
@@ -1876,13 +1868,12 @@ jobs:
 
   ui-unit:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_ui) }}
-    needs: [trusted_ref_guard]
     name: UI Unit Tests / part ${{ matrix.part }}/16
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_UI_VITEST_PART: ${{ matrix.part }}
@@ -1932,9 +1923,8 @@ jobs:
 
   ui-integration:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_ui) }}
-    needs: [trusted_ref_guard]
     name: UI Integration Tests
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 240
     steps:
       - name: Checkout
@@ -1975,9 +1965,8 @@ jobs:
 
   action-map-drift:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_ui || inputs.run_typecheck || inputs.run_plugin_workspaces) }}
-    needs: [trusted_ref_guard]
     name: Generated Action DTO Drift
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     outputs:
       command_executed: ${{ inputs.select_jobs_explicitly || steps.changes.outputs.action_dtos == 'true' }}
     steps:
@@ -2080,9 +2069,8 @@ jobs:
 
   shared-packages-unit:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_shared_packages) }}
-    needs: [trusted_ref_guard]
     name: Shared Package Unit Tests
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -2150,9 +2138,8 @@ jobs:
 
   plugin-workspaces-unit:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_plugin_workspaces) }}
-    needs: [trusted_ref_guard]
     name: Plugin Workspace Unit Tests
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -2179,9 +2166,8 @@ jobs:
 
   server:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_server) }}
-    needs: [trusted_ref_guard]
     name: Server Tests (unit + integration)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -2209,9 +2195,8 @@ jobs:
 
   home-iroh-real:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_home_iroh_real) }}
-    needs: [trusted_ref_guard]
     name: Iroh real transport (native + Chromium + Docker relay)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -2259,10 +2244,10 @@ jobs:
         run: pnpm --filter @happier-dev/iroh-native run test:home-iroh:docker
 
   server-db-contract:
-    if: ${{ !cancelled() && ((needs.trusted_ref_guard.result == 'success' && (!inputs.select_jobs_explicitly || inputs.run_server_db_contract)) || (needs.gate-prepare.result == 'success' && needs.gate-prepare.outputs.server_db_contract == 'true')) }}
-    needs: [trusted_ref_guard, gate-prepare]
+    if: ${{ !cancelled() && (!inputs.select_jobs_explicitly || inputs.run_server_db_contract || (needs.gate-prepare.result == 'success' && needs.gate-prepare.outputs.server_db_contract == 'true')) }}
+    needs: [gate-prepare]
     name: Server DB Contract (Postgres + SQLite lineage)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 || 'ubuntu-22.04' }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     services:
       postgres:
@@ -2318,7 +2303,6 @@ jobs:
 
   cli:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_cli) }}
-    needs: [trusted_ref_guard]
     name: CLI Tests (unit + integration) / part ${{ matrix.part }}/2
     permissions:
       contents: read
@@ -2326,7 +2310,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2]
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     env:
       # Some CLI tests fetch/inspect GitHub Release assets. Prefer the built-in
@@ -2409,11 +2393,10 @@ jobs:
 
   stack:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_stack) }}
-    needs: [trusted_ref_guard]
     name: Stack Tests (unit + integration)
     permissions:
       contents: read
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -2698,9 +2681,8 @@ jobs:
 
   binary-smoke:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_binary_smoke) }}
-    needs: [trusted_ref_guard]
     name: Binary Smoke (isolated cwd)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
       source_suite: binary-smoke
@@ -2759,9 +2741,8 @@ jobs:
 
   build-smoke:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_build_smoke) }}
-    needs: [trusted_ref_guard]
     name: Release Build Smoke (Linux)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
@@ -3204,9 +3185,8 @@ jobs:
 
   typecheck:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_typecheck) }}
-    needs: [trusted_ref_guard]
     name: Typecheck
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -3489,9 +3469,8 @@ jobs:
     # whose import graph reaches the change; other events run the fast suite.
     # Dynamic Triage plugin journeys additionally run on real PostgreSQL below.
     if: ${{ !inputs.select_jobs_explicitly || inputs.run_e2e_core }}
-    needs: [trusted_ref_guard]
     name: Core E2E (selected SQLite + Triage PostgreSQL)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     permissions:
       contents: read
@@ -3664,9 +3643,8 @@ jobs:
   e2e-core-slow:
     # Explicit selections, and this workflow's own nightly schedule (a scheduled caller selects explicitly).
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && ((inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule')) }}
-    needs: [trusted_ref_guard]
     name: Core E2E (slow, packages/tests, server-light, sqlite)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
       - name: Checkout
@@ -3725,45 +3703,6 @@ jobs:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-slow-sqlite
           path: .project/logs/e2e
 
-  trusted_ref_guard:
-    name: Trusted workflow ref guard
-    permissions:
-      contents: read
-    timeout-minutes: 10
-    runs-on: ubuntu-24.04
-    outputs:
-      ubuntu_2204: ${{ steps.runner_pool.outputs.ubuntu_2204 }}
-      ubuntu_2404: ${{ steps.runner_pool.outputs.ubuntu_2404 }}
-    steps:
-      - name: Resolve runner pool
-        id: runner_pool
-        env:
-          RUNNER_POOL: ${{ inputs.runner_pool || 'github' }}
-        run: |
-          set -euo pipefail
-          case "$RUNNER_POOL" in
-            github)
-              ubuntu_2204=ubuntu-22.04
-              ubuntu_2404=ubuntu-24.04
-              ;;
-            blacksmith-linux-4vcpu)
-              ubuntu_2204=blacksmith-4vcpu-ubuntu-2204
-              ubuntu_2404=blacksmith-4vcpu-ubuntu-2404
-              ;;
-            blacksmith-linux-8vcpu)
-              ubuntu_2204=blacksmith-8vcpu-ubuntu-2204
-              ubuntu_2404=blacksmith-8vcpu-ubuntu-2404
-              ;;
-            *)
-              echo "Unsupported runner_pool: $RUNNER_POOL" >&2
-              exit 1
-              ;;
-          esac
-          {
-            echo "ubuntu_2204=$ubuntu_2204"
-            echo "ubuntu_2404=$ubuntu_2404"
-          } >> "$GITHUB_OUTPUT"
-
   release_port_ledger:
     # Reports 0.2 dev release-pipeline commits with no 0.3 disposition in docs/release-port-ledger.md.
     # A report only: it never blocks CI and is not a ci_summary lane.
@@ -3787,7 +3726,6 @@ jobs:
         run: node scripts/pipeline/release/report-release-port-gaps.mjs docs/release-port-ledger.md origin/dev
 
   release_actor_guard:
-    needs: [trusted_ref_guard]
     if: ${{ ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (inputs.select_jobs_explicitly && inputs.run_providers)) && !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
     name: Release actor guard
     permissions:
@@ -3809,8 +3747,8 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   providers:
-    needs: ["release_actor_guard","trusted_ref_guard"]
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && needs.trusted_ref_guard.result == 'success' && ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (inputs.select_jobs_explicitly && inputs.run_providers)) }}
+    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (inputs.select_jobs_explicitly && inputs.run_providers)) }}
     name: Providers (contract matrix)
     runs-on: ubuntu-24.04
     environment: providers-ci
@@ -4286,7 +4224,7 @@ jobs:
   ci_summary:
     if: ${{ always() && !(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3'))) }}
     name: CI result summary (all lanes)
-    needs: [native-runtime-policy, process-identity-windows, session-holder-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, cliproxyapi-managed-runtime, ui-e2e, workspace-sync-real, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, action-map-drift, shared-packages-unit, plugin-workspaces-unit, server, home-iroh-real, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, artifact-verify, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress]
+    needs: [native-runtime-policy, process-identity-windows, session-holder-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, cliproxyapi-managed-runtime, ui-e2e, workspace-sync-real, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, action-map-drift, shared-packages-unit, plugin-workspaces-unit, server, home-iroh-real, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, artifact-verify, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, release_actor_guard, providers, stress]
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:

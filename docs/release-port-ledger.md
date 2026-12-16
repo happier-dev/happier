@@ -278,7 +278,7 @@ Add a row for each new 0.2 commit the report lists.
 | 21a704822ef | 2026-08-31 | fix(release): serialize deploy ref promotion | missing | 0.3 promote-deploy-branch.mjs does gh api PATCH force=true; no deploy-ref-cas / force-with-lease + verify; promote-*.yml concurrency keyed by github.ref not deploy ref [MED] |
 | 252c93f5ce1 | 2026-08-31 | ci: select affected source checks | missing | 0.3 component-registry.mjs has no workspaceGraph/bootstrap component, so root manifest/pnpm-lock changes do not mark ui/cli/stack/server changed (CI selection itself present via ci_plan) [MED] |
 | 584054c3617 | 2026-08-31 | refactor(repo): relocate repository skills under .agents | ported | present before 2026-11-27: same-path line evidence 1/1 surviving lines found in 0.3 |
-| 58c3354dfe7 | 2026-08-31 | fix(ci): require admission lanes in summary | different | 0.3 ciSummaryCollector.jobsForSelectedInputs always requires trusted_ref_guard and selected lanes |
+| 58c3354dfe7 | 2026-08-31 | fix(ci): require admission lanes in summary | different | 0.3 ciSummaryCollector.jobsForSelectedInputs requires selected lanes and their applicable admission jobs |
 | 73dce95470c | 2026-08-31 | refactor(ci): consolidate release setup owners | different | 0.3 uses install-pnpm-dependencies action and .node-version setup instead of enable-corepack-yarn/install-yarn-dependencies |
 | 74e07e3ac88 | 2026-08-31 | fix(release): bound long-running workflow jobs | ported ffbac1303d6 | 0.2 timeouts applied to same-named 0.3 jobs + all-jobs contract |
 | 8a8b82428dd | 2026-08-31 | fix(release): bind OTA notes to validation output | ported | present before 2026-11-27: promote-ui.yml OTA publish steps read UPDATE_MESSAGE from needs.validate_candidate.outputs.release_notes_expo_message |
@@ -287,7 +287,7 @@ Add a row for each new 0.2 commit the report lists.
 | 9fa249dc6df | 2026-08-31 | fix(release): recheck immutable candidate tag | ported f32a2b27cb5 | verify-immutable-release-candidate rechecks tag identity after download |
 | a0b85f5fdd6 | 2026-08-31 | fix(release): grant JIT entitlement to Bun binaries | ported | present before 2026-11-27: same-path line evidence 69/81 surviving lines found in 0.3 |
 | b588c407495 | 2026-08-31 | fix(ci): grant reusable workflow permissions | ported | present before 2026-11-27: same-path line evidence 40/46 surviving lines found in 0.3 |
-| b8c366ee8ec | 2026-08-31 | ci: add opt-in Blacksmith 8-vCPU pool | ported ebe8f68fe77 | blacksmith-linux-8vcpu runner pool option |
+| b8c366ee8ec | 2026-08-31 | ci: add opt-in Blacksmith 8-vCPU pool | n.a. | Retired by the 2026-12-16 owner ruling against usage-billed runners. |
 | d23efd10886 | 2026-08-31 | fix(release): reuse exact CI across promotions | missing | speed-up only: 0.3 requires the release branch's own exact-SHA push CI (now waited for, 8220f0657dc) instead of reusing dev's run across dev->preview->main [LOW] |
 | e8bc6b1bef1 | 2026-08-31 | refactor(release): shorten verified ship path | ported | present before 2026-11-27: 0.3 release.yml/nightly-dev.yml ci_run_id input, verify-existing-ci --run-id, resolve-release-resume *_requested outputs, project-release-status |
 | ea43e6774a1 | 2026-08-31 | fix(release): bind immutable candidate assets | ported b26556ca8e8 | promoter and candidate action bind to the tag signed envelope; by-ID download with asset-set recheck |
@@ -308,7 +308,7 @@ Add a row for each new 0.2 commit the report lists.
 | a4f04d503b3 | 2026-09-01 | fix(deploy): bind docs artifacts to candidate | ported | present before 2026-11-27: promote-docs.yml has resolve_source candidate_sha; docs-out artifact keyed env+github.sha, uploaded and downloaded in same run |
 | ad5cbcdf96b | 2026-09-01 | fix(release): align legacy analysis and source waivers | ported | present before 2026-11-27: release.yml waive_ci, admit-release.mjs sourceChecksWaived covers CI+MySQL+platform gates; analyze-release-change takes --channel |
 | ad5ede37d39 | 2026-09-01 | fix(release): accept completed branch promotion on resume | ported 05b027c682c | 0.3 pin redesign admits an advanced source that still contains the candidate; an already-promoted target compares identical and the PATCH is a no-op |
-| c218a307daf | 2026-09-01 | fix(ci): admit trusted pull request merge refs | different | 0.3 tests.yml trusted_ref_guard does no workflow-ref admission (only resolves the runner pool), so there is no PR merge-ref refusal to relax; actor gating is release_actor_guard |
+| c218a307daf | 2026-09-01 | fix(ci): admit trusted pull request merge refs | different | 0.3 tests.yml has no workflow-ref guard for PR merge refs. Provider actor admission uses release_actor_guard. |
 | c30fbe62372 | 2026-09-01 | refactor(deploy): share Cloudflare credentials | ported | present before 2026-11-27: promote-docs.yml/promote-website.yml deploy_cloudflare uses environment cloudflare-deploy |
 | c9bbcb7312b | 2026-09-01 | fix(ci): bound manual dispatch admission jobs | ported ffbac1303d6 | tests-dispatch resolve bounded |
 | cd2611a85d3 | 2026-09-01 | fix(release): verify flattened candidate manifests | ported e74d765833e | with 5a01dfe9294: artifact-verify-target manifestsInArtifactsRoot |
@@ -360,7 +360,7 @@ Add a row for each new 0.2 commit the report lists.
 | d42afe0a2d8 | 2026-09-03 | chore(repo): merge origin/dev into dev | n.a. | Merge commit with no own pipeline change |
 | e85d4b1d4cc | 2026-09-03 | fix(release): resume Android store submission | ported | present before 2026-11-27: build-ui-mobile-local.yml retry_android_store_submit, retry_store_run_id/source_sha, candidate-identity.json |
 | eaa36b6a703 | 2026-09-03 | fix(release): report mobile submit failures | ported | present before 2026-11-27: submit.mjs exits 1 when any submission failed; artifact upload runs always() |
-| fae81c0bf3f | 2026-09-03 | fix(ci): harden release contract execution | ported | present before 2026-11-27: testflight-distribute.mjs ignores build-json in dry-run; trusted_ref_guard runner selection in tests.yml |
+| fae81c0bf3f | 2026-09-03 | fix(ci): harden release contract execution | ported | present before 2026-11-27: testflight-distribute.mjs ignores build-json in dry-run |
 | ffb10330279 | 2026-09-03 | fix(release): publish stable download aliases | ported | present before 2026-11-27: same-path line evidence 6/6 surviving lines found in 0.3 |
 | 813faffa0e2 | 2026-09-06 | feat(setup): add guided terminal presentation | ported | present before 2026-11-27: same-path line evidence 243/266 surviving lines found in 0.3 |
 | 072ed041770 | 2026-09-07 | feat(release): publish preview and stable together | ported | present before 2026-11-27: 0.3 release.yml supports environment preview-and-production with combined validation/promotion |
@@ -705,3 +705,4 @@ Add a row for each new 0.2 commit the report lists.
 | b64f9292f6b | 2026-12-16 | fix(release): extract source archives by relative path | missing | Relative archive extraction must be verified with the exact source materialization used by the hosted graph. |
 | c5d21790be7 | 2026-12-16 | fix(release): repair hosted dev release finalization and verification | missing | 568b94106d0d loads Darwin codesign before archive dependencies are installed. Git-clone source materialization and serial tag verification remain open. |
 | 92a143c52c5 | 2026-12-16 | perf(release): shorten nightly and hotfix CI paths | partial | The existing v0.3 alpha dispatch uses exact-SHA CI and graph nodes, with priority and the all-tag no-op preserved. Native input wiring and the exact 0.3 hotfix E2E proof remain open. D412 blocks the hosted alpha check. |
+| a8091577ad6 | 2026-12-16 | ci: remove the Blacksmith runner option | ported | 0.3 uses direct runner labels and removes its resolver-only job. |

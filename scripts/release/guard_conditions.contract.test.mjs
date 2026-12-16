@@ -54,6 +54,7 @@ function verifyJobs(corpus) {
         needs.release_actor_guard.result = 'skipped';
         for (const ref of ['refs/heads/untrusted', 'refs/tags/dev', ...releaseRefs.filter(ref => !callerRefs(parent).includes(ref))]) assert.equal(Boolean(evaluate(job.if, inputs, needs, github(parent, ref))), false, `${file}/${id} refuses skipped guard outside caller allowlist`);
       }
+      if (file === 'tests.yml') continue; // Source CI has no control ref to admit.
       needs.release_actor_guard.result = 'skipped';
       needs.trusted_ref_guard.result = 'failure';
       assert.equal(Boolean(evaluate(job.if, inputs, needs, github(parents[0], callerRefs(parents[0])[0]))), false, `${file}/${id} refuses failed control admission`);
@@ -125,9 +126,11 @@ test('scheduled caller chains and direct desktop dispatch retain child admission
         continue;
       }
       const inherited = callers(workflow).includes(root);
-      const refGuard = workflow.jobs.trusted_ref_guard;
-      assert.ok(refGuard, `${root} -> ${file} retains control-ref admission`);
-      assert.equal(Boolean(evaluate(refGuard.if ?? '${{ true }}', inputs, needs, context)), !inherited || refGuard.if === undefined, `${root} -> ${file} inherits control admission only from its admitted caller`);
+      if (file !== 'tests.yml') {
+        const refGuard = workflow.jobs.trusted_ref_guard;
+        assert.ok(refGuard, `${root} -> ${file} retains control-ref admission`);
+        assert.equal(Boolean(evaluate(refGuard.if ?? '${{ true }}', inputs, needs, context)), !inherited || refGuard.if === undefined, `${root} -> ${file} inherits control admission only from its admitted caller`);
+      }
       assert.ok(guard, `${root} -> ${file} requires actor admission`);
       const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
       assert.ok(actor, file);

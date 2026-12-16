@@ -833,22 +833,19 @@ Consumers that require a real signed artifact or external store state still
 remain behind that prerequisite. Poll builds, notarization, store submission,
 and publication every 5–20 minutes; elapsed time alone is not failure evidence.
 
-Use the existing manual test dispatcher rather than copying the CI graph. The
-default is GitHub-hosted runners:
+Use the existing manual test dispatcher. Only GitHub's free hosted runners and
+the owner's own machines may run workflows.
 
 ```bash
 gh workflow run tests-dispatch.yml \
   --repo happier-dev/happier \
   --ref dev \
   -f profile=custom \
-  -f runner_pool=github \
   -f custom_checks=release_contracts
 ```
 
 This is corrected-SHA diagnostic evidence; canonical exact-SHA CI remains the
-final release source gate. Blacksmith is only an explicitly approved,
-budget-checked accelerator for the same non-secret Linux graph. It has no
-automatic fallback. Do not select it while included credits are exhausted.
+final release source gate.
 
 ### Desktop macOS build tooling
 

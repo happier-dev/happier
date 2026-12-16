@@ -109,8 +109,11 @@ test('mixed release children consume caller admission without suppressing their 
       for (const [id, job] of Object.entries(workflow.jobs)) {
         if (!needs(job).includes('release_actor_guard')) continue;
         if (job.if?.includes('always()') && !job.environment && !/secrets\s*(?:\.|\[)/.test(JSON.stringify(job))) continue; // result collectors must still report admission failures
-        assert.ok(needs(job).includes('trusted_ref_guard'), `${file}/${id} must retain called-control admission`);
-        assert.match(job.if, /needs\.trusted_ref_guard\.result == 'success'/, `${file}/${id} refuses failed ref/input admission`);
+        // Source CI has no control ref to admit. Its provider job relies on actor admission.
+        if (file !== 'tests.yml') {
+          assert.ok(needs(job).includes('trusted_ref_guard'), `${file}/${id} must retain called-control admission`);
+          assert.match(job.if, /needs\.trusted_ref_guard\.result == 'success'/, `${file}/${id} refuses failed ref/input admission`);
+        }
         if (job.if.includes("needs.release_actor_guard.result == 'skipped'")) assert.ok(job.if.includes(inherited), `${file}/${id} permits skipped actor admission only under the root identity`);
       }
     }

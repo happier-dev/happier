@@ -60,7 +60,7 @@ const PATH_FILTERED_JOBS = new Set(['ui-e2e', 'workspace-sync-real', 'action-map
 
 export function jobsForSelectedInputs({ inputs }) {
   const explicitlySelected = inputs.select_jobs_explicitly === true;
-  const jobs = new Set(['trusted_ref_guard']);
+  const jobs = new Set();
   for (const [selector, selectedJobs] of Object.entries(SELECTOR_JOBS)) {
     const selected = inputs[selector] === true || (!explicitlySelected && DEFAULT_REQUIRED.has(selector));
     if (!selected) continue;

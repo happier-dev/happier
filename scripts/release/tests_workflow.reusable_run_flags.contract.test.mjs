@@ -173,7 +173,7 @@ test('reusable tests callers explicitly select jobs without inheriting caller ev
     }
     if (job === 'server-db-contract') {
       // The DB contract also serves the v0.3 Gate when its selection requires it.
-      assert.ok(condition.includes(`(!inputs.select_jobs_explicitly || inputs.${input})`), condition);
+      assert.ok(condition.includes(`(!inputs.select_jobs_explicitly || inputs.${input} || (needs.gate-prepare.result == 'success'`), condition);
       continue;
     }
     assert.equal(
@@ -301,7 +301,7 @@ test('direct source CI selects the exact release-contracts proof for alpha', asy
   const inputs = Object.fromEntries(Object.entries(workflow.on.workflow_dispatch.inputs)
     .map(([name, spec]) => [name, spec.default]));
   const github = { event_name: 'workflow_dispatch', ref_name: 'v0.3', sha: 'a'.repeat(40) };
-  assert.deepEqual([...jobsForSelectedInputs({ inputs })], ['trusted_ref_guard', 'release-contracts']);
+  assert.deepEqual([...jobsForSelectedInputs({ inputs })], ['release-contracts']);
   const gate = workflow.jobs['release-contracts'];
   assert.equal(evaluate(gate.if.replaceAll('needs.gate-prepare', "needs['gate-prepare']"), inputs, { 'gate-prepare': { result: 'skipped' } }, github), true);
   assert.deepEqual(gate.outputs, {

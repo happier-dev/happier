@@ -132,14 +132,9 @@ test('hotfix verifier admits real stable production evidence and carries a requi
   const output = join(scratch, 'output');
   const args = ['--repository', 'happier-dev/happier', '--source-sha', expected.sourceSha,
     '--source-branch', 'dev', '--run-id', '123', '--source-profile', 'hotfix', '--github-output', output];
-  if (verifier.DEFAULT_RELEASE_CI_LANES) {
-    const { parse } = await import('yaml');
-    const { readFile } = await import('node:fs/promises');
-    const workflow = parse(await readFile(new URL('../../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
-    const outputs = Object.fromEntries(Object.keys(workflow.jobs.ci_plan.outputs).filter(key => key.startsWith('run_')).map(key => [key, 'false']));
-    outputs.run_release_contracts = 'true';
-    proof.lanes.push({ id: 'ci_plan', result: 'success', outputs }, { id: 'trusted_ref_guard', result: 'success', outputs: {} });
-  }
+  await verifier.main(args);
+  assert.match(await readFile(output, 'utf8'), /^source_contracts_production=success$/m);
+  proof.lanes.push({ id: 'trusted_ref_guard', result: 'success', outputs: {} });
   await verifier.main(args);
   assert.match(await readFile(output, 'utf8'), /^source_contracts_production=success$/m);
   await assert.rejects(() => verifier.main([...args, '--require-mysql']), /Hotfix.*mysql/);
