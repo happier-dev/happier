@@ -276,6 +276,7 @@ export function keybindingRulesAreSemanticallyEqual(
 type MouseModifierEvent = Readonly<{
     ctrlKey?: boolean;
     metaKey?: boolean;
+    altKey?: boolean;
     button?: number;
     detail?: number;
     pointerType?: string;
@@ -295,6 +296,9 @@ export function isPrimaryModifierMouseEvent(
     const pointerType = native?.pointerType ?? mouse.pointerType;
     if (pointerType && pointerType !== 'mouse') return false;
     if ((native?.sourceCapabilities ?? mouse.sourceCapabilities)?.firesTouchEvents) return false;
+    // react-native-web drops onPress for any click with Alt held, so a modified press that
+    // waits for its click would never activate. Treat it as an ordinary press instead.
+    if ((native?.altKey ?? mouse.altKey) === true) return false;
     const key = resolveModModifier(platform) === 'meta' ? 'metaKey' : 'ctrlKey';
     return (native?.[key] ?? mouse[key]) === true;
 }

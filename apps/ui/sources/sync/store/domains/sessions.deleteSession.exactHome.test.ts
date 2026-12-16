@@ -17,10 +17,15 @@ vi.mock('react-native-mmkv', () => {
         clearAll() {
             mmkvStore.clear();
         }
+        getAllKeys() {
+            return [...mmkvStore.keys()];
+        }
     }
     return { MMKV };
 });
 
+// Load the store first, as the other domain tests do, so the sessions module's import cycle settles.
+import '@/sync/domains/state/storageStore';
 import { createSessionsDomain, isSessionRetiredForServer } from './sessions';
 import { clearPersistence } from '@/sync/domains/state/persistence';
 
@@ -147,6 +152,20 @@ describe('sessions domain: deleteSession addresses one Home', () => {
         expect(isSessionRetiredForServer(state.deletedSessionIds, SESSION_ID, HOME_B)).toBe(false);
         // A reader holding no Home at all stays at the unqualified boundary.
         expect(isSessionRetiredForServer(state.deletedSessionIds, SESSION_ID, null)).toBe(true);
+    });
+
+    // A revoked share retires the Session for this viewer; sharing it again delivers fresh
+    // data for the same Home, which must lift that Home's retirement.
+    it('lifts the retirement when fresh data for the retired Home arrives, and only for that Home', () => {
+        const { get, domain } = createHarness();
+        domain.deleteSession(SESSION_ID, HOME_A);
+        expect(get().deletedSessionIds[SESSION_ID]).toBe(HOME_A);
+
+        domain.applySessions([createRow(HOME_B)]);
+        expect(get().deletedSessionIds[SESSION_ID]).toBe(HOME_A);
+
+        domain.applySessions([createRow(HOME_A)]);
+        expect(isSessionRetiredForServer(get().deletedSessionIds, SESSION_ID, HOME_A)).toBe(false);
     });
 
     it('keeps the unqualified whole-id teardown for a Home-agnostic deletion', () => {

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
+// Load the store first, as the other domain tests do, so the sessions module's import cycle settles.
+import '@/sync/domains/state/storageStore';
 import { createSessionsDomain } from './sessions';
 
 function createHarness() {
     let state: any = {
         sessions: {},
+        deletedSessionIds: {},
         sessionListRowsByServerId: {},
         sessionListIndexByServerId: {},
         concurrentSessionListCacheByServerId: {},

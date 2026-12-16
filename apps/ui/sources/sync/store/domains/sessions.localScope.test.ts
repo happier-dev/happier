@@ -24,6 +24,8 @@ vi.mock('react-native-mmkv', () => {
 });
 
 import { clearPersistence } from '@/sync/domains/state/persistence';
+// Load the store first, as the other domain tests do, so the sessions module's import cycle settles.
+import '@/sync/domains/state/storageStore';
 import { createSessionsDomain } from './sessions';
 
 const scopeA: ServerAccountScope = { serverId: 'server-a', accountId: 'account-a' };
@@ -62,6 +64,7 @@ function reviewDraft(id: string, body: string) {
 function createHarness() {
     let state: any = {
         sessions: {},
+        deletedSessionIds: {},
         sessionListRowsByServerId: {},
         sessionListIndexByServerId: {},
         concurrentSessionListCacheByServerId: {},

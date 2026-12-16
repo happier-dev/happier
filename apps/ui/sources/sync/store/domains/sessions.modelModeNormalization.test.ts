@@ -2,6 +2,8 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+// Load the store first, as the other domain tests do, so the sessions module's import cycle settles.
+import '@/sync/domains/state/storageStore';
 import { createSessionsDomain } from './sessions';
 import type { Session } from '../../domains/state/storageTypes';
 import {
@@ -15,6 +17,7 @@ import {
 function createHarness(initialState: Record<string, unknown> = {}) {
     let state: any = {
         sessions: {},
+        deletedSessionIds: {},
         sessionListRowsByServerId: {},
         sessionListIndexByServerId: {},
         concurrentSessionListCacheByServerId: {},

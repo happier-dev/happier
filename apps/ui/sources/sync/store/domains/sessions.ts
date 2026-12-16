@@ -374,7 +374,8 @@ export type SessionsDomain = ActiveSessionMachineState & {
      * `retireLocalSession`, the local half of an already-authoritative server DELETE. Those are
      * the same grounds the session route states. Anything that must distinguish gone from
      * not-cached — a durable pointer such as a transcript session reference — reads this map
-     * rather than inferring absence.
+     * rather than inferring absence. Fresh data for the retired Home through `applySessions`
+     * (for example a share granted again) lifts the retirement.
      */
     deletedSessionIds: Record<string, string | true>;
     sessionListRenderableDelta: import('./sessionListIndexFinalization').SessionListRenderableDelta;
@@ -1222,6 +1223,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             let mergedOrdinaryMembershipByServerId = state.ordinarySessionListMembershipByServerId;
             const ordinaryMembershipChanges: OrdinarySessionMembershipChange[] = [];
             let ordinaryMembershipDeltaComplete = true;
+            let deletedSessionIds: Record<string, string | true> = state.deletedSessionIds;
             let mergedArchivedMembershipByServerId = state.archivedSessionListMembershipByServerId;
             const inactiveOwnerServerIdsNeedingIndexRebuild = new Set<string>();
             let mergedRenderables: Record<string, SessionListRenderableSession> = activeRows;
@@ -1280,6 +1282,11 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 const orderedSession = resolveOrderedSessionApply(previousSession, incomingSession, source);
                 const declaredOwnerServerId = normalizeTrimmedString(orderedSession.serverId);
                 const ownerServerId = resolveServerProfileScopeIdForIdentifier(declaredOwnerServerId ?? activeServerId);
+                // Fresh data for the retired Home (for example a share granted again) lifts its retirement.
+                if (isSessionRetiredForServer(deletedSessionIds, incomingSession.id, ownerServerId)) {
+                    if (deletedSessionIds === state.deletedSessionIds) deletedSessionIds = { ...deletedSessionIds };
+                    delete deletedSessionIds[incomingSession.id];
+                }
                 const ownerRowsKey = resolveSessionListHomeKey(mergedRowsByServerId, ownerServerId);
                 const ownerRows = ownerRowsKey ? mergedRowsByServerId[ownerRowsKey] : {};
                 const previousRenderable = ownerRows[incomingSession.id];
@@ -1812,6 +1819,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 ordinarySessionListMembershipByServerId: mergedOrdinaryMembershipByServerId,
                 archivedSessionListMembershipByServerId: mergedArchivedMembershipByServerId,
                 sessionListIndexByServerId: mergedSessionListIndexByServerId,
+                deletedSessionIds,
                 sessionMessages: updatedSessionMessages,
                 sessionMessageToolVersion: state.sessionMessageToolVersion + (didToolMessagesChange ? 1 : 0),
                 sessionUserMessageHistory: updatedSessionUserMessageHistory,
@@ -1829,6 +1837,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 && mergedSessionListIndexByServerId === state.sessionListIndexByServerId
                 && updatedSessionMessages === state.sessionMessages
                 && updatedSessionUserMessageHistory === state.sessionUserMessageHistory
+                && deletedSessionIds === state.deletedSessionIds
                 && !needsSessionListIndexRebuild
                 && !needsProjectManagerUpdate
             ) {

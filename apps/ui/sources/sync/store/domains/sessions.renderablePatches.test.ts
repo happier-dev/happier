@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../domains/state/storageTypes';
 import type { SessionListRenderableSession } from '../../domains/session/listing/sessionListRenderable';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit';
+// Load the store first, as the other domain tests do, so the sessions module's import cycle settles.
+import '@/sync/domains/state/storageStore';
 import { createSessionsDomain as createRealSessionsDomain } from './sessions';
 import { createBotsSummaryReader } from '@/components/sessions/bots/botsSummary';
 
@@ -80,6 +82,7 @@ function mockSessionsDomainBoundaries() {
 function createHarness(createSessionsDomain: any) {
     let state: any = {
         sessions: {},
+        deletedSessionIds: {},
         sessionListRowsByServerId: {},
         ordinarySessionListMembershipByServerId: {},
         archivedSessionListMembershipByServerId: {},
