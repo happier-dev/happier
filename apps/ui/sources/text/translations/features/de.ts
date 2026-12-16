@@ -17703,6 +17703,8 @@ const de: typeof en = {
         hideReports: ({ name }) => `Sitzungen unter ${name} ausblenden`,
         reportsWorking: ({ count }) => `${count} arbeiten`,
         botPaused: 'Pausiert · nichts Neues startet',
+        botCardNow: 'Jetzt',
+        botCardNext: 'Als Nächstes',
         asksTopic: ({ topic }) => `Fragt: ${topic}`,
         reportsNeedYou: ({ count }) => (count === 1 ? '1 Untersitzung braucht dich' : `${count} Untersitzungen brauchen dich`),
         reportsDoneA11y: ({ finished, total }) => `${finished} von ${total} Untersitzungen fertig`,

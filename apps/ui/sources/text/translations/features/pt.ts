@@ -17692,6 +17692,8 @@ const pt: typeof en = {
         hideReports: ({ name }) => `Ocultar as sessões sob ${name}`,
         reportsWorking: ({ count }) => `${count} trabalhando`,
         botPaused: 'Em pausa · nada novo começa',
+        botCardNow: 'Agora',
+        botCardNext: 'A seguir',
         asksTopic: ({ topic }) => `Pergunta: ${topic}`,
         reportsNeedYou: ({ count }) => (count === 1 ? '1 subsessão precisa de você' : `${count} subsessões precisam de você`),
         reportsDoneA11y: ({ finished, total }) => `${finished} de ${total} subsessões concluídas`,

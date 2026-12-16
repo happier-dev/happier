@@ -17698,6 +17698,8 @@ const ca: typeof en = {
         hideReports: ({ name }) => `Amaga les sessions sota ${name}`,
         reportsWorking: ({ count }) => `${count} treballant`,
         botPaused: 'En pausa · no comença res de nou',
+        botCardNow: 'Ara',
+        botCardNext: 'Després',
         asksTopic: ({ topic }) => `Pregunta: ${topic}`,
         reportsNeedYou: ({ count }) => (count === 1 ? '1 subsessió et necessita' : `${count} subsessions et necessiten`),
         reportsDoneA11y: ({ finished, total }) => `${finished} de ${total} subsessions fetes`,

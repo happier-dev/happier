@@ -17737,6 +17737,8 @@ const fr: typeof en = {
         hideReports: ({ name }) => `Masquer les sessions sous ${name}`,
         reportsWorking: ({ count }) => `${count} en cours`,
         botPaused: 'En pause · rien de nouveau ne démarre',
+        botCardNow: 'Maintenant',
+        botCardNext: 'Ensuite',
         asksTopic: ({ topic }) => `Demande : ${topic}`,
         reportsNeedYou: ({ count }) => (count === 1 ? '1 sous-session a besoin de toi' : `${count} sous-sessions ont besoin de toi`),
         reportsDoneA11y: ({ finished, total }) => `${finished} sous-sessions terminées sur ${total}`,

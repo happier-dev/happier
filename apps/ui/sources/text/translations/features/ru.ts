@@ -17739,6 +17739,8 @@ const ru: typeof en = {
         hideReports: ({ name }) => `Скрыть сессии под ${name}`,
         reportsWorking: ({ count }) => `В работе: ${count}`,
         botPaused: 'На паузе · ничего нового не запускается',
+        botCardNow: 'Сейчас',
+        botCardNext: 'Далее',
         asksTopic: ({ topic }) => `Спрашивает: ${topic}`,
         reportsNeedYou: ({ count }) => `Подсессий ждут вас: ${count}`,
         reportsDoneA11y: ({ finished, total }) => `Готово ${finished} из ${total} подсессий`,
