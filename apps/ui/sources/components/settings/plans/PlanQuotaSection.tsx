@@ -17,6 +17,7 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionGridRule } from '@/components/ui/lists/SectionGridRule';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -127,10 +128,8 @@ function PlanQuotaGroup(
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   return (
-    <View
-      testID={`plan-quota-${props.id}`}
-      style={props.first ? null : styles.groupRule}
-    >
+    <View testID={`plan-quota-${props.id}`}>
+      {props.first ? null : <SectionGridRule />}
       <View style={styles.groupHead}>
         <Text variant="label" emphasis="medium" style={styles.groupTitle}>
           {props.title}
@@ -141,7 +140,7 @@ function PlanQuotaGroup(
           </Text>
         ) : null}
       </View>
-      <View style={styles.gridRule}>
+      <SectionGridRule testID={`plan-quota-${props.id}-rule`} />
         <UsageMeterGrid theme={pluginTheme}>
           {props.rows.map((row) =>
             offersReset(row, props.resets) ? (
@@ -160,7 +159,6 @@ function PlanQuotaGroup(
             ),
           )}
         </UsageMeterGrid>
-      </View>
     </View>
   );
 }
@@ -172,6 +170,8 @@ function PlanQuotaGroup(
 function PlanQuotaNote(props: Readonly<{ icon: IconName; text: string }>) {
   const { theme } = useUnistyles();
   return (
+    <>
+    <SectionGridRule />
     <View testID="plan-quota-note" style={styles.note}>
       <View style={styles.noteGlyph}>
         <Icon name={props.icon} size={ICON_SIZE.xxs} color={theme.colors.text.tertiary} />
@@ -180,6 +180,7 @@ function PlanQuotaNote(props: Readonly<{ icon: IconName; text: string }>) {
         {props.text}
       </Text>
     </View>
+    </>
   );
 }
 
@@ -198,10 +199,6 @@ function PlanResetsBalance(props: Readonly<{ resets: readonly PlanReset[] }>) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  groupRule: {
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border.divider,
-  },
   groupHead: {
     flexDirection: 'row',
     alignItems: 'baseline',
@@ -220,18 +217,12 @@ const styles = StyleSheet.create((theme) => ({
   pressed: {
     backgroundColor: theme.colors.surface.pressedOverlay,
   },
-  gridRule: {
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border.divider,
-  },
   note: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: theme.space.s8,
     paddingVertical: theme.space.s12,
     paddingHorizontal: theme.space.s16,
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border.divider,
   },
   noteGlyph: {
     height: Typography.variant('body').lineHeight,

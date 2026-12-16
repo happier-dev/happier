@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { SectionGridRule } from '@/components/ui/lists/SectionGridRule';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { Text } from '@/components/ui/text/Text';
@@ -41,13 +42,8 @@ export function PlanLimitMatrixHead(
   if (props.cells === 'fields') {
     return (
       // The head is a line of names, not a row: it keeps the rows' inset and columns at the height of its words.
-      <View
-        testID={props.testID}
-        style={[
-          styles.fieldsHead,
-          props.showDivider === false ? null : styles.fieldsHeadDivider,
-        ]}
-      >
+      <>
+      <View testID={props.testID} style={styles.fieldsHead}>
         <View style={styles.fieldsLabel} />
         {props.columns.map((column) => (
           <Text
@@ -59,6 +55,8 @@ export function PlanLimitMatrixHead(
           </Text>
         ))}
       </View>
+      {props.showDivider === false ? null : <SectionGridRule testID={props.testID ? `${props.testID}:rule` : undefined} />}
+      </>
     );
   }
   return (
@@ -164,12 +162,13 @@ export function PlanLimitMatrixValue(props: Readonly<{ children: string; quiet?:
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Inset by margin, not padding: a row's line runs across the text column only (DESIGN.md row dividers).
   textRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: theme.space.s12,
     paddingVertical: theme.space.s8,
-    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+    marginHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
     borderTopWidth: 1,
     borderTopColor: theme.colors.border.default,
   },
@@ -180,7 +179,7 @@ const styles = StyleSheet.create((theme) => ({
   stackedRow: {
     gap: theme.space.s2,
     paddingVertical: theme.space.s8,
-    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+    marginHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
     borderTopWidth: 1,
     borderTopColor: theme.colors.border.default,
   },
@@ -219,10 +218,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s12,
     paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
     paddingVertical: theme.space.s8,
-  },
-  fieldsHeadDivider: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.colors.border.subtle,
   },
   fieldsRow: {
     flexDirection: 'row',

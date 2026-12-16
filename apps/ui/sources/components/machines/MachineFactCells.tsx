@@ -5,7 +5,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
-import { MachineSheetRule } from '@/components/machines/MachineSheetRule';
+import { SectionGridRule } from '@/components/ui/lists/SectionGridRule';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -114,7 +114,7 @@ export const MachineFactCells = React.memo(function MachineFactCells(
         const style = phone
           ? [styles.phoneRow]
           : [styles.cell, index > 0 ? styles.cellDivider : null];
-        const rule = phone && index > 0 ? <MachineSheetRule /> : null;
+        const rule = phone && index > 0 ? <SectionGridRule /> : null;
         return (
           <React.Fragment key={cell.key}>
           {rule}

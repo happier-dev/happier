@@ -4,7 +4,7 @@ import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentati
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_DATA_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import { MachineSheetRule } from '@/components/machines/MachineSheetRule';
+import { SectionGridRule } from '@/components/ui/lists/SectionGridRule';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -56,7 +56,7 @@ export const VitalsSheet = React.memo(function VitalsSheet(
       <View testID={props.testID} onLayout={phone ? undefined : onLayout}>
         {rows.map((row, rowIndex) => (
           <React.Fragment key={rowIndex}>
-          {rowIndex > 0 ? <MachineSheetRule /> : null}
+          {rowIndex > 0 ? <SectionGridRule /> : null}
           <View style={styles.row}>
             {row.map((tile, columnIndex) => (
               <View
@@ -72,7 +72,7 @@ export const VitalsSheet = React.memo(function VitalsSheet(
           </View>
           </React.Fragment>
         ))}
-        {props.foot ? <><MachineSheetRule />{props.foot}</> : null}
+        {props.foot ? <><SectionGridRule />{props.foot}</> : null}
       </View>
       </VitalsSheetStackedContext.Provider>
       </VitalsHeldContext.Provider>

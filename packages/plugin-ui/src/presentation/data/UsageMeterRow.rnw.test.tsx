@@ -69,6 +69,8 @@ it('commits meter layout only when its responsive arrangement changes', async ()
     view.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width, height: 100 } } }));
   try {
     const row = target('responsive-meter'), grid = target('responsive-meter-grid');
+    // A rule between rows is its own element; count the meter rows only.
+    const gridRows = () => Array.from(grid.children).filter((child) => child.getAttribute('role') !== 'separator');
     const rowBoundary = HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
     const gridBoundary = USAGE_METER_GRID_ONE_COLUMN_BELOW_PX;
     const initial = { ...commits };
@@ -79,13 +81,13 @@ it('commits meter layout only when its responsive arrangement changes', async ()
     expect.soft(commits).toEqual(initial);
     const wide = { ...commits };
     expect(row.textContent).toContain('Today in 2h');
-    expect(grid.children).toHaveLength(1);
+    expect(gridRows()).toHaveLength(1);
     publish(row, rowBoundary - 1);
     publish(grid, gridBoundary - 1);
     expect(commits).toEqual({ row: wide.row + 1, grid: wide.grid + 1 });
     expect(row.textContent).not.toContain('Today');
     expect(row.textContent).toContain('in 2h');
-    expect(grid.children).toHaveLength(2);
+    expect(gridRows()).toHaveLength(2);
   } finally { mount.unmount(); }
 });
 
@@ -110,7 +112,7 @@ it('draws a limit cell: the count over its plan limit, the sub line with its tin
     expect(q('plain:bar:marker')).toBeNull();
     expect(q('plain')!.textContent).toContain('All in use');
     // Four cells in three columns: a second row whose empty cells keep the hairlines running.
-    const rows = q('fourth')!.parentElement!.parentElement!.parentElement!.children;
+    const rows = Array.from(q('fourth')!.parentElement!.parentElement!.parentElement!.children).filter((row) => row.getAttribute('role') !== 'separator');
     expect(rows).toHaveLength(2);
     expect(rows[1]!.children).toHaveLength(3);
     // Its empty cells keep their columns (so grids stacked above one another stay aligned) but draw no rule into
@@ -120,6 +122,30 @@ it('draws a limit cell: the count over its plan limit, the sub line with its tin
     expect(ruleLeft(rows[1]!.children[2]!)).toBe('');
     expect(ruleLeft(rows[0]!.children[1]!)).toBe('1px');
   } finally { mount.unmount(); }
+});
+
+it('draws its section\'s row line, stopping on the text edges when flat and running edge to edge on a card', async () => {
+  const { UsageMeterRow, UsageMeterGrid } = await import('./UsageMeterRow.js');
+  const { HappierPageSectionContext } = await import('../layout/PageSection.js');
+  const theme = createSurfaceContextFixture().theme;
+  const linesOf = (framed: boolean) => {
+    const mount = mountThroughReactNativeWeb(
+      <HappierPageSectionContext.Provider value={{ rowDividerColor: 'rgb(1, 2, 3)', rowInsetPx: 16, framed }}>
+        <UsageMeterGrid theme={theme} testID="limits">
+          {['a', 'b', 'c', 'd'].map((id) => <UsageMeterRow key={id} theme={theme} layout="stacked" label={id} remainingPct={50}
+            value="1" valueKnown accessibilityLabel={id} />)}
+        </UsageMeterGrid>
+      </HappierPageSectionContext.Provider>);
+    try {
+      const lines = Array.from(mount.container.querySelectorAll('[data-testid="limits"] > [role="separator"]'));
+      return lines.map((line) => {
+        const style = getComputedStyle(line);
+        return { insets: [style.marginLeft, style.marginRight].map((value) => parseFloat(value) || 0), color: style.backgroundColor };
+      });
+    } finally { mount.unmount(); }
+  };
+  expect(linesOf(false)).toEqual([{ insets: [16, 16], color: 'rgb(1, 2, 3)' }]);
+  expect(linesOf(true)).toEqual([{ insets: [0, 0], color: 'rgb(1, 2, 3)' }]);
 });
 
 it('draws a dated change to a limit: its glyph before the line, and the tick where the new limit falls', async () => {

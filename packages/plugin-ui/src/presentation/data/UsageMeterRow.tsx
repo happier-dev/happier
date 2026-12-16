@@ -6,6 +6,7 @@ import { resolveHappierUiPalette } from '../../environment/hostedRealmPalette.js
 import { HappierText as Text } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { useHappierPageSection } from '../layout/PageSection.js';
 import { HappierProgress } from '../content/Foundation.js';
 import { CapacityBar } from './CapacityBar.js';
 
@@ -288,22 +289,29 @@ export const UsageMeterGrid = React.memo(function UsageMeterGrid(props: UsageMet
     const cells = React.Children.toArray(props.children);
     const rows: React.ReactNode[][] = [];
     for (let index = 0; index < cells.length; index += columns) rows.push(cells.slice(index, index + columns));
-    const rule = palette.listRowRule ?? palette.rowDivider;
+    // In a page section the grid draws the section's own row line. Laid flat, the cells' padding reaches into the
+    // margin and the line between rows stops on the text edges.
+    const section = useHappierPageSection();
+    const rule = section?.rowDividerColor ?? palette.listRowRule ?? palette.rowDivider;
+    const ruleInsetPx = section?.framed === false ? section.rowInsetPx : 0;
     return (
         <View testID={props.testID} onLayout={(event) => {
             const next = event.nativeEvent.layout.width;
             if (Number.isFinite(next) && next > 0) setNarrow(next < USAGE_METER_GRID_ONE_COLUMN_BELOW_PX);
         }}>
             {rows.map((row, rowIndex) => (
-                <View key={rowIndex} style={[gridStyles.row, rowIndex > 0 ? { borderTopWidth: 1, borderTopColor: rule } : null]}>
+                <React.Fragment key={rowIndex}>
+                {rowIndex > 0 ? <View role="separator" style={{ height: StyleSheet.hairlineWidth, marginHorizontal: ruleInsetPx, backgroundColor: rule }} /> : null}
+                <View style={gridStyles.row}>
                     {Array.from({ length: columns }, (_, cellIndex) => (
                         <View key={cellIndex} style={[gridStyles.cell, {
                             paddingVertical: theme.spacing.medium, paddingHorizontal: theme.spacing.large,
-                        }, cellIndex > 0 && row[cellIndex] !== undefined ? { borderLeftWidth: 1, borderLeftColor: rule } : null]}>
+                        }, cellIndex > 0 && row[cellIndex] !== undefined ? { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: rule } : null]}>
                             {row[cellIndex] ?? null}
                         </View>
                     ))}
                 </View>
+                </React.Fragment>
             ))}
         </View>
     );

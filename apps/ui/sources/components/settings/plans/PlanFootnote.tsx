@@ -3,12 +3,14 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { useSectionRowBleedStyle } from '@/components/ui/lists/bareRowBleed';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 /** The quiet notes under a Plans sheet (custody, purchase terms, the referral lock line), on the sheet's text edge. */
 export function PlanFootnotes(props: Readonly<{ children: React.ReactNode }>) {
-  return <View style={styles.notes}>{props.children}</View>;
+  const bleedStyle = useSectionRowBleedStyle();
+  return <View style={[styles.notes, bleedStyle]}>{props.children}</View>;
 }
 
 /** One note: a small glyph (or its empty column, so notes align) and meta words or a body that brings its own. */

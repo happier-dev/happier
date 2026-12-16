@@ -41,15 +41,16 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Modal } from '@/modal';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
-import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
@@ -139,7 +140,6 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const hostedCheckout = supportsHostedCheckout();
     const storeCheckout = supportsStoreCheckout();
     const purchasable = hostedCheckout || storeCheckout;
-    const contentWidth = { maxWidth: useLayoutMaxWidth() };
     const accountBilling = usesAccountBilling(entry.data);
     const [width, setWidth] = React.useState(0);
     const compact = width > 0 && width < COMPACT_BELOW_PX;
@@ -549,12 +549,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             <View onLayout={onLayout}>{hero}</View>
 
             {entry.status === 'error' && entry.readAtMs ? (
-                <View style={[styles.staleRow, contentWidth]}>
+                <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.staleRow}>
                     <Text style={styles.staleText}>
                         {t('planSurface.refreshFailedLine', { time: formatWithCachedDateTimeFormatter(entry.readAtMs, undefined, PLAN_REFRESH_TIME_OPTIONS) })}
                     </Text>
                     <RoundButton size="small" display="inverted" title={t('planSurface.retry')} action={refreshAccountPlan} />
-                </View>
+                </View></BareSectionContent></ItemGroup>
             ) : null}
 
             {paidPlans ? <PlanQuotaSection data={data} /> : null}
@@ -763,7 +763,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     )}
                 </ItemGroup>
             ) : null}
-            {inlineError ? <Text style={[styles.inlineError, contentWidth]}>{inlineError}</Text> : null}
+            {inlineError ? (
+                <ItemGroup surface="none" header="none"><BareSectionContent><Text style={styles.inlineError}>{inlineError}</Text></BareSectionContent></ItemGroup>
+            ) : null}
 
             {props.supporter && (isMember || isSupporter) ? (
                 <ItemGroup title={t('planSurface.packTitle')} columns={compact ? 1 : 2}>
@@ -826,10 +828,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {paidPlans ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
 
             {paidPlans ? (
-                <View style={[styles.foot, contentWidth]} testID="plan-philosophy-foot">
+                <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.foot} testID="plan-philosophy-foot">
                     <Text style={styles.trustText} testID="plan-trust-line">{t('planSurface.trustLine')}</Text>
                     <Text style={styles.footText}>{t('planSurface.philosophyFull')}</Text>
-                </View>
+                </View></BareSectionContent></ItemGroup>
             ) : null}
         </ItemList>
     );
@@ -991,7 +993,7 @@ function MemberFact(props: Readonly<{ label: string; value: string | null }>) {
 
 function PendingCheckoutLine(props: Readonly<{ browserCheckout?: boolean; checking: boolean; onCheckAgain: () => Promise<unknown>; onCancel: () => void }>) {
     return (
-        <View style={styles.pending} testID="plan-checkout-pending">
+        <SectionContentRow showDivider={false} testID="plan-checkout-pending"><View style={styles.pending}>
             <Text style={styles.pendingText}>
                 {t(props.browserCheckout === false ? 'planSurface.restorePendingLine' : 'planSurface.pendingLine')}
             </Text>
@@ -999,7 +1001,7 @@ function PendingCheckoutLine(props: Readonly<{ browserCheckout?: boolean; checki
                 <RoundButton size="small" title={t('planSurface.checkAgain')} loading={props.checking} action={props.onCheckAgain} testID="plan-check-again" />
                 <RoundButton size="small" display="inverted" title={t('planSurface.cancel')} onPress={props.onCancel} />
             </View>
-        </View>
+        </View></SectionContentRow>
     );
 }
 
@@ -1018,12 +1020,9 @@ const styles = StyleSheet.create((theme) => ({
         textAlign: 'center',
     },
     staleRow: {
-        width: '100%',
-        alignSelf: 'center',
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
-        paddingHorizontal: 20,
     },
     staleText: {
         ...Typography.variant('body'),
@@ -1132,9 +1131,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     pending: {
         gap: 10,
-        padding: 20,
-        borderTopWidth: 1,
-        borderTopColor: theme.colors.border.default,
     },
     pendingText: {
         ...Typography.variant('reading'),
@@ -1150,9 +1146,6 @@ const styles = StyleSheet.create((theme) => ({
     // The plans' notes: under the print, on its text edge, a glyph column so the lines share one edge.
     // The full philosophy closes the page: a quiet paragraph on the page's text edge.
     foot: {
-        width: '100%',
-        alignSelf: 'center',
-        paddingHorizontal: theme.space.s20,
         paddingTop: theme.space.s8,
         paddingBottom: theme.space.s32,
     },
@@ -1169,9 +1162,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     inlineError: {
         ...Typography.variant('body'),
-        width: '100%',
-        alignSelf: 'center',
         color: theme.colors.state.danger.foreground,
-        paddingHorizontal: 20,
     },
 }));

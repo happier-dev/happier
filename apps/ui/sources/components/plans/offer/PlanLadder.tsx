@@ -9,6 +9,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { useSectionRowBleedStyle } from '@/components/ui/lists/bareRowBleed';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Typography } from '@/constants/Typography';
 import { deriveChoiceSelectionInk } from '@/theme/selectionInk';
@@ -80,6 +81,8 @@ export const PlanLadder = React.memo(function PlanLadder(
 ) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
+  // The plans reach into the margin as the section's rows do, so the first plan's words stand under its title.
+  const bleedStyle = useSectionRowBleedStyle();
   const [compareOpen, setCompareOpen] = React.useState(false);
   const facts = React.useMemo(
     () => planPrintFacts(props.columns),
@@ -198,7 +201,7 @@ export const PlanLadder = React.memo(function PlanLadder(
   ];
 
   return (
-    <View testID="plan-ladder">
+    <View testID="plan-ladder" style={bleedStyle}>
       <View style={[styles.print, props.compact ? null : styles.printSide]}>
         {props.columns.map((column, index) => (
           <View
