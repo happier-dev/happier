@@ -1,6 +1,7 @@
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { createMachineExecutionRunRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowInvocationId } from '@/sync/domains/workflows/workflowRunRoute';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
@@ -204,7 +205,7 @@ export function isFocusedInboxWorkItem(item: InboxWorkItem, focus: InboxItemFocu
         && areServerProfileIdentifiersEquivalent(serverId, focus.serverId);
     if (item.kind === 'approval') {
         return isFocusedInboxApproval(item.artifact.id,
-            readInboxApprovalServerId(item.artifact.header as Readonly<Record<string, unknown>> | undefined), focus);
+            resolveApprovalHomeServerId(item.artifact.header, item.artifact.sourceServerId), focus);
     }
     if (item.kind === 'automation_run') return focus.kind === 'automation_run' && item.row.id === focus.id
         && item.row.automation?.automationId === focus.automationId && sameHome(servedAutomationServerId);
@@ -220,13 +221,6 @@ export function isFocusedInboxWorkItem(item: InboxWorkItem, focus: InboxItemFocu
         case 'snoozed':
             return focus.kind === 'session' && item.session.id === focus.id && sameHome(item.session.serverId);
     }
-}
-
-/** The approval artifact's own Home, as its header names it (`serverIdentityId`, else `serverId`), or ''. */
-export function readInboxApprovalServerId(header: Readonly<Record<string, unknown>> | null | undefined): string {
-    const identity = typeof header?.serverIdentityId === 'string' ? header.serverIdentityId.trim() : '';
-    if (identity) return identity;
-    return typeof header?.serverId === 'string' ? header.serverId.trim() : '';
 }
 
 /** Whether an approval row is the selected item. */

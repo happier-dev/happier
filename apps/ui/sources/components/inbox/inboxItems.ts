@@ -7,7 +7,7 @@ import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNotice
 import { projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { shallow } from 'zustand/shallow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { readInboxApprovalServerId, resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
+import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
 import { readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
 import { reviewSubjectLabel } from '@/components/reviews/list/reviewSubjectLabel';
@@ -324,7 +324,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                     ...(onceDeliveries?.length ? { onceDeliveries } : {}) } });
         } else if (item.kind === 'approval') {
             const focus = { kind: 'approval', id: item.artifact.id,
-                serverId: readInboxApprovalServerId(item.approval.source) || input.accountServerId || '' } as const;
+                serverId: resolveApprovalHomeServerId(item.approval.source, item.artifact.sourceServerId ?? input.accountServerId) } as const;
             // One-shot decisions are the mounted row's (ApprovalInboxCard, with requester authority), never derived per build.
             rows.push({ key: item.key, producer: 'live', type: 'approval', view: 'needs_you', title: item.artifact.title ?? '',
                 context: null, createdAt: item.artifact.createdAt, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),

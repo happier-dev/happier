@@ -27,7 +27,7 @@ vi.mock('expo-router', async () => {
 
 function createModel(includeApproval = true): InboxModel {
     const openApprovals = includeApproval ? [createInboxApprovalArtifactFixture({ id: 'voice-start', title: 'Start Voice',
-        actionId: 'ui.voice_global.start', serverIdentityId: 'voice-home' })] : [];
+        actionId: 'ui.voice_global.start', serverIdentityId: 'srv_voice-home', sourceServerId: 'voice-home' })] : [];
     const workGroups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [], automationRuns: [],
         automationServerId: null, openApprovals: openApprovals.map(artifact => readOpenApprovalInboxEntry(artifact)!),
         stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });

@@ -40,7 +40,8 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { ApprovalInboxCard } from '@/components/inbox/cards/ApprovalInboxCard';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
-import { readInboxApprovalServerId, resolveInboxItemPageRoute } from '../inboxItemFocus';
+import { resolveInboxItemPageRoute } from '../inboxItemFocus';
+import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import type { InboxItem } from '../inboxItems';
 
 import type { InboxItemFocus } from '../inboxItemFocus';
@@ -359,7 +360,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                 serverId={props.automationServerId} presentation={props.automationItem} markItemOpened={props.markItemOpened}
                 onSelectItem={props.onSelectItem} />;
         case 'approval': {
-            const serverId = readInboxApprovalServerId(item.artifact.header as Readonly<Record<string, unknown>> | undefined);
+            const serverId = resolveApprovalHomeServerId(item.artifact.header, item.artifact.sourceServerId);
             const open = () => props.onSelectItem
                 ? props.onSelectItem({ kind: 'approval', serverId, id: item.artifact.id })
                 : props.navigate(`/inbox/approvals/${encodeURIComponent(item.artifact.id)}${serverId ? `?serverId=${encodeURIComponent(serverId)}` : ''}`);

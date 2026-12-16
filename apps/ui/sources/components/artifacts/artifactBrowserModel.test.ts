@@ -87,13 +87,14 @@ describe('artifactBrowserModel', () => {
         'opens %s in the existing Home-qualified Inbox presenter and never previews replay custody', kind => {
         const header = { kind, title: 'Review request', serverId: 'local-profile', serverIdentityId: 'home:identity',
             excerpt: 'retained request envelope' };
-        const row = artifact('approval/id', header, { body: 'retained request envelope' });
+        // This device does not have the asking Home; the authenticated read stamps the Home the row came from.
+        const row = artifact('approval/id', header, { body: 'retained request envelope', sourceServerId: 'reading-home' });
         for (const candidate of [row, { ...row, body: undefined },
             { ...row, header: { title: 'Review request' }, rawHeader: header }]) {
             const route = new URL(resolveArtifactOpenRoute(candidate), 'https://app.test');
             expect(route.pathname).toBe('/inbox');
             expect(readInboxItemFocus(route.searchParams.get('item') ?? undefined))
-                .toEqual({ kind: 'approval', serverId: 'home:identity', id: 'approval/id' });
+                .toEqual({ kind: 'approval', serverId: 'reading-home', id: 'approval/id' });
             expect(classifyArtifactBrowserKind(candidate)).toBeNull();
             expect(readArtifactPreview(candidate)).toEqual({ kind: 'none' });
         }

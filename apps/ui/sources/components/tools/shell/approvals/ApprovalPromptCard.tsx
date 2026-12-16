@@ -61,6 +61,7 @@ import { resolveUnknownAccountActorName } from '@/sync/domains/account/accountAc
 import { resolveApprovalVisualTranscriptOccurrence } from '@/components/approvals/approvalVisualTranscriptOccurrence';
 import { SessionBoardItemReferenceOccurrence } from '@/components/sessions/transcript/references/SessionBoardActionResultReference';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { SavedSkillResult } from '@/components/tools/renderers/system/SavedSkillResult';
 import { readApprovedSavedSkillResult } from '@/components/tools/renderers/system/savedSkillResultModel';
 import { useApprovalAutomaticChecksPresentation } from '@/components/approvals/useApprovalAutomaticChecksPresentation';
@@ -70,7 +71,7 @@ import { useApprovalReview } from '@/components/approvals/useApprovalReview';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 
 
-type ApprovalPromptCardArtifact = Pick<DecryptedArtifact, 'id' | 'header'>;
+type ApprovalPromptCardArtifact = Pick<DecryptedArtifact, 'id' | 'header' | 'sourceServerId'>;
 type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApprovalRequestV1> = Readonly<{
     artifact: ApprovalPromptCardArtifact;
     approval: TApproval;
@@ -414,8 +415,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const onDecision = React.useCallback(async (decision: 'approve' | 'reject', choice?: Readonly<{ keepUndo?: boolean }>) => {
         if (decisionDisabled || isDeciding || (decision === 'approve' && approvalWithheld)) return;
         if (decision === 'approve' && secretPrompt) {
-            const home = confidentialApproval ? confidentialApproval.expectedServerIdentityId ?? confidentialApproval.request.serverId
-                : confidentialInputs?.expectedServerIdentityId ?? approvalHome.serverId;
+            // The asking Home as this device addresses it, else the Home this card was read from; never a raw identity.
+            const home = resolveApprovalHomeServerId({
+                serverIdentityId: (confidentialApproval ?? confidentialInputs)?.expectedServerIdentityId,
+                serverId: confidentialApproval?.request.serverId ?? approvalHome.serverId,
+            }, props.artifact.sourceServerId ?? transcriptSource.serverId);
             if (!home || !transcriptSource.navigate) return;
             navigateWithBlurOnWeb(() => transcriptSource.navigate?.(`/inbox/approvals/${encodeURIComponent(props.artifact.id)}?serverId=${encodeURIComponent(home)}`));
             return;
@@ -451,7 +455,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         } finally {
             setIsDeciding(false);
         }
-    }, [approvalHome.serverId, approvalWithheld, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, secretPrompt, transcriptSource]);
+    }, [approvalHome.serverId, approvalWithheld, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, secretPrompt, transcriptSource]);
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
     // Declared before the branches below return, so a card that changes branch keeps one hook order.

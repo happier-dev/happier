@@ -2,7 +2,8 @@ import * as React from 'react';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { classifyInboxSessionCandidate } from '@/activity/presentation/buildInboxSessionPresentation';
-import { type InboxItemFocus, readInboxApprovalServerId } from '@/components/inbox/inboxItemFocus';
+import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { inboxItemView } from '@/components/inbox/inboxItems';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
@@ -68,7 +69,7 @@ export function useInboxItemResolved(
         case 'approval': {
             const artifact = record !== true && 'isDecrypted' in record ? record : null;
             if (!artifact?.isDecrypted || artifact.draft === true) return false;
-            const home = readInboxApprovalServerId(artifact.header);
+            const home = resolveApprovalHomeServerId(artifact.header, artifact.sourceServerId);
             if (home && !areServerProfileIdentifiersEquivalent(home, scope.serverId)) return false;
             const parsed = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, typeof artifact.body === 'string' ? artifact.body : null);
             return parsed !== null && parsed.request.status !== 'open';

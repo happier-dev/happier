@@ -317,7 +317,7 @@ describe('confidential approval human continuation', () => {
         }
         const screen = await renderScreen(<SessionApprovalHost />);
         await screen.pressByTestIdAsync('approval-prompt-approve');
-        expect(destinations).toEqual([`/inbox/approvals/approval-1?serverId=${encodeURIComponent('srv_confidential-home')}`]);
+        expect(destinations).toEqual([`/inbox/approvals/approval-1?serverId=${encodeURIComponent(connection!.home.id)}`]);
         expect(deliveries).toEqual([]);
         expect(writes).toEqual([]);
         await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(true));
@@ -328,6 +328,64 @@ describe('confidential approval human continuation', () => {
         expect(storage.getState().artifacts['approval-1']?.body).not.toContain('one-time-value');
         expect(JSON.stringify(storage.getState().sessionListRowsByServerId)).not.toContain('one-time-value');
         expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
+    });
+
+    it('withholds a confidential choice whose asking Home is unknown here, on the card, the page and the send itself', async () => {
+        const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
+        const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+        const stored = storage.getState().artifacts['approval-1'];
+        if (typeof stored?.body !== 'string') throw new Error('missing_test_approval');
+        const original = ApprovalRequestV2Schema.parse(JSON.parse(stored.body));
+        // Another Home asked; this device has no profile for it and read the request from its own Home.
+        const approval = ApprovalRequestV2Schema.parse({ ...original, executionOriginV1: { ...original.executionOriginV1,
+            serverId: 'unknown-device-profile', serverIdentityId: 'srv_unknown-home' } });
+        storage.getState().applyArtifacts([{ ...stored, header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval) }]);
+        const artifact = storage.getState().artifacts['approval-1']!;
+        const metadata = { path: '/project', host: 'tester.local' };
+        const destinations: string[] = [];
+        function SessionApprovalHost() {
+            const [destination, setDestination] = React.useState<string | null>(null);
+            const source = React.useMemo(() => createTestSessionTranscriptSource({
+                sessionId: 'session-1', serverId: connection!.home.id,
+                interaction: { canSendMessages: true, canApprovePermissions: true },
+                actions: { respondToPermission: async () => {}, answerUserAction: async () => {},
+                    abort: async () => {}, submitMessage: async () => {} },
+                navigate: href => { destinations.push(href); setDestination(href); },
+            }), []);
+            return destination
+                ? <ApprovalDetailScreen artifactId="approval-1" serverId={new URL(destination, 'https://app.example.test').searchParams.get('serverId') ?? undefined} />
+                : <SessionTranscriptSourceProvider source={source}>
+                    <ApprovalPromptCard artifact={artifact} approval={approval} sessionId="session-1" metadata={metadata} />
+                </SessionTranscriptSourceProvider>;
+        }
+        const card = await renderScreen(<SessionApprovalHost />);
+        // The card says the asking Home is unavailable here and offers neither answer, so it opens no page.
+        expect(card.getTextContent()).toContain('actionConfirmations.homeUnavailable');
+        expect(card.findByTestId('approval-prompt-approve')?.props.disabled).toBe(true);
+        expect(card.findByTestId('approval-prompt-reject')?.props.disabled).toBe(true);
+        await card.pressByTestIdAsync('approval-prompt-approve');
+        expect(destinations).toEqual([]);
+        expect(deliveries).toEqual([]);
+        await card.unmount?.();
+        // Opened directly on the Home it was read from, the page refuses the request and says why: the Home it
+        // names is not on this device. The form that would take the secret is never drawn.
+        const screen = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={connection!.home.id} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('actionConfirmations.homeUnavailable'), { timeout: 5_000 });
+        expect(screen.getTextContent()).not.toContain('approvals.loadError');
+        expect(screen.findByTestId('approvals.secret-continue')).toBeNull();
+        expect(screen.findByTestId('approvals.secret-value')).toBeNull();
+        expect(deliveries).toEqual([]);
+        expect(writes).toEqual([]);
+        // The decide call verifies the same identity itself: a choice sent to this Home is refused before delivery.
+        const continuation = PrivateSecretContinuationV1Schema.parse({ v: 1, artifactId: 'approval-1',
+            requestId: 'approval-operation-1', actionId: approval.actionId, request: approval.actionArgs,
+            accountEncryptionMode: 'plain', choice: { kind: 'once', value: 'one-time-value' }, submit: false });
+        const { continueConfidentialSecretFill } = await import('@/sync/ops/actions/confidentialSecretContinuation');
+        const result = await continueConfidentialSecretFill({ continuation,
+            scope: { serverId: resolveServerProfileScopeIdForIdentifier(connection!.home.id), accountId: 'account-a' }, isCurrent: () => true,
+            expectedServerIdentityId: approval.executionOriginV1.serverIdentityId });
+        expect(result.fill).toEqual({ status: 'refused', code: 'approval_changed' });
+        expect(deliveries).toEqual([]);
     });
 
     it('opens the confidential choice from the actual Inbox card in its exact Home and delivers only after the choice', async () => {
@@ -371,7 +429,7 @@ describe('confidential approval human continuation', () => {
         }
         const screen = await renderScreen(<InboxApprovalHost />);
         await screen.pressByTestIdAsync('inbox.approval.approval-1');
-        expect(destinations).toEqual([`/inbox/approvals/approval-1?serverId=${encodeURIComponent('srv_confidential-home')}`]);
+        expect(destinations).toEqual([`/inbox/approvals/approval-1?serverId=${encodeURIComponent(connection!.home.id)}`]);
         expect(deliveries).toEqual([]);
         expect(writes).toEqual([]);
         await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(true));

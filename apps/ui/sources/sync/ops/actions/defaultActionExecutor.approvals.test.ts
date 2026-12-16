@@ -1495,8 +1495,9 @@ describe('createDefaultActionExecutor approvals', () => {
                 workflowServerId: null, accountServerId: original.serverId, notices: [] });
             expect(rows).toHaveLength(1);
             const row = rows[0]!;
-            expect(row.focus).toEqual({ kind: 'approval', serverId: original.serverIdentityId, id: artifactId });
-            expect(row.pageRoute).toBe(`/inbox/approvals/${artifactId}?serverId=${encodeURIComponent(original.serverIdentityId!)}`);
+            // UI SYSTEM ORCH ruling 12-14: the request's Home is addressed as this device's profile, never by raw identity.
+            expect(row.focus).toEqual({ kind: 'approval', serverId: original.serverId, id: artifactId });
+            expect(row.pageRoute).toBe(`/inbox/approvals/${artifactId}?serverId=${encodeURIComponent(original.serverId)}`);
         } finally { original.dispose(); }
         expect(homes.requests.filter(entry => entry.serverId === otherHome)).toEqual([]);
         expect(homes.requests.filter(entry => entry.path.startsWith('/v1/sessions') || entry.path.includes('/messages'))).toEqual([]);

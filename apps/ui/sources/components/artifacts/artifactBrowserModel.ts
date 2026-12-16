@@ -29,7 +29,8 @@ import { buildApprovalProfileSettingsRoute } from '@/components/settings/actions
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { createInboxItemRoute, readInboxApprovalServerId } from '@/components/inbox/inboxItemFocus';
+import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
+import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { artifactViewRoute } from './artifactViewRoute';
@@ -120,7 +121,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
             return `${route.pathname}?${new URLSearchParams(route.params)}`;
         }
         case 'approval': {
-            const route = createInboxItemRoute({ kind: 'approval', id: artifact.id, serverId: readInboxApprovalServerId(header) });
+            const route = createInboxItemRoute({ kind: 'approval', id: artifact.id, serverId: resolveApprovalHomeServerId(header, serverId) });
             return `${route.pathname}?${new URLSearchParams(route.params)}`;
         }
         case 'prompt_doc': return promptCollectionItemHref('doc', artifact.id, { serverId });

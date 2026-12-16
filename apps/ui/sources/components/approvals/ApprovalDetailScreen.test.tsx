@@ -2726,10 +2726,12 @@ describe('ApprovalDetailScreen', () => {
     });
     await screen.pressByTestIdAsync(`approvals.${decision}`);
 
+    // The decision goes out through the demand-loaded executor, so it reaches the Bot Session after the press returns.
+    await waitForHomeGovernance(() => expect(daemonDecisions()).toEqual([expect.objectContaining({
+      method: `session-1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`,
+      params: { artifactId: 'requester-target', sessionId: 'session-1', decision } })]));
     const { Modal } = await import('@/modal');
     expect(Modal.alert).not.toHaveBeenCalled();
-    expect(daemonDecisions()).toEqual([expect.objectContaining({ method: `session-1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`,
-      params: { artifactId: 'requester-target', sessionId: 'session-1', decision } })]);
     expect(homes.artifacts(account.serverId).readPlainBody('requester-target')).toBe(received);
     expect(artifactWrites()).toHaveLength(0);
     expect(screen.findByTestId('approvals.actions')).toBeNull();

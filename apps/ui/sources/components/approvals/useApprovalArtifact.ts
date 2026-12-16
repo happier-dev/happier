@@ -257,6 +257,14 @@ export function useApprovalArtifact(input: Readonly<{
     // still loading. Only a completed exact-Home fetch can classify an Artifact
     // as structurally incompatible; absence and transport failure stay retryable.
     const invalidArtifact = fetchedInvalid;
+    // A refused request whose header and body agree (it parsed) still says which Home asked. When this device has no
+    // profile for that Home, the refusal is the Home being unavailable here, not a failed load.
+    const refused = fetchedInvalid && currentLoad?.parsed?.family === 'built_in' ? currentLoad.parsed.request : null;
+    const refusedHomeIdentityId = refused?.v === 2 ? refused.executionOriginV1.serverIdentityId ?? null : null;
+    const askingHomeMissing = React.useMemo(() => refusedHomeIdentityId !== null
+        && resolveServerProfileForPortableIdentity(refusedHomeIdentityId).kind === 'missing',
+    // The saved Homes are read through their generation, so adding the asking Home clears this.
+    [refusedHomeIdentityId, serverProfilesGeneration]);
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = error || artifact === null || (input.includeAccountActorRoster === true && accessGrants === null);
     const runRefresh = React.useCallback(async (options?: Readonly<{ fresh?: true; joinInFlight?: true; reuseLoadedAccessGrants?: true }>) => {
@@ -388,7 +396,7 @@ export function useApprovalArtifact(input: Readonly<{
             void refresh(artifactOnlyWake ? { reuseLoadedAccessGrants: true } : undefined);
         }, { includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => readNotCurrent.current } });
     }, [artifactId, observing, refresh, resolution, serverId]);
-    const homeUnavailable = Boolean(artifactId) && (homeUnreachable || unresolvedServer || !scopeMatches
+    const homeUnavailable = Boolean(artifactId) && (homeUnreachable || unresolvedServer || askingHomeMissing || !scopeMatches
         || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'));
     const automaticChecksPresentation = useApprovalAutomaticChecksPresentation(
         hasApproval
@@ -409,7 +417,7 @@ export function useApprovalArtifact(input: Readonly<{
         ...automaticChecksPresentation,
         isLoading: observing && !homeUnavailable && !artifact && Boolean(artifactId) && (loading || (serverId !== null && resolution.kind === 'resolving')),
         homeUnavailable,
-        error: Boolean(artifactId) && (error || (homeUnreachable && !artifact) || unresolvedServer || !scopeMatches
+        error: Boolean(artifactId) && (error || (homeUnreachable && !artifact) || unresolvedServer || askingHomeMissing || !scopeMatches
             || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving')),
         errorCode,
         invalidArtifact,

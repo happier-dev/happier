@@ -177,7 +177,8 @@ function createModel(options: Readonly<{
     const approvals = needsYou ? (options.openApprovals ?? [{ id: 'approval-1', header: {} }]).map(artifact =>
         createInboxApprovalArtifactFixture({ id: artifact.id, createdAt: NOW - 60_000,
             serverId: typeof artifact.header.serverId === 'string' ? artifact.header.serverId : serverId,
-            ...(typeof artifact.header.serverIdentityId === 'string' ? { serverIdentityId: artifact.header.serverIdentityId } : {}) })) : [];
+            ...(typeof artifact.header.serverIdentityId === 'string' ? { serverIdentityId: artifact.header.serverIdentityId } : {}),
+            sourceServerId: serverId })) : [];
     const workGroups = buildInboxWorkGroups({
         sessionEntries: sessionEntries as never,
         workflowRuns: needsYou ? ['library-run', ...(options.moreRunIds ?? [])].map((id) => workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
@@ -793,7 +794,9 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(tree.findHostByTestId('inbox.run.library-run.summary:state:label')).toBeNull();
     });
 
-    it('opens a V2 approval through its portable owning Home rather than the focused Home', async () => {
+    // UI SYSTEM ORCH ruling 12-14: a raw portable identity is never a route. A Home this device does not have
+    // opens through the Home the row was read from, whose page says the asking Home is unavailable.
+    it('opens an approval from a Home this device does not have through the Home it was read from', async () => {
         const { InboxContent } = await import('./InboxContent');
         const model = createModel({
             openApprovals: [{
@@ -805,7 +808,7 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
 
         tree.findByType(ApprovalInboxCard).props.onPress();
 
-        expect(routerPush).toHaveBeenCalledWith('/inbox/approvals/approval-home-b?serverId=stable-home-b');
+        expect(routerPush).toHaveBeenCalledWith('/inbox/approvals/approval-home-b?serverId=server-a');
     });
 
     it("states each row's word and tone through the shared work-status owner (INT §5.3), never a local rule", async () => {

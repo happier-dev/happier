@@ -697,8 +697,30 @@ describe('useApprovalArtifact', () => {
         const hook = await renderReader(artifactId, serverId);
 
         await settle(hook, artifactId, (state) => expect(state.invalidArtifact).toBe(true));
-        expect(hook.getCurrent().error).toBe(true);
-        expect(hook.getCurrent().artifact).toBeNull();
+        expect(hook.getCurrent()).toMatchObject({ homeUnavailable: true, error: true, isLoading: false, artifact: null });
+        // Retry reads the same refused request: the reason stays while it runs and after it settles.
+        let retry!: Promise<unknown>;
+        await act(async () => { retry = hook.getCurrent().refresh(); });
+        await act(async () => { await retry; });
+        expect(hook.getCurrent()).toMatchObject({ homeUnavailable: true, error: true, invalidArtifact: true, artifact: null });
+        // Adding the asking Home while the page is open ends "unavailable"; this Home's copy is still refused.
+        await act(async () => { await addHome(OTHER_IDENTITY, 'https://approval-asking-home.example'); });
+        await settle(hook, artifactId, (state) => expect(state).toMatchObject({ homeUnavailable: false, isLoading: false, error: true,
+            invalidArtifact: true, artifact: null }));
+        await hook.unmount();
+    });
+
+    it('does not call a Home this device has unavailable when it refuses that Home’s request', async () => {
+        const serverId = await addHome(HOME_IDENTITY);
+        await addHome(OTHER_IDENTITY, 'https://approval-asking-home.example');
+        const request = homeSignedRequest(serverId, OTHER_IDENTITY);
+        const artifactId = await storeApproval(serverId, buildApprovalRequestArtifactHeaderV1(request), request);
+
+        const hook = await renderReader(artifactId, serverId);
+
+        await settle(hook, artifactId, (state) => expect(state.invalidArtifact).toBe(true));
+        expect(hook.getCurrent()).toMatchObject({ homeUnavailable: false, error: true, artifact: null });
+        await hook.unmount();
     });
 
     it.each([
@@ -726,6 +748,7 @@ describe('useApprovalArtifact', () => {
         // Classified from a completed read of the Home's row, not merely unread.
         await settle(hook, artifactId, (state) => expect(state.invalidArtifact).toBe(true));
         expect(hook.getCurrent().error).toBe(true);
+        expect(hook.getCurrent().homeUnavailable).toBe(false);
         expect(hook.getCurrent().artifact).toBeNull();
     });
 

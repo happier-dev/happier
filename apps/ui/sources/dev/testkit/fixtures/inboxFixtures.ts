@@ -10,6 +10,8 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 export function createInboxApprovalArtifactFixture(input: Readonly<{
     id: string; title?: string; serverId?: string; serverIdentityId?: string;
     actionId?: string; createdAt?: number;
+    /** The Home this device read the request from (the authenticated read stamps it). */
+    sourceServerId?: string;
 }>): Extract<DecryptedArtifact, { isDecrypted: true }> {
     const actionId = input.actionId ?? 'account.name.set';
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open',
@@ -20,6 +22,7 @@ export function createInboxApprovalArtifactFixture(input: Readonly<{
             serverId: input.serverId ?? 'server-a', ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
             actionId, requestId: `fixture-${input.id}` } });
     return { id: input.id, isDecrypted: true, header: buildApprovalRequestArtifactHeaderV1(request),
+        ...(input.sourceServerId ? { sourceServerId: input.sourceServerId } : {}),
         body: JSON.stringify(request), title: request.summary, headerVersion: 1, bodyVersion: 1,
         seq: 1, createdAt: request.createdAtMs, updatedAt: request.updatedAtMs };
 }
