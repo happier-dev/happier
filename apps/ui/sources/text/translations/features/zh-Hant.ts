@@ -4355,7 +4355,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             commentsUnavailable: '評論暫時無法使用。',
             threadsTitle: '對話',
             refineFailed: '無法定位所選內容。請重新選取文字。',
-            threadDetail: ({ who, n }) => n === 0 ? who : `${who} · ${n} 則回覆`,
+            threadReplies: ({ n }) => `${n} 則回覆`,
             acceptedToast: ({ n }) => `已接受 · 版本 ${n}`,
         },
         proposal: {

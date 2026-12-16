@@ -341,6 +341,9 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
 
         return ({
             ...baseContainerStyle,
+            // A body states its own alignment, as Text does: one inside a pressable (a web <button>) would
+            // otherwise inherit the browser's centring. `start` follows the reading direction.
+            textAlign: 'start',
             ...(props.profile === 'widget' ? {
                 '--happier-widget-check-border': styleBundle.markdownStyle.taskList?.borderColor,
                 '--happier-widget-check-fill': styleBundle.markdownStyle.taskList?.checkedColor,

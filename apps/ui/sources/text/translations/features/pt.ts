@@ -4425,7 +4425,7 @@ const artifactsBrowserTranslations = { pt: {
             commentsUnavailable: 'Os comentários não estão disponíveis agora.',
             threadsTitle: 'Conversas',
             refineFailed: 'Não foi possível localizar a seleção. Selecione as palavras novamente.',
-            threadDetail: ({ who, n }) => n === 0 ? who : `${who} · ${n} ${n === 1 ? 'resposta' : 'respostas'}`,
+            threadReplies: ({ n }) => `${n} ${n === 1 ? 'resposta' : 'respostas'}`,
             acceptedToast: ({ n }) => `Aceite · versão ${n}`,
         },
         proposal: {

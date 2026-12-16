@@ -4442,7 +4442,7 @@ const artifactsBrowserTranslations = { ru: {
             commentsUnavailable: 'Комментарии сейчас недоступны.',
             threadsTitle: 'Обсуждения',
             refineFailed: 'Не удалось определить выделение. Выделите слова ещё раз.',
-            threadDetail: ({ who, n }) => n === 0 ? who : `${who} · ответов: ${n}`,
+            threadReplies: ({ n }) => `ответов: ${n}`,
             acceptedToast: ({ n }) => `Принято · версия ${n}`,
         },
         proposal: {

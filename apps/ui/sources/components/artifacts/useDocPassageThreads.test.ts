@@ -654,6 +654,37 @@ describe('Doc passage thread demand', () => {
         expect(menu().props.open).toBe(false);
     });
 
+    it('tells two threads on one passage apart by their first comments, with replies counted before any card opens', async () => {
+        const { scope, hook: seeded, artifact, entries, network, client } = await mountedDoc(2);
+        await seeded.unmount();
+        const doc = { ref: { kind: 'doc' as const, serverId: scope.serverId, artifactId: artifact.id }, revision: { headerVersion: 1, bodyVersion: 1 } };
+        // The real write path encodes the comment; the Home then holds it as the second thread's root.
+        expect((await client.post({ discussionId: 'committed-thread', localId: 'comment',
+            content: { kind: 'doc_passage_comment', passage: { ...doc, range: { start: 0, end: 6 }, quote: 'Before' }, content: { v: 1, parts: [
+                { t: 'text', text: 'Ask ' }, { t: 'mention', participant: { kind: 'account', accountId: 'bo' } },
+                { t: 'text', text: ' whether\nTuesday still holds' }] } } })).kind).toBe('succeeded');
+        entries[0]!.discussion.messageSeq = 2;
+        entries[1]!.firstMessage = { ...entries[1]!.firstMessage, content: network.messages.at(-1)!.content };
+        Object.assign(entries[1]!.discussion, { messageSeq: 3, participantAccounts: [{ v: 1, accountId: 'bo',
+            profile: { firstName: null, lastName: null, username: null, name: 'Bo', avatarUrl: null } }] });
+        clearDiscussionRepositoryRegistryForTests();
+
+        const screen = await renderScreen(createElement(ArtifactView, { artifactId: artifact.id, artifact, presentation: 'page' }));
+        const rows = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'artifact:comments.menu')?.props.items as
+            ReadonlyArray<{ id: string; title: string; subtitle: string; accessibilityLabel?: string }> | undefined;
+        await waitForHomeGovernance(() => expect(rows()).toHaveLength(2));
+        const row = (id: string) => rows()!.find(candidate => candidate.id === id)!;
+        const you = t('artifacts.browser.passage.you');
+        const comment = `${you}: Ask @Bo whether Tuesday still holds`;
+        expect(row('remote-thread')).toMatchObject({ title: 'Before', subtitle: comment,
+            accessibilityLabel: `Before, ${comment}, ${t('artifacts.browser.passage.threadReplies', { n: 2 })}` });
+        // The row stays the thread's first comment (here a suggested edit) although a later one followed it.
+        expect(row('committed-thread').title).toBe('Before');
+        expect(row('committed-thread').subtitle).toContain(`${you}: ${t('artifacts.browser.proposal.title')}`);
+        expect(row('committed-thread').accessibilityLabel).toContain(t('artifacts.browser.passage.threadReplies', { n: 1 }));
+        await screen.unmount();
+    });
+
     it('does not fall back to per-card reads for loading or unavailable parent admission, while standalone proposals still admit their source', async () => {
         const { scope } = await mountedDoc(1);
         const root = readRegisteredDiscussionRepository(scope, { serverId: scope.serverId })!.getSnapshot().threads['committed-thread']!.messages[0]!;

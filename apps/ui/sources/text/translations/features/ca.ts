@@ -4431,7 +4431,7 @@ const artifactsBrowserTranslations = { ca: {
             commentsUnavailable: 'Els comentaris no estan disponibles ara.',
             threadsTitle: 'Converses',
             refineFailed: 'No s’ha pogut situar la selecció. Torna a seleccionar les paraules.',
-            threadDetail: ({ who, n }) => n === 0 ? who : `${who} · ${n} ${n === 1 ? 'resposta' : 'respostes'}`,
+            threadReplies: ({ n }) => `${n} ${n === 1 ? 'resposta' : 'respostes'}`,
             acceptedToast: ({ n }) => `Acceptat · versió ${n}`,
         },
         proposal: {

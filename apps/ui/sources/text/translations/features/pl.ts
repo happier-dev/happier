@@ -4443,7 +4443,7 @@ const artifactsBrowserTranslations = { pl: {
             commentsUnavailable: 'Komentarze są teraz niedostępne.',
             threadsTitle: 'Rozmowy',
             refineFailed: 'Nie udało się umiejscowić zaznaczenia. Zaznacz słowa ponownie.',
-            threadDetail: ({ who, n }) => n === 0 ? who : `${who} · odpowiedzi: ${n}`,
+            threadReplies: ({ n }) => `odpowiedzi: ${n}`,
             acceptedToast: ({ n }) => `Zaakceptowano · wersja ${n}`,
         },
         proposal: {

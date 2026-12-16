@@ -411,23 +411,36 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
 }
 
 /**
- * The comment count, and the Doc's threads behind it: each names its passage and who started it; a
- * thread whose passage changed says so. Choosing one shows it beside its passage, or opens it.
+ * The comment count, and the Doc's threads behind it: each names its passage, then who started it and
+ * what they wrote, so two threads on one passage read apart. Replies and a changed passage stand at the
+ * right. Choosing one shows it beside its passage, or opens it.
  */
 function ArtifactThreadsMenu(props: Readonly<{ collaboration: DocCollaboration; open: boolean; onOpenChange: (open: boolean) => void }>) {
     const { theme } = useUnistyles();
     const { collaboration, open, onOpenChange: setOpen } = props;
-    const items = React.useMemo(() => collaboration.threads.map((thread) => ({
-        id: thread.id,
-        testID: `artifact:comments.thread:${thread.id}`,
-        title: thread.quote,
-        subtitle: t('artifacts.browser.passage.threadDetail', { who: thread.author, n: thread.replies }),
-        ...(thread.changed ? { rightElement: (
-            <Text variant="meta" emphasis="medium" style={{ color: theme.colors.state.warning.textForeground }}>
-                {t('artifacts.browser.passage.changed')}
-            </Text>
-        ) } : {}),
-    })), [collaboration.threads, theme.colors.state.warning.textForeground]);
+    const items = React.useMemo(() => collaboration.threads.map((thread) => {
+        const comment = thread.preview ? `${thread.author}: ${thread.preview}` : thread.author;
+        const changed = thread.changed ? t('artifacts.browser.passage.changed') : null;
+        const replies = thread.replies > 0 ? t('artifacts.browser.passage.threadReplies', { n: thread.replies }) : null;
+        return {
+            id: thread.id,
+            testID: `artifact:comments.thread:${thread.id}`,
+            title: thread.quote,
+            subtitle: comment,
+            subtitleLines: 1,
+            accessibilityLabel: [thread.quote, comment, changed, replies].filter(Boolean).join(', '),
+            ...(changed || replies ? { rightElement: (
+                <View style={stylesheet.threadMeta}>
+                    {changed ? (
+                        <Text variant="meta" emphasis="medium" numberOfLines={1} style={{ color: theme.colors.state.warning.textForeground }}>
+                            {changed}
+                        </Text>
+                    ) : null}
+                    {replies ? <Text variant="meta" numberOfLines={1} style={stylesheet.threadReplies}>{replies}</Text> : null}
+                </View>
+            ) } : {}),
+        };
+    }), [collaboration.threads, theme.colors.state.warning.textForeground]);
     const count = collaboration.openCommentCount;
     const countStatus = collaboration.commentCountStatus;
     const anchorRef = React.useRef<View>(null);
@@ -535,6 +548,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     unreachable: {
         marginBottom: theme.space.s12,
     },
+    threadMeta: { flexDirection: 'row', alignItems: 'center', flexShrink: 0, gap: theme.space.s8 },
+    threadReplies: { color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'] },
     noComments: {
         alignSelf: 'stretch',
         alignItems: 'center',

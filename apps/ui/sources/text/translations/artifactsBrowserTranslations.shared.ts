@@ -377,7 +377,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
         commentsUnavailable: string;
         threadsTitle: string;
         refineFailed: string;
-        threadDetail: (params: Readonly<{ who: string; n: number }>) => string;
+        threadReplies: (params: Readonly<{ n: number }>) => string;
         acceptedToast: (params: Readonly<{ n: number }>) => string;
     }>;
     proposal: Readonly<{
@@ -790,7 +790,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             commentsUnavailable: 'Comments aren’t available right now.',
             threadsTitle: 'Conversations',
             refineFailed: 'Couldn’t place that selection. Select the words again.',
-            threadDetail: ({ who, n }) => n === 0 ? who : `${who} · ${n} ${n === 1 ? 'reply' : 'replies'}`,
+            threadReplies: ({ n }) => `${n} ${n === 1 ? 'reply' : 'replies'}`,
             acceptedToast: ({ n }) => `Accepted · version ${n}`,
         },
         proposal: {

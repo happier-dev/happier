@@ -4389,7 +4389,7 @@ const artifactsBrowserTranslations = { ja: {
             commentsUnavailable: 'コメントは現在利用できません。',
             threadsTitle: '会話',
             refineFailed: '選択範囲を特定できませんでした。もう一度語句を選択してください。',
-            threadDetail: ({ who, n }) => n === 0 ? who : `${who} · 返信 ${n} 件`,
+            threadReplies: ({ n }) => `返信 ${n} 件`,
             acceptedToast: ({ n }) => `承認済み · バージョン ${n}`,
         },
         proposal: {

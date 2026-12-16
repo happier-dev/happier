@@ -6,10 +6,11 @@ import {
   type Href,
 } from '@/components/appShell/workspace/destinationRoute';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
-import { resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
+import { readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
 import type { ArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { t } from '@/text';
@@ -21,6 +22,7 @@ import { ArtifactPassageThreadCard } from './ArtifactPassageThreadCard';
 import type { AdmittedDocRead } from './ArtifactEditProposal';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { sumDocPassageOpenCommentCountsV1 } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
 import { buildDocPassageMargin, readDocPassageThreadQuote } from './docPassageMargin';
@@ -38,11 +40,13 @@ import { ArtifactPassageThreadCardPlaceholder } from './ArtifactPassageThreadCar
 /** The margin id of a comment being written, before it has a Discussion of its own. */
 const NEW_COMMENT_ID_PREFIX = 'new:';
 
-/** One thread in the Doc's comment list: the passage it is about and who started it. */
+/** One thread in the Doc's comment list: the passage it is about, who started it and what they wrote. */
 export type DocThreadListItem = Readonly<{
   id: string;
   quote: string;
   author: string;
+  /** The thread's first comment on one line; `null` when it can't be opened. Replies never change it. */
+  preview: string | null;
   replies: number;
   changed: boolean;
 }>;
@@ -178,15 +182,19 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
   );
   const speakerSessionIds = React.useMemo(
     () => [
-      ...new Set(
-        speakerMessages.flatMap((message) =>
+      ...new Set([
+        ...speakerMessages.flatMap((message) =>
           message.producerV1?.kind === 'agent'
             ? [message.producerV1.sessionId]
             : [],
         ),
-      ),
+        // The list previews each first comment, so an agent it mentions reads by name there too.
+        ...(model?.threads ?? []).flatMap(({ root }) =>
+          root.content ? readDiscussionMentionedParticipantIdsV1(root.content).mentionedSessionIds : [],
+        ),
+      ]),
     ],
-    [speakerMessages],
+    [model?.threads, speakerMessages],
   );
   const speakerAccountLabels = React.useMemo(
     () => new Map(speakerMessages.flatMap((message) => message.authorAccountId
@@ -355,19 +363,34 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
 
   const viewerAccountId = scope?.accountId ?? null;
   const list = React.useMemo<readonly DocThreadListItem[]>(
-    () =>
-      (threads ?? []).map((thread) => ({
-        id: thread.discussionId,
-        quote: readDocPassageThreadQuote(thread),
-        author:
-          thread.root.producerV1 === null && thread.root.authorAccountId === viewerAccountId
-            ? t('artifacts.browser.passage.you')
-            : resolveSpeakerLabel(thread.root),
-        // The suggested edit has its own line on the card; replies are what people wrote back.
-        replies: thread.replies.filter((reply) => reply !== thread.proposal).length,
-        changed: thread.location.state === 'detached',
-      })),
-    [resolveSpeakerLabel, threads, viewerAccountId],
+    () => {
+      const summaries = new Map(read.threads.map((thread) => [thread.discussionId, thread.summary]));
+      return (threads ?? []).map((thread) => {
+        const { root } = thread;
+        const summary = summaries.get(thread.discussionId);
+        return {
+          id: thread.discussionId,
+          quote: readDocPassageThreadQuote(thread),
+          author:
+            root.producerV1 === null && root.authorAccountId === viewerAccountId
+              ? t('artifacts.browser.passage.you')
+              : resolveSpeakerLabel(root),
+          preview: readDiscussionMessagePreview(root.content, {
+            account: (accountId) => {
+              const person = summary?.participantAccounts?.find((candidate) => candidate.accountId === accountId);
+              return person ? resolveAccountActorName(person, accountId === viewerAccountId) : speakerAccountLabels.get(accountId) ?? null;
+            },
+            session: (sessionId) => speakerLabels.get(sessionId) ?? null,
+          }),
+          // A phone opens no card, so only the first comment is loaded there: the summary still knows how many followed.
+          // The suggested edit has its own line on the card; replies are what people wrote back.
+          replies: Math.max(thread.replies.length, (summary?.messageSeq ?? 0) - root.seq)
+            - (thread.proposal && thread.proposal !== root ? 1 : 0),
+          changed: thread.location.state === 'detached',
+        };
+      });
+    },
+    [read.threads, resolveSpeakerLabel, speakerAccountLabels, speakerLabels, threads, viewerAccountId],
   );
   // Without a margin the card comes up over the Doc, so the passage stays in view; its open link still
   // leads to the whole Discussion.

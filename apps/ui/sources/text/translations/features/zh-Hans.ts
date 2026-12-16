@@ -4334,7 +4334,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             commentsUnavailable: '评论暂时不可用。',
             threadsTitle: '对话',
             refineFailed: '无法定位所选内容。请重新选择文字。',
-            threadDetail: ({ who, n }) => n === 0 ? who : `${who} · ${n} 条回复`,
+            threadReplies: ({ n }) => `${n} 条回复`,
             acceptedToast: ({ n }) => `已接受 · 版本 ${n}`,
         },
         proposal: {
