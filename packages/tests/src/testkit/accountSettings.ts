@@ -3,6 +3,10 @@ import { randomBytes } from 'node:crypto';
 import { accountSettingsParse, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
 import {
+  ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+  AccountEncryptionCurrentnessResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
+import {
   AccountSettingsV2GetResponseSchema,
   AccountSettingsV2UpdateResponseSchema,
 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -30,6 +34,18 @@ export type EncryptedAccountSettingsV2Row = Readonly<{
 
 function resolveAccountSettingsMaterial(params: EncryptedAccountSettingsMaterial): AccountScopedCryptoMaterial {
   return params.material ?? { type: 'legacy', secret: params.secret };
+}
+
+export async function readEncryptedAccountWritePolicy(params: Readonly<{ baseUrl: string; token: string }>) {
+  const response = await fetchJson<unknown>(`${params.baseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`, {
+    headers: { Authorization: `Bearer ${params.token}` },
+  });
+  if (response.status !== 200) {
+    throw new Error(`Failed to read Account write policy (status=${response.status})`);
+  }
+  const currentness = AccountEncryptionCurrentnessResponseSchema.parse(response.data);
+  if (currentness.mode !== 'e2ee') throw new Error('Expected an encrypted Account write policy');
+  return admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
 }
 
 async function fetchAccountSettingsV2(params: Readonly<{

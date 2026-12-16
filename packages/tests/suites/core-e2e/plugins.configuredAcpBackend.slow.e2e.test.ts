@@ -1,8 +1,9 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterAll, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
@@ -57,6 +58,7 @@ describe('core e2e: Account-configured Custom ACP Agent', () => {
     const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
     const settings = await fetchJson<{ version: number }>(`${server.baseUrl}/v2/account/settings`, { headers });
     expect(settings.status).toBe(200);
+    const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: server.baseUrl, token: auth.token });
     const record = AcpCatalogRecordV1Schema.parse({
       v: 1,
       definitions: [{
@@ -80,7 +82,16 @@ describe('core e2e: Account-configured Custom ACP Agent', () => {
       expectedRevision: 'absent',
       source: 'fresh',
       sourceSettingsVersion: settings.data.version,
-      content: sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode: 'e2ee', material: { type: 'dataKey', machineKey: auth.accountMachineKey } }),
+      content: sealAcpCatalogContentV1({
+        writePolicy,
+        record,
+        mode: 'e2ee',
+        material: {
+          type: 'dataKey',
+          machineKey: auth.accountMachineKey,
+          contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed),
+        },
+      }),
     });
     const saved = await fetchJson<unknown>(catalogUrl, { method: 'POST', headers, body: JSON.stringify(mutation) });
     expect(saved.status).toBe(200);
