@@ -311,6 +311,8 @@ export type SelectionListVirtualizationMode = 'auto' | 'force' | 'never';
 
 export type SelectionListSectionAction = Readonly<{
     label: string;
+    /** Localized action label when pressing a fully selected section clears its selection. */
+    clearSelectionLabel?: string;
     onPress: () => void;
     testID?: string;
     /**

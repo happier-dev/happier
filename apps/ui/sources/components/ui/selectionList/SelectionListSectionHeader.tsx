@@ -7,6 +7,7 @@ import { View, Platform, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
+import { t } from '@/text';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { resolveItemGroupHeaderHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -207,6 +208,7 @@ export function SelectionListSectionHeader(
     const isCard = presentation === 'card';
     const density = useResolvedItemDensity();
     const roster = React.useContext(SelectionListRosterContext);
+    const inCheckboxList = React.useContext(SelectionListSelectedMarkContext) === 'checkbox';
     // A menu's untitled group after another (its operations after its choices) starts with the menu's group
     // separator, as `SelectableMenuResults` draws it, so it never reads as the group above. A roster keeps its rule.
     const rule = props.followsSection !== true ? null
@@ -221,18 +223,21 @@ export function SelectionListSectionHeader(
     const selectionState = props.action?.selectionState;
     // In a checkbox list a heading stands on its rows' columns: its box over their boxes, or, without one (a subgroup),
     // its words over their words. Every "Select all" says which section it selects.
-    const inCheckboxList = React.useContext(SelectionListSelectedMarkContext) === 'checkbox';
     const trailing = props.rightAccessory != null && props.rightAccessory !== false;
-    const action = props.action && !props.measureMode ? (
+    const sectionAction = props.action;
+    const actionLabel = selectionState === 'all'
+        ? sectionAction?.clearSelectionLabel ?? t('selection.deselectAll')
+        : sectionAction?.label;
+    const action = sectionAction && !props.measureMode ? (
         <>
             {trailing ? <Text style={[styles.count, styles.actionSeparator]}>·</Text> : null}
             <HappierPressable
-                testID={props.action.testID}
+                testID={sectionAction.testID}
                 accessibilityRole="link"
-                accessibilityLabel={inCheckboxList ? `${props.action.label}, ${title}` : props.action.label}
-                onPress={props.action.onPress}
+                accessibilityLabel={inCheckboxList ? `${actionLabel}, ${title}` : actionLabel}
+                onPress={sectionAction.onPress}
             >
-                <Text style={styles.action}>{props.action.label}</Text>
+                <Text style={styles.action}>{actionLabel}</Text>
             </HappierPressable>
         </>
     ) : null;

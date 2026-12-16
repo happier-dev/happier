@@ -133,6 +133,7 @@ export function ActionPickerConsumer(props: ActionPickerConsumerProps) {
             options: entries.map((entry) => buildOption(entry, narrow, (id) => openDetailsRef.current?.(id))),
             action: {
                 label: 'Select all',
+                clearSelectionLabel: `Remove all ${eligibleIds.length}`,
                 testID: `select-all:${family.key}`,
                 onPress: () => onDraft((current) => {
                     const next = new Set(current.selectedIds);
