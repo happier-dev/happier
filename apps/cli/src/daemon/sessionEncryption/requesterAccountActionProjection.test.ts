@@ -2043,7 +2043,7 @@ describe('admitted requester Action projection', () => {
     try {
       const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
       expect(admitted?.credentials.token).toBe('requester-bob');
-      expect(admitted?.accountSettingsContext!.settings.workDepthLimit).toBe(3);
+      expect(admitted?.accountSettingsContext?.settings.workDepthLimit).toBe(3);
       const receivingEncryption = await prepared?.resolveEncryption?.();
       expect(receivingEncryption && openExternalActionRequestV2({ envelope, binding, material: receivingEncryption.material,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toMatchObject({ input: spawn });
@@ -2112,7 +2112,7 @@ describe('admitted requester Action projection', () => {
     try {
       const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
       expect(admitted?.credentials.token).toBe('requester-bob');
-      expect(admitted?.accountSettingsContext.settings.workDepthLimit).toBe(5);
+      expect(admitted?.accountSettingsContext?.settings.workDepthLimit).toBe(5);
     } finally { await prepared?.dispose(); }
   });
 

@@ -1335,7 +1335,7 @@ export async function bootstrapMachineSyncRuntime(
         // Account-scoped operands may omit machineId; this daemon answers for its own Machine, as models does above.
         if (!services) return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: params.machineId }) };
         if (request.actionId === 'providers.connections.enabled.set') {
-          return await services.mutateConnection({ ...request.input, machineId: request.input.machineId ?? params.machineId }, context.signal);
+          return await services.mutateConnection({ ...request.input, machineId: request.input.machineId ?? params.machineId });
         }
         return await services.describeConnections({ ...request.input, machineId: request.input.machineId ?? params.machineId }, context.signal);
       },

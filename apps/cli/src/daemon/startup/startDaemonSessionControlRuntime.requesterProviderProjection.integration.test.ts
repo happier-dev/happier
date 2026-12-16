@@ -249,6 +249,9 @@ it.each([
         if (request.actionId === 'providers.binding.status') {
           return services.resolveBindingStatusForAccount(request.input, context);
         }
+        if (request.actionId !== 'providers.connections.enabled.set' && request.actionId !== 'providers.connections.describe') {
+          throw new Error(`Unexpected requester Provider Action: ${request.actionId}`);
+        }
         if (!context.savedSecretOperationContext) throw new Error('Expected admitted requester custody');
         const connections = createRuntimeProviderConnectionServices({ machineId: fixture.machineId,
           happyHomeDir: fixture.happyHomeDir, credentials: context.savedSecretOperationContext.credentials,
@@ -265,10 +268,11 @@ it.each([
             finally { await lease.release(); }
           },
         });
+        const machineId = request.input.machineId ?? fixture.machineId;
         if (request.actionId === 'providers.connections.enabled.set') {
-          return connections.mutateConnection({ ...request.input, machineId: fixture.machineId }, context.signal);
+          return connections.mutateConnection({ ...request.input, machineId });
         }
-        return connections.describeConnections(request.input, context.signal);
+        return connections.describeConnections({ ...request.input, machineId }, context.signal);
       },
       resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: fixture.machineId, serverIdentityId: homeId }) } });
@@ -394,7 +398,7 @@ it.each([
         sourceTurnId: 'requester-source-turn', callerPermissionMode: null, requestId: envelope.requestId,
       }) : undefined;
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-provider-root', binding: {
-        accountId: 'requester-a', custodianAccountId: 'worker-b', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+        accountId: 'requester-a', custodianAccountId: 'worker-b', authentication, accountEncryptionMode: 'plain',
         serverIdentityId: homeId, machineId: fixture.machineId, installationId: installation.installationId,
         actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         ...(sessionActionOrigin && sessionCaller ? { sessionActionOrigin,
@@ -415,7 +419,7 @@ it.each([
         const ingress = host.runtime.externalActionIngressOwner!;
         const verifiedTargets: string[] = [];
         const execution = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
-          principal: { accountId: 'requester-a', authentication: root.binding.authentication, authority: 'present_user' },
+          principal: { accountId: root.binding.accountId, authentication, authority: 'present_user' },
           currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
           currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
           externalActionMachineRequestPrivateKey: installation.privateKey, surface: 'ui',
