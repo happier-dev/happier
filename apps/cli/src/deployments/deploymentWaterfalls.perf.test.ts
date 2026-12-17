@@ -1581,7 +1581,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             target: {} as never,
             open: async () => null,
             storage: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
-            domainNative: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
+            domainNative: async () => { throw new Error('unexpected'); },
             teardown: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
             assertCurrent: async () => {},
             prepareCandidate,
@@ -1634,6 +1634,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             state: 'running' as const,
             revision: 3,
             acceptedExecution: {
+                v: 1 as const,
                 controller: { machineId: 'machine-a', installationId: identity.installationId },
                 builder: { machineId: 'machine-a', installationId: identity.installationId },
             },
@@ -1664,6 +1665,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             context: {},
             readReceiptHeader: async () => receiptHeader,
             openReceipt: async () => ({
+                ...receipt,
                 deployment: receiptHeader,
                 content: {
                     sourceIntent: receipt.content.sourceIntent,
