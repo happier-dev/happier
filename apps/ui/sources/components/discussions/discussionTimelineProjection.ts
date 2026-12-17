@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { RegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
-import { formatExpressionFallbackV1, type LinkedGifExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
+import { formatExpressionFallbackV1, type ExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowDiscussionRoundProjectResultV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionRoundV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -67,16 +67,18 @@ export function projectDiscussionMessageReferences(
   mode?: Parameters<typeof readDiscussionMessagePartsV1>[1],
   /** A thread row draws its files below the body (the Session's tiles and chips), so only authored chips stay inline. */
   unplacedAttachments: 'append' | 'omit' = 'append',
+  /** A thread page draws a posted sticker or GIF as its own picture; a compact card or a preview reads its label. */
+  postedExpressions: 'label' | 'below' = 'label',
 ): Readonly<{
   text: string;
   readableText: string;
   inline: ReadonlyMap<string, DiscussionMessageReference>;
   parts: readonly (string | DiscussionMessageReference)[];
-  /** Linked GIFs a thread row draws below the body (`omit`); elsewhere they read as their label. */
-  linkedGifs: readonly LinkedGifExpressionRefV1[];
+  /** Posted stickers and GIFs to draw below the body (`below`); otherwise empty. */
+  expressions: readonly ExpressionRefV1[];
 }> {
   const declared = new Map<string, DiscussionMessageReference>();
-  const linkedGifs: LinkedGifExpressionRefV1[] = [];
+  const expressions: ExpressionRefV1[] = [];
   const attachments = new Map<string, DiscussionMessageReference>();
   const entries: DiscussionMessageReference[] = [];
   const messageParts = readDiscussionMessagePartsV1(content, mode);
@@ -88,6 +90,10 @@ export function projectDiscussionMessageReferences(
       if (part.t === 'text') return part.text;
       if (part.t === 'reference' || part.t === 'expression') {
         const expression = readDiscussionMessageExpressionV1(part);
+        if (part.t === 'expression' && expression && postedExpressions === 'below') {
+          expressions.push(expression);
+          return '';
+        }
         if (expression?.kind === 'pack_asset') {
           const packAsset = expression;
           const fallback = formatExpressionFallbackV1(packAsset);
@@ -99,10 +105,6 @@ export function projectDiscussionMessageReferences(
           };
           declared.set(reference.ref, reference);
           return reference;
-        }
-        if (part.t === 'expression' && expression?.kind === 'linked_gif' && unplacedAttachments === 'omit') {
-          linkedGifs.push(expression);
-          return '';
         }
         if (part.t === 'expression') return expression ? formatExpressionFallbackV1(expression) : '';
         // The message's own attachment part resolves any file the author placed in the text.
@@ -195,7 +197,7 @@ export function projectDiscussionMessageReferences(
     inline,
     text,
     readableText: inline.size === 0 ? (trailingReadable ?? text) : readableMessageTextWithReferences(text, inline),
-    linkedGifs,
+    expressions,
   };
 }
 

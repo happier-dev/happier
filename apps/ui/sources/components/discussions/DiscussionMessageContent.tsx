@@ -13,8 +13,8 @@ import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFi
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
-import { LinkedGifView } from '@/components/expressions/LinkedGifView';
 import { PackListingCallout } from '@/components/expressions/PackListingCallout';
+import { PostedExpressionList } from '@/components/expressions/PostedExpressionList';
 import { View } from 'react-native';
 
 import { projectDiscussionMessageReferences } from './discussionTimelineProjection';
@@ -30,7 +30,7 @@ export function DiscussionMessageContent(props: Readonly<{
     resolveTaskSource?: (entry: TriageEntryRefV1) => DiscussionTaskSource | null;
     onOpenTaskSource?: (entry: TriageEntryRefV1) => void;
     textStyle?: StyleProp<TextStyle>;
-    /** A thread page renders bodies as a Session transcript does; a compact card keeps the default step. */
+    /** A thread page renders bodies, posted stickers and GIFs as a Session transcript does; a compact card keeps the default step. */
     profile?: 'transcript';
     /** The row draws the message's files below the body, so they are not repeated as trailing chips. */
     attachmentsBelow?: boolean;
@@ -41,10 +41,11 @@ export function DiscussionMessageContent(props: Readonly<{
         ? projectDiscussionMessageReferences(props.message.content, {
             account: props.resolveAccountLabel, session: props.resolveSessionLabel,
             task: entry => props.resolveTaskSource?.(entry)?.title ?? null,
-        }, undefined, props.attachmentsBelow ? 'omit' : 'append') : null,
-        [props.attachmentsBelow, props.message.content, props.resolveAccountLabel, props.resolveSessionLabel, props.resolveTaskSource]);
+        }, undefined, props.attachmentsBelow ? 'omit' : 'append',
+        props.profile === 'transcript' ? 'below' : 'label') : null,
+        [props.attachmentsBelow, props.message.content, props.profile, props.resolveAccountLabel, props.resolveSessionLabel, props.resolveTaskSource]);
     const ink = theme.colors.text.primary;
-    // A pressed public sticker names its pack beside the body and offers Get pack (Plan E).
+    // A pressed public pack image in the text names its pack beside the body and offers Get pack (Plan E).
     const bodyRef = React.useRef<View>(null);
     const [packListing, setPackListing] = React.useState<PublicPackListing | null>(null);
     const closePackListing = React.useCallback(() => setPackListing(null), []);
@@ -79,6 +80,10 @@ export function DiscussionMessageContent(props: Readonly<{
         }).catch(() => { /* An unavailable image leaves its authored label in the body. */ });
         return () => { abort.abort(); retire.dispose(); };
     }, [lifetime, projection]);
+    const testID = `session-discussion-message-content-${props.message.id}`;
+    const expressions = React.useMemo(() => projection?.expressions.map((expression, index) => ({
+        key: String(index), testID: `${testID}-expression-${index}`, expression,
+    })) ?? [], [projection, testID]);
     const inlineReferences = React.useMemo<MarkdownInlineReferences | undefined>(() => {
         if (!projection?.inline.size) return undefined;
         return {
@@ -107,26 +112,22 @@ export function DiscussionMessageContent(props: Readonly<{
             },
         };
     }, [ink, lifetime, openedAssets, projection, props.onOpenTaskSource, props.resolveSessionLabel, props.serverId, router]);
-    const testID = `session-discussion-message-content-${props.message.id}`;
     // Every message body is Markdown, with or without mentions: an Agent's answer keeps its emphasis and code blocks.
     if (!projection) return <Text testID={testID} selectable style={props.textStyle}>
         {t('session.collaboration.discussion.contentUnavailable')}
     </Text>;
     const markdown = <MarkdownView testID={testID} markdown={projection.text} textStyle={props.textStyle}
         selectable inlineReferences={inlineReferences} {...(props.profile ? { profile: props.profile } : {})} />;
-    // Only a body that carries a pack sticker gets the anchor its Get pack callout hangs from.
+    // Only a body that carries a pack image gets the anchor its Get pack callout hangs from.
     const body = carriesPackAsset ? <View ref={bodyRef} collapsable={false}>
         {markdown}
         {packListing ? <PackListingCallout testID={`${testID}-pack`} listing={packListing} anchorRef={bodyRef}
             onClose={closePackListing} /> : null}
     </View> : markdown;
-    if (!projection.linkedGifs.length) return body;
-    // A posted GIF stands under the words it came with, one frame each, resolved by the media-source owner.
+    if (!expressions.length) return body;
+    // A posted sticker or GIF stands under the words it came with.
     return <View style={{ gap: theme.space.s8 }}>
         {projection.text.trim() ? body : null}
-        {projection.linkedGifs.map((expression, index) => (
-            <LinkedGifView key={`${expression.providerId}:${expression.vendorId}:${index}`} expression={expression}
-                testID={`${testID}-gif-${index}`} />
-        ))}
+        <PostedExpressionList expressions={expressions} accountLifetime={lifetime} />
     </View>;
 }

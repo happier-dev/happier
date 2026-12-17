@@ -27,7 +27,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 vi.mock('@/components/expressions/LinkedGifView', () => ({
-    LinkedGifView: () => null,
+    LinkedGifView: (props: { testID?: string }) => React.createElement('LinkedGifView', { testID: props.testID }),
 }));
 
 import { DiscussionMessageContent } from './DiscussionMessageContent';
@@ -88,7 +88,7 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
                                         version: '2',
                                         label: 'Ship it',
                                     },
-                                    presentation: { label: 'Ship it' },
+                                    presentation: { label: 'Ship it', typeLabel: 'Sticker' },
                                 },
                             },
                         ],
@@ -140,7 +140,7 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
                                         version: '3',
                                         label: 'Secret wave',
                                     },
-                                    presentation: { label: 'Secret wave' },
+                                    presentation: { label: 'Secret wave', typeLabel: 'Sticker' },
                                 },
                             },
                         ],
@@ -154,5 +154,29 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
 
         expect(routerPushSpy).not.toHaveBeenCalled();
         expect(screen.findByTestId('session-discussion-message-content-msg-private-pack')).toBeNull();
+    });
+
+    it('draws a sticker and a GIF sent on their own as pictures in a thread, not as chips in the text', async () => {
+        const part = (instanceId: string, value: Record<string, string>, typeLabel: string) => ({
+            t: 'expression' as const,
+            attachment: { v: 1 as const, instanceId, attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+                key: instanceId, value, presentation: { label: value.label!, typeLabel } },
+        });
+        const id = 'session-discussion-message-content-msg-thread';
+        const screen = await renderScreen(
+            <DiscussionMessageContent serverId="srv-1" profile="transcript" message={{ id: 'msg-thread', content: { v: 1, parts: [
+                part('sticker', { kind: 'pack_asset', packId: 'community:configured/party-pack', assetId: 'ship', version: '2', label: 'Ship it' }, 'Sticker'),
+                part('gif', { kind: 'linked_gif', providerId: 'klipy', vendorId: 'thumbs', label: 'Thumbs up', attribution: 'Klipy' }, 'GIF'),
+            ] } }} />,
+        );
+
+        // Neither carries a file, and neither leaves a text row behind.
+        expect(screen.findByTestId(id)).toBeNull();
+        expect(screen.findByTestId(`${id}-expression-1`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${id}-expression-0`);
+        await screen.pressByTestIdAsync(`${id}-expression-0:pack:get`);
+        expect(routerPushSpy).toHaveBeenCalledWith(buildStoreListingRoute({
+            type: 'registryItem', kind: 'asset', sourceId: 'community:configured', itemId: 'party-pack', version: '2',
+        }));
     });
 });

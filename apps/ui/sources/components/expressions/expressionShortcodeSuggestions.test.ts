@@ -191,12 +191,13 @@ describe('posted linked GIF projection', () => {
       content,
       {},
       undefined,
-      'omit',
+      'append',
+      'below',
     );
-    expect(row.linkedGifs).toEqual([gif]);
+    expect(row.expressions).toEqual([gif]);
     expect(row.text).toBe('Shipped ');
     const preview = projectDiscussionMessageReferences(content);
-    expect(preview.linkedGifs).toEqual([]);
+    expect(preview.expressions).toEqual([]);
     expect(preview.text).toBe('Shipped Party parrot');
   });
 });
