@@ -1,8 +1,19 @@
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { MACHINE_SERVICE_CONTROL_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createMachineServiceControlAction } from '@/session/actions/cliActionDeps/machineServiceControl';
+import { readTcpHealthCheckV1 } from './finiteNetworkHealthCheck';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { HealthCheckResultV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { plugin } from '../../../../../packages/plugins/machine-services/src/manifest';
-import { healthResultCheckpointKey, healthResultProjectionPageSchema, healthResultProjectionSchema, healthResultProjectionAt, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
+import { healthResultCheckpointKey, healthResultProjectionPageSchema, healthResultProjectionSchema, healthResultProjectionAt, readHealthResultProjectionsForSources, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
 import { createHealthCheckSourceAdapter, runHealthCheckObserver } from '../../../../../packages/plugins/machine-services/src/healthObserver';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
@@ -148,6 +159,128 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
 }
 
 describe('saved health source registration and finite cycles', () => {
+    it('keeps the bound Environment Check history through machines.services.control Stop', async () => {
+        const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const listener = createServer(socket => socket.end());
+        const closeListener = () => new Promise<void>((resolve, reject) => {
+            listener.close(error => error ? reject(error) : resolve());
+        });
+        try {
+            await new Promise<void>((resolve, reject) => {
+                listener.once('error', reject);
+                listener.listen(0, '127.0.0.1', resolve);
+            });
+            const address = listener.address();
+            if (!address || typeof address === 'string') throw new Error('Expected the deployed TCP endpoint');
+
+            const target = { serverId: 'home', machineId: materialization.machineId };
+            const observer = { machineId: target.machineId, installationId: 'installation' };
+            const subject = { kind: 'environment' as const, environmentId: 'checkout' };
+            const document = 'services:\n  web:\n    image: example/web\n';
+            const materializer = createDeploymentSourceMaterializationPort({
+                registry: createScmBackendRegistry([]),
+                async admit({ deploymentId }) {
+                    return { ...observer, environmentId: subject.environmentId, environmentInstanceId: subject.environmentId, deploymentId,
+                        deploymentRoot: join(mounted.happyHomeDir, 'deployments'), artifactDirectory: join(mounted.happyHomeDir, 'artifacts'),
+                        definition: { kind: 'stored', contentRevision: 1, document,
+                            composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['web'] },
+                        async assertCurrent() {} };
+                },
+            });
+            const release = await materializer.materialize({ environmentId: subject.environmentId, deploymentId: 'checkout-release' });
+            await release.commit();
+            const owner = mounted.registry.projectManagedServices;
+            // The native adapter owns the test workload's listener. The service
+            // Stop and the actual TCP Check observe the same effect.
+            const web = await owner.superviseProject({ kind: 'environment', ...target,
+                environmentId: release.environmentId, environmentInstanceId: release.environmentInstanceId,
+                deploymentId: release.deploymentId, release, composeService: 'web', serviceId: 'checkout/web',
+                specIdentity: 'web', isCurrent: () => true, releaseObservation: async () => {}, nativeEffects: { keys: [] },
+                processSpec: { mode: { kind: 'native', observationOnly: true, builtinLifecycle: {
+                    async inspect() {
+                        return { phase: listener.listening ? 'running' : 'stopped',
+                            readiness: listener.listening ? 'ready' : 'not_ready', endpoint: null };
+                    },
+                    async stop() { await closeListener(); return { status: 'stopped' }; },
+                } } },
+            });
+            const check = { checkId: 'checkout-tcp', kind: { pluginId: materialization.pluginId, localId: 'tcp' },
+                binding: { kind: 'healthCheck' as const }, config: { host: address.address, port: address.port },
+                periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 };
+            const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject, checks: [check] };
+            const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+            const enrolled = { ...definition, sourceInstanceId, sourceConfig };
+            const observerFixture = fixture(sourceConfig, undefined, undefined, enrolled);
+            observerFixture.read.mockImplementation(async ({ sourceInstanceId: requested, checkIds }) => {
+                expect(requested).toBe(sourceInstanceId);
+                expect(checkIds).toEqual([check.checkId]);
+                const result = await readTcpHealthCheckV1({ ...check.config, observer, vantage: 'sameMachine' }, {
+                    signal: observerFixture.context.signal, now: observerFixture.now,
+                });
+                return [{ checkId: check.checkId, result }];
+            });
+            const readHistory = async () => {
+                const results = await readHealthResultProjectionsForSources(observerFixture.kv, [sourceInstanceId],
+                    observerFixture.context.signal);
+                return results.get(sourceInstanceId);
+            };
+            const observe = async (time: number) => {
+                observerFixture.clock(time);
+                await observerFixture.cycle();
+                expect(observerFixture.errors).toEqual([]);
+            };
+
+            const startedAt = Date.now() - check.periodMs;
+            await observe(startedAt);
+            expect(await readHistory()).toMatchObject({
+                source: { sourceInstanceId, subject },
+                projection: { checks: [{ checkId: check.checkId, result: { status: 'up', observedAt: startedAt } }] },
+            });
+            const scope = { kind: 'environment' as const, environmentId: subject.environmentId };
+            const executor = createActionExecutor({
+                machineServiceScope: async () => scope,
+                machineServiceControl: createMachineServiceControlAction({
+                    directMachineId: target.machineId, serverId: target.serverId,
+                    callMachineAction: async () => { throw new Error('Native Stop must stay on the admitted Machine'); },
+                    admit: async () => null, assertCurrent: async () => {},
+                    canControlEnvironment: async (_serverId, environmentId) => {
+                        expect(environmentId).toBe(subject.environmentId);
+                        return true;
+                    },
+                }),
+            });
+            const stopped = await executor.execute(MACHINE_SERVICE_CONTROL_ACTION_ID, {
+                ...target, serviceId: web.serviceId, expectedGeneration: web.instanceId, operation: 'stop',
+            }, { surface: 'ui', authority: 'present_user', serverId: target.serverId,
+                operationAcceptance: { actionId: MACHINE_SERVICE_CONTROL_ACTION_ID, operationId: 'checkout-stop', accept() {} },
+            });
+            expect(stopped).toMatchObject({ ok: true, result: { kind: 'observed', state: 'stopped', serviceId: web.serviceId } });
+            expect(owner.machineServiceRows.read(web)).toMatchObject({ state: 'stopped', health: { expectedDown: 'stop' } });
+
+            expect(await readHistory(), 'Stop preserves the bound Check checkpoint').toMatchObject({
+                source: { sourceInstanceId, subject },
+                projection: { checks: [{ checkId: check.checkId, result: { status: 'up', observedAt: startedAt } }] },
+            });
+
+            const stoppedAt = startedAt + check.periodMs;
+            await observe(stoppedAt);
+            expect(await readHistory()).toMatchObject({
+                source: { sourceInstanceId, subject },
+                projection: { checks: [{ checkId: check.checkId,
+                    result: { status: 'down', observedAt: stoppedAt },
+                    recentResults: expect.arrayContaining([
+                        expect.objectContaining({ status: 'up', observedAt: startedAt }),
+                        expect.objectContaining({ status: 'down', observedAt: stoppedAt }),
+                    ]),
+                    history: { uptimePercent: 50 },
+                }] },
+            });
+        } finally {
+            if (listener.listening) await closeListener();
+            await mounted.dispose();
+        }
+    });
+
     it('keeps the failed and recovered manual Key flow results after reopening', async () => {
         const subject = { kind: 'environment', environmentId: 'batch-sqlite' } as const;
         const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
