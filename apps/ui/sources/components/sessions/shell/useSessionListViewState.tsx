@@ -1921,16 +1921,16 @@ export function useSessionListViewStateFromPaneState(
     const sectionByGroupKey = React.useMemo(() => new Map(organizationListViewState.sections.map(section => [
         buildSessionSectionGroupKey(section.address), section,
     ])), [organizationListViewState.sections]);
-    // Sections whose rows this view draws; the facts change identity only when that set changes.
+    // A closed Folder still belongs to the filtered view. Read membership before disclosure.
     const sectionGroupKeysWithRowsSignature = React.useMemo(() => {
         const keys = new Set<string>();
-        for (const item of renderedListItems) {
+        for (const item of renderModels.selectionScopeListItems) {
             if (item.type === 'session' && item.groupKind === 'folder' && item.folderId && item.serverId) {
                 keys.add(buildSessionSectionGroupKey({ serverId: item.serverId, sectionId: item.folderId }));
             }
         }
         return [...keys].sort().join('\n');
-    }, [renderedListItems]);
+    }, [renderModels.selectionScopeListItems]);
     const sectionFactsByGroupKey = React.useMemo(() => {
         const sections = organizationListViewState.sections;
         const membership = projectSessionFolderSubtreeMembership(sections,

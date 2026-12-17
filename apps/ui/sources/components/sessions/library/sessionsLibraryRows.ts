@@ -21,7 +21,7 @@ export type SessionsLibraryRow = Readonly<{
     treeLevel: number;
 }>;
 
-type SessionsLibraryGroup = Readonly<{ key: string; title: string }>;
+type SessionsLibraryGroup = Readonly<{ key: string; title: string; count: number }>;
 type SessionsLibraryProjectHeaders = Pick<SessionListProjectHeaderViewModelState, 'projectHeaderViewModelByGroupKey' | 'projectDisplayByKey'>;
 type SessionsLibraryProjection = Readonly<{
     rows: readonly SessionsLibraryRow[];
@@ -64,6 +64,11 @@ export function projectSessionsLibraryRows(
         return row;
     };
     const finish = (visible: readonly SessionsLibraryRow[]): SessionsLibraryProjection => {
+        for (const row of visible) {
+            if (row.item.type !== 'session') continue;
+            const group = groups.get(row.groupKey);
+            if (group) group.count += 1;
+        }
         const sharedGroups = retainKeyedRows(previous?.groups, [...groups.values()], group => group.key);
         const sharedRows = previous?.rows.length === visible.length && visible.every((row, index) => previous.rows[index] === row)
             ? previous.rows : visible;
@@ -75,7 +80,7 @@ export function projectSessionsLibraryRows(
         return { rows: sharedRows, rowsByKey: sharedRows === previous?.rows ? previous.rowsByKey : rowsByKey,
             parentKeysByRow, groups: sharedGroups, hasFolderRows: visible.some(row => row.item.type === 'header') };
     };
-    const groups = new Map<string, { key: string; title: string }>();
+    const groups = new Map<string, { key: string; title: string; count: number }>();
     const foldersByHome = new Map<string, Map<string, SessionsLibraryRow>>();
     let groupKey = '';
     let projectTitle: string | null = null;
@@ -102,7 +107,7 @@ export function projectSessionsLibraryRows(
             projectTitle = item.headerKind === 'project'
                 ? projectHeaderViewModelByGroupKey.get(groupKey)?.displayTitle ?? item.title
                 : null;
-            groups.set(groupKey, { key: groupKey, title: projectTitle ?? item.title });
+            groups.set(groupKey, { key: groupKey, title: projectTitle ?? item.title, count: 0 });
             continue;
         }
         if ((item.type !== 'session' && item.type !== 'workflow_run') || isSessionListShortcutOccurrence(item)) continue;

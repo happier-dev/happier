@@ -39,6 +39,8 @@ describe('Sessions library Project labels', () => {
         const childRow = grouped.rows.find(row => row.item.type === 'header' && row.item.folderId === child.id);
         expect(childRow?.item).toMatchObject({ title: 'Deploy' });
         expect(grouped.rows.find(row => row.item.type === 'workflow_run')?.parentKey).toBe(childRow?.key);
+        expect(grouped.groups).toEqual([{ key: buildSessionSectionGroupKey({ serverId, sectionId: root.id }),
+            title: 'Release', count: 0 }]);
     });
 
     it('keeps only the effective nested Project ancestry when the filed report is the only match', () => {
@@ -62,7 +64,7 @@ describe('Sessions library Project labels', () => {
         });
         const record = createSessionListRenderableSessionFixture({ id: 'report', manager: { sessionId: 'lead' } });
         const readSession = (_serverId: string, sessionId: string) => sessionId === 'report' ? record : null;
-        const { rows } = projectSessionsLibraryRows(folders.items, readSession, false, NO_HEADERS, folders, true, true);
+        const { rows, groups } = projectSessionsLibraryRows(folders.items, readSession, false, NO_HEADERS, folders, true, true);
         const release = rows.find(row => row.item.type === 'header' && row.item.folderId === root.id);
         const child = rows.find(row => row.item.type === 'header' && row.item.folderId === hotfix.id);
         const filed = rows.find(row => row.item.type === 'session');
@@ -71,6 +73,7 @@ describe('Sessions library Project labels', () => {
         expect(child?.parentKey).toBe(release?.key);
         expect(filed?.parentKey).toBe(child?.key);
         expect(filed?.groupKey).toBe(project.groupKey);
+        expect(groups.find(group => group.key === project.groupKey)).toEqual({ key: project.groupKey, title: 'Storefront', count: 1 });
         expect(filed?.folder).toMatchObject({ assignedFolder: { serverId, folderId: other.id }, withLead: true });
         expect(filed?.folder?.path.map(segment => segment.title)).toEqual(['Release', 'Hotfix']);
     });
@@ -88,7 +91,7 @@ describe('Sessions library Project labels', () => {
         const { rows, groups } = projectSessionsLibraryRows(listItems, () => null, false, headers);
 
         expect(rows[0]?.projectTitle).toBe('Storefront');
-        expect(groups).toEqual([{ key: 'project', title: 'Storefront' }]);
+        expect(groups).toEqual([{ key: 'project', title: 'Storefront', count: 1 }]);
     });
 
     it('names the Session’s own Project when it sits under a Section, in both Group by modes', () => {

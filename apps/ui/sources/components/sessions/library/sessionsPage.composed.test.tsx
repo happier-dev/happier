@@ -44,10 +44,10 @@ function serveEmptyRunWindow(request: ServedHomeRequest, accountId: string): Res
     return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
 }
 
-function record(id: string, active: boolean, manager?: { sessionId: string }) {
+function record(id: string, active: boolean, manager?: { sessionId: string }, flavor?: 'claude' | 'codex') {
     return { ...createPlainSessionCurrentProjectionRecordFixture({
         id, active, activeAt: Date.now(), manager,
-        metadata: { name: id, path: '/repo', homeDir: '/home/dev', host: 'dev' },
+        metadata: { name: id, path: '/repo', homeDir: '/home/dev', host: 'dev', ...(flavor ? { flavor } : {}) },
     }), viewer: id === 'earlier' ? createSessionViewerFixture({ attention:
         addSessionPersonalAttentionReasonV1(QUIET_SESSION_PERSONAL_ATTENTION_V1, 'manual'),
     }) : createSessionViewerFixture() };
@@ -777,6 +777,8 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
 
 it('folds a Folder in the sidebar and unfolds the same Folder through the Sessions route', async () => {
     const { SESSION_ORGANIZATION_SNAPSHOT_VERSION } = await import('@happier-dev/protocol/sessions/organization/constants');
+    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const outsideHint = 'session-folder-header-project-section:outside-view';
     const folder = (folderId: string, name: string, parentFolderId: string | null) => ({
         folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId, sortKey: null,
         display: { t: 'plain', v: { name, icon: null } }, archivedAt: null, createdAt: 1, updatedAt: 1,
@@ -801,7 +803,7 @@ it('folds a Folder in the sidebar and unfolds the same Folder through the Sessio
             }
             if (request.path === '/v2/sessions/query' || request.path === '/v2/sessions' || request.path === '/v2/sessions/active') {
                 return Response.json(createSessionListSourceFixture({
-                    sessions: [record('filed-session', true)], hasNext: false, nextCursor: null,
+                    sessions: [record('filed-session', true, undefined, 'claude'), record('unfiled-session', true, undefined, 'codex')], hasNext: false, nextCursor: null,
                     attentionNextCursor: null, attentionHasNext: false,
                 }));
             }
@@ -867,7 +869,14 @@ it('folds a Folder in the sidebar and unfolds the same Folder through the Sessio
                     .toMatchObject({ ok: true });
             });
         };
+        const requestsSeen = () => homes.httpRequests.map(({ home, method, path, accountId }) => ({
+            home, method, path, accountId,
+        }));
         try {
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent().split(/\s+/)).toContain('filed-session');
+                expect(screen.getTextContent()).toContain('unfiled-session');
+            });
             await invoke(t('common.collapse'));
             const changes = changedKeys();
             expect(changes).toHaveLength(1);
@@ -877,6 +886,9 @@ it('folds a Folder in the sidebar and unfolds the same Folder through the Sessio
                 expect(screen.findHostByTestId('session-folder-header-release-folder'), screen.getTextContent()).not.toBeNull();
                 expect(folderCommands(t('common.expand'))).toHaveLength(1);
             });
+            expect(screen.findHostByTestId('session-folder-header-project-section')).not.toBeNull();
+            expect.soft(screen.findHostByTestId(outsideHint),
+                'a Session inside a closed Folder is still in the view').toBeNull();
             // Keep the sidebar mounted and data-active while the Sessions destination opens beside it.
             await screen.update(tree('both'));
             await waitForHomeGovernance(async () => {
@@ -885,11 +897,20 @@ it('folds a Folder in the sidebar and unfolds the same Folder through the Sessio
                 expect(screen.root.findAll(node => typeof node.type === 'string'
                     && typeof node.props.testID === 'string'
                     && node.props.testID.startsWith('sessions-library-row:header:')
-                    && node.props.testID.includes('release-folder')), screen.getTextContent()).not.toHaveLength(0);
+                    && node.props.testID.includes('release-folder')), JSON.stringify({
+                    screen: screen.getTextContent(), requests: requestsSeen(),
+                })).not.toHaveLength(0);
                 expect(homes.httpRequests.some(request =>
                     request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST' && request.accountId === 'folders',
                 )).toBe(true);
             });
+            const collection = screen.findHostByTestId('sessions-library:collection');
+            const sectionHeadings = collection?.findAll(node =>
+                typeof node.type === 'string' && node.props['aria-label'] === 'Project section') ?? [];
+            expect(sectionHeadings).toHaveLength(1);
+            const sectionCount = sectionHeadings[0]!.findAll(node => typeof node.type === 'string')
+                .flatMap(node => node.children.filter(child => typeof child === 'string' && /^\d+$/.test(child)));
+            expect.soft(sectionCount, 'the Sessions group counts the filed Session while its Folder is closed').toEqual(['1']);
             expect(screen.findHostByTestId('sessions-library:retry')).toBeNull();
             expect(screen.findHostByTestId('sessions-library-row:' + row)).toBeNull();
             expect(folderCommands(t('common.expand')), 'the Library and sidebar show one command for the same Folder').toHaveLength(1);
@@ -901,6 +922,27 @@ it('folds a Folder in the sidebar and unfolds the same Folder through the Sessio
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('sessions-library-row:' + row)).not.toBeNull());
             expect(collapsedGroupsState.readAll()[key!]).toBe(false);
             expect(changedKeys()).toEqual(before[key!] === false ? [] : [key]);
+
+            await screen.update(tree('sidebar'));
+            const agent = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-folder-header-release-folder')).not.toBeNull());
+            await act(async () => {
+                expect(await executor.execute('session.list.view.set', {
+                    filters: { agents: { include: [agent], exclude: [] } },
+                }, context)).toMatchObject({ ok: true });
+            });
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId(outsideHint), screen.getTextContent()).not.toBeNull();
+                expect(screen.getTextContent().split(/\s+/)).not.toContain('filed-session');
+                expect(screen.getTextContent()).toContain('unfiled-session');
+            });
+            await act(async () => {
+                expect(await executor.execute('session.list.view.reset', {}, context)).toMatchObject({ ok: true });
+            });
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId(outsideHint)).toBeNull();
+                expect(screen.getTextContent().split(/\s+/)).toContain('filed-session');
+            });
         } finally {
             await screen.unmount();
             for (const key of changedKeys()) {
