@@ -390,13 +390,12 @@ describe('mounted native and hosted host reads', () => {
             comparisonCapture: { cwd, source: originalSource }, previousRoundContext: { scope: 'new_commits' },
         }, { reviewRecords: records, startedAt: 3, comparisonTarget: target,
             captureComparison: async request => {
-                if (request.source.kind === 'revisionRange') {
-                    expect(request.source).toEqual(source);
-                    return comparison;
-                }
+                expect(request.source).toEqual(source);
+                return comparison;
+            },
+            readPullRequestHead: async request => {
                 expect(request.source).toEqual({ kind: 'pullRequest', locator: { providerId: 'github', repository: 'owner/repo', number: 17 } });
-                return { ...comparison, source: { ...originalSource, locator: { ...originalSource.locator, headOid: source.headOid } },
-                    freshness: 'current' };
+                return source.headOid;
             },
             readHistory: async request => {
                 expect(request.revisionRange).toEqual(source);

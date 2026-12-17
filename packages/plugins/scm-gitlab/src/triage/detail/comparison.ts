@@ -26,7 +26,7 @@ export async function readGitlabComparisonPage(
     token: request.continuation, origin: admitted.route.origin, limit: request.limit, provenance,
   });
   const previous = frontier?.comparison;
-  if (request.continuation !== undefined && previous === undefined) return { kind: 'unavailable',
+  if (request.continuation !== undefined && (request.comparison === 'head' || previous === undefined)) return { kind: 'unavailable',
     failure: { class: 'unsupportedContract', code: 'gitlab-detail-continuation-unreadable' } };
 
   const captured = await readGitlabComparisonMetadata(admitted.route, request.localRef.collisionScope, admitted.dependencies);
@@ -37,6 +37,7 @@ export async function readGitlabComparisonPage(
     failure: { class: 'unsupportedContract', code: 'gitlab-detail-input-invalid' } };
   const locator = { providerId: 'gitlab' as const,
     repository: buildGitlabComparisonRepositoryKey(admitted.route.origin, admitted.route.repositoryKey), number };
+  if (request.comparison === 'head') return { kind: 'pullRequestHead', locator, headOid: captured.value.headOid };
   const base: ComparisonPage = { kind: 'changedFiles', rows: [], omittedRowCount: 0, projectionTruncated: false,
     comparison: { locator, ...(captured.value.url ? { url: captured.value.url } : {}),
       ...(captured.value.title ? { title: captured.value.title } : {}),

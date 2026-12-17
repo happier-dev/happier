@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FileChangeKind, ScmComparison, ScmComparisonSource } from '@happier-dev/protocol';
+import { ScmPullRequestHeadEvidenceV1Schema } from '@happier-dev/protocol/scm/comparison';
 import type { GitComparisonFile } from './readGitComparisonFiles';
 
 export type PullRequestComparisonSourceAction = NonNullable<Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator']['sourceAction']>;
@@ -9,16 +10,17 @@ export type PullRequestComparisonSourceAction = NonNullable<Extract<ScmCompariso
 export type ReadPullRequestComparisonPage = (input: Readonly<{
   sourceAction: PullRequestComparisonSourceAction;
   continuation?: string;
+  projection?: 'head';
 }>) => Promise<unknown>;
 
 export function createPullRequestComparisonPageReader(
   execute: (action: PullRequestComparisonSourceAction['action'], input: Record<string, unknown>) => Promise<unknown>,
 ): ReadPullRequestComparisonPage {
-  return async ({ sourceAction, continuation }) => {
+  return async ({ sourceAction, continuation, projection }) => {
     const input = sourceAction.input;
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Pull-request source Action requires object input');
     const selectedInput = Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'continuation'));
-    return await execute(sourceAction.action, { ...selectedInput, comparison: true, ...(continuation ? { continuation } : {}) });
+    return await execute(sourceAction.action, { ...selectedInput, comparison: projection ?? true, ...(continuation ? { continuation } : {}) });
   };
 }
 
@@ -42,6 +44,22 @@ const PageSchema = z.looseObject({
     content: z.enum(['complete', 'incomplete']), reasons: z.array(z.string()), failure: z.optional(z.unknown()),
   }),
 });
+
+type PullRequestLocator = Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator'];
+function matchesPullRequestLocator(expected: PullRequestLocator, actual: Pick<PullRequestLocator, 'providerId' | 'repository' | 'number'>): boolean {
+  return expected.providerId === actual.providerId && expected.repository === actual.repository && expected.number === actual.number;
+}
+
+/** Read only the live head through the same trusted source Action used by comparison capture. */
+export async function readPullRequestComparisonHead(input: Readonly<{
+  source: Extract<ScmComparisonSource, { kind: 'pullRequest' }>; readPage?: ReadPullRequestComparisonPage;
+}>) {
+  const { locator } = input.source;
+  if (!locator.sourceAction || !input.readPage) return null;
+  const observation = ScmPullRequestHeadEvidenceV1Schema.safeParse(await input.readPage({ sourceAction: locator.sourceAction, projection: 'head' }));
+  if (!observation.success || !matchesPullRequestLocator(locator, observation.data.locator)) return null;
+  return observation.data;
+}
 
 type HostedFile = GitComparisonFile;
 type HostedComparison = Readonly<{ before?: string; after?: string; pullRequest?: ScmComparison['pullRequest']; files: readonly HostedFile[];
@@ -96,8 +114,7 @@ export async function readPullRequestComparison(input: Readonly<{
       const page = PageSchema.parse(await input.readPage({ sourceAction: input.source.locator.sourceAction, ...(continuation ? { continuation } : {}) }));
       const facts = page.comparison;
       if (!facts.locator) reasons.push('Pull-request source did not attest the selected locator');
-      else if (facts.locator.providerId !== input.source.locator.providerId
-        || facts.locator.repository !== input.source.locator.repository || facts.locator.number !== input.source.locator.number) {
+      else if (!matchesPullRequestLocator(input.source.locator, facts.locator)) {
         reasons.push('Pull-request source locator does not match the selected comparison'); break;
       }
       if (!before) {

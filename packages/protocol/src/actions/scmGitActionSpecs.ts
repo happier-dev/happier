@@ -34,8 +34,8 @@ import {
 import {
   ScmDiffSummaryGenerateInputSchema,
   ScmDiffSummaryGenerateOutputSchema,
-  createScmComparisonCaptureInputSchema,
-  ScmComparisonCaptureOutputSchema,
+  createScmComparisonCaptureActionInputSchema,
+  ScmComparisonCaptureActionOutputSchema,
 } from '../scm/diffSummary.js';
 import {
   ScmRepositoryCloneInputSchema,
@@ -175,7 +175,7 @@ export type ScmRemotePushActionInput = z.infer<typeof ScmRemotePushActionInputSc
 const SessionScmStatusInputSchema = lazyZodSchema(() => z.extend(scm.ScmStatusSnapshotRequestSchema, {
   sessionId: z.optional(SessionTargetV1Schema),
 }));
-const SessionScmComparisonCaptureInputSchema = lazyZodSchema(() => createScmComparisonCaptureInputSchema(SessionTargetV1Schema));
+const SessionScmComparisonCaptureInputSchema = lazyZodSchema(() => createScmComparisonCaptureActionInputSchema(SessionTargetV1Schema));
 const SessionScmPullInputSchema = lazyZodSchema(() => z.extend(scm.ScmRemoteRequestSchema, {
   sessionId: z.optional(SessionTargetV1Schema),
 }));
@@ -1507,7 +1507,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
   ScmActionSpecDefinition<'scm.hostingRepository.get', typeof ScmHostingRepositoryGetRequestV1Schema, typeof ScmHostingRepositoryGetResponseV1Schema>,
   ScmActionSpecDefinition<'scm.hostingRepository.describePublishTargets', typeof ScmHostingRepositoryDescribePublishTargetsRequestSchema, typeof ScmHostingRepositoryDescribePublishTargetsResponseSchema>,
   ScmActionSpecDefinition<'scm.hostingRepository.publish', typeof ScmHostingRepositoryPublishRequestSchema, typeof ScmHostingRepositoryPublishResponseSchema>,
-  ScmActionSpecDefinition<'scm.diffSummary.capture', typeof SessionScmComparisonCaptureInputSchema, typeof ScmComparisonCaptureOutputSchema>,
+  ScmActionSpecDefinition<'scm.diffSummary.capture', typeof SessionScmComparisonCaptureInputSchema, typeof ScmComparisonCaptureActionOutputSchema>,
   ScmActionSpecDefinition<'scm.diffSummary.draftPullRequest', typeof ScmDiffSummaryGenerateInputSchema, typeof ScmDiffSummaryGenerateOutputSchema>,
   ScmActionSpecDefinition<'scm.diffSummary.generate', typeof ScmDiffSummaryGenerateInputSchema, typeof ScmDiffSummaryGenerateOutputSchema>,
 ] = lazyActionSpecArray(() => [
@@ -1797,7 +1797,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'capture'], visibility: 'canonical' }] },
     sideEffectClass: 'read',
     inputSchema: SessionScmComparisonCaptureInputSchema,
-    outputSchema: ScmComparisonCaptureOutputSchema,
+    outputSchema: ScmComparisonCaptureActionOutputSchema,
     inputHints: { title: 'Capture comparison', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },

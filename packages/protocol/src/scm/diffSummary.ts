@@ -4,7 +4,7 @@ import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js'
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 import { ScmBackendPreferenceSchema } from './backendIdentity.js';
-import { ScmComparisonSchema, ScmComparisonSourceSchema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
+import { ScmComparisonSchema, ScmComparisonSourceSchema, ScmPullRequestHeadEvidenceV1Schema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundBindingV1.js';
 import { ReviewLaunchFailureSchema } from '../reviews/reviewLaunchFailure.js';
 import { ReviewPublicationEvidenceSchema } from '../reviews/reviewPublicationEvidence.js';
@@ -132,19 +132,28 @@ export type ScmDiffSummaryGenerateInput =
 
 /** Capture current evidence, or read an exact retained comparison without model admission. */
 // Retain concrete identity for shared Control input JSON Schema references.
-export function createScmComparisonCaptureInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
+const ScmComparisonIndexProjectionSchema = lazyZodSchema(() => z.strictObject({ kind: z.literal('index'),
+  cursor: z.optional(z.number().check(z.int(), z.nonnegative())),
+  limit: z.optional(z.number().check(z.int(), z.positive())),
+  path: z.optional(z.string().check(z.minLength(1))),
+}));
+const ScmComparisonActionProjectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ScmComparisonIndexProjectionSchema, z.strictObject({ kind: z.literal('pullRequestHead') }),
+]));
+
+function createScmComparisonRequestSchema<TSessionId extends z.ZodMiniType,
+  TProjection extends z.ZodMiniType<z.infer<typeof ScmComparisonActionProjectionSchema>>>(sessionId: TSessionId, projection: TProjection) {
   return z.strictObject({
     cwd: z.string().check(z.minLength(1)), sessionId: z.optional(sessionId),
     comparisonId: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
-    projection: z.optional(z.strictObject({ kind: z.literal('index'),
-      cursor: z.optional(z.number().check(z.int(), z.nonnegative())),
-      limit: z.optional(z.number().check(z.int(), z.positive())),
-      path: z.optional(z.string().check(z.minLength(1))),
-    })),
+    projection: z.optional(projection),
     backendPreference: z.optional(ScmBackendPreferenceSchema), source: z.optional(ScmDiffSummarySourceSchema),
     turnId: z.optional(z.string().check(z.minLength(1))), checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
     turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
   }).check(z.superRefine((value, ctx) => {
+    if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
+      ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
+    }
     if (value.comparisonId && !value.source) return;
     const { comparisonId: _comparisonId, projection: _projection, ...selectors } = value;
     // Public selectors are resolved by Action admission before this same check sees a concrete Session.
@@ -155,6 +164,17 @@ export function createScmComparisonCaptureInputSchema<TSessionId extends z.ZodMi
     }
   }));
 }
+export function createScmComparisonCaptureInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
+  return createScmComparisonRequestSchema(sessionId, ScmComparisonIndexProjectionSchema);
+}
+
+export function createScmComparisonCaptureActionInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
+  return createScmComparisonRequestSchema(sessionId, ScmComparisonActionProjectionSchema);
+}
+
+export const ScmComparisonCaptureActionInputSchema = lazyZodSchema(() => createScmComparisonCaptureActionInputSchema(z.string().check(z.minLength(1))));
+export type ScmComparisonCaptureActionInput = z.infer<typeof ScmComparisonCaptureActionInputSchema>;
+
 export const ScmComparisonCaptureInputSchema = lazyZodSchema(() => createScmComparisonCaptureInputSchema(z.string().check(z.minLength(1))));
 export type ScmComparisonCaptureInput = z.infer<typeof ScmComparisonCaptureInputSchema>;
 
@@ -482,6 +502,11 @@ export const ScmComparisonCaptureOutputSchema = lazyZodSchema(() => z.discrimina
     failureCause: z.optional(ActionFailureCauseV1Schema), effectAttempted: z.optional(z.boolean()) }),
 ]));
 export type ScmComparisonCaptureOutput = z.infer<typeof ScmComparisonCaptureOutputSchema>;
+
+export const ScmComparisonCaptureActionOutputSchema = lazyZodSchema(() => z.union([
+  ScmComparisonCaptureOutputSchema,
+  z.strictObject({ success: z.literal(true), observation: z.nullable(ScmPullRequestHeadEvidenceV1Schema) }),
+]));
 
 export type ScmDiffSummaryCacheSource = Readonly<{ kind: 'comparison'; comparisonId: string }>;
 export type ScmDiffSummaryResolvedSelectorInput = Readonly<{ catalogId?: string; label?: string }>;

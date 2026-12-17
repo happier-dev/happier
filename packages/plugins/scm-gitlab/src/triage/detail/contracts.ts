@@ -1,3 +1,4 @@
+import { ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/protocol/scm/comparison';
 /**
  * The source-native GitLab detail Action contracts.
  *
@@ -369,7 +370,7 @@ export type GitlabPipelinesResultV1 = ReturnType<typeof GitlabPipelinesResultV1S
 
 export const GitlabChangesInputV1Schema = defineProtocolObject({
   ...pagedPlaneFields,
-  comparison: defineProtocolLiteral(true).optional(),
+  comparison: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral('head')]).optional(),
 }, { policy: 'closed' });
 export type GitlabChangesInputV1 = ReturnType<typeof GitlabChangesInputV1Schema.parse>;
 
@@ -442,6 +443,7 @@ const DiffLimitStatusSchema = defineProtocolUnion([
 ]);
 
 export const GitlabChangesResultV1Schema = defineProtocolUnion([
+  ScmPullRequestHeadEvidenceV1ProtocolSchema,
   // The evidence arm is the existing forge-neutral host page contract. The
   // source-native display arm below remains a metadata-only read.
   defineProtocolObject({

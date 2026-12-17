@@ -80,10 +80,20 @@ default. Valid repository output larger than 4 MiB remains readable; an explicit
 command budget or `HAPPIER_SCM_MAX_OUTPUT_BYTES` still applies when configured.
 Captured Review uses its existing paged file-index projection to respect the
 socket response boundary without rejecting a large comparison wholesale.
-Review start and round preparation share that bounded projection. Patch bodies
-remain readable by the retained comparison identity; when even the file index
-spans pages, the admitted Review marks its projected inventory incomplete and
-reports how many captured files it includes rather than claiming full coverage.
+Initial and full-round Review preparation can carry one bounded projection.
+When the file index spans pages, that projection reports the displayed and
+captured file counts. Patch bodies remain readable by the retained comparison
+identity.
+
+In unreleased 0.3, **Review new commits** resolves its stored path scope across
+all retained index pages before admitting the round. Missing page coverage or
+an incomplete Git path enumeration makes the baseline unavailable. Missing
+patch bodies still allow the Review when Git established the complete path
+inventory. The prepared comparison stays bounded. The selected paths come
+from all pages, while file evidence remains readable by comparison identity.
+The admitted pull request source reads the current head without opening the
+provider's changed-file pages. Ancestry and scope use the exact retained
+revision range. A Workflow retry reuses that range and its captured index.
 
 Credentialed push uses a host-private Git metadata view: object identities,
 references and push configuration are data, while repository/include/attributes

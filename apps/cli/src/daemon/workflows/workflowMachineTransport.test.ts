@@ -326,6 +326,9 @@ describe('Workflow Run native Machine admission', () => {
           localActionContext(attempt),
         );
       const comparisonInput = { cwd: root, source: { kind: 'workingTree' } };
+      const headInput = { cwd: root, projection: { kind: 'pullRequestHead' }, source: { kind: 'pullRequest',
+        locator: { providerId: 'github', repository: 'acme/reviews', number: 7 },
+      } };
       const comparisonRequest = (targetMachineId = machineId, input: unknown = comparisonInput, defaultSessionId?: string) => createTargetedActionRpcRequestV1(input,
         { kind: 'machine', machineId: targetMachineId, project: { machineId: targetMachineId, directory: root } }, { defaultSessionId });
       const compare = (callerRunId: string, targetMachineId = machineId, input?: unknown,
@@ -413,6 +416,9 @@ describe('Workflow Run native Machine admission', () => {
           context: { ...buildWorkflowActionContext({ runId, authorization: { admittedPermissionCeiling: 'default',
             principal: { kind: 'host' } } }, requesterWorkAttributionV1), defaultSessionId: 'origin-session' } }))
           .toMatchObject({ success: true, comparison: { inventory: { files: [expect.objectContaining({ path: 'review.txt' })] } } });
+        // An unavailable provider port still reaches the admitted SCM owner.
+        // Its metadata read spends the same Run admission as ordinary capture.
+        expect(await compare(runId, machineId, headInput)).toEqual({ success: true, observation: null });
         expect(nativePreparations).toBe(0);
         memberFolderAvailable = false;
         expect(ScmComparisonCaptureOutputSchema.parse(await compare(runId))).toMatchObject({
@@ -448,6 +454,7 @@ describe('Workflow Run native Machine admission', () => {
         });
         expect(runStarts).toBe(1);
         expect(await compare(runId)).toMatchObject({ errorCode: 'machine_manage_required', effectAttempted: false });
+        expect(await compare(runId, machineId, headInput)).toMatchObject({ errorCode: 'machine_manage_required', effectAttempted: false });
       }
       currentRun = false;
       expect(await compare(runId)).toMatchObject({ errorCode: 'project_requester_credentials_unavailable' });

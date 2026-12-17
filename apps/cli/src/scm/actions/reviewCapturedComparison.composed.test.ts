@@ -1,5 +1,6 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -15,17 +16,21 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
 import type { AgentExecutionRunEvent, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
-import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
+import { ScmComparisonCaptureActionInputSchema, ScmComparisonCaptureActionOutputSchema, ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import type { ScmComparison, ScmComparisonSource } from '@happier-dev/protocol/scm/comparison';
 import { ScmLogListRequestSchema, ScmLogListResponseSchema, type ScmLogListRequest } from '@happier-dev/protocol/scm';
 import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewPreparedRoundV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { prepareReviewHumanRoundV1, prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { readBundledPluginManifestInput } from '@/plugins/projection/registry/builtIn/manifestFile';
+import { createHostScmCommandRunner, runWithScmCommandRunner } from '@/scm/runtime';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { executeScmActionOperation } from './executeScmActionOperation';
+import { createPullRequestComparisonPageReader, readPullRequestComparisonHead, type ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { projectCapturedComparison } from '../comparisons/projectCapturedComparison';
 import { captureScmComparison, deleteCapturedScmComparison, readCapturedScmComparison } from '../comparisons/captureScmComparison';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
@@ -41,7 +46,7 @@ import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints/refs';
 import { retainRepositoryCheckpointTurnEvidence } from '@/scm/checkpoints/sessionEvidence';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { getGithubTriageEntry } from '../../../../../packages/plugins/scm-github/src/triage/operations.js';
-import { listGithubChangedFiles } from '../../../../../packages/plugins/scm-github/src/triage/detailOperations.js';
+import * as githubModule from '../../../../../packages/plugins/scm-github/src/activate.js';
 import { encodeGithubTriageConfiguration } from '../../../../../packages/plugins/scm-github/src/triage/configuration.js';
 import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts.js';
@@ -104,15 +109,16 @@ describe('Review captured comparison transport', () => {
       return git('rev-parse', 'HEAD');
     };
     let liveHead = baseOid;
-    const capture = async (input: Parameters<typeof captureScmComparison>[0]) => {
-      const { comparison } = await captureScmComparison({ ...input, sessionId,
-        readPullRequestComparisonPage: async () => ({ kind: 'changedFiles', rows: ['first.txt', 'unchanged.txt'].map(path => ({
+    const readPullRequestComparisonPage: ReadPullRequestComparisonPage = async ({ projection }) => projection === 'head'
+      ? { kind: 'pullRequestHead', locator, headOid: liveHead }
+      : { kind: 'changedFiles', rows: ['first.txt', 'unchanged.txt'].map(path => ({
           path, status: 'added' as const, diffAvailable: true, evidence: { state: 'available' as const, patch: `@@ -0,0 +1 @@\n+${path}\n` },
         })), omittedRowCount: 0, projectionTruncated: false,
           comparison: { locator, beforeOid: baseOid, baseOid, headOid: liveHead, totalFileCount: 2, enumeratedFileCount: 2,
             freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
-        }),
-      });
+        };
+    const capture = async (input: Parameters<typeof captureScmComparison>[0]) => {
+      const { comparison } = await captureScmComparison({ ...input, sessionId, readPullRequestComparisonPage });
       captures.add(comparison.id);
       return comparison;
     };
@@ -134,6 +140,8 @@ describe('Review captured comparison transport', () => {
           if (!retained) throw new Error('Expected the retained comparison');
           return retained.comparison;
         },
+        readPullRequestHead: async ({ source: live }: { source: Extract<ScmComparisonSource, { kind: 'pullRequest' }> }) =>
+          (await readPullRequestComparisonHead({ source: live, readPage: readPullRequestComparisonPage }))?.headOid ?? null,
         readHistory: async (input: ScmLogListRequest) => ScmLogListResponseSchema.parse(await executeScmActionOperation({
           actionId: 'scm.log.list', input, workingDirectory: cwd, registry: createScmBackendRegistry([createGitBackend()]),
         })),
@@ -146,18 +154,60 @@ describe('Review captured comparison transport', () => {
       const another = (scope: 'all_changes' | 'new_commits' = 'new_commits') => ({
         reviewInput, reviewRound: prepared.reviewRound, comparisonCapture: { cwd, source }, previousRoundContext: { scope },
       });
+      const workflowSelectedPaths = async (round: typeof prepared.reviewRound,
+        captured: Parameters<typeof buildReviewStepsWorkflowV1>[3], current: typeof prepared) => {
+        const graph = buildReviewStepsWorkflowV1(reviewInput, round, initial, captured);
+        const materialize = (replay?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['replay']) =>
+          materializeWorkflowAcceptedSnapshotV1({ definition: graph.definition, replay, admission: { kind: 'user' },
+            context: { inputs: graph.inputs, source: { kind: 'inline' }, machineId: target.machineId,
+              executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: target.machineId, directory: cwd, checkoutRootPath: cwd } },
+              authorization: { principal: { kind: 'host' } } },
+            effects: { resolveTargetAvailability: async () => true,
+              readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+          });
+        const initialRun = await materialize();
+        if (!initialRun.ok) throw new Error(JSON.stringify(initialRun));
+        const replayRun = await materialize({ snapshot: initialRun.snapshot, reviewScope: 'new_commits' });
+        if (!replayRun.ok) throw new Error(JSON.stringify(replayRun));
+        const reviewerInput = collectWorkflowLeavesV1(replayRun.snapshot.definition)
+          .find(leaf => leaf.kind === 'action' && leaf.actionId === 'review.start');
+        if (reviewerInput?.kind !== 'action') throw new Error('Expected the materialized native reviewer');
+        const selectedPaths = await resolveWorkflowActionFieldBinding(reviewerInput.input.selectedPaths!, {
+          inputs: graph.inputs,
+          resolveResult: async producer => {
+            expect(producer.blockId).toBe('prepare');
+            return StrictJsonValueSchema.parse(current);
+          },
+          resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); },
+        });
+        expect(replayRun.snapshot.authoredDefinition).toEqual(initialRun.snapshot.authoredDefinition);
+        return selectedPaths;
+      };
       const personReview = await prepareReviewRoundV1({ reviewInput, comparison: initial,
         reviewStart: { reviewId: 'person-review', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [],
           initialState: 'completed', comparisonId: initial.id, comparisonCapture: { input: { cwd, source, comparisonId: initial.id }, target } },
       }, { ...deps, startedAt: 1 });
+      let pageRangeIndex = false;
+      const firstRangePagePaths: string[] = [];
       const executor = createActionExecutor({ reviewRecords: () => records,
         resolveApiTokenGrantSessionMachineId: async () => target.machineId,
         scmActionExecute: async request => {
           if (request.actionId === 'scm.log.list') return deps.readHistory(ScmLogListRequestSchema.parse(request.input));
           expect(request.actionId).toBe('scm.diffSummary.capture');
-          const scoped = ScmComparisonCaptureInputSchema.parse(request.input);
+          const actionInput = ScmComparisonCaptureActionInputSchema.parse(request.input);
+          if (actionInput.projection?.kind === 'pullRequestHead') return executeScmActionOperation({ actionId: request.actionId,
+            workingDirectory: cwd, input: actionInput, authorizeSession: async id => id === sessionId, readPullRequestComparisonPage });
+          const scoped = ScmComparisonCaptureInputSchema.parse(actionInput);
           const comparison = await deps.captureComparison(scoped);
-          return projectCapturedComparison({ comparison, metadata: { source: comparison.source, sourceKey: comparison.id } }, scoped.projection);
+          // Exercise the real transport projector at a one-row page boundary.
+          const projection = pageRangeIndex && comparison.source.kind === 'revisionRange' && scoped.projection
+            ? { ...scoped.projection, limit: 1 } : scoped.projection;
+          const page = projectCapturedComparison({ comparison, metadata: { source: comparison.source, sourceKey: comparison.id } }, projection);
+          if (pageRangeIndex && comparison.source.kind === 'revisionRange' && !scoped.comparisonId && page.success) {
+            expect(page.page?.nextCursor).toBe(1);
+            firstRangePagePaths.push(...page.comparison.inventory.files.map(file => file.path));
+          }
+          return page;
         },
       });
       await expect(prepareReviewRoundV1(another(), { ...deps, startedAt: 3 })).rejects.toMatchObject({ rpcErrorCode: 'no_new_commits' });
@@ -204,32 +254,7 @@ describe('Review captured comparison transport', () => {
         });
         expect(records.readMetadata(reviewId)?.subjectKind).toBe('pull_request');
         if (index === 0) {
-          const graph = buildReviewStepsWorkflowV1(reviewInput, request.reviewRound, initial, request.comparisonCapture);
-          const materialize = (replay?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['replay']) =>
-            materializeWorkflowAcceptedSnapshotV1({ definition: graph.definition, replay, admission: { kind: 'user' },
-              context: { inputs: graph.inputs, source: { kind: 'inline' }, machineId: target.machineId,
-                executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: target.machineId, directory: cwd, checkoutRootPath: cwd } },
-                authorization: { principal: { kind: 'host' } } },
-              effects: { resolveTargetAvailability: async () => true,
-                readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
-            });
-          const initialRun = await materialize();
-          if (!initialRun.ok) throw new Error(JSON.stringify(initialRun));
-          const replayRun = await materialize({ snapshot: initialRun.snapshot, reviewScope: 'new_commits' });
-          if (!replayRun.ok) throw new Error(JSON.stringify(replayRun));
-          const reviewerInput = collectWorkflowLeavesV1(replayRun.snapshot.definition)
-            .find(leaf => leaf.kind === 'action' && leaf.actionId === 'review.start');
-          if (reviewerInput?.kind !== 'action') throw new Error('Expected the materialized native reviewer');
-          const selectedPaths = await resolveWorkflowActionFieldBinding(reviewerInput.input.selectedPaths!, {
-            inputs: graph.inputs,
-            resolveResult: async producer => {
-              expect(producer.blockId).toBe('prepare');
-              return StrictJsonValueSchema.parse(prepared);
-            },
-            resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); },
-          });
-          expect(selectedPaths).toEqual(['first.txt']);
-          expect(replayRun.snapshot.authoredDefinition).toEqual(initialRun.snapshot.authoredDefinition);
+          expect(await workflowSelectedPaths(request.reviewRound, request.comparisonCapture, prepared)).toEqual(['first.txt']);
           const direct = await executor.execute('review.new_round', { reviewId: personReview.reviewRound.reviewId, scope: 'new_commits' },
             { surface: 'ui', authority: 'present_user', externalActionTarget: target, bypassApprovals: true });
           expect(direct).toMatchObject({ ok: true, result: { comparisonId: prepared.comparisonId } });
@@ -270,9 +295,50 @@ describe('Review captured comparison transport', () => {
       await expect(prepareReviewRoundV1(another(), { ...deps, startedAt: 11 }))
         .rejects.toMatchObject({ rpcErrorCode: 'no_new_commits' });
       expect((await records.read(reviewId))?.rounds).toHaveLength(4);
-      liveHead = await commit('unchanged.txt');
-      const later = await prepareReviewRoundV1(another(), { ...deps, startedAt: 12 });
-      expect(later.scmReviewScope?.selectedPaths).toEqual(['unchanged.txt']);
+      liveHead = await commit('first.txt', 'middle-excluded.txt', 'unchanged.txt');
+      pageRangeIndex = true;
+      const runGit = createHostScmCommandRunner({ isCurrent: () => true });
+      // Simulate unavailable patch bodies and a damaged raw inventory at the Git process boundary.
+      const withGitOutput = <T>(enumeration: 'complete' | 'partial', execute: () => T): T =>
+        runWithScmCommandRunner(async command => {
+          if (!command.stdoutFilePath || !command.args.includes('--raw') || !command.args.includes(liveHead)) {
+            return runGit(command);
+          }
+          if (command.args.includes('--patch')) {
+            return { success: false, stdout: '', stderr: 'fixture patch unavailable', exitCode: 1 };
+          }
+          const result = await runGit(command);
+          if (enumeration === 'partial' && result.success) {
+            const [record, path] = (await readFile(command.stdoutFilePath, 'utf8')).split('\0');
+            expect(path).toBe('first.txt');
+            await writeFile(command.stdoutFilePath, [record, path, 'invalid raw record', ''].join('\0'));
+          }
+          return result;
+        }, execute);
+      const pagedRequest = another();
+      const pagedContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'workflowRun', runId: 'paged-round' },
+        externalActionTarget: target } as const;
+      const later = await withGitOutput('complete', () => executor.execute('review.prepare_round', pagedRequest, pagedContext));
+      expect(firstRangePagePaths).toEqual(['first.txt']);
+      expect(later).toMatchObject({ ok: true, result: { scmReviewScope: { selectedPaths: ['first.txt', 'unchanged.txt'] } } });
+      expect((await records.read(reviewId))?.rounds.at(-1)).toMatchObject({ ordinal: 5, reviewedHead: liveHead });
+      if (!later.ok) throw new Error(JSON.stringify(later));
+      const admitted = ReviewPreparedRoundV1Schema.parse(later.result);
+      expect.soft(admitted.comparison?.inventory.files.map(file => file.path)).toEqual(['first.txt']);
+      expect(await workflowSelectedPaths(pagedRequest.reviewRound, pagedRequest.comparisonCapture, admitted)).toEqual(['first.txt', 'unchanged.txt']);
+      liveHead = a;
+      expect(await executor.execute('review.prepare_round', pagedRequest, pagedContext)).toEqual(later);
+      expect(firstRangePagePaths).toEqual(['first.txt']);
+      expect((await records.read(reviewId))?.rounds).toHaveLength(5);
+
+      liveHead = await commit('first.txt', 'unchanged.txt');
+      await complete(admitted.reviewRound, 13);
+      pageRangeIndex = false;
+      const partial = await withGitOutput('partial', () => executor.execute('review.prepare_round',
+        { ...another(), reviewRound: admitted.reviewRound },
+        { ...pagedContext, actionCaller: { kind: 'workflowRun', runId: 'damaged-inventory' } }));
+      expect(partial).toMatchObject({ ok: false, errorCode: 'baseline_unavailable' });
+      expect((await records.read(reviewId))?.rounds).toHaveLength(5);
     } finally {
       for (const comparisonId of captures) await deleteCapturedScmComparison({ cwd, sessionId, comparisonId });
       await rm(cwd, { recursive: true, force: true });
@@ -484,6 +550,12 @@ describe('Review captured comparison transport', () => {
       binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
       localInstanceKey: 'github.com', configuration: { v: 1, token },
     };
+    const installedManifest = normalizePluginManifestV2(readBundledPluginManifestInput({
+      manifestRelativePath: 'assets/bundled-plugin-manifests/scm-github.json',
+    }, fileURLToPath(new URL('../../../', import.meta.url))));
+    const github = await createPluginTestkit({ manifest: installedManifest, module: githubModule, services: {
+      http: http.context.services.http, connectedAccounts: http.context.services.connectedAccounts,
+    } });
     try {
       await writeFile(join(fixture.rootPath, 'unrelated.txt'), 'unrelated ambient change\n');
       runScmExecutable(fixture.rootPath, 'git', ['add', '--', 'unrelated.txt']);
@@ -499,14 +571,13 @@ describe('Review captured comparison transport', () => {
       const executor = createActionExecutor({ reviewRecords: () => records,
         resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
         scmActionExecute: async request => {
-          const result = ScmComparisonCaptureOutputSchema.parse(await executeScmActionOperation({
+          const result = ScmComparisonCaptureActionOutputSchema.parse(await executeScmActionOperation({
             actionId: request.actionId, workingDirectory: fixture.rootPath, input: request.input,
             authorizeSession: async id => id === 'capture-session',
-            readPullRequestComparisonPage: async ({ sourceAction, continuation }) => listGithubChangedFiles({
-              ...sourceAction.input, ...(continuation ? { continuation } : {}),
-            }, http.context),
+            readPullRequestComparisonPage: createPullRequestComparisonPageReader((action, sourceInput) =>
+              github.invokeAction(action.localId, StrictJsonValueSchema.parse(sourceInput), { surface: 'plugin' })),
           }));
-          if (result.success) captures.add(result.comparison.id);
+          if (result.success && 'comparison' in result) captures.add(result.comparison.id);
           return result;
         },
         reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
@@ -533,7 +604,23 @@ describe('Review captured comparison transport', () => {
         selectedPaths: ['selected.ts'] } })).toMatchObject({ status: 'supported', selectedPaths: ['selected.ts'] });
       expect(await resolveReviewScmScope({ cwd: fixture.rootPath, intentInput: { comparisonId: comparison!.id, comparison,
         selectedPaths: ['unrelated.txt'] } })).toMatchObject({ status: 'unsupported', diagnostics: [{ code: 'invalid_path' }] });
+
+      const reviewerIds = reviewReviewerIdsForStartV1(ReviewStartInputSchema.parse(reviewInput));
+      await records.settle({ ...binding, runs: [], outcome: 'completed', finishedAt: Date.now(), reviewerOutcomes: reviewerIds.map(key => ({
+        key, outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' },
+      })) });
+      const beforeHeadRead = http.requests.length;
+      expect(await executor.execute('review.prepare_round', { reviewRound: binding,
+        reviewInput: { ...reviewInput, comparisonId: capture?.comparisonId }, comparisonCapture: capture,
+        previousRoundContext: { scope: 'new_commits' },
+      }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'workflowRun', runId: 'same-head-round' },
+        externalActionTarget: { kind: 'machine', machineId: 'capture-machine' } })).toMatchObject({ ok: false, errorCode: 'no_new_commits' });
+      expect(http.requests.slice(beforeHeadRead).map(request => new URL(request.url).pathname)).toEqual([
+        expect.stringMatching(/\/pulls\/1284$/),
+      ]);
+      expect((await records.read(binding.reviewId))?.rounds).toHaveLength(1);
     } finally {
+      await github.dispose();
       for (const comparisonId of captures) await deleteCapturedScmComparison({ cwd: fixture.rootPath, sessionId: 'capture-session', comparisonId });
       await rm(fixture.rootPath, { recursive: true, force: true });
     }

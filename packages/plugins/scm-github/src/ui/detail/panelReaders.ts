@@ -452,6 +452,7 @@ export function useGithubChangedFilesReader(
     if (parsed.data.kind === 'unavailable') {
       return { kind: 'failed' as const, failure: dispatchFailure(execution, 'github-detail-read-failed', parsed.data.failure) };
     }
+    if (parsed.data.kind !== 'changedFiles') return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     return { kind: 'page' as const, page: toPage({ ...parsed.data,
       rows: parsed.data.rows.map(row => Object.freeze({ ...row, diffContinuation: continuation })),
     }) };
@@ -515,6 +516,7 @@ export function useGithubChangedFileDiffLoader(
     const parsed = GithubChangedFilesResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed', failure: UNREADABLE_RESULT };
     if (parsed.data.kind === 'unavailable') return { kind: 'failed', failure: dispatchFailure(execution, 'github-detail-read-failed', parsed.data.failure) };
+    if (parsed.data.kind !== 'changedFiles') return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     const selected = parsed.data.rows.length === 1 ? parsed.data.rows[0] : undefined;
     if (selected?.path !== path || selected.evidence === undefined) return { kind: 'failed', failure: UNREADABLE_RESULT };
     const evidence = selected.evidence;

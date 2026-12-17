@@ -1,6 +1,6 @@
 import { ReviewPrepareRoundInputV1Schema, ReviewNewRoundInputV1Schema } from '../../../reviews/reviewRoundActionsV1.js';
-import { prepareReviewRoundV1, prepareReviewHumanRoundV1 } from '../../../reviews/prepareReviewRoundV1.js';
-import { ScmComparisonCaptureOutputSchema, type ScmComparisonCaptureInput } from '../../../scm/diffSummary.js';
+import { prepareReviewRoundV1, prepareReviewHumanRoundV1, projectPreparedReviewComparisonV1 } from '../../../reviews/prepareReviewRoundV1.js';
+import { ScmComparisonCaptureActionOutputSchema, type ScmComparisonCaptureActionInput, type ScmComparisonCaptureInput } from '../../../scm/diffSummary.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { ScmLogListResponseSchema, type ScmLogListRequest, type ScmLogListResponse } from '../../../scm/index.js';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
@@ -82,25 +82,55 @@ type RoundActionInvocation = Readonly<{
   executeHostChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>;
 
-/** Review admission carries a bounded index; file bodies stay pinned at the capture owner. */
-export async function captureReviewComparisonV1(inv: Pick<RoundActionInvocation, 'ctx' | 'executeHostChild'>, request: ScmComparisonCaptureInput,
-  context = inv.ctx): Promise<ScmComparison> {
-  const response = await inv.executeHostChild('scm.diffSummary.capture', { ...request, projection: { kind: 'index' } }, context);
+async function readReviewCapture(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureActionInput,
+  context: ActionExecutorContext) {
+  const response = await inv.executeHostChild('scm.diffSummary.capture', request, context);
   if (!response.ok) throw createActionExecuteFailureError(response);
-  const parsed = ScmComparisonCaptureOutputSchema.safeParse(response.result);
+  const parsed = ScmComparisonCaptureActionOutputSchema.safeParse(response.result);
   if (!parsed.success) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
   const captured = parsed.data;
   if (!captured.success) throw createActionExecuteFailureError(readActionFailureEnvelope({ ...captured, ok: false })!);
-  const comparison = captured.comparison;
-  // Source coverage and transport coverage are separate. Keep the retained identity
-  // readable through SCM paging, and never present a bounded prefix as all files.
-  if (captured.page && captured.page.nextCursor !== null) {
-    return { ...comparison, inventory: { ...comparison.inventory,
-      state: comparison.inventory.state === 'complete' ? 'incomplete' : comparison.inventory.state,
-      reasons: [...comparison.inventory.reasons,
-        `Review index includes ${comparison.inventory.files.length} of ${captured.page.totalFiles} captured files; remaining files are readable from the retained comparison.`] } };
+  return captured;
+}
+
+async function readReviewComparisonPage(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureInput,
+  context: ActionExecutorContext) {
+  const captured = await readReviewCapture(inv, request, context);
+  if ('observation' in captured) throw new RpcError('invalid_action_output', 'invalid_action_output');
+  return captured;
+}
+
+async function readReviewPullRequestHead(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureInput,
+  context: ActionExecutorContext): Promise<string | null> {
+  const captured = await readReviewCapture(inv, { ...request, projection: { kind: 'pullRequestHead' } }, context);
+  return 'observation' in captured ? captured.observation?.headOid ?? null : null;
+}
+
+export async function captureReviewComparisonV1(inv: Pick<RoundActionInvocation, 'ctx' | 'executeHostChild'>,
+  request: ScmComparisonCaptureInput, context = inv.ctx): Promise<ScmComparison> {
+  return projectPreparedReviewComparisonV1(await readReviewComparisonPage(inv, { ...request, projection: { kind: 'index' } }, context));
+}
+
+async function captureReviewRange(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureInput,
+  context: ActionExecutorContext) {
+  const captured = await readReviewComparisonPage(inv, { ...request, projection: { kind: 'index' } }, context);
+  const { comparison, page: firstPage } = captured;
+  if (!firstPage) return { comparison, scopeInventory: comparison.inventory };
+  const { totalFiles } = firstPage;
+  const files = [...comparison.inventory.files];
+  let cursor = firstPage.nextCursor;
+  while (cursor !== null) {
+    if (cursor === 0 || cursor !== files.length || cursor >= totalFiles) throw new RpcError('baseline_unavailable', 'baseline_unavailable');
+    const page = await readReviewComparisonPage(inv, { cwd: request.cwd, sessionId: request.sessionId,
+      comparisonId: comparison.id, projection: { kind: 'index', cursor } }, context);
+    if (page.comparison.id !== comparison.id || page.page?.totalFiles !== totalFiles || !page.comparison.inventory.files.length) {
+      throw new RpcError('baseline_unavailable', 'baseline_unavailable');
+    }
+    files.push(...page.comparison.inventory.files);
+    cursor = page.page.nextCursor;
   }
-  return comparison;
+  if (files.length !== totalFiles) throw new RpcError('baseline_unavailable', 'baseline_unavailable');
+  return { comparison: projectPreparedReviewComparisonV1(captured), scopeInventory: { ...comparison.inventory, files } };
 }
 
 async function readRoundHistory(inv: RoundActionInvocation, input: ScmLogListRequest,
@@ -126,6 +156,8 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       comparisonTarget,
       startedAt: Date.now(), signal: inv.ctx.signal,
       captureComparison: request => captureReviewComparisonV1(inv, request),
+      captureRange: request => captureReviewRange(inv, request, inv.ctx),
+      readPullRequestHead: request => readReviewPullRequestHead(inv, request, inv.ctx),
       readHistory: request => readRoundHistory(inv, request, historyContext),
     }) };
   }
@@ -139,8 +171,9 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       return { ok: true, result: await prepareReviewHumanRoundV1(review, {
         reviewRecords: records, startedAt: Date.now(), signal: inv.ctx.signal, scope: input.scope,
         workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
-        captureComparison: (request, target) => captureReviewComparisonV1(inv, request,
-          { ...inv.ctx, externalActionTarget: target }),
+        captureComparison: (request, target) => captureReviewComparisonV1(inv, request, { ...inv.ctx, externalActionTarget: target }),
+        captureRange: (request, target) => captureReviewRange(inv, request, { ...inv.ctx, externalActionTarget: target }),
+        readPullRequestHead: (request, target) => readReviewPullRequestHead(inv, request, { ...inv.ctx, externalActionTarget: target }),
         readHistory: (request, target) => readRoundHistory(inv, request, { ...inv.ctx, externalActionTarget: target }),
       }) };
     }

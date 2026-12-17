@@ -29,6 +29,15 @@ export const ScmRevisionRangeV1ProtocolSchema = defineProtocolObject({
 }, { policy: 'closed' });
 export type ScmRevisionRangeV1 = ProtocolSchemaOutput<typeof ScmRevisionRangeV1ProtocolSchema>;
 export const ScmRevisionRangeV1Schema = asProtocolZod(ScmRevisionRangeV1ProtocolSchema);
+/** Live endpoints attested by the already-admitted pull request source. */
+export const ScmPullRequestHeadEvidenceV1ProtocolSchema = defineProtocolObject({
+  kind: defineProtocolLiteral('pullRequestHead'),
+  locator: defineProtocolObject({ providerId: sourceIdentity, repository: sourceIdentity,
+    number: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' }),
+  headOid: revisionOid,
+}, { policy: 'closed' });
+export const ScmPullRequestHeadEvidenceV1Schema = asProtocolZod(ScmPullRequestHeadEvidenceV1ProtocolSchema);
+
 export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('turnCheckpoint'), sessionId: sourceIdentity.optional(), turnId: sourceIdentity.optional(),
@@ -121,6 +130,8 @@ export const ScmComparisonSchema = lazyZodSchema(() => z.strictObject({
     title: z.optional(identity) })),
   inventory: z.strictObject({
     state: z.enum(['complete', 'incomplete', 'unavailable']),
+    /** Immutable Git range coverage, independent of unavailable file bodies or page size. */
+    enumerationComplete: z.optional(z.boolean()),
     files: z.array(ScmComparisonFileSchema), reasons: z.array(identity),
   }),
   freshness: z.optional(z.enum(['current', 'stale', 'unknown'])),

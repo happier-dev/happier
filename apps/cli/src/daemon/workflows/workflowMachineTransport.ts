@@ -1,7 +1,7 @@
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { ScmComparisonCaptureInputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { ScmComparisonCaptureActionInputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { RpcLocalActionContext } from '../../api/rpc/types';
@@ -21,7 +21,7 @@ function isDetachedComparisonCapture(request: unknown, machineId: string): boole
     // an execution target. The explicit Machine and capture source decide that.
     request = envelope.data.input;
   }
-  const capture = ScmComparisonCaptureInputSchema.safeParse(request);
+  const capture = ScmComparisonCaptureActionInputSchema.safeParse(request);
   if (!capture.success || capture.data.sessionId !== undefined) return false;
   const source = capture.data.source;
   return source?.kind !== 'session' && source?.kind !== 'turnCheckpoint';

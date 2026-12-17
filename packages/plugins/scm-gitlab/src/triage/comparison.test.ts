@@ -1,5 +1,12 @@
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { readPullRequestComparison } from '../../../../../apps/cli/src/scm/comparisons/readPullRequestComparisonPage';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { normalizePluginManifestV2 } from '../../../../../apps/cli/src/plugins/manifest/normalize';
+import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { activate } from '../activate.js';
+import { activate as activateAccount } from '../accountRuntime.js';
+import { createPullRequestComparisonPageReader, readPullRequestComparison, readPullRequestComparisonHead } from '../../../../../apps/cli/src/scm/comparisons/readPullRequestComparisonPage';
 import { getGitlabSourceEntryAction } from './operations.js';
 import { listGitlabChanges } from './detailOperations.js';
 import { GitlabChangesResultV1Schema } from './detail/contracts.js';
@@ -74,6 +81,37 @@ describe('merge request comparison evidence', () => {
       return listGitlabChanges(displayInput, stub.context);
     } });
     expect(withoutEvidenceMode).toMatchObject({ state: 'unavailable', files: [] });
+  });
+
+  it('observes a changed head for the admitted merge request without opening the diff pages', async () => {
+    const newerHead = 'd'.repeat(40);
+    const stub = transport({ metadata: read => read === 1 ? metadata
+      : { ...metadata, sha: newerHead, diff_refs: { ...metadata.diff_refs, head_sha: newerHead } } });
+    const entry = await getGitlabSourceEntryAction({ v: 1, instance: input.instance, localRef,
+      lastKnownLocator: { v: 1, routingToken: repository } }, stub.context);
+    if (entry.kind !== 'present' || entry.comparisonSource?.kind !== 'pullRequest') throw new Error('comparison source missing');
+    const source = entry.comparisonSource;
+    expect(source.locator.headOid).toBe(headOid);
+    const installedManifest = normalizePluginManifestV2(readIndexedBundledDeclarationManifest(fileURLToPath(
+      new URL('../../../../../apps/cli/assets/bundled-plugin-manifests/scm-gitlab.json', import.meta.url),
+    )));
+    const gitlab = await createPluginTestkit({ manifest: installedManifest, module: { activate, activateAccount }, services: {
+      http: stub.context.services.http, connectedAccounts: stub.context.services.connectedAccounts,
+    } });
+    try {
+      const readPage = createPullRequestComparisonPageReader((action, sourceInput) =>
+        gitlab.invokeAction(action.localId, StrictJsonValueSchema.parse(sourceInput), { surface: 'plugin' }));
+      const readStart = stub.requests.length;
+      expect(await readPullRequestComparisonHead({ source, readPage })).toMatchObject({ headOid: newerHead,
+        locator: { providerId: 'gitlab', repository: `${GITLAB_TEST_ORIGIN}/${repository}`, number: 7 } });
+      expect(stub.requests.slice(readStart).map(request => new URL(request.url).pathname)
+        .filter(path => path.includes('/merge_requests/'))).toEqual([
+        expect.stringMatching(/\/merge_requests\/7$/),
+      ]);
+      expect(await readPullRequestComparisonHead({ source: { ...source, locator: { ...source.locator, number: 8 } }, readPage })).toBeNull();
+    } finally {
+      await gitlab.dispose();
+    }
   });
 
   it('keeps same-named merge requests on separate deployments in separate comparison scopes', async () => {

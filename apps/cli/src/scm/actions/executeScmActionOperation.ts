@@ -14,13 +14,13 @@ import { logger } from '@/ui/logger';
 import type { ScmHistoryEntriesRequest, ScmHistoryEntriesResponse } from '@happier-dev/protocol/scm/entriesHistoryV1';
 import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm/operationError';
 import { ScmDiffSummaryErrorCodeSchema, ScmDiffSummaryGenerateInputSchema } from '@happier-dev/protocol/scm/diffSummary';
-import type { ScmDiffSummaryGenerateOutput } from '@happier-dev/protocol/scm/diffSummary';
+import type { ScmComparisonCaptureActionInput, ScmDiffSummaryGenerateOutput } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmDiffSummaryResult } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultListInputSchema, ScmDiffSummaryResultReadInputSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
 import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import type { ScmReviewedMarksSource, ScmReviewedUnmarkInput } from '@happier-dev/protocol/scm/reviewedMarks';
-import type { ScmComparisonCaptureInput, ScmActionExecute, ActionExecutorContext, ScmComparison, ScmReviewedMarkInput, ScmReviewedMarkResponse, ScmActionId, ScmHostingRepositoryDescribePublishTargetsRequest, ScmHostingRepositoryDescribePublishTargetsResponse, ScmHostingRepositoryPublishRequest, ScmHostingRepositoryPublishResponse, ScmPullRequestCheckoutRequest, ScmPullRequestCheckoutResponse, ScmPullRequestGetRequest, ScmPullRequestGetResponse, ScmPullRequestListRequest, ScmPullRequestListResponse, ScmPullRequestOpenComposeRequest, ScmPullRequestOpenComposeResponse, ScmPullRequestOpenOrReuseRequest, ScmPullRequestOpenOrReuseResponse, ScmPullRequestPrepareWorktreeRequest, ScmPullRequestPrepareWorktreeResponse, ScmPullRequestRunStackedRequest, ScmPullRequestRunStackedResponse, ScmReviewWorkspaceMaterializePreparedRequest, ScmReviewWorkspaceMaterializePreparedResponse, ScmRepositoryCloneInput, ScmRepositoryCloneOutput, ScmRepositoryInitRequest, ScmRepositoryInitResponse, ScmRepositoryRemoveIndexLockRequest, ScmRepositoryRemoveIndexLockResponse } from '@happier-dev/protocol';
+import type { ScmActionExecute, ActionExecutorContext, ScmComparison, ScmReviewedMarkInput, ScmReviewedMarkResponse, ScmActionId, ScmHostingRepositoryDescribePublishTargetsRequest, ScmHostingRepositoryDescribePublishTargetsResponse, ScmHostingRepositoryPublishRequest, ScmHostingRepositoryPublishResponse, ScmPullRequestCheckoutRequest, ScmPullRequestCheckoutResponse, ScmPullRequestGetRequest, ScmPullRequestGetResponse, ScmPullRequestListRequest, ScmPullRequestListResponse, ScmPullRequestOpenComposeRequest, ScmPullRequestOpenComposeResponse, ScmPullRequestOpenOrReuseRequest, ScmPullRequestOpenOrReuseResponse, ScmPullRequestPrepareWorktreeRequest, ScmPullRequestPrepareWorktreeResponse, ScmPullRequestRunStackedRequest, ScmPullRequestRunStackedResponse, ScmReviewWorkspaceMaterializePreparedRequest, ScmReviewWorkspaceMaterializePreparedResponse, ScmRepositoryCloneInput, ScmRepositoryCloneOutput, ScmRepositoryInitRequest, ScmRepositoryInitResponse, ScmRepositoryRemoveIndexLockRequest, ScmRepositoryRemoveIndexLockResponse } from '@happier-dev/protocol';
 import { admitScmRemotePolicy } from '@happier-dev/protocol/scm/remotePolicy';
 import { admitScmCommitPolicy, admitScmCommitUndoLast } from '@happier-dev/protocol/scm/capabilities';
 import { normalizeScmOperationOutcome, ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
@@ -39,7 +39,7 @@ import { createNonRepositoryScmSnapshotResponse, notRepositoryResponse, runScmRo
 import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage, readCurrentWholeWorkingTreeComparisonId } from '@/scm/comparisons/captureScmComparison';
 import { findCapturedComparisonFile, projectCapturedComparison, projectCapturedScmOutput } from '@/scm/comparisons/projectCapturedComparison';
 import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
-import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { readPullRequestComparisonHead, type ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmDiffSummaryResultAction } from './executeScmDiffSummaryResultAction';
 import { isScmDiffSummarySevenDayCostRecord, summarizeScmDiffSummarySevenDayCost } from './scmDiffSummarySevenDayCost';
 import { executeScmCommitPlanAction } from '../commitPlans/executeScmCommitPlanAction';
@@ -330,7 +330,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
             }
         }
         case 'scm.diffSummary.capture': {
-            const request = params.input as ScmComparisonCaptureInput;
+            const request = params.input as ScmComparisonCaptureActionInput;
             const authorized = resolveCwd(request.cwd, params.workingDirectory, params.accessPolicy ?? resolveFilesystemAccessPolicy());
             if (!authorized.ok) return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: authorized.error };
             const unavailable = { success: false as const, errorCode: 'DIFF_UNAVAILABLE' as const,
@@ -338,12 +338,17 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
             const admitSource = (source: ScmComparison['source']) => admitReviewScope(params, { cwd: authorized.cwd,
                 ...(request.sessionId ? { sessionId: request.sessionId } : {}),
                 ...(typeof source.sessionId === 'string' ? { sourceSessionId: source.sessionId } : {}) });
-            if (!request.comparisonId && !await admitSource(request.source!)) return unavailable;
+            if (!request.comparisonId && (!request.source || !await admitSource(request.source))) return unavailable;
             const admittedSourceRead = scmRpcOperationContextStorage.getStore()?.context.localActionContext?.scmPullRequestComparisonRead;
             const readPullRequestComparisonPage = admittedSourceRead && !request.comparisonId && request.source?.kind === 'pullRequest'
                 && sameStrictJsonValue(admittedSourceRead.sourceAction, request.source.locator.sourceAction)
                 ? admittedSourceRead.readPage : params.readPullRequestComparisonPage;
             try {
+                if (request.projection?.kind === 'pullRequestHead') {
+                    if (request.comparisonId || request.source?.kind !== 'pullRequest') return unavailable;
+                    const observation = await readPullRequestComparisonHead({ source: request.source, readPage: readPullRequestComparisonPage });
+                    return { success: true, observation };
+                }
                 if (request.comparisonId && request.projection) {
                     const page = await readCapturedScmComparisonPage({ ...request, comparisonId: request.comparisonId,
                         cwd: authorized.cwd, projection: request.projection });

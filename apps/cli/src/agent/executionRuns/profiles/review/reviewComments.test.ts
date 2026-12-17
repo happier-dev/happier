@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
   readBackendTargetRefV2,
@@ -33,6 +33,8 @@ import { type ReviewCommentActionExecutor, createCliReviewCommentActionExecutorF
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { configuration } from '@/configuration';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { finishExecutionRun } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
 import { readExecutionRunErrorMessage } from '@/agent/runtime/bridges/executionRun/errors';
 import { publishExecutionRunTurn } from '@/agent/runtime/bridges/executionRun/publishExecutionRunTurn';
@@ -47,12 +49,17 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
-import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
-import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonPage } from '@/scm/comparisons/captureScmComparison';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { buildReviewFindingsV2Payload } from '@/agent/reviews/normalize/buildReviewFindingsV2Payload';
 import { ReviewProfile } from './ReviewProfile';
 import { buildExecutionRunProfileCatalog } from '../intentRegistry';
+import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import { runWithRealGitScmRuntime } from '../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from '@/api/artifacts/accountArtifactStore';
 
@@ -512,6 +519,114 @@ describe('canonical review Run comments', () => {
       { anchor: { kind: 'finding' }, snapshot: { kind: 'none' } },
     ]);
   });
+
+  it('starts the next native round with the selected path beyond the first range index page', async () =>
+    runWithScmAccountScope('native-range-restart', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-native-range-' });
+      const cwd = fixture.rootPath;
+      repositories.push(cwd);
+      const git = (...args: string[]) => runScmExecutable(cwd, 'git', args);
+      const target = { kind: 'machine', machineId: 'native-range-machine' } as const;
+      const sessionId = 'range-session';
+      const selectedPath = 'z-selected.txt';
+      const locator = { providerId: 'github', repository: 'owner/repo', number: 17 } as const;
+      const source = { kind: 'pullRequest', locator: { ...locator,
+        sourceAction: { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: {} },
+      } } as const;
+
+      // Real Git hunk coordinates make the index exceed its existing socket budget, even without the patch text.
+      const bulkPaths = Array.from({ length: 28 }, (_, i) => `a-${String(i).padStart(2, '0')}-${'context-'.repeat(10)}.txt`);
+      const content = (revision: string) => Array.from({ length: 1_000 }, (_, i) =>
+        `${revision} ${i}\n${Array.from({ length: 8 }, (_, j) => `unchanged ${i}:${j}\n`).join('')}`).join('');
+      const commit = async (revision: string) => {
+        const body = content(revision);
+        for (const path of bulkPaths) await writeFile(join(cwd, path), body);
+        await writeFile(join(cwd, selectedPath), `${revision}\n`);
+        git('add', '-A');
+        git('commit', '-m', revision);
+        return git('rev-parse', 'HEAD');
+      };
+      const a = await commit('first');
+      let headOid = a;
+      const readPullRequestComparisonPage: ReadPullRequestComparisonPage = async ({ projection }) => projection === 'head'
+        ? { kind: 'pullRequestHead', locator, headOid }
+        : { kind: 'changedFiles', rows: [{ path: selectedPath, status: 'added', diffAvailable: true,
+          evidence: { state: 'available', patch: '@@ -0,0 +1 @@\n+first\n' } }],
+          omittedRowCount: 0, projectionTruncated: false, comparison: { locator,
+            beforeOid: fixture.headCommit, baseOid: fixture.headCommit, headOid, totalFileCount: 1, enumeratedFileCount: 1,
+            freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
+        };
+      const capture = { cwd, source, sessionId, readPullRequestComparisonPage };
+      const { comparison } = await captureScmComparison(capture);
+      const reviewInput = ReviewStartInputSchema.parse({ sessionId, comparisonId: comparison.id, instructions: 'Review the PR.',
+        selectedPaths: [selectedPath], reviewers: [{ kind: 'engine', engineId: 'claude' }] });
+      const reviewRecords = createInMemoryReviewRecordPortV1();
+      const reviewerIds = reviewReviewerIdsForStartV1(reviewInput);
+      const initial = await prepareReviewRoundV1({ reviewInput, comparison, reviewStart: { reviewId: 'native-range-review',
+        subjectKind: 'comparison', sourceKind: 'direct', reviewerIds, comparisonId: comparison.id,
+        comparisonCapture: { input: { cwd, source, sessionId, comparisonId: comparison.id }, target },
+      } }, { reviewRecords, startedAt: 1, captureComparison: async () => (await captureScmComparison(capture)).comparison });
+      const admittedRun: ExecutionRunState = { ...run(), sessionId,
+        launch: { cwd, connectedServicesSelection: null, reviewOutputSelection: null },
+        requesterWorkAttributionV1: { serverId: 'home', accountId: 'native-range-restart', machineId: target.machineId,
+          installationId: 'installation-1' },
+        intentInput: { ...reviewInput, reviewRound: initial.reviewRound, reviewReviewerId: reviewerIds[0], reviewRoundSettlement: 'execution' },
+      };
+      const comments = createReviewRunCommentService({ cwd, scope: { workspace: { machineId: target.machineId, path: cwd } },
+        execute: transport(), reviewRecords });
+      // Complete the admitted reviewer through the real Run publication and settlement path.
+      const runs = new Map([[admittedRun.runId, admittedRun]]);
+      const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+      expect(await publishExecutionRunTurn({ runId: admittedRun.runId, turnId: 'first-review-turn', controller,
+        controllers: new Map([[admittedRun.runId, controller]]), runs, rawText: JSON.stringify({
+          reviewOutcome: 'complete', summary: 'Clean', overviewMarkdown: 'Clean', findings: [], questions: [], assumptions: [],
+        }), finishedAtMs: 2, parentProvider: 'claude', reviewComments: comments, sendAcp: async () => {},
+      })).toBe(true);
+      const published = runs.get(admittedRun.runId)!;
+      await finishExecutionRun({ runId: admittedRun.runId, next: { status: 'succeeded', finishedAtMs: 3 },
+        toolResult: { output: published.latestToolResult }, structuredMeta: published.structuredMeta,
+        runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+        enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments: comments,
+      });
+      const prior = runs.get(admittedRun.runId)!;
+      expect(prior.status).toBe('succeeded');
+      expect((await reviewRecords.read(initial.reviewRound.reviewId))?.rounds[0]).toMatchObject({
+        ordinal: 1, reviewedHead: a, state: 'completed', runs: [{ kind: 'execution', runId: prior.runId }],
+      });
+      const b = headOid = await commit('second');
+
+      // Native restart reads Git history through the published daemon backend.
+      const runtime = await createAdmittedPluginRuntimeFixture({
+        happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.scm.backend.git'] },
+      });
+      onTestFinished(() => runtime.dispose());
+
+      const starts: ExecutionRunManagerStartParams[] = [];
+      const result = await runWithScmAccountScope('a-different-live-account', () => applyExecutionRunAction({ runId: prior.runId,
+        params: { actionId: 'review.new_round', input: { scope: 'new_commits' } },
+        runs: new Map([[prior.runId, prior]]), controllers: new Map(), parentProvider: 'claude',
+        voiceAgentManager: {} as import('@/agent/voice/agent/VoiceAgentManager').VoiceAgentManager,
+        reviewComments: comments, reviewRoundCapture: { readPullRequestComparisonPage },
+        startRun: async input => { starts.push(input); return { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain' }; },
+      }));
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result).toMatchObject({ ok: true, result: { runId: 'next-run', reviewRound: { reviewId: initial.reviewRound.reviewId, roundOrdinal: 2 } } });
+      expect(starts).toHaveLength(1);
+      expect(starts[0]?.preparedReviewScmScope).toMatchObject({ selectedPaths: [selectedPath] });
+      const next = ScmComparisonSchema.parse((starts[0]?.intentInput as { comparison?: unknown }).comparison);
+      const index = await readCapturedScmComparisonPage({ cwd, sessionId, comparisonId: next.id, projection: { kind: 'index' } });
+      if (!index?.success || !index.page?.nextCursor) throw new Error('Expected the new range to span multiple index pages');
+      const firstPaths = index.comparison.inventory.files.map(file => file.path);
+      expect(firstPaths).not.toContain(selectedPath);
+      expect(next.endpoints).toMatchObject({ before: a, after: b });
+      expect(next.inventory.files, 'native Start receives the bounded index page').toHaveLength(firstPaths.length);
+      expect(next.inventory.files.map(file => file.path)).toEqual(firstPaths);
+      expect(next.inventory.files[0]?.evidence).toMatchObject({ state: 'deferred' });
+      expect((await reviewRecords.read(initial.reviewRound.reviewId))?.rounds[1]).toMatchObject({
+        ordinal: 2, reviewedHead: b, comparisonId: next.id,
+      });
+    })));
 
   it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });

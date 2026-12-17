@@ -569,6 +569,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
   const captureId = randomUUID();
   const reasons: string[] = [];
   let state: ScmComparison['inventory']['state'] = 'complete';
+  let enumerationComplete: boolean | undefined;
   let before: string | undefined;
   let after: string | undefined;
   let indexOid: string | undefined;
@@ -688,6 +689,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
     }
     if (source.kind !== 'workingTree' && source.kind !== 'pullRequest' && before && after) {
       const read = await readGitComparisonFiles({ cwd: rootPath, before, after, env: rangeEnvironment });
+      if (source.kind === 'revisionRange') enumerationComplete = read.enumerationComplete;
       files = [...read.files]; reasons.push(...read.reasons);
       if (!read.enumerationComplete) state = files.length ? 'incomplete' : 'unavailable';
     }
@@ -706,7 +708,8 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
     ...(commitTarget ? { commitTarget } : {}),
     endpoints: { ...(before ? { before } : {}), ...(after ? { after } : {}) },
     ...(pullRequest ? { pullRequest } : {}),
-    inventory: { state, files: inventoryFiles(id, files), reasons }, freshness, attributionScope });
+    inventory: { state, ...(enumerationComplete === undefined ? {} : { enumerationComplete }),
+      files: inventoryFiles(id, files), reasons }, freshness, attributionScope });
   const metadata: ScmDiffSummaryMetadata = { source: capturedSource,
     sourceKey: comparison.id,
     ...(turnId ? { turnId } : {}), ...(receiptId ? { checkpointReceiptId: receiptId } : {}),

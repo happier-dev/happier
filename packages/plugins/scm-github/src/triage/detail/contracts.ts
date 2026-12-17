@@ -1,3 +1,4 @@
+import { ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/protocol/scm/comparison';
 import { ForgeCiSelectionV1Schema } from '@happier-dev/triage-protocol/ci/v1';
 import { ScmSuggestionV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
@@ -385,7 +386,7 @@ export const GithubChangedFilesInputV1Schema = defineProtocolObject({
   limit: PageLimitSchema,
   continuation: ContinuationSchema.optional(),
   /** Opt in to comparison evidence through the existing source Action. */
-  comparison: defineProtocolLiteral(true).optional(),
+  comparison: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral('head')]).optional(),
   /** Read only this expanded file's evidence from its already-known page. */
   filePath: PathSchema.optional(),
 }, { policy: 'closed' });
@@ -458,6 +459,7 @@ export const GithubProjectedChangedFileRowV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 
 export const GithubChangedFilesResultV1Schema = defineProtocolUnion([
+  ScmPullRequestHeadEvidenceV1ProtocolSchema,
   defineProtocolObject({
     kind: defineProtocolLiteral('changedFiles'),
     rows: defineProtocolArray(GithubProjectedChangedFileRowV1Schema, {

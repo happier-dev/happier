@@ -12837,6 +12837,20 @@ reload together because earlier strict development builds only accept Host
 and Plugin callers. Their shapes still parse. Portable Run responses, signed
 Session origin, stored records, and the 0.2 contract keep their formats.
 
+In unreleased 0.3, the `scm.diffSummary.capture` Action can request the live
+`pullRequestHead` projection from its admitted pull request source. Its closed
+success arm carries the locator-verified observation, or null when the source
+cannot attest the head. GitHub and GitLab implement the same projection on their
+comparison source Actions. An older source that lacks the projection cannot
+establish a fresh Review baseline. Existing requests keep their captured-index
+results. Matching development readers and providers load together. Persisted
+selectors and the Action wire epoch keep their shapes. The optional Git range
+inventory field `enumerationComplete` records whether Git listed every changed
+path independently of patch availability. Current readers still accept older
+captures. A Review uses the existing complete inventory state as prior evidence
+when that field is absent. Older strict development readers require a matching
+build to consume newly captured ranges.
+
 In unreleased 0.3, the closed plugin UI `deviceState` request accepts an
 `update` operation. It uses the mounted host's existing device-state
 admission and applies changes to the current object under the authored key.

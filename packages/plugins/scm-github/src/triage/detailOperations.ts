@@ -556,7 +556,8 @@ export async function listGithubChangedFiles(
   const parsed = GithubChangedFilesInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
   const request = parsed.data;
-  if (request.filePath !== undefined && request.comparison === true) return unavailable(INVALID_INPUT_FAILURE);
+  if (request.filePath !== undefined && request.comparison !== undefined) return unavailable(INVALID_INPUT_FAILURE);
+  if (request.comparison === 'head' && request.continuation !== undefined) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
   const position = resolvePage(request.continuation, request.limit);
   if (!position.ok) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
 
@@ -579,7 +580,7 @@ export async function listGithubChangedFiles(
   const binding = JSON.stringify([request.instance.instance, request.instance.binding, admitted.localRef, admitted.route]);
   const previous = frontier?.comparison;
   if (request.comparison === true && request.continuation !== undefined && (previous === undefined || previous.binding !== binding)) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
-  const captured = request.comparison === true
+  const captured = request.comparison !== undefined
     ? await readGithubPullRequestComparisonEndpoints(endpointInput, dependencies)
     : null;
   if (captured !== null && !captured.ok) return unavailable(toTriageFailure(captured.failure));
@@ -587,8 +588,11 @@ export async function listGithubChangedFiles(
   // its PR number and repository id. Caller display fields are never this fact.
   const repository = buildGithubRepositoryKey(admitted.route);
   const number = Number(admitted.entryNumber);
-  if (request.comparison === true && (repository === null || !Number.isSafeInteger(number) || number < 1)) return unavailable(INVALID_INPUT_FAILURE);
+  if (request.comparison !== undefined && (repository === null || !Number.isSafeInteger(number) || number < 1)) return unavailable(INVALID_INPUT_FAILURE);
   const locator = Object.freeze({ providerId: 'github' as const, repository: repository ?? '', number });
+  if (captured?.ok && request.comparison === 'head') {
+    return Object.freeze({ kind: 'pullRequestHead', locator, headOid: captured.value.headOid });
+  }
   if (captured?.ok && previous !== undefined && (previous.baseOid !== captured.value.baseOid || previous.headOid !== captured.value.headOid || previous.totalFileCount !== captured.value.totalFileCount)) {
     return Object.freeze({ kind: 'changedFiles', rows: Object.freeze([]), omittedRowCount: 0, projectionTruncated: false,
       comparison: Object.freeze({ ...captured.value, locator, beforeOid: previous.beforeOid, baseOid: previous.baseOid, headOid: previous.headOid, totalFileCount: previous.totalFileCount,

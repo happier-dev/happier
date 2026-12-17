@@ -1,6 +1,6 @@
 import { ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
 import type { ScmLogListRequest, ScmLogListResponse } from '../scm/index.js';
-import type { ScmComparisonCaptureInput } from '../scm/diffSummary.js';
+import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
 import { isPersonOnlyReviewRoundV1, readReviewRoundRangeV1, type ReviewArtifactV1, type ReviewRecordPortV1, type ReviewRecordStartResultV1,
   type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewSourceKindV1 } from './reviewArtifactV1.js';
@@ -44,8 +44,14 @@ function readReviewedHead(comparison: ScmComparison | undefined): string | undef
     ? comparison.endpoints.after : undefined;
 }
 
+type PullRequestSource = Extract<ScmComparisonSource, { kind: 'pullRequest' }>;
+type ReadRoundPullRequestHead = (input: ScmComparisonCaptureInput & { source: PullRequestSource }) => Promise<string | null>;
 type ReadRoundHistory = (input: ScmLogListRequest) => Promise<ScmLogListResponse>;
 type CaptureRoundComparison = (input: ScmComparisonCaptureInput) => Promise<ScmComparison>;
+type RangeCapture = Readonly<{ comparison: ScmComparison; scopeInventory: ScmComparison['inventory'] }>;
+type CaptureRoundRange = (input: ScmComparisonCaptureInput & {
+  source: Extract<ScmComparisonSource, { kind: 'revisionRange' }>;
+}) => Promise<RangeCapture>;
 
 function lastReviewPullRequest(review: ReviewArtifactV1 | null | undefined) {
   for (let index = (review?.rounds.length ?? 0) - 1; index >= 0; index--) {
@@ -54,7 +60,7 @@ function lastReviewPullRequest(review: ReviewArtifactV1 | null | undefined) {
   }
 }
 
-function livePullRequestSource(source: Extract<ScmComparisonSource, { kind: 'pullRequest' }>): ScmComparisonSource {
+function livePullRequestSource(source: PullRequestSource): PullRequestSource {
   const { baseOid: _base, headOid: _head, ...locator } = source.locator;
   return { kind: 'pullRequest', locator };
 }
@@ -63,21 +69,51 @@ function refuseNewCommits(code: ReviewNewRoundRefusalV1): never {
   throw new RpcError(code, code);
 }
 
+/** Review admission carries a bounded index; file bodies stay pinned at the capture owner. */
+export function projectPreparedReviewComparisonV1(
+  captured: Pick<Extract<ScmComparisonCaptureOutput, { success: true }>, 'comparison' | 'page'>,
+): ScmComparison {
+  const { comparison, page } = captured;
+  if (!page || page.nextCursor === null) return comparison;
+  return { ...comparison, inventory: { ...comparison.inventory,
+    state: comparison.inventory.state === 'complete' ? 'incomplete' : comparison.inventory.state,
+    reasons: [...comparison.inventory.reasons,
+      `Review index includes ${comparison.inventory.files.length} of ${page.totalFiles} captured files; remaining files are readable from the retained comparison.`] } };
+}
+
+/** Use the complete inventory only to determine scope. Reviewers retain the ordinary comparison projection. */
+async function readRoundRange(
+  input: Parameters<CaptureRoundRange>[0],
+  deps: Readonly<{ captureComparison: CaptureRoundComparison; captureRange?: CaptureRoundRange }>,
+): Promise<RangeCapture> {
+  const capture = deps.captureRange ?? (async (request: Parameters<CaptureRoundRange>[0]) => {
+    const comparison = await deps.captureComparison(request);
+    return { comparison, scopeInventory: comparison.inventory };
+  });
+  const { comparison, scopeInventory } = await capture(input);
+  if (comparison.source.kind !== 'revisionRange' || comparison.endpoints.before !== input.source.baseOid
+    || comparison.endpoints.after !== input.source.headOid || (input.comparisonId && comparison.id !== input.comparisonId)
+    || !(scopeInventory.enumerationComplete ?? (scopeInventory.state === 'complete'))) {
+    refuseNewCommits('baseline_unavailable');
+  }
+  return { comparison, scopeInventory };
+}
+
 async function captureNewReviewCommits(input: Readonly<{
   previous: ReviewArtifactV1['rounds'][number] | undefined;
   pullRequest: Extract<ScmComparisonSource, { kind: 'pullRequest' }> | undefined;
   captureInput: ScmComparisonCaptureInput;
   captureComparison: CaptureRoundComparison;
+  captureRange?: CaptureRoundRange;
+  readPullRequestHead?: ReadRoundPullRequestHead;
   readHistory?: ReadRoundHistory;
-}>) {
-  const { previous, pullRequest, captureInput, captureComparison, readHistory } = input;
+}>): Promise<RangeCapture> {
+  const { previous, pullRequest, captureInput, readPullRequestHead, readHistory } = input;
   if (!previous?.reviewedHead || (previous.state !== 'completed' && previous.state !== 'partial')
-    || !pullRequest || !readHistory) refuseNewCommits('baseline_unavailable');
-  const current = await captureComparison({ ...captureInput, source: livePullRequestSource(pullRequest) });
-  const range = ScmRevisionRangeV1Schema.safeParse({
-    kind: 'revisionRange', baseOid: previous.reviewedHead, headOid: current.endpoints.after,
-  });
-  if (!range.success || current.source.kind !== 'pullRequest' || current.freshness !== 'current') refuseNewCommits('baseline_unavailable');
+    || !pullRequest || !readHistory || !readPullRequestHead) refuseNewCommits('baseline_unavailable');
+  const headOid = await readPullRequestHead({ ...captureInput, source: livePullRequestSource(pullRequest) });
+  const range = ScmRevisionRangeV1Schema.safeParse({ kind: 'revisionRange', baseOid: previous.reviewedHead, headOid });
+  if (!range.success) refuseNewCommits('baseline_unavailable');
   if (range.data.baseOid === range.data.headOid) refuseNewCommits('no_new_commits');
   const history = await readHistory({ cwd: captureInput.cwd, limit: 1, revisionRange: range.data });
   const evidence = history.revisionRange;
@@ -85,15 +121,7 @@ async function captureNewReviewCommits(input: Readonly<{
     || evidence.headOid !== range.data.headOid) refuseNewCommits('baseline_unavailable');
   if (evidence.graphRelation === 'diverged') refuseNewCommits('baseline_not_ancestor');
   if (evidence.graphRelation !== 'forward') refuseNewCommits('baseline_unavailable');
-  const comparison = await captureComparison({ ...captureInput, source: range.data });
-  if (comparison.endpoints.before !== range.data.baseOid || comparison.endpoints.after !== range.data.headOid
-    || comparison.inventory.state === 'unavailable') refuseNewCommits('baseline_unavailable');
-  return comparison;
-}
-
-function requireNewCommitsInScope(comparison: ScmComparison, selectedPathCount: number): void {
-  if (selectedPathCount > 0) return;
-  refuseNewCommits(comparison.inventory.state === 'complete' ? 'no_new_commits' : 'baseline_unavailable');
+  return readRoundRange({ ...captureInput, source: range.data }, input);
 }
 
 /** A person-only Review repeats its record and evidence without inventing execution. */
@@ -101,6 +129,8 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   reviewRecords: Pick<ReviewRecordPortV1, 'start'>;
   workflowRunId?: string;
   captureComparison: (input: ScmComparisonCaptureInput, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmComparison>;
+  captureRange?: (input: Parameters<CaptureRoundRange>[0], target: ReviewRoundComparisonCaptureV1['target']) => Promise<RangeCapture>;
+  readPullRequestHead?: (input: Parameters<ReadRoundPullRequestHead>[0], target: ReviewRoundComparisonCaptureV1['target']) => Promise<string | null>;
   readHistory?: (input: ScmLogListRequest, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmLogListResponse>;
   scope?: ReviewNewRoundScopeV1;
   startedAt: number;
@@ -117,10 +147,18 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   if (retained) {
     const { comparisonId: _priorId, ...input } = retained.input;
     const captureComparison: CaptureRoundComparison = request => deps.captureComparison(request, retained.target);
-    comparison = newCommits ? await captureNewReviewCommits({ previous, pullRequest, captureInput: input, captureComparison,
-      readHistory: deps.readHistory && (request => deps.readHistory!(request, retained.target)),
-    }) : await captureComparison(pullRequest ? { ...input, source: livePullRequestSource(pullRequest) } : input);
-    if (newCommits) requireNewCommitsInScope(comparison, comparison.inventory.files.length);
+    if (newCommits) {
+      const { captureRange, readPullRequestHead, readHistory } = deps;
+      const captured = await captureNewReviewCommits({ previous, pullRequest, captureInput: input, captureComparison,
+        captureRange: captureRange && (request => captureRange(request, retained.target)),
+        readPullRequestHead: readPullRequestHead && (request => readPullRequestHead(request, retained.target)),
+        readHistory: readHistory && (request => readHistory(request, retained.target)),
+      });
+      if (!captured.scopeInventory.files.length) refuseNewCommits('no_new_commits');
+      comparison = captured.comparison;
+    } else {
+      comparison = await captureComparison(pullRequest ? { ...input, source: livePullRequestSource(pullRequest) } : input);
+    }
   }
   const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
@@ -193,7 +231,9 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
 export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1, deps: Readonly<{
   reviewRecords: Pick<ReviewRecordPortV1, 'start'> & Partial<Pick<ReviewRecordPortV1, 'read'>>;
   captureComparison: CaptureRoundComparison;
+  readPullRequestHead?: ReadRoundPullRequestHead;
   readHistory?: ReadRoundHistory;
+  captureRange?: CaptureRoundRange;
   cwd?: string;
   comparisonTarget?: ReviewRoundComparisonCaptureV1['target'];
   sourceKind?: ReviewSourceKindV1;
@@ -208,6 +248,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const newCommits = isNewRound && readRecord(input.previousRoundContext).scope === 'new_commits';
   if (newCommits && (input.reviewInput.scope === 'repository' || !deps.comparisonTarget)) refuseNewCommits('baseline_unavailable');
   let pinnedRound: ReviewArtifactV1['rounds'][number] | undefined;
+  let scopeInventory: RangeCapture['scopeInventory'] | undefined;
   if ((!isInitialAdmission && !comparison && input.reviewInput.comparisonId) || (isNewRound && input.reviewInput.scope !== 'repository')) {
     let source = input.comparisonCapture?.source ?? comparison?.source ?? await resolveReviewComparisonSourceV1(input.reviewInput);
     const { comparisonId: retainedCaptureId, ...captureOptions } = input.comparisonCapture ?? {};
@@ -237,19 +278,25 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     comparisonCapture = { ...captureOptions, cwd, source,
       ...(comparisonId ? { comparisonId } : {}),
     };
-    comparison = newCommits && !pinnedRound
-      ? await captureNewReviewCommits({ previous, pullRequest, captureInput: comparisonCapture,
-        captureComparison: deps.captureComparison, readHistory: deps.readHistory })
-      : await deps.captureComparison(comparisonCapture);
+    if (newCommits) {
+      const range = pinnedRound && readReviewRoundRangeV1(pinnedRound);
+      const captured = range
+        ? await readRoundRange({ ...comparisonCapture, source: range }, deps)
+        : await captureNewReviewCommits({ ...deps, previous, pullRequest, captureInput: comparisonCapture });
+      ({ comparison, scopeInventory } = captured);
+    } else {
+      comparison = await deps.captureComparison(comparisonCapture);
+    }
   }
   const scmReviewScope = comparison
-    ? resolveCapturedReviewScmScopeV1(comparison, input.reviewInput, newCommits ? 'stored_filter' : 'explicit')
+    ? resolveCapturedReviewScmScopeV1(scopeInventory ? { ...comparison, inventory: scopeInventory } : comparison,
+      input.reviewInput, newCommits ? 'stored_filter' : 'explicit')
     : undefined;
   if (scmReviewScope?.status === 'unsupported') {
     const diagnostic = scmReviewScope.diagnostics[0];
     throw new RpcError(diagnostic?.message ?? 'The selected review scope is unavailable.', diagnostic?.code ?? 'scm_status_unavailable');
   }
-  if (newCommits && comparison && scmReviewScope) requireNewCommitsInScope(comparison, scmReviewScope.selectedPaths.length);
+  if (newCommits && !scmReviewScope?.selectedPaths.length) refuseNewCommits('no_new_commits');
   const { projection: _projection, ...retainedCaptureInput } = comparisonCapture ?? {};
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;

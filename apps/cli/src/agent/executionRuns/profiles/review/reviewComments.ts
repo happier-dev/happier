@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { prepareReviewRoundV1, projectPreparedReviewComparisonV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ScmComparisonSourceSchema, type ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
+import type { ScmComparisonCaptureInput } from '@happier-dev/protocol/scm/diffSummary';
 import { projectReviewQuestionSummaryV1, ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
@@ -25,7 +26,8 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import { createReviewCommentSnapshotResolver, resolveDeferredHostedPatchSide } from '@/agent/reviews/comments/snapshots';
 import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
-import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { projectCapturedComparison } from '@/scm/comparisons/projectCapturedComparison';
+import { readPullRequestComparisonHead, type ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { runWithScmExecutionRunAccountScope } from '@/agent/runtime/bridges/executionRun/profileStart';
 import { readSavedReviewDocument } from './savedReviewDocument';
@@ -103,6 +105,11 @@ export function createReviewRunCommentService(deps: Readonly<{
         const captured = reviewInput.comparisonId ? await readCapturedScmComparison({ cwd,
           comparisonId: reviewInput.comparisonId, ...(run.sessionId ? { sessionId: run.sessionId } : {}) }) : null;
         const source = ScmComparisonSourceSchema.safeParse(reviewInput.source ?? captured?.comparison.source);
+        const captureComparison = (input: ScmComparisonCaptureInput) => captureScmComparison({ ...input,
+          source: input.source!, // Round preparation supplies the retained selector for fresh capture.
+          ...captureOptions,
+          ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+        });
         const prepared = await prepareReviewRoundV1({ reviewInput, reviewRound,
           ...(captured ? { comparison: captured.comparison } : {}),
           ...(source.success ? { comparisonCapture: { cwd, source: source.data,
@@ -110,10 +117,17 @@ export function createReviewRunCommentService(deps: Readonly<{
           previousRoundContext: { ...(scope === undefined ? {} : { scope }) },
         }, { reviewRecords, cwd, sourceKind: 'direct', startedAt: Date.now(), signal: captureOptions?.signal,
           ...(deps.scope.workspace ? { comparisonTarget: { kind: 'machine', machineId: deps.scope.workspace.machineId } } : {}),
-          captureComparison: async input => (await captureScmComparison({ ...input,
-            source: input.source!, // Round preparation always supplies the original selector for fresh capture.
-            ...captureOptions,
-            ...(run.sessionId ? { sessionId: run.sessionId } : {}) })).comparison,
+          captureComparison: async input => (await captureComparison(input)).comparison,
+          captureRange: async input => {
+            const captured = await captureComparison(input);
+            const page = projectCapturedComparison(captured, { kind: 'index' });
+            if (!page.success) {
+              throw createActionExecuteFailureError({ ...page, ok: false });
+            }
+            return { comparison: projectPreparedReviewComparisonV1(page), scopeInventory: captured.comparison.inventory };
+          },
+          readPullRequestHead: async ({ source }) => (await readPullRequestComparisonHead({ source,
+            readPage: captureOptions?.readPullRequestComparisonPage }))?.headOid ?? null,
           readHistory: async input => ScmLogListResponseSchema.parse(await executeScmActionOperation({
             actionId: 'scm.log.list', input, workingDirectory: cwd, signal: captureOptions?.signal,
           })),

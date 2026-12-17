@@ -364,6 +364,8 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                     const reviewInput = ReviewStartInputSchema.parse({ cwd, source, instructions: 'Review the PR.', reviewers: [{ kind: 'engine', engineId: 'codex' }] });
                     const reviewId = randomUUID(), reviewerId = 'step-1-reviewer-1';
                     const preparation = { reviewRecords: records, comparisonTarget: target, captureComparison,
+                        // The forge boundary sees the new head written to the real Git fixture.
+                        readPullRequestHead: async () => headOid,
                         readHistory: async (input: import('@happier-dev/protocol/scm').ScmLogListRequest) => ScmLogListResponseSchema.parse(await executeScmActionOperation({
                             actionId: 'scm.log.list', input, workingDirectory: cwd, registry: createScmBackendRegistry([createGitBackend()]),
                         })), startedAt: Date.now() };
