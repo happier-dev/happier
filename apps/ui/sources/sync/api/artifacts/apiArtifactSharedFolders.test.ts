@@ -31,6 +31,28 @@ afterEach(async () => {
 });
 
 describe('apiArtifactSharedFolders', () => {
+  it('settles a folder read with the Account change refusal and can retry on the original Account', async () => {
+    const folderReadAccounts: (string | null)[] = [];
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true }],
+      route(request) {
+        if (request.path !== '/v1/artifact-folders' || request.method !== 'GET') return undefined;
+        folderReadAccounts.push(request.accountId);
+        return Response.json({ folders: [] });
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId: ownerAccountId };
+    await expect(listArtifactSharedFolders(scope)).resolves.toEqual({ ok: true, value: [] });
+
+    await served.switchAccount('home', 'account-other');
+    await expect(listArtifactSharedFolders(scope)).resolves.toEqual({ ok: false, code: 'action_account_scope_changed' });
+    expect(folderReadAccounts).toEqual([ownerAccountId]);
+
+    await served.switchAccount('home', ownerAccountId);
+    await expect(listArtifactSharedFolders(scope)).resolves.toEqual({ ok: true, value: [] });
+    expect(folderReadAccounts).toEqual([ownerAccountId, ownerAccountId]);
+  });
+
   it('lists, creates, previews, and passes through typed server refusals unchanged', async () => {
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true }],

@@ -25,6 +25,7 @@ import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/tea
 import type { z } from 'zod/mini';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { HappyError } from '@/utils/errors/errors';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import {
   buildHttpConditionalCacheKey,
@@ -49,6 +50,7 @@ import {
 export type ArtifactSharedFolderFailureCode =
   | ArtifactSharedFolderFailureV1['error']
   | 'unavailable'
+  | 'action_account_scope_changed'
   | 'failed';
 
 export type ArtifactSharedFolderFailure = Readonly<{
@@ -107,20 +109,21 @@ async function requestSharedFolder<T>(
       scope.accountId,
     );
   }
-  const transport = await captureActionAccountTransport(scope, signal);
-  const resolvedScope = isConditionalGet
-    ? resolveHttpConditionalScope({
-      namespace: ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE,
-      token: transport.credentials.token,
-      credentials: transport.credentials,
-      accountId: scope.accountId,
-      serverId: scope.serverId,
-      request: transport.request,
-    })
-    : null;
-  const cacheKey = resolvedScope ? buildHttpConditionalCacheKey(resolvedScope, path) : null;
-  const cached = cacheKey ? readConditionalHttpCache<T>(cacheKey) : undefined;
+  let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | undefined;
   try {
+    transport = await captureActionAccountTransport(scope, signal);
+    const resolvedScope = isConditionalGet
+      ? resolveHttpConditionalScope({
+        namespace: ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE,
+        token: transport.credentials.token,
+        credentials: transport.credentials,
+        accountId: scope.accountId,
+        serverId: scope.serverId,
+        request: transport.request,
+      })
+      : null;
+    const cacheKey = resolvedScope ? buildHttpConditionalCacheKey(resolvedScope, path) : null;
+    const cached = cacheKey ? readConditionalHttpCache<T>(cacheKey) : undefined;
     const headers: Record<string, string> = body === undefined
       ? { Accept: 'application/json', ...(cached ? { 'If-None-Match': cached.etag } : {}) }
       : { Accept: 'application/json', 'Content-Type': 'application/json' };
@@ -153,10 +156,13 @@ async function requestSharedFolder<T>(
       );
     }
     return { ok: true, value: parsed.data };
-  } catch {
+  } catch (error) {
+    if (error instanceof HappyError && error.code === 'action_account_scope_changed') {
+      return { ok: false, code: error.code };
+    }
     return { ok: false, code: 'failed' };
   } finally {
-    transport.dispose();
+    transport?.dispose();
   }
 }
 

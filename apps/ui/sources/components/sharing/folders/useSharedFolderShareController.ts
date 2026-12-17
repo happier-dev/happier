@@ -68,6 +68,12 @@ export function presentSharedFolderFailure(
         message: t('shareSheet.documents.errors.unavailable'),
         retryable: false,
       };
+    case 'action_account_scope_changed':
+      return {
+        code,
+        message: t('connectedServices.accountScopeMismatchTitle'),
+        retryable: false,
+      };
     case 'failed':
       return {
         code,
