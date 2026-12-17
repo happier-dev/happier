@@ -3538,7 +3538,7 @@ export class ApiMachineClient {
                         const signal = request.context.signal ?? new AbortController().signal;
                         channel = await this.openNativeFilesystemChannel({ releaseRequester: requester.dispose, identity: requester.identity,
                             operationKey: request.context.operationAcceptance?.operationId ?? request.context.actionRequestId ?? '', signal,
-                            ingress: { ...request.context, signal, transportRequestId: request.context.actionRequestId,
+                            ingress: { ...request.context, signal, transportRequestId: request.context.actionRequestId ?? undefined,
                                 callerAuthority: request.context.authority, callerInputAuthorization: request.context.externalActionExecutionAuthorization },
                         });
                     }
