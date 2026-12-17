@@ -30,6 +30,17 @@ const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [conn
 const request = { agentTargetKey, mode: 'management' as const };
 
 describe('Account Provider model projection', () => {
+  it('requires a Machine for native Agent inventory with selected Connected Account bindings', () => {
+    const result = projectAccountProviderModelsV1({ catalog, definitions, agent, request: {
+      agentTargetKey,
+      mode: 'native_inventory',
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'work' },
+      } },
+    } });
+    expect(result).toMatchObject({ status: 'error', error: { code: 'provider_machine_unavailable' } });
+  });
+
   it('offers the native Kilo Responses route when the Account has the selected credential slot', () => {
     const contributionKey = 'happier.agent.kilo/kilo-gateway';
     const kiloConnection = ProviderConnectionV1Schema.parse({ ...connection, id: 'pc_kilo',

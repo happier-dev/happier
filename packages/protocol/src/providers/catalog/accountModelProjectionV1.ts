@@ -134,7 +134,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
   const request = input.request;
   // Machine augmentation has a separate authoritative owner. Do not reinterpret
   // Team/broker/application filters as personal static Account model browsing.
-  if (request.application || request.providerConnection || request.connectedAccountTarget) {
+  if (request.mode === 'native_inventory' || request.application || request.providerConnection || request.connectedAccountTarget) {
     return { status: 'error', error: createProviderErrorV1('provider_machine_unavailable') };
   }
   const declarations = new Map(input.definitions.map(entry => [canonicalizeProviderContributionKeyV1(entry.contributionKey), entry]));
