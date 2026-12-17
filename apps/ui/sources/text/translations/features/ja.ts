@@ -15074,6 +15074,8 @@ const ja: ReviewWalkthroughTranslations = {
         subjectAllLine: 'ステージ済みと保留中',
         subjectBranch: 'ブランチ',
         subjectBranchLine: '別のブランチと比較したコミット',
+        subjectBaseCommit: 'コミットと比較',
+        subjectBaseCommitLine: '指定したコミット以降の変更',
         compareWith: '比較対象',
         chooseBranch: 'ブランチを選択',
     },

@@ -15021,6 +15021,8 @@ const es: ReviewWalkthroughTranslations = {
         subjectAllLine: 'Preparados y pendientes',
         subjectBranch: 'Una rama',
         subjectBranchLine: 'Sus commits, comparados con otra rama',
+        subjectBaseCommit: 'Comparar con un commit',
+        subjectBaseCommitLine: 'Los cambios desde un commit que indiques',
         compareWith: 'Comparar con',
         chooseBranch: 'Elegir una rama',
     },

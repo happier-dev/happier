@@ -138,38 +138,7 @@ import { compileReviewLauncherInput, readReviewLauncherCostConsents, reviewLaunc
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
-import { getValueAtPath } from '@/components/sessions/actions/ActionInputFields';
-import { useMachineListForServer, useSessionProjectScmSummarySnapshot, useWorkspaceScmSummarySnapshot } from '@/sync/domains/state/storage';
-import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
-import { scmSnapshotLineTotals } from '@/scm/scmLineDelta';
-import { DiffStat } from '@/components/workspaces/scm/DiffStat';
-
-/** Review's existing SCM summary subscription stays local to the source facts beneath its lead. */
-function ExecutionRunReviewSource(props: Readonly<{
-    sessionId: string | null;
-    serverId: string | null;
-    workspace?: Readonly<{ machineId: string; cwd: string }>;
-    workingChanges: boolean;
-    scopeLabel: string;
-    scopeDetail: string;
-}>) {
-    const sessionSnapshot = useSessionProjectScmSummarySnapshot(props.workingChanges ? props.sessionId : null, props.serverId);
-    const workspaceSnapshot = useWorkspaceScmSummarySnapshot(props.workingChanges && props.sessionId === null
-        && props.serverId && props.workspace ? { serverId: props.serverId, machineId: props.workspace.machineId,
-            rootPath: props.workspace.cwd } : null);
-    const snapshot = sessionSnapshot ?? workspaceSnapshot;
-    const totals = snapshot ? scmSnapshotLineTotals(snapshot) : null;
-    return <View testID="execution-run-review-source">
-        <ComparisonReviewScope scopeLabel={props.scopeLabel} scopeDetail={[
-            props.scopeDetail,
-            snapshot?.branch.head,
-            snapshot ? t('files.repositoryChangedFiles', { count: selectScmChangedFileCount(snapshot) }) : null,
-        ].filter(Boolean).join(' · ')} />
-        {totals ? <DiffStat added={totals.includedAdded + totals.pendingAdded}
-            removed={totals.includedRemoved + totals.pendingRemoved} /> : null}
-    </View>;
-}
-
+import { useMachineListForServer } from '@/sync/domains/state/storage';
 
 type DraftIdentity = Readonly<{ correlationId: string; inputLocalId: string }>;
 
@@ -215,7 +184,7 @@ function StartForm(props: Readonly<{ sheetHosted: boolean; children: React.React
             keyboardShouldPersistTaps="handled">{props.children}</ScrollView>;
 }
 
-/** A review's scope fields: the "Uncommitted · 4 files" chip asks these, Advanced asks the rest. */
+/** A review's scope fields: What to review (ReviewStartSubject) asks these, Advanced asks the rest. */
 function isReviewScopeFieldPath(path: string): boolean {
     return path === 'changeType' || path === 'base' || path.startsWith('base.');
 }
@@ -1022,14 +991,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
 
     const reviewScopeField = intent === 'review' && !props.comparisonReview && actionInput.scope !== 'repository'
         ? options.fields.find(field => field.path === 'changeType') : undefined;
-    const reviewScopeLabel = reviewScopeField?.options?.find(option => option.value === actionInput.changeType)?.label
-        ?? t('agentStart.chips.scope');
-    const reviewScopeDetail = intent === 'review' && !props.comparisonReview ? options.fields.flatMap(field => {
-        if (field.visible === false || field.path === 'changeType' || !isReviewScopeFieldPath(field.path)) return [];
-        const value = getValueAtPath(actionInput, field.path);
-        const label = field.options?.find(option => option.value === value)?.label ?? (typeof value === 'string' ? value : '');
-        return label ? [`${field.title ?? field.path}: ${label}`] : [];
-    }).join(' · ') : '';
 
     // A phone sheet's footer holds only its actions, so the Machine stays in the body there.
     const phoneSheet = useIsBottomSheet();
@@ -1079,16 +1040,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 ),
             }));
         }
-        if (reviewScopeField && !sheetHosted) {
-            chips.push(createExecutionRunStartContentChip({
-                ...getExecutionRunStartChipDefinition('scope'), pending: true,
-                label: reviewScopeLabel,
-                testID: 'execution-run-start-scope-chip',
-                disabled,
-                revision: chipRevision,
-                renderContent: () => renderOptions(['fields'], isReviewScopeFieldPath),
-            }));
-        }
         // A captured comparison asks one more question (lab flRun `compare`): a walkthrough after the
         // findings, and who writes it. Its chip names the choice; the content holds the narrator rows.
         const comparisonFields = props.comparisonReview ? comparisonReview.fields : null;
@@ -1131,7 +1082,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             }));
         }
         return chips;
-    }, [sheetHosted, props.sessionId, props.comparisonReview, comparisonReview.fields, reviewScopeField, reviewScopeLabel, chipRevision, editable, routeChoice, routeFollowed, routeInFoot, intent, onPatch, onSelectBackend, roleItem?.name, roleValue, rolesRail, rolesStatus, options.backendChoices, options.fields, options.profileChoices.length, options.selectedBackendTargetKeys, options.selectedPermissionMode, options.targetMatchesParent, options.targetRequirement, options.visiblePermissionModeOptions, renderOptions, reportToSession, teamCredential.picker, exactModelSubtitle, exactModelPresentation.accessibilityLabel, demandRouteModel, chooseDraftModel]);
+    }, [sheetHosted, props.sessionId, props.comparisonReview, comparisonReview.fields, chipRevision, editable, routeChoice, routeFollowed, routeInFoot, intent, onPatch, onSelectBackend, roleItem?.name, roleValue, rolesRail, rolesStatus, options.backendChoices, options.fields, options.profileChoices.length, options.selectedBackendTargetKeys, options.selectedPermissionMode, options.targetMatchesParent, options.targetRequirement, options.visiblePermissionModeOptions, renderOptions, reportToSession, teamCredential.picker, exactModelSubtitle, exactModelPresentation.accessibilityLabel, demandRouteModel, chooseDraftModel]);
 
     // Why it can't start yet, said above the kept draft (lab `convo-ST` "Machine offline"): still
     // reading what the machine offers, or the reason agents can't start in this Session.
@@ -1351,22 +1302,28 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     }, [roles, options.backendChoices, options.profileChoices, openRoleSettings, agentDetails, reviewInheritedModel, machine.name,
         props.sessionId, serverId, machineId, editable, rolesStatus, roleItem?.name, roleValue, rolesRail]);
 
-    // What to review, as rows first in the sheet: the action's change areas, and the checkout's branch against the
-    // base chosen beside it (lab `start-branch`), from the SCM summary and branch reads the start already uses.
-    const branchFacts = useReviewStartBranchFacts({ sessionId: sheetHosted ? props.sessionId : null, serverId, workspace: sheetHosted ? workspace : undefined });
+    // What to review, first in every Review start (the sheet, or a Session's pane: lab reviews-1117 `entries`, one form):
+    // the action's change areas and the checkout's branch against the base chosen beside it (lab `start-branch`), from
+    // the checkout summary the start reads.
+    const branchFacts = useReviewStartBranchFacts({ sessionId: reviewScopeField ? props.sessionId : null, serverId,
+        workspace: reviewScopeField ? workspace : undefined });
     const renderBranchBase = React.useCallback((base: string | null, onChange: (branch: string) => void) => (
         <ReviewStartBranchBase sessionId={props.sessionId} serverId={serverId} workspace={workspace}
             head={branchFacts.head} value={base} onChange={onChange} disabled={!editable} />
     ), [branchFacts.head, editable, props.sessionId, serverId, workspace]);
     const reviewSubject = React.useMemo(() => {
-        if (!sheetHosted || !reviewScopeField) return null;
+        if (!reviewScopeField) return null;
         const subjects = (reviewScopeField.options ?? []).flatMap(option => {
             const parsed = ReviewChangeTypeSchema.safeParse(option.value);
             return parsed.success ? [parsed.data] : [];
         });
-        return { options: subjects as readonly ReviewChangeType[], changes: branchFacts.changes,
+        // Comparing with a commit asks the action's own base-commit field, the one input that names it (plan 04 §D).
+        const commit = options.fields.some(field => field.path === 'base.baseCommit')
+            ? { renderBase: () => renderOptions(['fields'], path => path === 'base.baseCommit') } : null;
+        return { options: subjects as readonly ReviewChangeType[], changes: branchFacts.changes, commit,
             branch: props.sessionId !== null || workspace ? { head: branchFacts.head, defaultBase: branchFacts.defaultBase, renderBase: renderBranchBase } : null };
-    }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, props.sessionId, renderBranchBase, reviewScopeField, sheetHosted, workspace]);
+    }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, options.fields, props.sessionId, renderBranchBase, renderOptions,
+        reviewScopeField, workspace]);
     // The sheet draws no composer input: step Focus is its one focus input. The composer stays the submission owner,
     // and a step without its own Focus gets the start's default instructions (U8 R2 E1).
     const startFromFooter = useEventCallback(() => {
@@ -1470,10 +1427,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         : t('agentStart.descriptions.conversation', { machine: machine.name })}>
                     {props.comparisonReview ? <ComparisonReviewScope scopeLabel={comparisonReview.fields.scopeLabel}
                         scopeDetail={comparisonReview.fields.scopeDetail} error={comparisonReview.fields.error}
-                        failure={comparisonReview.fields.failure} onRetry={comparisonReview.fields.onRetry} />
-                        : intent === 'review' ? <ExecutionRunReviewSource sessionId={props.sessionId} serverId={serverId}
-                            workspace={workspace} workingChanges={actionInput.changeType === 'uncommitted'}
-                            scopeLabel={reviewScopeLabel} scopeDetail={reviewScopeDetail} /> : null}
+                        failure={comparisonReview.fields.failure} onRetry={comparisonReview.fields.onRetry} /> : null}
                 </ContextualStartLead>
             )}
             {/* Until a folder is chosen no Machine is being read, so there is nothing to say yet. */}

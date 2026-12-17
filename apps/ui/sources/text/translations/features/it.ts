@@ -15129,6 +15129,8 @@ const it: ReviewWalkthroughTranslations = {
         subjectAllLine: 'In stage e in sospeso',
         subjectBranch: 'Un branch',
         subjectBranchLine: 'I suoi commit, confrontati con un altro branch',
+        subjectBaseCommit: 'Confronta con un commit',
+        subjectBaseCommitLine: 'Le modifiche da un commit che indichi',
         compareWith: 'Confronta con',
         chooseBranch: 'Scegli un branch',
     },

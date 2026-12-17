@@ -15164,6 +15164,8 @@ const ru: ReviewWalkthroughTranslations = {
         subjectAllLine: 'Подготовленные и незафиксированные',
         subjectBranch: 'Ветка',
         subjectBranchLine: 'Её коммиты в сравнении с другой веткой',
+        subjectBaseCommit: 'Сравнить с коммитом',
+        subjectBaseCommitLine: 'Изменения с указанного коммита',
         compareWith: 'Сравнить с',
         chooseBranch: 'Выберите ветку',
     },

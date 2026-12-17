@@ -15154,6 +15154,8 @@ const pl: ReviewWalkthroughTranslations = {
         subjectAllLine: 'W poczekalni i oczekujące',
         subjectBranch: 'Gałąź',
         subjectBranchLine: 'Jej commity w porównaniu z inną gałęzią',
+        subjectBaseCommit: 'Porównaj z commitem',
+        subjectBaseCommitLine: 'Zmiany od wskazanego commita',
         compareWith: 'Porównaj z',
         chooseBranch: 'Wybierz gałąź',
     },

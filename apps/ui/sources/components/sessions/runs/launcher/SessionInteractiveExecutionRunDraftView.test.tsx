@@ -1309,27 +1309,70 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toHaveLength(1);
         expect(getStorage().getState().settings).toBe(settings);
     });
-    it.each([false, true])('summarizes the reviewed working changes from the scoped SCM source (detached=%s)', async detached => {
+    it.each([false, true])('asks what to review in the shared field in a Session pane start too, with each area\'s size (detached=%s)', async detached => {
         const snapshot: ScmWorkingSnapshot = {
             projectKey: `${serverId}:machine_1:/repo`, fetchedAt: 1,
             repo: { isRepo: true, rootPath: '/repo' }, capabilities: EMPTY_SCM_CAPABILITIES,
             branch: { head: 'release-review-source', upstream: null, ahead: 0, behind: 0, detached: false },
-            stashCount: 0, hasConflicts: false,
-            entries: [{ path: 'release.ts', previousPath: null, kind: 'modified', includeStatus: '', pendingStatus: 'M',
-                hasIncludedDelta: false, hasPendingDelta: true,
-                stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 7, pendingRemoved: 2, isBinary: false } }],
+            stashCount: 0, hasConflicts: false, entries: [], detail: 'summary',
             totals: { includedFiles: 0, pendingFiles: 1, untrackedFiles: 0,
                 includedAdded: 0, includedRemoved: 0, pendingAdded: 7, pendingRemoved: 2 },
+            summary: { changedFiles: 1, includedAdded: 0, includedRemoved: 0, pendingAdded: 7, pendingRemoved: 2 },
         };
         projectManager.updateWorkspaceScmSnapshot({ serverId, machineId: 'machine_1', rootPath: '/repo' }, snapshot);
+        // The Session pane's start (no sheet): the entry a Session's header menu, composer chip and palette open.
         await mount({ intent: 'review', initialActionInput: { changeType: 'uncommitted' },
             ...(detached ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
-        await waitFor(() => {
-            const summary = screen.findByTestId('execution-run-review-source');
-            expect(summary).not.toBeNull();
-            expect(screen.getTextContent()).toContain('release-review-source');
-            expect(screen.getTextContent()).toContain(t('files.repositoryChangedFiles', { count: 1 }));
-        });
+        const size = `${t('files.sourceControlStatus.changedFilesLabel', { count: 1 })} \u00B7 +7 \u22122`;
+        // One form (lab reviews-1117 `entries`): the shared field, preselected, says the area and its size.
+        expect(screen.findHostByTestId('review-start-subject-field.trigger')).not.toBeNull();
+        await waitFor(() => expect(screen.getTextContent()).toContain(size));
+        expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.subjectPending'));
+        // No second presentation of the subject: neither the lead's line nor a scope chip.
+        expect(screen.findByTestId('execution-run-review-source')).toBeNull();
+        expect(screen.findByTestId('execution-run-start-scope-chip')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('files.repositoryChangedFiles', { count: 1 }));
+        // Pressing it opens the areas the start offers, the pending one chosen.
+        await screen.pressByTestIdAsync('review-start-subject-field.trigger');
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-subject-field.menu')!;
+        await waitFor(() => expect(menu().props.open).toBe(true));
+        const items = menu().props.items as ReadonlyArray<{ id: string; checked?: boolean }>;
+        expect(items.filter(item => item.checked).map(item => item.id)).toEqual(['uncommitted']);
+        expect(items.map(item => item.id)).toEqual(expect.arrayContaining(['uncommitted', 'all', 'branch']));
+    });
+
+    it('compares a Session pane Review with a commit the person names, through the shared field (plan 04 \u00A7D)', async () => {
+        await mount({ intent: 'review', initialActionInput: { changeType: 'uncommitted', reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        expect(screen.findHostByTestId('review-start-subject-field.trigger')).not.toBeNull();
+        await screen.pressByTestIdAsync('review-start-subject-field.trigger');
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-subject-field.menu')!;
+        await waitFor(() => expect(menu().props.open).toBe(true));
+        await act(async () => menu().props.onSelect('commit'));
+        // Its input is the action's own base-commit field, under the field as a branch's base is.
+        const commitInput = () => screen.findByTestId('review-start-subject')!
+            .findAll(node => typeof node.props.onChangeText === 'function').at(-1);
+        await waitFor(() => expect(commitInput()).toBeDefined());
+        await act(async () => changeTextTestInstance(commitInput()!, 'a1b2c3d'));
+        await send('Review what changed since the release commit');
+        expect(relayedReviewStarts).toHaveLength(1);
+        // Compared with the named commit, not the ordinary working-tree comparison the pane opened with.
+        expect(relayedReviewStarts[0]).toMatchObject({ changeType: 'committed', base: { kind: 'commit', baseCommit: 'a1b2c3d' } });
+        expect(relayedReviewStarts[0]?.source).toBeUndefined();
+    });
+
+    it('refuses a commit comparison whose commit is left empty, saying which field, and starts nothing', async () => {
+        await mount({ intent: 'review', initialActionInput: { changeType: 'uncommitted', reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        expect(screen.findHostByTestId('review-start-subject-field.trigger')).not.toBeNull();
+        await screen.pressByTestIdAsync('review-start-subject-field.trigger');
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-subject-field.menu')!;
+        await waitFor(() => expect(menu().props.open).toBe(true));
+        await act(async () => menu().props.onSelect('commit'));
+        await send('Review what changed since the release commit', false);
+        // The Review Start input owner refuses it before anything leaves: a named field, not a crash or a silent no-op.
+        await waitFor(() => expect(screen.getTextContent())
+            .toContain(t('session.actionsDraft.validation.requiredField', { field: 'Base commit' })));
+        expect(relayedReviewStarts).toEqual([]);
+        expect(emittedStarts).toEqual([]);
     });
 
     it.each([false, true])('A2: shares intent-appropriate Who and retains the rich question (detached=%s)', async detached => {

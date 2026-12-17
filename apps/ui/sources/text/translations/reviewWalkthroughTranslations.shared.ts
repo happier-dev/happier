@@ -120,6 +120,8 @@ export type ReviewWalkthroughTranslations = {
         subjectAllLine: string;
         subjectBranch: string;
         subjectBranchLine: string;
+        subjectBaseCommit: string;
+        subjectBaseCommitLine: string;
         compareWith: string;
         chooseBranch: string;
     };
@@ -463,6 +465,8 @@ export const en: ReviewWalkthroughTranslations = {
         subjectAllLine: 'Staged and pending',
         subjectBranch: 'A branch',
         subjectBranchLine: 'Its commits, compared with another branch',
+        subjectBaseCommit: 'Compare with a commit',
+        subjectBaseCommitLine: 'The changes since a commit you name',
         compareWith: 'Compare with',
         chooseBranch: 'Choose a branch',
     },

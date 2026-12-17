@@ -15122,6 +15122,8 @@ const ca: ReviewWalkthroughTranslations = {
         subjectAllLine: 'Preparats i pendents',
         subjectBranch: 'Una branca',
         subjectBranchLine: 'Els seus commits, comparats amb una altra branca',
+        subjectBaseCommit: 'Comparar amb un commit',
+        subjectBaseCommitLine: 'Els canvis des d\'un commit que indiquis',
         compareWith: 'Compara amb',
         chooseBranch: 'Tria una branca',
     },

@@ -15014,6 +15014,8 @@ const zhHans: ReviewWalkthroughTranslations = {
         subjectAllLine: '已暂存和待处理',
         subjectBranch: '一个分支',
         subjectBranchLine: '它的提交，与另一个分支比较',
+        subjectBaseCommit: '与某个提交比较',
+        subjectBaseCommitLine: '自你指定的提交以来的更改',
         compareWith: '比较对象',
         chooseBranch: '选择分支',
     },

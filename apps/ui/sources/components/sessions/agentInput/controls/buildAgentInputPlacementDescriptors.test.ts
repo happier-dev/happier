@@ -205,7 +205,6 @@ describe('composer control catalog', () => {
             'reviewComments:execution-run-start-reviewers-add',
             'permission:execution-run-start-permissions',
             'connectedServices:execution-run-start-route',
-            'reviewComments:execution-run-start-scope',
             'providerOption:execution-run-start-advanced',
             'workflowTargets:workflow-start-run-as',
             'delivery:workflow-plan-report',

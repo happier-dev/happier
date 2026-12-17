@@ -57,7 +57,9 @@ type Props = Readonly<{
      * when the checkout is on one (its commits, compared with the base chosen beside it).
      */
     subject?: Readonly<{ options: readonly ReviewChangeType[]; changes?: Partial<Record<ReviewChangeType, ReviewStartSubjectChanges>> | null;
-        branch?: ReviewStartBranchSubject | null }> | null;
+        branch?: ReviewStartBranchSubject | null;
+        /** Comparing with a commit the person names: its input, drawn under the field when chosen. */
+        commit?: Readonly<{ renderBase: () => React.ReactNode }> | null }> | null;
     /** Launch settings the sheet asks once, inside Advanced. */
     more?: React.ReactNode;
 }>;
@@ -74,6 +76,14 @@ function readReviewBaseBranch(input: Record<string, unknown>): string | null {
     if (!base || typeof base !== 'object' || (base as { kind?: unknown }).kind !== 'branch') return null;
     const branch = (base as { baseBranch?: unknown }).baseBranch;
     return typeof branch === 'string' ? branch : '';
+}
+
+/** The commit a Review compares with, when it compares with one. */
+function readReviewBaseCommit(input: Record<string, unknown>): string | null {
+    const base = input.base;
+    if (!base || typeof base !== 'object' || (base as { kind?: unknown }).kind !== 'commit') return null;
+    const commit = (base as { baseCommit?: unknown }).baseCommit;
+    return typeof commit === 'string' ? commit : '';
 }
 
 type ParticipantDiscoverySnapshot = Readonly<{ owner: ServerAccountScopeLifetime; value: ExecutableParticipantDiscovery }>;
@@ -148,25 +158,32 @@ export function ReviewStartBody(props: Props) {
     const staged = comparisonSource.success && comparisonSource.data.kind === 'workingTree' && comparisonSource.data.area === 'included';
     const branch = props.subject?.branch ?? null;
     const baseBranch = readReviewBaseBranch(props.input);
+    const commit = props.subject?.commit ?? null;
+    const baseCommit = readReviewBaseCommit(props.input);
     const subjectValue = staged ? 'committed' as const : branch && baseBranch !== null ? 'branch' as const
+        : commit && baseCommit !== null ? 'commit' as const
         : changeType.success ? changeType.data : props.subject?.options[0];
     return <View>
         {accountLifetime ? <ReviewParticipantDiscovery accountLifetime={accountLifetime}
             enabled={props.source.enabled && whoDemanded} onChange={setParticipantSnapshot} /> : null}
         {props.subject && props.subject.options.length > 0 && subjectValue ? <ReviewStartSubject options={props.subject.options}
-            branch={branch ? { head: branch.head } : null}
+            branch={branch ? { head: branch.head } : null} commit={commit !== null}
             value={subjectValue} changes={props.subject.changes}
             disabled={props.disabled}
             onChange={value => props.onChange(previous => {
                 const { source: _previousSource, ...input } = previous;
                 if (value === 'branch') return { ...input, changeType: 'committed',
                     base: { kind: 'branch', baseBranch: readReviewBaseBranch(previous) || branch?.defaultBase || '' } };
+                // The commit's own changes since the one named; its input asks which (the action's base.baseCommit).
+                if (value === 'commit') return { ...input, changeType: 'committed',
+                    base: { kind: 'commit', baseCommit: readReviewBaseCommit(previous) ?? '' } };
                 if (value === 'committed') return { ...input, changeType: 'uncommitted',
                     source: { kind: 'workingTree', area: 'included' }, base: { kind: 'none' } };
                 return { ...input, changeType: value, base: { kind: 'none' } };
             })}>
             {branch && baseBranch !== null ? branch.renderBase(baseBranch || null,
                 next => props.onChange(previous => ({ ...previous, base: { kind: 'branch', baseBranch: next } }))) : null}
+            {commit && baseCommit !== null ? commit.renderBase() : null}
         </ReviewStartSubject> : null}
         <ReviewStartSteps steps={steps} onStepsChange={update} disabled={props.disabled} onWhoDemandChange={setWhoDemanded}
             transcriptAvailable={props.transcriptAvailable}

@@ -32,8 +32,8 @@ const SUBJECT_COPY = {
   Readonly<{ icon: string; title: string; line: string }>
 >;
 
-/** A change area, or a branch's own commits (lab `start-branch`). */
-export type ReviewStartSubjectValue = ReviewChangeType | 'branch';
+/** A change area, a branch's own commits (lab `start-branch`), or the changes since a commit the person names. */
+export type ReviewStartSubjectValue = ReviewChangeType | 'branch' | 'commit';
 
 /** What one change area holds now: its changed files and lines. */
 export type ReviewStartSubjectChanges = Readonly<{ files: number; added: number; removed: number }>;
@@ -43,6 +43,8 @@ export type ReviewStartSubjectProps = Readonly<{
   options: readonly ReviewChangeType[];
   /** A branch review, when the start has a checkout: offered after the change areas, its head named once known. */
   branch?: Readonly<{ head: string | null }> | null;
+  /** The changes compared with a commit the person names (plan 04 §D), offered after the branch. */
+  commit?: boolean;
   value: ReviewStartSubjectValue;
   onChange: (value: ReviewStartSubjectValue) => void;
   /** What each change area holds, once the checkout's changes are read: said beside its name ("9 files · +118 −21"). */
@@ -67,6 +69,7 @@ function formatChanges(changes: ReviewStartSubjectChanges | undefined): string |
 export function ReviewStartSubject(props: ReviewStartSubjectProps) {
   const { onChange, changes } = props;
   const offersBranch = props.branch != null;
+  const offersCommit = props.commit === true;
   const branchHead = props.branch?.head ?? null;
   const items = React.useMemo<readonly DropdownMenuItem[]>(() => [
     ...props.options.map((value): DropdownMenuItem => {
@@ -89,10 +92,18 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
       icon: <Icon name="git-branch" size={ICON_SIZE.sm} />,
       checked: props.value === 'branch',
     }] : []),
-  ], [branchHead, changes, offersBranch, props.options, props.value]);
+    ...(offersCommit ? [{
+      id: 'commit',
+      testID: 'review-start-subject:commit',
+      title: t('reviewWalkthrough.start.subjectBaseCommit'),
+      subtitle: t('reviewWalkthrough.start.subjectBaseCommitLine'),
+      icon: <Icon name="git-commit" size={ICON_SIZE.sm} />,
+      checked: props.value === 'commit',
+    }] : []),
+  ], [branchHead, changes, offersBranch, offersCommit, props.options, props.value]);
   const chosen = items.find(item => item.id === props.value);
   const select = React.useCallback((id: string) => {
-    const area = id === 'branch' ? 'branch' : props.options.find(option => option === id);
+    const area = id === 'branch' || id === 'commit' ? id : props.options.find(option => option === id);
     if (area) onChange(area);
   }, [onChange, props.options]);
   return (
@@ -105,11 +116,11 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
         value={chosen?.title ?? t('agentStart.chips.scope')}
         prompt={chosen === undefined}
         leading={chosen?.icon}
-        fact={props.value === 'branch' ? branchHead : formatChanges(changes?.[props.value])}
+        fact={props.value === 'branch' ? branchHead : props.value === 'commit' ? null : formatChanges(changes?.[props.value])}
         disabled={props.disabled}
         onSelect={select}
       />
-      {/* The chosen branch's base stands on the sheet's one edge with the steps and options below. */}
+      {/* The chosen branch's base, or the commit compared with, stands on the sheet's one edge with the steps below. */}
       <HappierBodyEdgeContext.Provider value>{props.children}</HappierBodyEdgeContext.Provider>
     </View>
   );
