@@ -164,7 +164,7 @@ describe.runIf(disposablePostgres)('Cloud intake across APIs', () => {
                     const utcDayMs = 86_400_000;
                     const nextUtcDay = (Math.floor(Date.now() / utcDayMs) + 1) * utcDayMs;
                     async function runSweep(sealedUntil: number) {
-                        const worker = startBillingReconciliationWorker({ env: apiEnv, fetchImpl: (input, init) => {
+                        const worker = startBillingReconciliationWorker({ env: { ...apiEnv, NODE_ENV: 'test' }, fetchImpl: (input, init) => {
                             const url = new URL(String(input));
                             expect(url.hostname).toBe('sandbox-api.polar.sh');
                             return fetch(new URL(url.pathname + url.search, fixtureOrigin), init);
