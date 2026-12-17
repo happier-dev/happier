@@ -6,11 +6,13 @@ profile's options. The plugin translates admitted inputs into the native CLI
 and returns ordinary findings through the shared review result contract.
 
 The managed dependency uses the host's latest GitHub release acquisition. The
-native contract was verified against the published v0.75.0 executable. Its
-[`job show --json` document](https://github.com/kenn-io/roborev/blob/v0.75.0/pkg/structuredreview/document.go)
-is the result contract. The fixture under `src/agent/reviews/fixtures` was
-captured from that published executable using native panel synthesis and a
-deterministic model process stub, without credentials or model calls.
+adapter reads schemas 1–4 from `roborev job show --json`. Schemas 3 and 4 share
+the located findings and source attribution used by Reviews. Schema 4 adds
+optional native display hints. [RoboRev v0.79.0 document format](https://github.com/kenn-io/roborev/blob/v0.79.0/pkg/structuredreview/document.go)
+
+The schema 3 and 4 fixtures under `src/agent/reviews/fixtures` were captured
+from RoboRev v0.75.0 and v0.78.0 respectively using native panel synthesis
+and a deterministic model process stub.
 
 The profile exposes panel name, review type, native Agent and reasoning effort.
 The shared model selection supplies the native model flag. A named panel and

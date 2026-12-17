@@ -1,0 +1,59 @@
+{
+  "job_id": 3,
+  "job": {
+    "id": 3,
+    "status": "done",
+    "verdict": "F"
+  },
+  "structured_output": {
+    "schema_version": 4,
+    "summary": "synthetic output selected-synthesis",
+    "verdict": "fail",
+    "findings": [
+      {
+        "end_line": 2,
+        "file": "fixture.txt",
+        "start_line": 2,
+        "topic": null,
+        "problem": "synthetic output selected-synthesis",
+        "sources": [
+          1,
+          2
+        ],
+        "kind": "defect",
+        "confidence": 0.9,
+        "fix": "Preserve the expected line.",
+        "location": "fixture.txt:2",
+        "severity": "medium"
+      }
+    ],
+    "source_labels": [
+      "claude-code",
+      "claude-code"
+    ]
+  },
+  "panel": {
+    "name": "candidate",
+    "synthesis_job_id": 3,
+    "members": [
+      {
+        "job_id": 1,
+        "name": "bugs",
+        "agent": "claude-code",
+        "review_type": "default",
+        "status": "done",
+        "verdict": "F",
+        "non_voting": false
+      },
+      {
+        "job_id": 2,
+        "name": "tests",
+        "agent": "claude-code",
+        "review_type": "default",
+        "status": "done",
+        "verdict": "F",
+        "non_voting": false
+      }
+    ]
+  }
+}

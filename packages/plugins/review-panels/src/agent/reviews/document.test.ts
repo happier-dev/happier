@@ -92,10 +92,17 @@ describe('selected native panel document', () => {
     ]) expect(() => normalizeRoborevReview(value)).toThrow();
   });
 
-  it('preserves version 2 text locations as evidence without guessing a file anchor', () => {
-    expect(normalizeRoborevReview({ structured_output: {
-      schema_version: 2, verdict: 'fail', summary: 'Older structured review.',
+  it.each([
+    { version: 1, verdict: null, outcome: 'partial' },
+    { version: 2, verdict: 'fail', outcome: 'complete' },
+  ])('preserves version $version text locations as evidence without guessing a file anchor', ({ version, verdict, outcome }) => {
+    const result = normalizeRoborevReview({ structured_output: {
+      schema_version: version, ...(verdict === null ? {} : { verdict }), summary: 'Older structured review.',
       findings: [{ severity: 'medium', problem: 'Missing test.', fix: 'Add coverage.', location: 'src/run.ts:4' }],
-    } }).findings[0]).toMatchObject({ evidence: 'src/run.ts:4', severity: 'medium', summary: 'Missing test.' });
+    } });
+    expect(result).toMatchObject({
+      verdict, outcome, findings: [{ evidence: 'src/run.ts:4', severity: 'medium', summary: 'Missing test.' }],
+    });
+    expect(result.findings[0]).not.toHaveProperty('filePath');
   });
 });

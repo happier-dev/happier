@@ -54,7 +54,7 @@ const categories = {
   tests: 'testing', documentation: 'docs', security: 'security', performance: 'performance', design: 'maintainability',
 } as const;
 
-/** v0.75.0 job show --json; native document schema versions 1–3. */
+/** Native structured output from job show --json. */
 export function normalizeRoborevReview(value: unknown, expectedJobId?: number): RoborevReviewResult {
   const record = object(value);
   if (expectedJobId !== undefined && record.job_id !== expectedJobId) {
@@ -63,7 +63,7 @@ export function normalizeRoborevReview(value: unknown, expectedJobId?: number): 
   if (record.structured_output == null) throw new RoborevReviewError('roborev_document_unsupported', 'document');
   const document = object(record.structured_output);
   const version = document.schema_version;
-  if (version !== 1 && version !== 2 && version !== 3) {
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) {
     throw new RoborevReviewError('roborev_document_unsupported', 'document');
   }
   const summary = text(document.summary);

@@ -6,6 +6,7 @@ import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { ReviewFindingsV2Schema } from '@happier-dev/plugin-sdk/reviews';
 import { describe, expect, it, vi } from 'vitest';
 import selectedReview from './agent/reviews/fixtures/selected-review.json';
+import selectedReviewV4 from './agent/reviews/fixtures/selected-review-v4.json';
 import { activate, PLUGIN_MANIFEST } from './manifest.js';
 
 function completed(stdout = '', exitCode = 0): PluginProcessResult {
@@ -13,7 +14,7 @@ function completed(stdout = '', exitCode = 0): PluginProcessResult {
     termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } } };
 }
 
-async function runFixture(options: { processFailure?: PluginDiagnosticData; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
+async function runFixture(options: { processFailure?: PluginDiagnosticData; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; jobShow?: unknown; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
   providerBinding?: AgentExecutionRunOpenRequest['providerBinding']; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; nativeAgent?: string; model?: string; panel?: string; providerConnectionId?: string;
   runnerAgentTarget?: AgentExecutionRunOpenRequest['runnerAgentTarget'];
   runnerConnectedAccountPurposes?: AgentExecutionRunOpenRequest['runnerConnectedAccountPurposes'];
@@ -44,7 +45,7 @@ async function runFixture(options: { processFailure?: PluginDiagnosticData; engi
       invocation?.signal?.throwIfAborted();
       return completed('', 1);
     }
-    if (args?.[1] === 'show') return completed(JSON.stringify(options.missingDocument ? { job_id: 3 } : record));
+    if (args?.[1] === 'show') return completed(JSON.stringify(options.missingDocument ? { job_id: 3 } : options.jobShow ?? record));
     return completed();
   });
   const writeFile = vi.fn<FileSystemService['writeFile']>(async () => {});
@@ -262,6 +263,35 @@ describe('activated roborev reviewer', () => {
     expect(result.output).toMatchObject({ reviewOutcome: outcome, findings: [{ extensions: { 'happier.review.roborev': {
       members: [{ status: 'done' }, { status: secondMemberStatus }],
     } } }] });
+  });
+  it('materializes the recorded schema 4 synthesis and member evidence through the finite runtime', async () => {
+    // RoboRev 0.78.0 job show --json from the isolated CG-122 run with a stub
+    // model process. Keep the native document and omit host-specific metadata.
+    const result = await runFixture({ jobShow: selectedReviewV4, panel: selectedReviewV4.panel.name });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete' });
+    expect(result.output).toMatchObject({
+      reviewOutcome: 'complete',
+      summary: 'synthetic output selected-synthesis',
+      findings: [{
+        severity: 'medium', filePath: 'fixture.txt', startLine: 2, endLine: 2,
+        suggestion: 'Preserve the expected line.',
+        extensions: { 'happier.review.roborev': {
+          verdict: 'fail', sources: [1, 2], sourceLabels: ['claude-code', 'claude-code'],
+          members: [
+            { jobId: 1, name: 'bugs', status: 'done', verdict: 'F' },
+            { jobId: 2, name: 'tests', status: 'done', verdict: 'F' },
+          ],
+        } },
+      }],
+    });
+  });
+  it.each([
+    { document: { ...selectedReview.structured_output, findings: null }, code: 'roborev_document_invalid' },
+    { document: { ...selectedReview.structured_output, schema_version: 5 }, code: 'roborev_document_unsupported' },
+  ])('retains the $code refusal through the finite runtime', async ({ document, code }) => {
+    const result = await runFixture({ jobShow: { ...selectedReview, structured_output: document } });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code } });
+    expect(result.output).toBeNull();
   });
   it('refuses missing structured data through the real finite runtime', async () => {
     const result = await runFixture({ missingDocument: true });
