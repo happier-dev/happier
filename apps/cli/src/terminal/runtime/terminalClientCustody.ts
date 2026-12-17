@@ -31,7 +31,7 @@ export async function retireTerminalClientProcess(identity: OwnedTerminalProcess
   const state = await readTerminalClientProcessState(identity);
   if (state === 'dead') return;
   if (state !== 'alive') throw new Error('terminal_native_client_custody_unknown');
-  await killProcessTree({ pid: identity.pid });
+  await killProcessTree(identity, { readProcessInstanceFingerprint: readProcessInstanceFingerprintSync });
   if (await readTerminalClientProcessState(identity) !== 'dead') {
     throw new Error('terminal_native_client_exit_unverified');
   }

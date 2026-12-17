@@ -2007,7 +2007,9 @@ per-surface action availability and approvals remain the policy owners.
 After proving runner exit, Stop supplies its captured attachment to that owner:
 if normal exit already removed the descriptor, the same owned-host disposal and
 metadata-retirement pipeline still completes. Borrowed attachments release control
-without closing the user's pane. The canonical descriptor reader distinguishes
+without closing the user's pane. When the descriptor retains a native launcher,
+the process-tree terminator rechecks the launcher and its captured children's
+process identities before each signal. The canonical descriptor reader distinguishes
 absence from unreadable evidence; a replacement or unreadable descriptor never
 counts as successful completion. No separate supervisor-deferral mechanism is
 needed for this overlap.

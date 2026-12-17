@@ -88,11 +88,7 @@ let fenceExitGuardInstalled = false;
 const FENCE_TERMINATION_SIGNALS = process.platform === 'win32' ? [] : ['SIGTERM', 'SIGINT', 'SIGHUP'];
 
 function releaseFencedRoots() {
-  for (const proc of fencedRoots) {
-    if (proc.exitCode != null || proc.signalCode != null) continue;
-    bestEffortKillPid(proc.pid, 'SIGTERM', () => {});
-    bestEffortKillPid(proc.pid, 'SIGCONT', () => {});
-  }
+  for (const release of fencedRoots) release();
   fencedRoots.clear();
   removeFenceSignalGuards();
 }
@@ -112,7 +108,7 @@ function removeFenceSignalGuards() {
   for (const signal of FENCE_TERMINATION_SIGNALS) process.off(signal, onFenceSignal);
 }
 
-function holdFencedRoot(proc) {
+function holdFencedRoot(release) {
   if (!fenceExitGuardInstalled) {
     fenceExitGuardInstalled = true;
     process.on('exit', releaseFencedRoots);
@@ -120,11 +116,11 @@ function holdFencedRoot(proc) {
   if (fencedRoots.size === 0) {
     for (const signal of FENCE_TERMINATION_SIGNALS) process.prependListener(signal, onFenceSignal);
   }
-  fencedRoots.add(proc);
+  fencedRoots.add(release);
 }
 
-function releaseFencedRoot(proc) {
-  fencedRoots.delete(proc);
+function releaseFencedRoot(release) {
+  fencedRoots.delete(release);
   if (fencedRoots.size === 0) removeFenceSignalGuards();
 }
 
@@ -137,11 +133,30 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   let probeFailed = false;
   let signallingFailed = false;
   const onSignalFailure = () => { signallingFailed = true; };
-  // An observed child exit revokes authority over its numeric PID, including after a wait.
+  const expectedFingerprints = proc.processInstanceFingerprint === undefined
+    ? null : new Map([[pid, proc.processInstanceFingerprint]]);
+  const readFingerprint = opts?.readProcessInstanceFingerprint;
+  // A ChildProcess can revoke custody through its exit observation. A saved
+  // root and its discovered children keep the OS birth witness instead.
   const isAlive = (targetPid) => !(targetPid === pid && rootHasExited())
     && isPidAliveBySignal(targetPid, () => { probeFailed = true; });
+  const stillOwned = (targetPid) => {
+    if (targetPid === pid && rootHasExited()) return false;
+    if (!expectedFingerprints) return true;
+    const expected = expectedFingerprints.get(targetPid);
+    const observed = expected && readFingerprint?.(targetPid);
+    if (observed) return observed === expected;
+    if (isAlive(targetPid)) probeFailed = true;
+    return false;
+  };
   const kill = (targetPid, signal) => {
-    if (targetPid !== pid || !rootHasExited()) bestEffortKillPid(targetPid, signal, onSignalFailure);
+    if (!stillOwned(targetPid)) return false;
+    bestEffortKillPid(targetPid, signal, onSignalFailure);
+    return true;
+  };
+  const releaseOnOwnerExit = () => {
+    kill(pid, 'SIGTERM');
+    kill(pid, 'SIGCONT');
   };
 
   // Keep child runtimes attached to their owning CLI process tree and explicitly terminate
@@ -150,10 +165,11 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   // freshly spawned descendant can be reported to its parent before it is visible in the
   // process listing; killing the parent then reparents that descendant and loses the only
   // relationship that lets this owner find it.
-  let rootObservedAlive = isAlive(pid);
+  let rootObservedAlive = isAlive(pid) && stillOwned(pid);
+  if (expectedFingerprints && !rootObservedAlive && !probeFailed) return { rootObservedAlive };
   const rootStopped = process.platform !== 'win32' && rootObservedAlive;
   if (rootStopped) {
-    holdFencedRoot(proc);
+    holdFencedRoot(releaseOnOwnerExit);
     kill(pid, 'SIGSTOP');
   }
 
@@ -161,7 +177,26 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   let discoveryFailed = false;
   let discoveryErrorCode;
   try {
-    descendants = await resolveDescendantPids(pid, enumerate);
+    descendants = expectedFingerprints && !rootObservedAlive
+      ? [] : await resolveDescendantPids(pid, enumerate);
+    if (expectedFingerprints) {
+      // PID-only census rows cannot identify children by themselves. Capture
+      // their fingerprints, then confirm the same candidates still descend
+      // from the exact root before allowing any of them to be signalled.
+      if (!stillOwned(pid)) {
+        descendants = [];
+      } else if (descendants.length > 0) {
+        for (const childPid of descendants) {
+          const fingerprint = readFingerprint?.(childPid);
+          if (fingerprint) expectedFingerprints.set(childPid, fingerprint);
+          else if (isAlive(childPid)) probeFailed = true;
+        }
+        const retainedDescendants = new Set(await resolveDescendantPids(pid, enumerate));
+        descendants = stillOwned(pid)
+          ? descendants.filter(childPid => retainedDescendants.has(childPid) && expectedFingerprints.has(childPid))
+          : [];
+      }
+    }
   } catch (error) {
     // Process enumeration is an external best-effort boundary. The known root must still be
     // resumed and terminated when the OS denies or transiently exhausts that boundary; making
@@ -173,21 +208,22 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   }
   // Discovery yields to the OS: an externally killed root may have lost its descendants.
   // Retain discovered descendants, but never resume or signal an exited root by its stale PID.
-  if (rootHasExited()) rootObservedAlive = false;
-  const all = rootHasExited() ? descendants : [...descendants, pid];
+  if (!stillOwned(pid)) rootObservedAlive = false;
+  const all = rootObservedAlive || (!expectedFingerprints && !rootHasExited())
+    ? [...descendants, pid] : descendants;
 
   // Try graceful first (children-first).
   for (const targetPid of descendants) kill(targetPid, 'SIGTERM');
   if (rootStopped) kill(pid, 'SIGCONT');
   kill(pid, 'SIGTERM');
-  releaseFencedRoot(proc);
+  releaseFencedRoot(releaseOnOwnerExit);
   await waitForAllGone(all, graceMs, isAlive);
 
   const remaining = all.filter((p) => isAlive(p));
   if (remaining.length === 0 && !discoveryFailed && !probeFailed && !signallingFailed) return { rootObservedAlive };
 
-  for (const targetPid of remaining) kill(targetPid, 'SIGKILL');
-  await waitForAllGone(remaining, Math.min(250, graceMs), isAlive);
+  const forced = remaining.filter(targetPid => kill(targetPid, 'SIGKILL'));
+  await waitForAllGone(forced, Math.min(250, graceMs), isAlive);
   // A signalable PID alone may be a defunct child. Preserve the existing reap semantics;
   // only actual OS failures make this best-effort cleanup explicitly incomplete.
   if (discoveryFailed || probeFailed || signallingFailed) {

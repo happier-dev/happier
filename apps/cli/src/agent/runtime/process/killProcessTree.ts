@@ -1,10 +1,12 @@
 import psList from 'ps-list';
 
-import { killProcessTree as terminateProcessTree, type ProcessTreeTerminationResult } from '../../../../scripts/process_tree.cjs';
+import {
+  killProcessTree as terminateProcessTree,
+  type ProcessTreeOptions,
+  type ProcessTreeRoot,
+  type ProcessTreeTerminationResult,
+} from '../../../../scripts/process_tree.cjs';
 import { logger } from '@/ui/logger';
-
-type ProcessTreeRoot = Readonly<{ pid?: number; exitCode?: number | null; signalCode?: NodeJS.Signals | null }>;
-type ProcessTreeOptions = Readonly<{ graceMs?: number }>;
 
 // The launcher requires this same CJS owner as a sidecar. Static imports bundle it
 // into the compiled CLI, including detached installer promotion runners.

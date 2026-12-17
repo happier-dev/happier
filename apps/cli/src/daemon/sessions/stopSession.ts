@@ -7,7 +7,6 @@ import {
   readTerminalAttachmentInfo,
   readTerminalAttachmentState,
   removeTerminalAttachmentInfo,
-  type BorrowedTerminalAttachmentInfo,
   type BoundTerminalAttachmentInfo,
   type BorrowedTerminalAttachmentInfo,
   type ExactTerminalAttachmentInfo,
