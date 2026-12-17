@@ -4461,6 +4461,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
       backendEnabledByTargetKey: { [buildBackendTargetKeyV2(claude)]: false },
     }) });
     const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
+    const openCode = selection.agentTarget?.identity.localId === 'opencode'
+      ? await writeExecutableShim({ dir: storage.home, fileName: 'opencode',
+        contents: process.platform === 'win32' ? '@echo off\r\necho 1.19.0\r\n' : '#!/bin/sh\necho 1.19.0\n' })
+      : undefined;
     const homeWrites = vi.mocked(axios.post);
     const writeHome = homeWrites.getMockImplementation()!;
     let births = 0, sharedHostUses = 0;
@@ -4495,7 +4499,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const result = await executeSpawnSessionRequest({ ...input, credentials: installed, freshCallerDemand: new AbortController().signal,
         sessionHost: { prestart: sharedHost, addSession: sharedHost, setIdleWarmth: sharedHost,
           readIdleHost: sharedHost, stopIdleHost: sharedHost, adoptReattachedSessions: sharedHost },
-        processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'owner-native' },
+        processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'owner-native',
+          OPENAI_API_KEY: 'owner-openai-sign-in', OPENCODE_API_KEY: 'owner-opencode-sign-in',
+          ...(openCode ? { HAPPIER_OPENCODE_PATH: openCode } : {}) },
         options: { ...input.options, agentTarget: claude, terminal: { mode: 'plain' }, ...selection,
           ...(selection.existingSessionId ? {} : { spawnActionContext: { externalActionExecutionAuthorization: authorization } }) },
       });
@@ -4508,8 +4514,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
   const unusableCredential = { errorMessage: expect.stringContaining('can’t be used on someone else’s computer yet'),
     errorDetail: { code: 'connected_account_session_binding_unavailable' } };
   it.each([
-    { label: 'no sign-in selected', selection: {},
-      refusal: { errorCode: 'agent_signed_out', errorMessage: "Sign in to Agent 'claude' before starting a session." } },
     { label: 'a connected account selected', selection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
       'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } } },
       refusal: unusableCredential },
@@ -4532,6 +4536,24 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const { result, ...reached } = await launchForAnotherPerson(selection);
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...refusal });
     expect(reached).toEqual({ births: 0, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it.each([
+    { label: 'public OpenCode model', agent: 'opencode', modelId: 'opencode/nemotron-3.5-lightning-free', admitsBirth: true },
+    { label: 'sign-in-required OpenCode model', agent: 'opencode', modelId: 'anthropic/claude-sonnet-4-6', admitsBirth: true },
+    { label: 'signed-out Claude', agent: 'claude', modelId: undefined, admitsBirth: false },
+    { label: 'signed-out Codex', agent: 'codex', modelId: undefined, admitsBirth: false },
+  ])('scoped native credential inventory defers only Agent-owned sign-in: $label', async ({ agent, modelId, admitsBirth }) => {
+    const agentTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent',
+      identity: { pluginId: `happier.agent.${agent}`, localId: agent } });
+    const modelSelection = modelId === undefined ? undefined : { v: 2 as const, updatedAt: 1,
+      ref: { source: 'native' as const, agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId } };
+    const { result, ...reached } = await launchForAnotherPerson({ agentTarget, ...(modelSelection ? { modelSelection } : {}) });
+    expect(reached).toEqual({ births: admitsBirth ? 1 : 0, ownerReads: [], sharedHostUses: 0 });
+    // The test Home refuses birth. The live controls continue through the vendor's reply or typed refusal.
+    expect(result).toMatchObject(admitsBirth
+      ? { type: 'error', errorDetail: { code: 'credential_scope_denied' } }
+      : { type: 'error', errorCode: 'agent_signed_out', agentId: agent });
   });
 
   it("starts another person's Session from its own key without reading the Machine owner's Settings", async () => {

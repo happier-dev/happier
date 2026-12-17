@@ -683,6 +683,12 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           Object.assign(env, stateSharing.envOverrides, {
             [nativeHome.environmentKey]: nativeRoot,
           });
+          if (!allowNativeState && nativeHome.requesterEnvironment) {
+            Object.assign(env, nativeHome.requesterEnvironment.values);
+            for (const [key, relativePath] of Object.entries(nativeHome.requesterEnvironment.paths ?? {})) {
+              env[key] = join(nativeRoot, relativePath);
+            }
+          }
           diagnostics.push(...stateSharing.diagnostics);
           if (identity && currentRuntime && stateSharing.linkedStateEntries.length > 0) {
             const nativeHomeRoot = await realpath(nativeRoot);

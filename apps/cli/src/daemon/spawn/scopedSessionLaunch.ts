@@ -47,7 +47,7 @@ export function refuseScopedSessionCredential(): ScopedLaunchRefusal {
 
 /**
  * Refuse before any workspace or Session exists when the start names nothing the Agent can sign in with.
- * A custom Agent declares no sign-in, so it starts with what it was given and reports its own.
+ * Agents whose CLI credential check only observes local inventory own their launch-time sign-in.
  */
 export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   agentId: string | null;
@@ -66,12 +66,13 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   const agent = input.registry.contributes.agentDefinitionsById.get(input.agentId);
   const selected = [...readAgentCredentialEnvironmentNames(agent)].some(name => Boolean(input.environmentVariables[name]?.trim())
     || Object.hasOwn(input.grantedSecrets?.bindings ?? {}, name));
-  if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity))) {
+  const entry = await input.registry.acquireAgentCatalogEntry?.(input.agentId);
+  const observesLocalCredentials = !selected && (await entry?.getCliAuthSpec?.())?.observesLocalCredentials;
+  if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)) && !observesLocalCredentials) {
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
       errorMessage: `Sign in to Agent '${input.agentId}' before starting a session.`, agentId: input.agentId };
   }
   // The Agent must be able to run in a home of its own, away from the Machine owner's sign-in.
-  const entry = await input.registry.acquireAgentCatalogEntry?.(input.agentId);
   const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
   return descriptor?.nativeHome?.environmentKey ? null
     : projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', 'Requester Agent credential isolation unavailable');

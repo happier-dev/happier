@@ -1,5 +1,24 @@
+export const OPEN_CODE_CONFIG_HOME_RELATIVE_PATH = 'opencode-config';
+
 export const OPEN_CODE_AUTH_SERVICE_SHARING_DESCRIPTOR = Object.freeze({
-  nativeHome: { environmentKey: 'XDG_DATA_HOME', defaultRelativePath: '.local/share' },
+  nativeHome: {
+    environmentKey: 'XDG_DATA_HOME',
+    defaultRelativePath: '.local/share',
+    requesterEnvironment: {
+      paths: {
+        XDG_CONFIG_HOME: OPEN_CODE_CONFIG_HOME_RELATIVE_PATH,
+        // OpenCode also reads ~/.opencode independently of XDG_CONFIG_HOME.
+        HOME: '.',
+        USERPROFILE: '.',
+      },
+      values: {
+        // Do not load native project settings from outside the requester's home.
+        OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+        OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+        OPENCODE_DISABLE_EXTERNAL_SKILLS: '1',
+      },
+    },
+  },
   providerSupportStatus: 'supported',
   config: {
     supported: false,

@@ -434,6 +434,11 @@ export type AgentConnectedAccountNativeHomeV1 = Readonly<{
   /** Preserve the original native home when the active environment selects a materialized home. */
   sourceEnvironmentKey?: string;
   defaultRelativePath: string;
+  /** Native child settings when the launch cannot use Machine-owner state. Paths are relative to the private native home. */
+  requesterEnvironment?: Readonly<{
+    paths?: Readonly<Record<string, string>>;
+    values?: Readonly<Record<string, string>>;
+  }>;
   /** Selected purpose IDs that need a private home even when credentials arrive through environment or request auth. */
   purposes?: readonly string[];
   /** Opts native credential-bound account/group launches into the host's durable home lifecycle. */

@@ -287,7 +287,9 @@ Connected Account is not selected merely because it exists. Agents with a native
 sign-in launch requirement apply it when the session has no selected Account,
 Provider or Team route. In 0.3 development, OpenCode's local auth listing reports
 credential inventory. OpenCode opens the selected native model route, including
-free models and models configured directly in OpenCode.
+free models and models configured directly in OpenCode. On a shared Machine,
+requester-scoped launches apply the native home and configuration environment
+from the Agent declaration before starting OpenCode.
 An `agent_signed_out` resume retains the shared launch diagnostic and request
 identity through `session.open` and a committed `session.agentTransition` result.
 The composer offers the existing Machine Agent sign-in recovery; the Action

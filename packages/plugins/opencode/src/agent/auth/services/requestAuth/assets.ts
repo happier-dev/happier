@@ -9,6 +9,7 @@ import {
 
 import type { OpenCodeRequestAuthPurposeMap } from './env.js';
 import { OPEN_CODE_NATIVE_PROVIDERS, OPEN_CODE_REQUEST_AUTH_PROVIDERS, type OpenCodeNativeProvider } from '../purposes.js';
+import { OPEN_CODE_CONFIG_HOME_RELATIVE_PATH } from '../stateSharing.js';
 import type { OpenCodeConfigPart } from '../../../runtime/server/opencodeConfigContent.js';
 import {
   buildOpenCodeRequestAuthPluginSource,
@@ -18,7 +19,7 @@ import {
 } from './source.js';
 
 export function resolveOpenCodeConnectedConfigHomeDir(rootDir: string): string {
-  return join(rootDir, 'opencode-config');
+  return join(rootDir, OPEN_CODE_CONFIG_HOME_RELATIVE_PATH);
 }
 
 export function resolveOpenCodeRequestAuthPluginDir(configHome: string): string {
