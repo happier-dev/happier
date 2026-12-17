@@ -6,8 +6,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { BOARD_PATH, commitLane, defaultBoard } from '../board/postBoardEntry.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { commitGateScratchRoot, installCommitIndexExitSignals, registerCommitIndexScratch } from '../workspaces/commitGateScratch.mjs';
-import { syncPublishedIndex } from '../workspaces/commitSharedIndex.mjs';
-import { isSdkActionDtoOutput, SDK_ROOT } from '../workspaces/actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_EXIT } from '../workspaces/commitGateStatus.mjs';
 
 function gitAt(cwd, env) {
@@ -122,7 +120,10 @@ function duplicatesNewInsertion(dirty, update, readParent) {
   return false;
 }
 
-function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPaths } = {}) {
+async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPaths } = {}) {
+  // Load projection rules after the publication wait. A rolling compiler
+  // that landed during the wait can depend on newly exported rules.
+  const { isSdkActionDtoOutput, SDK_ROOT } = await import('../workspaces/actionDtoCommitInputs.mjs');
   const git = gitAt(cwd, env);
   const sharedEnv = { ...env };
   delete sharedEnv.GIT_INDEX_FILE;
@@ -324,7 +325,7 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPa
 }
 
 async function reconcilePublishedCheckout(cwd, env, commit, options) {
-  const { unresolved, review } = reconcileCheckout(cwd, env, commit, options);
+  const { unresolved, review } = await reconcileCheckout(cwd, env, commit, options);
   if (!unresolved.length) return;
   const urgent = unresolved.filter(item => item.genuineMissingAddition);
   const localOnly = unresolved.filter(item => !item.genuineMissingAddition);
@@ -449,6 +450,7 @@ export async function commitFromPrivateIndex({
       if (committed.some((name) => name === '.project' || name.startsWith('.project/'))) throw new Error('Never stage .project paths');
       if (committed.length) {
         const base = git('rev-parse', '--verify', `${commit}^`);
+        const { syncPublishedIndex } = await import('../workspaces/commitSharedIndex.mjs');
         const count = await syncPublishedIndex({ repo: cwd, base, commit });
         console.error(`shared index: realigned ${count} entries`);
       }
