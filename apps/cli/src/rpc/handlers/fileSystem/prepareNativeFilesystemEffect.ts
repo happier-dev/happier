@@ -14,6 +14,7 @@ import { recordDirectoryPreflightRefusal } from '@/session/creation/directoryPre
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
 import { readMemberAgentSharedManagedToolsRoot } from '@/capabilities/installJobs/memberResolveEffect';
 import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
+import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 
 const cleanupUnconfirmed = (cause?: unknown) => new PluginError({
   code: 'indeterminate', message: 'Native filesystem cleanup is unconfirmed',
@@ -43,6 +44,7 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
   let process: SupervisedPluginProcess | undefined;
   let releaseLaunch: HostAuthorizedPluginExecLaunch['release'] | undefined;
   let initialized = false;
+  let channel: FilesystemEffectChannel | undefined;
   let cleanup: Promise<void> | undefined;
   const assertOpen = () => { input.signal.throwIfAborted(); if (!material) throw new Error('Filesystem operation is closed'); };
   const dispose = () => cleanup ??= (async () => {
@@ -109,19 +111,25 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
       waitForGracefulRootExitBeforeTreeStop: true }, { signal: input.signal,
       linuxProcessLaunchScope,
       retainLaunch: release => { releaseLaunch = release; } });
-    const channel = createFilesystemEffectChannel({ input: process.child.stdin, output: process.child.stdout,
+    channel = createFilesystemEffectChannel({ input: process.child.stdin, output: process.child.stdout,
       privateUploadAdmission: { homeId: native.homeServerIdentityId, accountId: native.requesterIdentity.requester.accountId,
         grantId: operationKey },
       onDirectoryPreflightRefused: diagnostic => recordDirectoryPreflightRefusal(diagnostic, {
         operationKey, ...(input.ingress?.transportRequestId ? { transportRequestId: input.ingress.transportRequestId } : {}),
       }),
       signal: input.signal, dispose });
-    try { await initializeFilesystemEffectChannel(channel, { ...input.configuration,
+    await initializeFilesystemEffectChannel(channel, { ...input.configuration,
       ...(native.memberIdentity ? { capabilityAgentInstallExecutionScope: 'member' as const,
         ...(sharedManagedToolsRoot ? { capabilityAgentSharedManagedToolsRoot: sharedManagedToolsRoot } : {}),
       } : {}),
-    }); initialized = true; }
-    catch (error) { await channel.dispose(); throw error; }
+    });
+    initialized = true;
     return channel;
-  } catch (error) { await dispose(); throw error; }
+  } catch (error) {
+    // One cleanup settles a refused preparation: an open channel's disposal also closes its pipes.
+    // Its failure is reported beside the refusal and never replaces it.
+    try { await (channel ? channel.dispose() : dispose()); }
+    catch { reportRequesterMaterialCleanupFailure(input.ingress?.transportRequestId); }
+    throw error;
+  }
 }

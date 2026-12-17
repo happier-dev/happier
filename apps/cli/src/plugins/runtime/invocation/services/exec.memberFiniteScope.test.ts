@@ -13,6 +13,7 @@ import { spawnMemberEffectWorker } from '@/daemon/agentIsolation/memberEffectWor
 import { prepareNativeFilesystemEffect } from '@/rpc/handlers/fileSystem/prepareNativeFilesystemEffect';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { workspaceCheckoutNativeBoundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
+import { logger } from '@/ui/logger';
 
 const boundary = vi.hoisted(() => ({
     systemdRunPath: '',
@@ -106,7 +107,7 @@ it.skipIf(process.platform !== 'linux').each(['workspace', 'member-agent', 'tool
     },
 );
 
-it.skipIf(process.platform !== 'linux').each(['retirement', 'filesystem'] as const)(
+it.skipIf(process.platform !== 'linux').each(['retirement', 'filesystem', 'filesystem-refusal'] as const)(
     'keeps finite native %s outside the daemon service cgroup through physical settlement', async kind => {
         await withTempDir('member-finite-native-scope-', async directory => {
             boundary.backing = directory;
@@ -137,6 +138,16 @@ it.skipIf(process.platform !== 'linux').each(['retirement', 'filesystem'] as con
                 await writeFile(join(runtimeHome, 'selected'), 'finite');
                 await native.dispose();
                 await expect(stat(runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
+            } else if (kind === 'filesystem-refusal') {
+                const warn = vi.spyOn(logger, 'warnLocalFile');
+                try {
+                    // The real child rejects this configuration, so the open channel refuses before it is ready.
+                    await expect(prepareNativeFilesystemEffect({ prepareNativeOperation, identity, operationKey: 'finite', signal,
+                        configuration: { workingDirectory: 'not-absolute', accessPolicy: { kind: 'osUser' } },
+                        releaseRequester: async () => { throw Object.assign(new Error('Requester release failed'), { code: 'requester_material_cleanup_failed' }); },
+                    })).rejects.toMatchObject({ code: 'filesystem_identity_custody_unavailable' });
+                    expect(warn.mock.calls.filter(([, detail]) => JSON.stringify(detail)?.includes('requester_material_cleanup_failed'))).toHaveLength(1);
+                } finally { warn.mockRestore(); }
             } else {
                 await writeFile(join(directory, 'visible'), 'finite');
                 const channel = await prepareNativeFilesystemEffect({ prepareNativeOperation, identity, operationKey: 'finite', signal,

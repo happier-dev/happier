@@ -81,6 +81,7 @@ import { createManagedProviderAuthorityError } from '../agentRuntime/managedProv
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { logger } from '@/ui/logger';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -186,6 +187,7 @@ import { buildInactiveSessionResumeSpawnOptions } from '../sessions/runtimeSnaps
 
 import { PassThrough } from 'node:stream';
 import { userInfo } from 'node:os';
+import { inspect } from 'node:util';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
@@ -214,7 +216,7 @@ vi.mock('../../../../server/sources/storage/db', async importOriginal => {
   };
 });
 
-const memberRunAs = vi.hoisted(() => ({ resolvedPath: '', sessionLaunches: null as string[] | null }));
+const memberRunAs = vi.hoisted(() => ({ resolvedPath: '', sessionLaunches: null as (string | undefined)[] | null }));
 // The member RunAs process is the OS boundary: answer the member's own Agent lookup
 // as that process would. Member selection, admission and the spawn path stay real.
 vi.mock('@/daemon/agentIsolation/runMemberNativeOperation', async importOriginal => {
@@ -354,7 +356,7 @@ vi.mock('node:child_process', async importOriginal => {
       return runChild(argv.slice(startupFlagIndex - 1), options.env, options.cwd === undefined ? undefined : String(options.cwd));
     }
     if (memberRunAs.sessionLaunches && Array.isArray(argv) && argv.includes('--happy-starting-mode')) {
-      memberRunAs.sessionLaunches.push(String(options?.cwd));
+      memberRunAs.sessionLaunches.push(options?.env?.[SESSION_REQUESTED_DIRECTORY_ENV]);
       throw new Error('Observed member session launch boundary');
     }
     return actual.spawn(...args);
@@ -1311,7 +1313,38 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   }, 120_000);
 
-  it.skipIf(process.platform !== 'linux')('launches member-installed Claude with the committed Home Session', async () => {
+  it.skipIf(process.platform !== 'linux')('keeps a native Session folder refusal when the native operation cleanup also fails', async () => {
+    const home = join(storage.home, 'member-refusal');
+    await mkdir(home);
+    const blocked = join(home, 'not-a-folder');
+    await writeFile(blocked, 'a file where the Session folder should be');
+    const current = userInfo();
+    const identity = { ...deriveAgentIsolationMemberIdentity({ homeServerIdentityId: 'home', requester: {
+      serverId: 'server', accountId: 'member', machineId: 'df38-machine', installationId: 'installation',
+    } }), home, username: current.username, agentUid: current.uid, agentGid: current.gid };
+    const snapshot = { enabled: true, memberProvisioning: 'linuxUsersV1' as const,
+      status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [home] };
+    const launch = params('alpha', async () => { throw new Error('A refused Session folder must not reach the runner'); });
+    launch.options = { ...launch.options, directory: blocked };
+    launch.prepareAgentIsolationMember = async () => ({ kind: 'member', identity, snapshot,
+      requesterIdentity: { serverId: 'server', accountId: 'member', machineId: 'df38-machine', installationId: 'installation' } });
+    launch.agentIsolation = { managedHappierBinaryPath: '/opt/happier/cli/current/happier', read: () => snapshot };
+    // The native process boundary: real folder preparation, then a retire step that fails.
+    launch.prepareNativeFilesystemEffect = async () => ({
+      request: command => executeNativeSessionDirectoryPreparation(NativeSessionDirectoryCommandSchema.parse(command)),
+      async dispose() {
+        throw new PluginError({ code: 'requester_material_cleanup_failed', message: 'Requester material cleanup failed' });
+      },
+    });
+    const warn = vi.spyOn(logger, 'warnLocalFile');
+    const result = await executeSpawnSessionRequest(launch);
+    // The person sees the real cause; the cleanup failure is reported beside it.
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: 'DIRECTORY_CREATE_FAILED' });
+    expect(warn.mock.calls.filter(([, detail]) => JSON.stringify(detail)?.includes('requester_material_cleanup_failed'))).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform !== 'linux').each(['retired', 'retire-failed'] as const)(
+    'launches member-installed Claude with the committed Home Session (native folder operation %s)', async retirement => {
     const home = join(storage.home, 'member');
     await mkdir(home);
     const spec = { ...getAgentCliRuntimeSpec('claude')!, manualInstallRecipes: { linux: [{ cmd: '/bin/sh', args: ['-c',
@@ -1332,10 +1365,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
       } }), home, username: current.username, agentUid: current.uid, agentGid: current.gid };
       const snapshot = { enabled: true, memberProvisioning: 'linuxUsersV1' as const,
         status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [home] };
-      // The session process launch is the boundary past every daemon precommit check; stop there.
+      // The controller starts in its own cwd and carries the admitted folder to the Session.
+      // Observe that handoff at the process boundary, after the Home commit.
       memberRunAs.sessionLaunches = [];
       const launch = params('alpha', async () => true);
-      launch.options = { directory: home, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+      const directory = join(home, 'new-session-folder');
+      launch.options = { directory, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         connectedServices: { v: 2, bindingsByServiceId: {} } };
       launch.processEnv = { HOME: storage.home, PATH: '' };
       // Map only the native process boundary; directory preparation stays real.
@@ -1346,7 +1381,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
       memberRunAs.resolvedPath = join(home, '.local/bin/claude');
       launch.prepareNativeFilesystemEffect = async () => ({
         request: command => executeNativeSessionDirectoryPreparation(NativeSessionDirectoryCommandSchema.parse(command)),
-        async dispose() {},
+        async dispose() {
+          if (retirement === 'retire-failed') throw Object.assign(new Error('Requester material cleanup failed', {
+            cause: new Error('private-cleanup-cause') }), { code: 'requester_material_cleanup_failed' });
+        },
       });
       let committedSessions = 0;
       const originalFetch = globalThis.fetch;
@@ -1371,9 +1409,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
         throw new Error(`Unexpected member launch Home POST ${path}`);
       });
       try {
+        const warn = vi.spyOn(logger, 'warnLocalFile');
         const result = await executeSpawnSessionRequest(launch);
         expect({ launches: memberRunAs.sessionLaunches, committedSessions }, JSON.stringify(result))
-          .toEqual({ launches: [expect.any(String)], committedSessions: 1 });
+          .toEqual({ launches: [directory], committedSessions: 1 });
+        expect((await lstat(directory)).isDirectory()).toBe(true);
+        const warnings = inspect(warn.mock.calls, { depth: null });
+        expect(warnings.split("'requester_material_cleanup_failed'")).toHaveLength(retirement === 'retire-failed' ? 2 : 1);
+        expect(warnings).not.toContain('private-cleanup-cause');
       } finally { writes.mockRestore(); vi.stubGlobal('fetch', originalFetch); }
     } finally { memberRunAs.resolvedPath = ''; memberRunAs.sessionLaunches = null; input.destroy(); output.destroy(); }
   });
