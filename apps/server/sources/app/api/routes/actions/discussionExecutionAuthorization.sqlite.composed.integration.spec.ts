@@ -43,7 +43,13 @@ import { createSignedDiscussionHttpFixture as fixture, createSignedDiscussionMod
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, resolveVerifiedResourceRecipientV1,
+    sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { DiscussionAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/discussions/access';
+import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import tweetnacl from 'tweetnacl';
 import { sealExternalActionRequestV2, openExternalActionRequestV2, prepareExternalActionResponseV2,
     openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -711,6 +717,63 @@ describe('signed Account Discussion HTTP admission', () => {
     const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Independent resource' }] };
     const grant = { principal: { kind: 'account' as const, accountId: 'chosen-person' }, accessLevel: 'view' as const };
 
+    it.each(['discussion.post', 'discussion.reply'] as const)('commits verified scoped %s once through the native writer', async actionId => {
+        const f = await fixture(actionId, [], false, undefined, { accountScopedToken: true });
+        try {
+            const createThread = async (accountId: string) => {
+                const created = await createDiscussion({ actorAccountId: accountId,
+                    authentication: createPresentUserSessionAccessAuthentication(), request: buildDiscussionMutationRequestBodyV1({
+                        kind: 'create', creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Scoped message' } },
+                        firstMessage: { localId: randomUUID(), content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [] },
+                    }) });
+                if (!created.ok) throw new Error(created.error);
+                return created.value;
+            };
+            const own = await createThread(f.account.id);
+            const stranger = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+            const foreign = await createThread(stranger.id);
+            const localId = randomUUID();
+            const destination = own.discussion.id;
+            const replyTarget = actionId === 'discussion.reply' ? { kind: 'message' as const, messageId: own.firstMessage.id } : undefined;
+            const input = { discussionId: destination, localId, content, ...(replyTarget ? { replyTarget } : {}) };
+            const authorization = await f.mint(actionId, input);
+            const { method, path, body } = bindHomeDomainHttpRequestV1({ transport: getActionSpec(actionId).serverTransport!,
+                inputSchema: discussionActionHttpWireInputSchemaV1(actionId), input: {
+                    discussionId: destination, ...buildDiscussionMutationRequestBodyV1({ kind: 'post', localId,
+                        content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [],
+                        ...(replyTarget ? { replyTarget } : {}) }),
+                } });
+            const signedPost = (url: string, signedPath = url) => f.app.inject({ method, url, payload: JSON.stringify(body), headers: {
+                'content-type': 'application/json', 'x-happier-account-stored-content-protocol': '2',
+                ...createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId, target: authorization.binding.target,
+                    installationId: f.machine.installationId!, method, path: signedPath, body, privateKey: f.keyPair.secretKey }),
+            } });
+            const raw = await f.app.inject({ method, url: path, payload: JSON.stringify(body), headers: {
+                authorization: `Bearer ${f.pat.token}`, 'content-type': 'application/json', 'x-happier-account-stored-content-protocol': '2',
+            } });
+            expect(raw.statusCode).toBe(403);
+            expect(await db.discussionMessage.count({ where: { discussionId: destination, localId } })).toBe(0);
+
+            const foreignPath = DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', foreign.discussion.id);
+            const denied = await signedPost(foreignPath, path);
+            expect(denied.statusCode, denied.body).toBe(401);
+            const foreignOwner = await signedPost(foreignPath);
+            expect(foreignOwner.statusCode, foreignOwner.body).toBe(400);
+            expect(foreignOwner.json()).toEqual({ error: 'discussion_publication_context_unavailable' });
+            expect(await db.discussionMessage.count({ where: { discussionId: foreign.discussion.id, localId } })).toBe(0);
+
+            const posted = await signedPost(path);
+            expect(posted.statusCode, posted.body).toBe(200);
+            const message = posted.json().message;
+            expect(message).toMatchObject({ discussionId: destination, authorAccountId: f.account.id, producerV1: null });
+            if (replyTarget) expect(message.replyTarget).toEqual(replyTarget);
+            const replayed = await signedPost(path);
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(replayed.json().message.id).toBe(message.id);
+            expect(await db.discussionMessage.count({ where: { discussionId: destination, localId } })).toBe(1);
+        } finally { await f.app.close(); }
+    });
+
     it('spends a Second opinion root only on its consumed preview and Discussion effects', async () => {
         const f = await fixture('discussion.second_opinion.start', ['cmv3sourceopinion']);
         const source = { kind: 'session' as const, message: { kind: 'session' as const,
@@ -1049,6 +1112,96 @@ describe('signed Account Discussion HTTP admission', () => {
             expect(await f.verify(authorization, { method: 'PUT', path: envelopes, body: { ...commit, extra: true } })).toBeNull();
             expect(await f.verify(authorization, { method: 'GET', path: census }, 'discussion.list')).toBeNull();
             expect(await f.verify(authorization, { method: 'GET', path: '/v2/account/settings' })).toBeNull();
+        } finally { await f.app.close(); }
+    });
+
+    it('commits verified scoped Discussion open recipient repair and refuses an unbound destination', async () => {
+        const actionId = 'discussion.get';
+        const f = await fixture(actionId);
+        try {
+            const owner = await createRotatedE2eeAccount({ existingAccountId: f.account.id });
+            const material = { type: 'dataKey' as const, machineKey: owner.retiredContent.secretKey, contentRoot: owner.rotatedRoot };
+            const machineKey = createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: owner.retiredContent.publicKey,
+                randomBytes: tweetnacl.randomBytes });
+            const metadata = sealSessionStoredContent({ mode: 'e2ee',
+                ctx: { encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' },
+                payload: decodePlainMachineStoredContent(f.machine.metadata) });
+            if (metadata.t !== 'encrypted') throw new Error('Expected encrypted Discussion Machine metadata');
+            await db.machine.update({ where: { id: f.machine.id }, data: {
+                metadata: metadata.c, dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
+            } });
+            const recipient = await createRotatedE2eeAccount();
+            await makeShareEligibleForTest(owner.accountId, [recipient.accountId]);
+            const ownerRecipient = await inTx(tx => readAccountSealRecipientInTx(tx, owner.accountId));
+            if (ownerRecipient.kind !== 'other') throw new Error('Expected the current Discussion owner recipient');
+            const dataKey = tweetnacl.randomBytes(32);
+            const ownerEnvelope = prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: ownerRecipient.recipient,
+                purpose: 'discussion', dataKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes });
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const created = await createDiscussion({ actorAccountId: owner.accountId, authentication, request: {
+                creationLocalId: randomUUID(), titleContent: { t: 'encrypted', c: 'opaque-title' },
+                creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+                dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+                firstMessage: { localId: randomUUID(), content: { t: 'encrypted', c: 'opaque-message' },
+                    requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
+            } });
+            if (!created.ok) throw new Error(created.error);
+            const selectedId = created.value.discussion.id;
+            expect(await setDiscussionGrant({ actorAccountId: owner.accountId, discussionId: selectedId, authentication,
+                request: { principal: { kind: 'account', accountId: recipient.accountId }, accessLevel: 'edit' } })).toMatchObject({ ok: true });
+
+            const tokenId = randomUUID();
+            const credential = await auth.createApiToken({ accountId: owner.accountId, tokenId,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(owner.accountId, tokenId, 'Discussion open'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } },
+                authenticationEvidence: [{ kind: 'home_method', methodId: 'email_password' }] });
+            const serverId = await getOrCreateServerIdentityId();
+            const target = { kind: 'machine' as const, machineId: f.machine.id };
+            const account = await db.account.findUniqueOrThrow({ where: { id: owner.accountId },
+                select: { accountScopedWriteV2At: true } });
+            const envelope = sealExternalActionRequestV2({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null }),
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding: { serverIdentityId: serverId, accountId: owner.accountId, credentialId: credential.tokenId,
+                    actionId, requestId: randomUUID(), target },
+                input: { discussionId: selectedId },
+                material,
+                randomBytes: tweetnacl.randomBytes,
+            });
+            const minted = await f.app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${credential.token}` }, payload: { v: 1, machineId: f.machine.id, envelope } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            const headers = (method: string, path: string, body?: unknown) => createExternalActionAuthorizedRequestHeaders({
+                authorization, effectActionId: actionId, target: authorization.binding.target, installationId: f.machine.installationId!,
+                method, path, ...(body === undefined ? {} : { body }), privateKey: f.keyPair.secretKey,
+            });
+            const censusPath = DISCUSSION_HTTP_PATHS_V1.recipientCensus.replace(':discussionId', selectedId);
+            const census = await f.app.inject({ method: 'GET', url: censusPath, headers: headers('GET', censusPath) });
+            expect(census.statusCode, census.body).toBe(200);
+            const { recipients } = DiscussionAccessRecipientCensusResponseV1Schema.parse(census.json());
+            const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ dataKey,
+                recipients: recipients.filter(row => row.recipientAccountId === recipient.accountId),
+                purpose: 'discussion', homeId: serverId, randomBytes: tweetnacl.randomBytes });
+            expect(recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual([recipient.accountId]);
+            const commit = { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey, recipientKeyEnvelopes };
+            const path = DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes.replace(':discussionId', selectedId);
+            const otherPath = DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes.replace(':discussionId', randomUUID());
+            const raw = await f.app.inject({ method: 'PUT', url: path,
+                headers: { authorization: `Bearer ${credential.token}` }, payload: commit });
+            expect(raw.statusCode, raw.body).toBe(403);
+            const substitution = await f.app.inject({ method: 'PUT', url: otherPath,
+                headers: headers('PUT', otherPath, commit), payload: commit });
+            expect(substitution.statusCode, substitution.body).toBe(401);
+            const recipientWhere = { discussionId: selectedId, recipientAccountId: recipient.accountId };
+            expect(await db.discussionKeyEnvelope.count({ where: recipientWhere })).toBe(0);
+
+            const repaired = await f.app.inject({ method: 'PUT', url: path, headers: headers('PUT', path, commit), payload: commit });
+            expect(repaired.statusCode, repaired.body).toBe(200);
+            expect(repaired.json()).toMatchObject({ appliedRecipientAccountIds: [recipient.accountId] });
+            const reopened = await db.discussionKeyEnvelope.findFirstOrThrow({ where: recipientWhere });
+            expect(encodeBase64(reopened.encryptedDataKey)).toBe(recipientKeyEnvelopes[0].encryptedDataKey);
         } finally { await f.app.close(); }
     });
 

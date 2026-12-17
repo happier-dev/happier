@@ -34,6 +34,7 @@ import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as collectionSharingPaths,
     PluginCollectionSharingCensusRequestV1Schema, PluginCollectionSharingCommitKeysRequestV1Schema,
 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { readHomeLoginEligibilityEnv } from '@/app/home/settings/homeSettings';
+import { isDiscussionRecipientPreparationActionId } from '@/app/discussions/discussionRecipientPreparationActionIds';
 import { isExecutionRunStartRpcPurpose } from '@happier-dev/protocol/actions/actionSpecs';
 import { homeDomainActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAM_GROUP_CREATE_ACTION_ID_V1, isTeamGroupUpdateActionIdV1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -4140,8 +4141,7 @@ function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
         && url.pathname === atDiscussion(DISCUSSION_HTTP_PATHS_V1.discussion)) return matchesInput();
     // Doc comments create no participants; their root cannot spend C3's
     // separate recipient-key publication authority.
-    const preparesRecipients = !docChild && (actionId === 'discussion.create' || actionId === 'discussion.get' || actionId === 'discussion.invite'
-        || actionId === 'discussion.access.grants.set');
+    const preparesRecipients = !docChild && isDiscussionRecipientPreparationActionId(actionId);
     if (!preparesRecipients) return false;
     if (method === 'GET' && proof.body === undefined
         && url.pathname === atDiscussion(DISCUSSION_HTTP_PATHS_V1.recipientCensus)) return matchesInput();

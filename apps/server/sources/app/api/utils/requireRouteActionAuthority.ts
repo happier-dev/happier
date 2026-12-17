@@ -21,21 +21,25 @@ type RouteActionAuthorityRequest = Pick<FastifyRequest,
  * HTTP purpose; the ActionSpec remains the authority owner for the domain effect.
  * Raw PATs never acquire a direct mutation path through this guard.
  */
-export function requireRouteActionAuthority(actionId: ActionId, scope: "account" | "session" = "session") {
+export function requireRouteActionAuthority(actionId: ActionId, scope: "account" | "session" = "session",
+    ...sharedRouteActionIds: ActionId[]) {
     const spec = getActionSpec(actionId);
+    const sharedRouteSpecs = sharedRouteActionIds.map(id => getActionSpec(id));
     return async (request: RouteActionAuthorityRequest, reply: FastifyReply): Promise<unknown> => {
         // Person-class credentials pass; the host Action executor's approval
         // policy gates agent-attributed (ceiling-lowered) calls.
         if (request.authTokenKind === "account" || request.authTokenKind === "terminal") {
             return requirePresentUser(request, reply);
         }
+        const effect = request.externalActionEffectActionId;
+        const effectSpec = effect === actionId ? spec : sharedRouteSpecs.find(candidate => candidate.id === effect);
         if (
             request.authTokenKind !== "api_token"
             || request.authAuthority !== "account_automation"
             || request.externalActionExecutionAuthorized !== true
-            || request.externalActionEffectActionId !== actionId
+            || !effectSpec
             || !resolveCredentialActionAdmissionV1({
-                spec,
+                spec: effectSpec,
                 authority: request.authAuthority,
                 grant: request.apiTokenPrincipal?.grant ?? null,
                 hasExternalCredential: true,
@@ -43,7 +47,7 @@ export function requireRouteActionAuthority(actionId: ActionId, scope: "account"
         ) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         }
-        if (scope === "account" && spec.executionPlacement === "account") return undefined;
+        if (scope === "account" && effectSpec.executionPlacement === "account") return undefined;
         const sessionId = typeof request.params === "object" && request.params !== null
             ? Reflect.get(request.params, "sessionId")
             : undefined;

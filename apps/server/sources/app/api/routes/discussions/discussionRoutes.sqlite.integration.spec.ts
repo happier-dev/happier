@@ -290,6 +290,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             if (authenticationKind === "external_action") {
                 request.externalActionExecutionAuthorized = true;
                 request.externalActionEffectActionId = externalAction?.effectActionId;
+                request.externalActionInputConstraints = { models: null, permissionModes: null };
                 request.externalActionExecutionTarget = externalAction
                     ? { kind: "session", sessionId: externalAction.targetSessionId }
                     : undefined;
@@ -716,10 +717,14 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         }
     });
 
-    it("does not turn an external Action's Session execution target into Agent authorship on human HTTP", async () => {
+    it("posts a verified Account Action once without turning its Session target into Agent authorship", async () => {
         const { owner, session } = await fixture();
+        const other = await fixture();
         const discussion = await seedDiscussion({
             ownerId: owner.id, sessionId: session.id, creationLocalId: "external-c", localId: "external-m",
+        });
+        const privateDiscussion = await seedDiscussion({
+            ownerId: other.owner.id, sessionId: other.session.id, creationLocalId: "external-private", localId: "external-private-m",
         });
         const postUrl = messagesUrl(discussion.id);
         const payload = { localId: "external-p", content: plainBody("from the public Action"), mentionedAccountIds: [] };
@@ -730,13 +735,41 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         });
         try {
             const response = await app.inject({ method: "POST", url: postUrl, payload });
-            expect(response.statusCode, response.body).toBe(403);
-            expect(response.json()).toEqual({ error: "present_user_required" });
-            // R2: executable attribution requires the actual current trusted
-            // Session publisher, not an Account HTTP caller's execution target.
-            expect(await db.discussionMessage.count({ where: { discussionId: discussion.id, localId: payload.localId } })).toBe(0);
+            expect(response.statusCode, response.body).toBe(200);
+            const posted = DiscussionPostResponseV1Schema.parse(response.json()).message;
+            expect(posted).toMatchObject({ authorAccountId: owner.id, producerV1: null, content: payload.content });
+            const replayed = await app.inject({ method: "POST", url: postUrl, payload });
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(DiscussionPostResponseV1Schema.parse(replayed.json()).message.id).toBe(posted.id);
+            expect(await db.discussionMessage.count({ where: { discussionId: discussion.id, localId: payload.localId } })).toBe(1);
+
+            const denied = await app.inject({ method: "POST", url: messagesUrl(privateDiscussion.id), payload });
+            expect(denied.statusCode, denied.body).toBe(400);
+            expect(denied.json()).toEqual({ error: "discussion_publication_context_unavailable" });
+            expect(await db.discussionMessage.count({ where: { discussionId: privateDiscussion.id, localId: payload.localId } })).toBe(0);
         } finally {
             await app.close();
+        }
+    });
+
+    it("retains the person-only archive boundary for signed Account automation", async () => {
+        const { owner, session } = await fixture();
+        const discussion = await seedDiscussion({
+            ownerId: owner.id, sessionId: session.id, creationLocalId: "external-archive", localId: "external-archive-m",
+        });
+        const post = createApp(owner.id, "external_action", { effectActionId: "discussion.post", targetSessionId: session.id });
+        const archive = createApp(owner.id, "external_action", { effectActionId: "discussion.archive", targetSessionId: session.id });
+        try {
+            const attempt = { method: "POST" as const, url: archiveUrl(discussion.id) };
+            expect((await post.app.inject(attempt)).statusCode).toBe(403);
+            const denied = await archive.app.inject(attempt);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toEqual({ error: "present_user_required" });
+            const after = await archive.app.inject({ method: "GET", url: discussionUrl(discussion.id) });
+            expect(after.statusCode, after.body).toBe(200);
+            expect(after.json().discussion.archivedAt).toBeNull();
+        } finally {
+            await Promise.all([post.app.close(), archive.app.close()]);
         }
     });
 

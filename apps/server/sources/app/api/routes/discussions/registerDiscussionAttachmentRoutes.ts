@@ -152,7 +152,7 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
             return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send({ error: result.error });
         });
         routes.delete(DISCUSSION_HTTP_PATHS_V1.attachment, {
-            preHandler: [scoped.authenticate, requireRouteActionAuthority(DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1)],
+            preHandler: [scoped.authenticate, requireRouteActionAuthority(DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1, 'account')],
             config: { rateLimit }, errorHandler,
             schema: { params: DiscussionAttachmentReadRequestV1Schema,
                 response: { 200: DiscussionAttachmentRemovedV1Schema, ...DiscussionAttachmentErrorResponses,

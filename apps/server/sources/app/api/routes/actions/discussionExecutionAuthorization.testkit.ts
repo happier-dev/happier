@@ -53,7 +53,7 @@ import type { Fastify as HomeTestApp } from '@/app/api/types';
 import { taskRoutes } from '../todos/taskRoutes';
 
 export async function createSignedDiscussionHttpFixture(allowedActionId?: ActionId, allowedSessionIds: readonly string[] = [], candidateDirectories = false, machineCustodianAccountId?: string,
-    options?: Readonly<{ allowedActionIds?: readonly ActionId[]; pending?: true; dataKeyEnvelopes?: true; sessionReads?: true; artifactReads?: true; templateCatalogs?: true; machineReads?: true;
+    options?: Readonly<{ allowedActionIds?: readonly ActionId[]; accountScopedToken?: true; pending?: true; dataKeyEnvelopes?: true; sessionReads?: true; artifactReads?: true; templateCatalogs?: true; machineReads?: true;
         sessionLookup?: true; sessionOrganization?: true; sessionDetail?: true; signedInLinks?: true; publicShares?: true;
         actionAutomationIndex?: true; taskResources?: true;
         configureApp?: (app: HomeTestApp) => void;
@@ -82,7 +82,8 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
     const grantedActionIds = options?.allowedActionIds ?? (allowedActionId ? [allowedActionId] : undefined);
     const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: plainPrivateLabel('Discussion test'),
         ...(grantedActionIds ? { grant: { ...API_TOKEN_FULL_GRANT_V1,
-            actions: { families: [], ids: [...grantedActionIds] }, targets: { sessions: [...allowedSessionIds], machines: [machine.id] } } } : {}),
+            actions: { families: [], ids: [...grantedActionIds] },
+            targets: options?.accountScopedToken ? null : { sessions: [...allowedSessionIds], machines: [machine.id] } } } : {}),
         authenticationEvidence: [{ kind: 'home_method', methodId: 'email_password' }] });
     const presentUserToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     expect(await auth.verifyToken(presentUserToken)).toMatchObject({ userId: account.id, authority: 'present_user' });

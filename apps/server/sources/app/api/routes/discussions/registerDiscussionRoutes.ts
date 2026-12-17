@@ -28,6 +28,7 @@ import {
 } from "@/app/discussions/queries";
 import { setDiscussionReadCursor } from "@/app/discussions/readState";
 import { setDiscussionMessageReaction } from '@/app/discussions/setDiscussionMessageReaction';
+import { DISCUSSION_RECIPIENT_PREPARATION_ACTION_IDS } from '@/app/discussions/discussionRecipientPreparationActionIds';
 import { isMessageReactionMutationError, statusForMessageReactionMutationError } from '../messageReactionHttpResponse';
 import type { DiscussionFailureCode } from "@/app/discussions/serviceTypes";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
@@ -148,7 +149,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.settings, {
-        preHandler: [app.authenticate, requireRouteActionAuthority('discussion.settings.set')], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority('discussion.settings.set', 'account')], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionSettingsSetRequestV1Schema,
             response: { 200: DiscussionSettingsResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
@@ -244,7 +245,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.collection, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.create")],
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.create", "account")],
         config: { rateLimit },
         errorHandler: discussionRouteErrorHandler,
         schema: {
@@ -286,7 +287,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.patch(DISCUSSION_HTTP_PATHS_V1.discussion, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.rename")],
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.rename", "account")],
         config: { rateLimit },
         errorHandler: discussionRouteErrorHandler,
         schema: {
@@ -309,7 +310,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.archive, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.archive")],
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.archive", "account")],
         config: { rateLimit },
         errorHandler: discussionRouteErrorHandler,
         schema: {
@@ -327,7 +328,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.restore, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.restore")],
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.restore", "account")],
         config: { rateLimit },
         errorHandler: discussionRouteErrorHandler,
         schema: {
@@ -416,7 +417,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.messages, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.post")],
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.post", "account", "discussion.reply")],
         config: {
             rateLimit,
         },
@@ -445,7 +446,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.read, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.read_state.set")],
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.read_state.set", "account")],
         config: { rateLimit },
         errorHandler: discussionRouteErrorHandler,
         schema: {
@@ -474,7 +475,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.invite, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.invite")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.invite", "account")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionInviteRequestV1Schema, response: { 200: DiscussionInviteResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await inviteDiscussionParticipant({ actorAccountId: request.userId, discussionId: request.params.discussionId, request: request.body, authentication: readSessionAccessAuthenticationFromRequest(request) });
@@ -483,7 +484,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.participantPolicy, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.participant.policy.set")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.participant.policy.set", "account")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionParticipantRouteParamsV1Schema, body: DiscussionParticipantPolicySetRequestV1Schema,
             response: { 200: DiscussionAccessGrantMutationResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
@@ -494,7 +495,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.delete(DISCUSSION_HTTP_PATHS_V1.participant, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.participant.remove")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.participant.remove", "account")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionParticipantRouteParamsV1Schema, body: DiscussionRemoveParticipantRequestV1Schema, response: { 200: DiscussionRemoveParticipantResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await removeDiscussionParticipant({ actorAccountId: request.userId, discussionId: request.params.discussionId, request: request.body, authentication: readSessionAccessAuthenticationFromRequest(request) });
@@ -503,7 +504,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.leave, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.leave")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.leave", "account")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         // Fastify represents an absent body as null. Both absence and an empty
         // object carry no authority; any caller-supplied operand stays invalid.
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: z.nullish(z.strictObject({})), response: { 200: DiscussionLeaveResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
@@ -514,7 +515,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.ownerTransfer, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.owner.transfer")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.owner.transfer", "account")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionOwnerTransferRequestV1Schema, response: { 200: DiscussionAccessGrantMutationResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await transferDiscussionOwner({ actorAccountId: request.userId, discussionId: request.params.discussionId, request: request.body, authentication: readSessionAccessAuthenticationFromRequest(request) });
@@ -532,7 +533,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.grants, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.access.grants.set")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.access.grants.set", "account")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionAccessGrantSetRequestV1Schema, response: { 200: DiscussionAccessGrantMutationResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await setDiscussionGrant({ actorAccountId: request.userId, discussionId: request.params.discussionId, request: request.body, authentication: readSessionAccessAuthenticationFromRequest(request) });
@@ -541,7 +542,7 @@ export function registerDiscussionRoutes(app: Fastify) {
     });
 
     discussionsApp.delete(DISCUSSION_HTTP_PATHS_V1.grants, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.access.grants.remove")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.access.grants.remove", "account")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionAccessGrantRemoveRequestV1Schema, response: { 200: DiscussionAccessGrantMutationResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await removeDiscussionGrant({ actorAccountId: request.userId, discussionId: request.params.discussionId, request: request.body, authentication: readSessionAccessAuthenticationFromRequest(request) });
@@ -558,8 +559,9 @@ export function registerDiscussionRoutes(app: Fastify) {
         return reply.send(result.value);
     });
 
+    const [recipientPreparationAction, ...otherRecipientPreparationActions] = DISCUSSION_RECIPIENT_PREPARATION_ACTION_IDS;
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("discussion.access.grants.set")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
+        preHandler: [app.authenticate, requireRouteActionAuthority(recipientPreparationAction, "account", ...otherRecipientPreparationActions)], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionRecipientKeyEnvelopeCommitInputV1Schema, response: { 200: DiscussionRecipientKeyEnvelopeCommitResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await commitDiscussionRecipientKeyEnvelopes({ actorAccountId: request.userId, discussionId: request.params.discussionId, request: request.body, authentication: readSessionAccessAuthenticationFromRequest(request) });
