@@ -2648,6 +2648,7 @@ if [ -z "$selected" ]; then
   fi
   controller_local_test_context='local fallback'
   printf '%s\n' '[preferred-execution] no remote execution target is reachable; configured fallback=local, running locally' >&2
+  cleanup_probe_tmp
   run_local "$@"
 fi
 IFS=' ' read -r selected_number selected_name _selected_available selected_score selected_cache selected_base_score selected_active selected_capacity selected_class_active _selected_native_preference _selected_queue_pressure _selected_empty_memory <<EOF
@@ -2671,6 +2672,7 @@ if [ "$selected_number" = 0 ]; then
     fi
   fi
   release_placement_decision
+  cleanup_probe_tmp
   run_selected_local "$@"
 fi
 # Active readers may reap unlocked records. Keep construction private until

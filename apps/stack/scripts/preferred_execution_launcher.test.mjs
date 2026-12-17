@@ -4826,8 +4826,7 @@ for (const dispatcher of ['native', 'javascript']) {
 
   for (const status of [76, 255]) {
     test(`queue policy ${dispatcher}: ${status === 255 ? 'unreachable fleet permits configured local fallback' : 'reachable prerequisite failure cannot fall back locally'}`, async (t) => {
-      const { invocation } = await memoryRoutingFixture(t, { fallback: 'local' });
-      const binDir = invocation.env.PATH.split(':')[0];
+      const { binDir, invocation, root } = await memoryRoutingFixture(t, { fallback: 'local' });
       await executable(join(binDir, 'ssh'), `#!/bin/sh\nexit ${status}\n`);
       await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "local-fallback\\n"\n');
       const result = dispatch(invocation, ['probe-command']);
@@ -4835,6 +4834,7 @@ for (const dispatcher of ['native', 'javascript']) {
       assert.equal(result.stdout, status === 255 ? 'local-fallback\n' : '');
       if (status === 255) assert.match(result.stderr, /no remote execution target is reachable.*running locally/);
       else assert.doesNotMatch(result.stderr, /running locally/);
+      assert.deepEqual((await readdir(root)).filter(name => name.startsWith('hstack-exec.')), []);
     });
   }
 
@@ -4847,6 +4847,22 @@ for (const dispatcher of ['native', 'javascript']) {
     assert.equal(result.stdout, 'remote:roomy\n');
   });
 }
+
+test('native AUTO cleans up placement probes when it selects a local command', async (t) => {
+  const { binDir, config, configPath, invocation, root, stackDir } = await memoryRoutingFixture(t);
+  config.commandExecution.includeLocal = true;
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  await executable(join(binDir, 'ssh'), '#!/bin/sh\nexit 255\n');
+  await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "local-selected\\n"\nexit 23\n');
+
+  const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], invocation);
+
+  assert.equal(result.status, 23, result.stderr);
+  assert.equal(result.stdout, 'local-selected\n');
+  assert.match(result.stderr, /HSTACK_LOCAL_FALLBACK .*exclusions=/);
+  assert.deepEqual((await readdir(root)).filter(name => name.startsWith('hstack-exec.')), []);
+});
 
 test('AUTO gates browser and heavy work while keeping focused validation eligible below the host memory floor', async t => {
   const gibKiB = 1024 * 1024;
