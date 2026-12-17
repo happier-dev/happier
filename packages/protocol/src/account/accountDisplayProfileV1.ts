@@ -44,8 +44,9 @@ export function projectAccountNameToLegacyFieldsV1(name: string | null): Readonl
  * The neutral, safe-to-disclose presentation fields of one Home Account.
  *
  * This is deliberately smaller than the social `UserProfile`: it carries no
- * Account identity, email, Home/Team role, relationship state, bio, badge,
- * provider identity, or cryptographic key. Consumers that need an identity
+ * Account identity, email, Home/Team role, relationship state, bio,
+ * provider identity, or cryptographic key. `supporter` only carries consent
+ * to display the ring. Consumers that need an identity
  * carry it beside this profile in their own authorized projection.
  *
  * The schema is strict because identity presentation is security-sensitive: an
@@ -57,6 +58,7 @@ export const AccountDisplayProfileV1BaseSchema = lazyZodSchema(() => z.strictObj
   lastName: z.nullable(z.string()),
   username: z.nullable(z.string()),
   avatarUrl: z.nullable(z.string()),
+  supporter: z.optional(z.literal(true)),
 }));
 
 export const AccountDisplayProfileV1Schema = lazyZodSchema(() => {

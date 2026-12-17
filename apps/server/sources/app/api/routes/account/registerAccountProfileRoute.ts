@@ -28,7 +28,7 @@ import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedS
 import { hasSessionMetadataPrivacyUpgradeCandidatesInTx } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { hasTeamLabelEnvelopeRepairCandidatesInTx } from "@/app/teams/labelEnvelopes";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
-import { hasAccountSupporterPerksInTx, isActiveSupporterRecord } from "@/app/billing/supporterRecords";
+import { resolveSupporterDisplay } from "@/app/account/profile/accountDisplayProfile";
 
 async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<AccountEnvelopeRepairCandidatesV1> {
     const membership = { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE };
@@ -73,9 +73,7 @@ type PostgresAccountProfileSnapshotRow = Readonly<{
     identities: readonly PostgresAccountIdentityJson[] | string | null;
     hasTokens: boolean;
     hasGroups: boolean;
-    supporterNumber: number | null;
-    supporterRevokedAt: Date | null;
-    contributorNumber: number | null;
+    supporterRing: boolean;
 }>;
 
 async function readPostgresAccountProfileSnapshot(accountId: string, supporterEnabled: boolean) {
@@ -105,11 +103,8 @@ async function readPostgresAccountProfileSnapshot(accountId: string, supporterEn
                 ), '[]'::jsonb) AS "identities",
                 EXISTS(SELECT 1 FROM "ServiceAccountToken" sat WHERE sat."accountId" = a."id") AS "hasTokens",
                 EXISTS(SELECT 1 FROM "ConnectedServiceAuthGroup" csag WHERE csag."accountId" = a."id") AS "hasGroups",
-                s."number" AS "supporterNumber", s."revokedAt" AS "supporterRevokedAt",
-                c."number" AS "contributorNumber"
+                a."supporterRing"
             FROM "Account" a
-            LEFT JOIN "SupporterRecord" s ON s."accountId" = a."id" AND a."supporterRing" AND ${supporterEnabled}
-            LEFT JOIN "ContributorRecord" c ON c."accountId" = a."id" AND a."supporterRing" AND ${supporterEnabled}
             WHERE a."id" = ${accountId}
         `);
     }, { singleStatementRead: true });
@@ -135,8 +130,7 @@ async function readPostgresAccountProfileSnapshot(accountId: string, supporterEn
         },
         hasTokens: Boolean(row.hasTokens),
         hasGroups: Boolean(row.hasGroups),
-        supporterRingVisible: isActiveSupporterRecord({ number: row.supporterNumber, revokedAt: row.supporterRevokedAt })
-            || row.contributorNumber !== null,
+        supporterRingVisible: resolveSupporterDisplay(row, supporterEnabled),
     };
 }
 
@@ -362,7 +356,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 linkedIdentityManagementV1: currentManagement,
                 deploymentArrival,
                 repairCandidates,
-                supporterRingVisible: supporterEnabled && user.supporterRing && await hasAccountSupporterPerksInTx(tx, userId),
+                supporterRingVisible: resolveSupporterDisplay(user, supporterEnabled),
             };
         });
         return sendAccountProfileWithContentEntityTag(request, reply, {

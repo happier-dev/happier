@@ -16,6 +16,7 @@ export const ACCOUNT_DISPLAY_PROFILE_SELECT = {
     lastName: true,
     username: true,
     avatar: true,
+    supporterRing: true,
 } as const;
 
 export type AccountDisplayProfileRow = Readonly<{
@@ -25,6 +26,7 @@ export type AccountDisplayProfileRow = Readonly<{
     lastName: string | null;
     username: string | null;
     avatar: unknown;
+    supporterRing?: boolean;
 }>;
 
 /**
@@ -37,17 +39,23 @@ function resolveAccountAvatarUrl(avatar: unknown): string | null {
     return typeof path === "string" && path.length > 0 ? getPublicUrl(path) : null;
 }
 
+/** The stored effective ring is opt-in. The Home may suppress its presentation. */
+export function resolveSupporterDisplay(row: Readonly<{ supporterRing?: boolean }>, supporterEnabled: boolean): boolean {
+    return supporterEnabled && row.supporterRing === true;
+}
+
 /**
  * Projects one Home Account row into the neutral display fields that are safe
  * to disclose beside an already-authorized resource. Never returns identity,
  * email, role, relationship, key, or access information.
  */
-export function projectAccountDisplayProfileV1(row: AccountDisplayProfileRow): AccountDisplayProfileV1 {
+export function projectAccountDisplayProfileV1(row: AccountDisplayProfileRow, supporterEnabled = true): AccountDisplayProfileV1 {
     return AccountDisplayProfileV1Schema.parse({
         name: row.name,
         ...projectAccountNameToLegacyFieldsV1(row.name),
         username: row.username,
         avatarUrl: resolveAccountAvatarUrl(row.avatar),
+        ...(resolveSupporterDisplay(row, supporterEnabled) ? { supporter: true } : {}),
     });
 }
 
@@ -62,7 +70,7 @@ export { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/acco
 
 /** Public Session links disclose display fields, never the owner's Account id. */
 export function toPublicSessionOwnerProfile(row: AccountDisplayProfileRow): Omit<ReleasedDirectSessionShareProfileV1, 'id'> {
-    const profile = projectAccountDisplayProfileV1(row);
+    const profile = projectAccountDisplayProfileV1(row, false);
     return {
         firstName: profile.firstName,
         lastName: profile.lastName,

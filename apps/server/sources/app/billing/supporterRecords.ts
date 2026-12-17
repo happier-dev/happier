@@ -53,6 +53,13 @@ export async function hasAccountSupporterPerksInTx(
         || await tx.contributorRecord.findUnique({ where, select: { number: true } }) !== null;
 }
 
+/** A lost Supporter grant clears consent only when a Contributor grant does not keep it effective. */
+export async function shouldClearSupporterRingAfterGrantLossInTx(
+    tx: Pick<Tx, "contributorRecord">, accountId: string,
+): Promise<boolean> {
+    return await tx.contributorRecord.findUnique({ where: { accountId }, select: { number: true } }) === null;
+}
+
 /** 128 random bits, 32 lowercase hex characters (`SupporterCodeV1Schema`). */
 export function generateSupporterCode(): string {
     return randomBytes(16).toString("hex");
@@ -195,7 +202,7 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     accountId: string;
     code: string;
     facts: SupporterRecordFactsV1 | null;
-}>): Promise<Readonly<{ changed: boolean; record: SupporterRecordRow }> | "conflict"> {
+}>): Promise<Readonly<{ changed: boolean; lostSupporterGrant?: true; record: SupporterRecordRow }> | "conflict"> {
     const existing = await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
     if (existing && existing.code !== params.code) return "conflict";
     // A code without facts is pending; re-sending the stored code keeps what it already settled.
@@ -221,7 +228,11 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
         });
         if (taken.count === 0) await tx.supporterRecord.create({ data: { ...next, accountId: params.accountId }, select: { id: true } });
     }
-    return { changed: true, record: next };
+    return {
+        changed: true,
+        ...(isActiveSupporterRecord(existing) && !isActiveSupporterRecord(next) ? { lostSupporterGrant: true } : {}),
+        record: next,
+    };
 }
 
 function sameSupporterRow(left: SupporterRecordRow, right: SupporterRecordRow): boolean {

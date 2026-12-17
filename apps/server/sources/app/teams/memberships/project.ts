@@ -3,6 +3,7 @@ import type { TeamMembershipManagementV1, TeamMembershipV1 } from "@happier-dev/
 import {
     ACCOUNT_DISPLAY_PROFILE_SELECT,
     projectAccountDisplayProfileV1,
+    type AccountDisplayProfileRow,
 } from "@/app/account/profile/accountDisplayProfile";
 import type { AccountStatus, TeamMembershipStatus, TeamRole } from "@/storage/enums.generated";
 import { sessionHistoryAccessOf } from "./sessionHistory";
@@ -49,15 +50,7 @@ export type TeamMembershipRow = Readonly<{
     status: TeamMembershipStatus;
     sessionAccessStartsAt: Date | null;
     createdAt: Date;
-    account: Readonly<{
-        id: string;
-        name: string | null;
-        firstName: string | null;
-        lastName: string | null;
-        username: string | null;
-        avatar: unknown;
-        status: AccountStatus;
-    }>;
+    account: AccountDisplayProfileRow & Readonly<{ status: AccountStatus }>;
     provisionedIdentity: Readonly<{ source: Readonly<{ id: string; displayName: string }> }> | null;
     identityConnectionManagement: Readonly<{
         identityConnection: Readonly<{ id: string; providerInstance: Readonly<{ displayName: string }> }>;
@@ -110,13 +103,14 @@ export function projectTeamMembershipV1(input: Readonly<{
      * over, resolved once by the caller's own query rather than per row.
      */
     managementTransferTargets: ReadonlySet<string>;
+    supporterEnabled?: boolean;
 }>): TeamMembershipV1 {
     return {
         v: 1,
         id: input.row.id,
         teamId: input.row.teamId,
         accountId: input.row.accountId,
-        account: projectAccountDisplayProfileV1(input.row.account),
+        account: projectAccountDisplayProfileV1(input.row.account, input.supporterEnabled),
         role: input.row.role,
         status: input.row.status,
         historyAccess: sessionHistoryAccessOf(input.row.sessionAccessStartsAt),

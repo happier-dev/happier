@@ -3,7 +3,8 @@ import { AccountProfileResponseSchema, ConnectedServiceAuthGroupPolicyV1Schema }
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { registerSupporterRoutes } from "@/app/billing/registerSupporterRoutes";
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
@@ -53,28 +54,52 @@ describe("Account profile (integration)", () => {
         ]);
     });
 
-    it("projects the signed-in ring from consent and the current grant", async () => {
+    it("requires new display consent after a revoked Supporter grant is restored", async () => {
         process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED = "1";
-        await withAuthenticatedTestApp(accountRoutes, async (app) => {
-            const account = await db.account.create({ data: { supporterRing: true } });
-            await db.supporterRecord.create({ data: {
-                accountId: account.id, code: "03dfc1c426ae4d3e988c63622099efd7", number: 7,
-            } });
+        const account = await db.account.create({ data: { publicKey: "profile-ring-restoration", encryptionMode: "plain" } });
+        const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${token}` };
+        await withAuthenticatedTestApp((app) => {
+            accountRoutes(app);
+            registerSupporterRoutes(app, { billingConfigured: false });
+        }, async (app) => {
+            const writeGrant = async (revokedAt: number | null) => {
+                const response = await app.inject({
+                    method: "PUT", url: "/v1/account/supporter", headers,
+                    payload: {
+                        code: "03dfc1c426ae4d3e988c63622099efd7",
+                        facts: { number: 7, kind: "supporter_once", grantedAt: 1, recurringActive: false, revokedAt },
+                    },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ record: { revokedAt } });
+            };
+            const consent = async () => {
+                const response = await app.inject({
+                    method: "PUT", url: "/v1/account/supporter/ring", headers, payload: { visible: true },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ visible: true });
+            };
+            const visible = async () => {
+                const response = await app.inject({ method: "GET", url: "/v1/account/profile", headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return AccountProfileResponseSchema.parse(response.json()).supporterRingVisible;
+            };
             try {
-                const request = () => app.inject({ method: "GET", url: "/v1/account/profile",
-                    headers: { "x-test-user-id": account.id } });
-                const optedIn = await request();
-                expect(optedIn.statusCode).toBe(200);
-                expect(AccountProfileResponseSchema.parse(optedIn.json()).supporterRingVisible).toBe(true);
-
-                await db.supporterRecord.update({ where: { accountId: account.id }, data: { revokedAt: new Date() } });
-                const refunded = await request();
-                expect(refunded.statusCode).toBe(200);
-                expect(AccountProfileResponseSchema.parse(refunded.json()).supporterRingVisible).not.toBe(true);
+                await writeGrant(null);
+                await consent();
+                expect(await visible()).toBe(true);
+                await writeGrant(2);
+                expect(await visible()).not.toBe(true);
+                await writeGrant(null);
+                expect(await visible()).not.toBe(true);
+                await consent();
+                expect(await visible()).toBe(true);
             } finally {
-                await db.supporterRecord.delete({ where: { accountId: account.id } });
+                await db.supporterRecord.deleteMany({ where: { accountId: account.id } });
             }
-        });
+        }, { authentication: "real" });
     });
 
     it("GET /v1/account/profile returns linkedProviders derived from AccountIdentity", async () => {

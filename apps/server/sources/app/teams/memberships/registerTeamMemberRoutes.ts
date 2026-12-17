@@ -21,6 +21,7 @@ import {
 } from "@happier-dev/protocol/teams";
 
 import type { Fastify } from "@/app/api/types";
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import {
     applyMembershipSessionDataKeyEnvelopes,
@@ -115,10 +116,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
+        const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const result = await inReadSnapshot(async (tx) => listTeamMembersForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            supporterEnabled,
             filter: request.body.filter,
             ...(request.body.query === undefined ? {} : { query: request.body.query }),
             ...(request.body.cursor === undefined ? {} : { cursor: request.body.cursor }),
@@ -137,10 +140,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
+        const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const result = await inReadSnapshot(async (tx) => getTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            supporterEnabled,
             membershipId: request.body.membershipId,
         }));
         if (!result.ok) return fail(reply, result.error);
@@ -180,10 +185,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
+        const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const result = await inTx(async (tx) => addTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            supporterEnabled,
             accountId: request.body.accountId,
             role: request.body.role,
             historyAccess: request.body.historyAccess,
@@ -205,10 +212,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
+        const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const result = await inTx(async (tx) => setTeamMemberRoleForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            supporterEnabled,
             membershipId: request.body.membershipId,
             role: request.body.role,
         }), { isolationLevel: "ReadCommitted" /* The canonical Team row lock precedes fresh authority and surviving-owner census reads. */ });
@@ -229,10 +238,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
+        const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const result = await inTx(async (tx) => suspendTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            supporterEnabled,
             membershipId: request.body.membershipId,
         }), { isolationLevel: "ReadCommitted" /* Team admission precedes fresh authority and surviving-owner reads under the canonical Team guard. */ });
         if (!result.ok) return fail(reply, result.error);
@@ -248,10 +259,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
+        const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const result = await inTx(async (tx) => reactivateTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            supporterEnabled,
             membershipId: request.body.membershipId,
         }), { isolationLevel: "Serializable" /* Member reactivation participates in Team eligibility and directory contribution admission. */ });
         if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
@@ -308,10 +321,12 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
+        const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
         const result = await inTx(async (tx) => setTeamMemberManagementForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            supporterEnabled,
             membershipId: request.body.membershipId,
             management: request.body.management,
         }), { isolationLevel: "ReadCommitted" /* The canonical Team guard precedes fresh management authority, identity bindings and contribution effects. */ });

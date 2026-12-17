@@ -331,7 +331,7 @@ async function readManagementTransferTargetsInTx(
 
 async function projectMemberInTx(
     tx: Tx,
-    input: Readonly<{ context: TeamActorContext; membershipId: string; row?: TeamMembershipRow }>,
+    input: Readonly<{ context: TeamActorContext; membershipId: string; row?: TeamMembershipRow; supporterEnabled?: boolean }>,
 ): Promise<TeamMembershipV1 | null> {
     const row = input.row ?? await readMembershipRowInTx(tx, {
         teamId: input.context.team.id,
@@ -347,6 +347,7 @@ async function projectMemberInTx(
         actor,
         teamArchivedAt: input.context.team.archivedAt,
         activeOwnerCount: input.context.activeOwnerCount,
+        supporterEnabled: input.supporterEnabled,
         managementTransferTargets: needsTransferTarget
             ? await readManagementTransferTargetsInTx(tx, {
                 teamId: input.context.team.id,
@@ -442,6 +443,7 @@ export async function listTeamMembersForActorInTx(
         cursor?: string | null;
         limit?: number;
         authentication?: TeamOperationAuthenticationContext;
+        supporterEnabled?: boolean;
     }>,
 ): Promise<TeamMemberServiceResult<TeamMembersPageV1>> {
     const visible = await resolveTeamViewerContextInTx(tx, input);
@@ -508,6 +510,7 @@ export async function listTeamMembersForActorInTx(
                 teamArchivedAt: context.team.archivedAt,
                 activeOwnerCount: context.activeOwnerCount,
                 managementTransferTargets,
+                supporterEnabled: input.supporterEnabled,
             })),
             nextCursor: last
                 ? encodeTeamMembersCursorV1({
@@ -522,7 +525,7 @@ export async function listTeamMembersForActorInTx(
 
 export async function getTeamMemberForActorInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext }>,
+    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1>> {
     const visible = await resolveTeamViewerContextInTx(tx, input);
     if (!visible.ok) return visible;
@@ -535,6 +538,7 @@ export async function getTeamMemberForActorInTx(
     const member = await projectMemberInTx(tx, {
         context: authorized.value,
         membershipId: input.membershipId,
+        supporterEnabled: input.supporterEnabled,
     });
     return member ? { ok: true, value: member } : denied("membership_not_found");
 }
@@ -555,6 +559,7 @@ export async function addTeamMemberForActorInTx(
         role: TeamAdmissibleRoleV1;
         historyAccess: SessionHistoryAccess;
         authentication?: TeamOperationAuthenticationContext;
+        supporterEnabled?: boolean;
     }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamGrowthRefusal | TeamMemberSeatPending> {
     await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId, input.accountId], membershipIds: [], membershipChange: { kind: "teamMembership", teamId: input.teamId }, intent: "exclusive" });
@@ -585,6 +590,7 @@ export async function addTeamMemberForActorInTx(
     const member = await projectMemberInTx(tx, {
         context,
         membershipId: admitted.membership.teamMembershipId,
+        supporterEnabled: input.supporterEnabled,
     });
     return member ? { ok: true, value: member } : denied("membership_not_found");
 }
@@ -612,6 +618,7 @@ export async function setTeamMemberRoleForActorInTx(
         membershipId: string;
         role: TeamRole;
         authentication?: TeamOperationAuthenticationContext;
+        supporterEnabled?: boolean;
     }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal> {
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId], membershipIds: [input.membershipId], membershipChange: { kind: "teamRole", teamId: input.teamId } });
@@ -712,19 +719,21 @@ export async function setTeamMemberRoleForActorInTx(
         ? context
         : recomposeContextAfterMemberChange(context, target, { role: input.role, status: target.status });
     const projectedRow = target.role === input.role ? target : { ...target, role: input.role };
-    const member = await projectMemberInTx(tx, { context: projectionContext, membershipId: target.id, row: projectedRow });
+    const member = await projectMemberInTx(tx, {
+        context: projectionContext, membershipId: target.id, row: projectedRow, supporterEnabled: input.supporterEnabled,
+    });
     return member ? { ok: true, value: member } : denied("membership_not_found");
 }
 
 function setTeamMemberStatusForActorInTx(
     tx: Tx,
     input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string;
-        status: typeof TeamMembershipStatus.suspended; authentication?: TeamOperationAuthenticationContext }>,
+        status: typeof TeamMembershipStatus.suspended; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1>>;
 function setTeamMemberStatusForActorInTx(
     tx: Tx,
     input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string;
-        status: typeof TeamMembershipStatus.active; authentication?: TeamOperationAuthenticationContext }>,
+        status: typeof TeamMembershipStatus.active; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal>;
 async function setTeamMemberStatusForActorInTx(
     tx: Tx,
@@ -734,6 +743,7 @@ async function setTeamMemberStatusForActorInTx(
         membershipId: string;
         status: TeamMembershipStatus;
         authentication?: TeamOperationAuthenticationContext;
+        supporterEnabled?: boolean;
     }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal> {
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId], membershipIds: [input.membershipId], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
@@ -798,7 +808,9 @@ async function setTeamMemberStatusForActorInTx(
         ? context
         : recomposeContextAfterMemberChange(context, target, { role: target.role, status: input.status });
     const projectedRow = target.status === input.status ? target : { ...target, status: input.status };
-    const member = await projectMemberInTx(tx, { context: projectionContext, membershipId: target.id, row: projectedRow });
+    const member = await projectMemberInTx(tx, {
+        context: projectionContext, membershipId: target.id, row: projectedRow, supporterEnabled: input.supporterEnabled,
+    });
     return member ? { ok: true, value: member } : denied("membership_not_found");
 }
 
@@ -810,14 +822,14 @@ async function setTeamMemberStatusForActorInTx(
  */
 export function suspendTeamMemberForActorInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext }>,
+    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1>> {
     return setTeamMemberStatusForActorInTx(tx, { ...input, status: TeamMembershipStatus.suspended });
 }
 
 export function reactivateTeamMemberForActorInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext }>,
+    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal> {
     return setTeamMemberStatusForActorInTx(tx, { ...input, status: TeamMembershipStatus.active });
 }
@@ -936,6 +948,7 @@ export async function setTeamMemberManagementForActorInTx(
         membershipId: string;
         management: TeamMemberManagementTargetV1;
         authentication?: TeamOperationAuthenticationContext;
+        supporterEnabled?: boolean;
     }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1>> {
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId], membershipIds: [input.membershipId], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
@@ -1037,6 +1050,6 @@ export async function setTeamMemberManagementForActorInTx(
         });
     }
 
-    const member = await projectMemberInTx(tx, { context, membershipId: target.id });
+    const member = await projectMemberInTx(tx, { context, membershipId: target.id, supporterEnabled: input.supporterEnabled });
     return member ? { ok: true, value: member } : denied("membership_not_found");
 }

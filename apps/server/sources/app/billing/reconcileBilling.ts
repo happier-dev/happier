@@ -23,7 +23,7 @@ import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOn
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { findAccountPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, resolvePolarBillingProductKind } from './polarProductFacts';
-import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
+import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import {
@@ -562,7 +562,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 const planColumns = nextPlanColumns(account, selectedPlan, now);
                 const clearRing = (supporter.revokedNow || id === movedFrom)
-                    && !await tx.contributorRecord.findUnique({ where: { accountId: account.id }, select: { number: true } });
+                    && await shouldClearSupporterRingAfterGrantLossInTx(tx, account.id);
                 const ringHint = (supporter.changed && id === destination.id) || id === movedFrom
                     ? { supporterRing: true as const } : undefined;
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {

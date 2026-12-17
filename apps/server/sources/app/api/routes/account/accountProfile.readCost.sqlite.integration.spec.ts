@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { TeamMembersPageV1Schema } from '@happier-dev/protocol/teams';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSupporterRoutes } from '@/app/billing/registerSupporterRoutes';
+import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { registerAccountProfileRoute } from './registerAccountProfileRoute';
@@ -66,6 +69,121 @@ describe('GET /v1/account/profile read cost contract (SQLite integration)', () =
             expect(identitySelects, diag).toBe(1);
             expect(summary!.sqlCount, diag).toBeLessThanOrEqual(13);
             expect(summary!.ormCount, diag).toBeLessThanOrEqual(7);
+        }, { authentication: 'real' });
+    });
+
+    it.each(['supporter', 'contributor'] as const)('projects a consented %s ring in the profile statement', async (grant) => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_SUPPORTER__ENABLED: '1',
+            HAPPIER_SQL_TELEMETRY: '1',
+            HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1',
+        });
+        const account = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain', name: 'Profile ring cost' },
+        });
+        const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}` };
+        if (grant === 'contributor') {
+            await db.contributorRecord.create({ data: { accountId: account.id, number: 125 } });
+        }
+
+        await withAuthenticatedTestApp((app) => {
+            registerAccountProfileRoute(app);
+            registerSupporterRoutes(app, { billingConfigured: false });
+        }, async (app) => {
+            const url = '/v1/account/profile';
+            const supporterBody = {
+                code: 'ac129bc2eeb64dbba91692548b341b6e',
+                facts: { number: 42, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null },
+            };
+            if (grant === 'supporter') {
+                const apply = await app.inject({ method: 'PUT', url: '/v1/account/supporter', headers, payload: supporterBody });
+                expect(apply.statusCode, apply.body).toBe(200);
+            }
+            const hidden = await app.inject({ method: 'GET', url, headers });
+            expect(hidden.statusCode, hidden.body).toBe(200);
+            expect(hidden.json()).not.toHaveProperty('supporterRingVisible');
+
+            const consent = await app.inject({
+                method: 'PUT', url: '/v1/account/supporter/ring', headers, payload: { visible: true },
+            });
+            expect(consent.statusCode, consent.body).toBe(200);
+            const { result: visible, summary } = await captureSqlTelemetry(() =>
+                app.inject({ method: 'GET', url, headers }),
+            );
+            expect(visible.statusCode, visible.body).toBe(200);
+            expect(visible.json()).toMatchObject({ supporterRingVisible: true });
+
+            if (grant === 'contributor') {
+                const code = randomUUID().replaceAll('-', '');
+                const facts = { ...supporterBody.facts, number: 44 };
+                for (const revokedAt of [null, 2]) {
+                    const update = await app.inject({
+                        method: 'PUT', url: '/v1/account/supporter', headers, payload: { code, facts: { ...facts, revokedAt } },
+                    });
+                    expect(update.statusCode, update.body).toBe(200);
+                    expect(update.json()).toMatchObject({ record: { revokedAt } });
+                }
+                const stillVisible = await app.inject({ method: 'GET', url, headers });
+                expect(stillVisible.statusCode, stillVisible.body).toBe(200);
+                expect(stillVisible.json()).toMatchObject({ supporterRingVisible: true });
+            }
+            expect(summary).toBeDefined();
+            const standaloneGrantSelects = (summary!.sqlFingerprints ?? []).filter(({ verb, table }) =>
+                verb === 'SELECT' && (table === 'SupporterRecord' || table === 'ContributorRecord'),
+            );
+            expect(standaloneGrantSelects).toEqual([]);
+        }, { authentication: 'real' });
+    });
+
+    it('withdraws a Supporter ring from another Account’s Team roster after signed revocation', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_SUPPORTER__ENABLED: '1', HAPPIER_FEATURE_TEAMS__ENABLED: '1' });
+        const person = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain', name: 'Wearer' },
+        });
+        const viewer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Ring collaborators' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: viewer.id, role: 'owner', status: 'active' },
+            { teamId: team.id, accountId: person.id, role: 'member', status: 'active' },
+        ] });
+        const personToken = await createAccountTokenForTests(person.id, { kind: 'account', authority: 'present_user' });
+        const viewerToken = await createAccountTokenForTests(viewer.id, { kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${personToken}` };
+        const code = 'dc129bc2eeb64dbba91692548b341b6e';
+        const facts = { number: 43, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null };
+
+        await withAuthenticatedTestApp((app) => {
+            registerSupporterRoutes(app, { billingConfigured: false });
+            registerTeamMemberRoutes(app);
+        }, async (app) => {
+            const readMember = async () => {
+                const response = await app.inject({
+                    method: 'POST', url: '/v1/teams/members/list', headers: { authorization: `Bearer ${viewerToken}` },
+                    payload: { v: 1, teamId: team.id, filter: 'members' },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const member = TeamMembersPageV1Schema.parse(response.json()).items.find((row) => row.accountId === person.id);
+                expect(member?.account).toMatchObject({ name: 'Wearer' });
+                return member!.account;
+            };
+            const putSupporter = async (revokedAt: number | null) => {
+                const response = await app.inject({
+                    method: 'PUT', url: '/v1/account/supporter', headers, payload: { code, facts: { ...facts, revokedAt } },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ record: { revokedAt } });
+            };
+            await putSupporter(null);
+            expect(await readMember()).not.toHaveProperty('supporter');
+            const consent = await app.inject({
+                method: 'PUT', url: '/v1/account/supporter/ring', headers, payload: { visible: true },
+            });
+            expect(consent.statusCode, consent.body).toBe(200);
+            const withRing = await readMember();
+            await putSupporter(2);
+            expect(await readMember()).not.toHaveProperty('supporter');
+            expect(withRing).toMatchObject({ supporter: true });
         }, { authentication: 'real' });
     });
 

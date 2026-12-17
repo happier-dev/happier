@@ -20,7 +20,10 @@ import { readProvenSupporterRecord, SUPPORTER_PROFILE_SELECT, toSupporterProfile
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
-import { hasAccountSupporterPerksInTx, SUPPORTER_RECORD_SELECT, toSupporterFactsV1, writeAccountSupporterRecordInTx } from "./supporterRecords";
+import {
+    hasAccountSupporterPerksInTx, shouldClearSupporterRingAfterGrantLossInTx, SUPPORTER_RECORD_SELECT,
+    toSupporterFactsV1, writeAccountSupporterRecordInTx,
+} from "./supporterRecords";
 
 /**
  * Supporter identity routes (plan 03 M9, M10). Proof rule: a session for the Account's own record,
@@ -67,9 +70,12 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
                     code: body.code,
                     facts: body.facts ?? null,
                 });
-                if (write !== "conflict" && write.changed) await markAccountChangedForPlanInTx(tx, request.userId, { supporterRing: true });
+                if (write === "conflict" || !write.changed) return write;
+                const clearRing = write.lostSupporterGrant && await shouldClearSupporterRingAfterGrantLossInTx(tx, request.userId);
+                const cleared = clearRing && (await writeAccountPlanStateInTx(tx, request.userId, { supporterRing: false })).changed;
+                if (!cleared) await markAccountChangedForPlanInTx(tx, request.userId, { supporterRing: true });
                 return write;
-            });
+            }, { isolationLevel: "Serializable" });
             if (result === "conflict") return reply.code(409).send({ error: "supporter_record_conflict" });
             return reply.send({ record: { ...toSupporterFactsV1(result.record), code: result.record.code } });
         } catch (error) {
@@ -99,7 +105,7 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
             if (!env) return { visible };
             const profile = await readPublicProfileForAccount(request.userId, env, publicProfileServerDependencies, tx);
             return { visible, hasPublishedPublicProfile: profile.kind === 'published' };
-        });
+        }, { isolationLevel: "Serializable" });
         if (result === "not_a_supporter") return reply.code(409).send({ error: "not_a_supporter" });
         return reply.send(result);
     });
