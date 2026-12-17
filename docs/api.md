@@ -3337,7 +3337,10 @@ Artifact bytes and grants. See the
   `ArtifactSignedInLink` relation is never read by anonymous publication routes.
   Authenticated GET `/:lookupId/join` prepares only the current released content,
   author and caller key readiness; POST at the same address accepts only the
-  caller's key envelope and admits an ordinary view grant. It never accepts a
+  caller's key envelope and admits an ordinary view grant. Every kind that allows
+  an anonymous link also allows this one; `getArtifactKindPolicyV1` projects both.
+  A joined reader comments through the ordinary Discussion Actions as themselves;
+  edit proposals still require edit access. It never accepts a
   recipient identity or returns a roster. Revoking the link stops future joins;
   removing an existing grant controls that recipient's next ordinary source read.
   Plain recipients of E2EE sources retain the existing key-readiness refusal:

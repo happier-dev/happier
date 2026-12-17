@@ -138,7 +138,10 @@ export type ArtifactKindPolicyV1 = Readonly<{
   addressedReadAllowed: boolean;
   ownerDeleteAllowed: boolean;
   publicLinkAllowed: boolean;
-  /** This kind exposes dedicated authenticated link management in its share sheet. */
+  /**
+   * A signed-in link: every kind whose anonymous link is allowed, plus kinds that opt in without one.
+   * The share sheet offers its row and the server admits its join from this one fact.
+   */
   signedInLinkAllowed?: boolean;
   peopleSharingAllowed: boolean;
   grantInspection: 'all' | 'owner_only';
@@ -426,9 +429,11 @@ export function getArtifactKindPolicyV1(kind: unknown, audience: 'anonymous' | '
   const base = typeof kind === 'string' && deploymentNoticeEnvironmentIndexedKindV1(kind) !== null
     ? ACCOUNT_NOTICE_ARTIFACT_KIND_V1 : kind;
   const policy = kindPolicies.find(policy => policy.kind === base) ?? documentPolicy;
-  return { ...policy, ...getArtifactContentDeliveryPolicyV1(kind),
-    ...(audience === 'signed_in' && 'signedInLinkAllowed' in policy && policy.signedInLinkAllowed === true
-      ? { publicLinkAllowed: true } : {}) };
+  // A signed-in link doesn't depend on peopleSharingAllowed: it never adds anyone by name. It admits whoever
+  // the owner sends the link to, at Can read, and the owner can still remove each of them.
+  const signedInLinkAllowed = policy.publicLinkAllowed || ('signedInLinkAllowed' in policy && policy.signedInLinkAllowed === true);
+  return { ...policy, ...getArtifactContentDeliveryPolicyV1(kind), signedInLinkAllowed,
+    ...(audience === 'signed_in' ? { publicLinkAllowed: signedInLinkAllowed } : {}) };
 }
 
 /** Public-link-eligible kinds open guest comments by default. */

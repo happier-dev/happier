@@ -120,6 +120,9 @@ describe('approved Agent document sharing delivery', () => {
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
         const { Modal, ModalProvider } = await import('@/modal');
         const screen = await renderScreen(<ModalProvider />);
+        // The issued link shows once, in its Copy field, never as page text.
+        const issuedLinks = () => screen.findAllHostsByTestId('document-share-signed-in-link-url')
+            .flatMap(node => typeof node.props.value === 'string' ? [node.props.value] : []);
         try {
         const receive = createUiClientActionReverseHandler({ serverId: home.home.id, accountId: 'artifact-account', isCurrent: () => true });
         const clientResponses: unknown[] = [];
@@ -215,6 +218,7 @@ describe('approved Agent document sharing delivery', () => {
             expect(result.ok && 'url' in result.result && typeof result.result.url === 'string').toBe(true);
             expect(clientResponses).toHaveLength(0);
             expect(screen.getTextContent().includes('#k=')).toBe(false);
+            expect(issuedLinks()).toEqual([]);
             return;
         }
         if (reviewer === 'waived') {
@@ -266,10 +270,10 @@ describe('approved Agent document sharing delivery', () => {
                 });
                 expect(liveResult.isError, JSON.stringify({ errorCodes, boundaryDiagnostics,
                     requestPaths: home.requests.map(request => request.path), cliHttpPaths })).toBe(false);
-                await vi.waitFor(() => expect(screen.getTextContent()).toContain('#k='));
-                expect(screen.getTextContent().match(/#k=/gu)).toHaveLength(1);
+                await vi.waitFor(() => expect(issuedLinks()).toHaveLength(1));
+                expect(screen.getTextContent().includes('#k=')).toBe(false);
                 expect(liveResult.structuredContent).toMatchObject(sessionLink ? { id: sharedSessionId } : { publicShare: { id: draftId } });
-                const issuedUrl = screen.getTextContent().match(/https:\/\/[^\s]+#k=[^\s]+/u)?.[0];
+                const issuedUrl = issuedLinks()[0]?.match(/^https:\/\/[^\s]+#k=[^\s]+$/u)?.[0];
                 expect(Boolean(issuedUrl)).toBe(true);
                 for (const channel of [liveResult.content, liveResult.structuredContent]) {
                     expect(JSON.stringify(channel).includes('#k=')).toBe(false);
@@ -308,9 +312,9 @@ describe('approved Agent document sharing delivery', () => {
         const replayed = await answeringExecutor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' }, {
             surface: reviewer, authority: 'present_user', actionCaller: { kind: 'host' } });
         expect(replayed).toMatchObject({ ok: true });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('#k='));
-        expect(screen.getTextContent().match(/#k=/gu)).toHaveLength(1);
-        const issuedUrl = screen.getTextContent().match(/https:\/\/[^\s]+#k=[^\s]+/u)?.[0];
+        await vi.waitFor(() => expect(issuedLinks()).toHaveLength(1));
+        expect(screen.getTextContent().includes('#k=')).toBe(false);
+        const issuedUrl = issuedLinks()[0]?.match(/^https:\/\/[^\s]+#k=[^\s]+$/u)?.[0];
         expect(Boolean(issuedUrl?.includes('#k='))).toBe(true);
         expect(JSON.stringify(result).includes('#k=')).toBe(false);
         expect(JSON.stringify([...pendingInputs.values()]).includes('#k=')).toBe(false);

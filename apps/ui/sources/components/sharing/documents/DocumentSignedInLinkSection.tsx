@@ -5,7 +5,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Switch } from '@/components/ui/forms/Switch';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
@@ -38,24 +38,15 @@ export function DocumentSignedInLinkDetails(props: Readonly<{
     /** What turning it off does, said over the live link. */
     note?: string;
 }>) {
-    const [copied, setCopied] = React.useState(false);
-    const copy = useClipboardWrite(props.scope);
     const { pending, failure, perform } = props.operation;
     const issue = failure ? props.presentFailure?.(failure.error) : props.issue ?? undefined;
     if (!props.shareUrl && !(props.value && props.onReplace) && !failure && !issue) return null;
     return <View>
         {props.note && props.value ? <Text variant="meta">{props.note}</Text> : null}
-        {props.shareUrl ? <>
-            <Text selectable variant="body">{props.shareUrl}</Text>
-            <RoundButton size="small" display="secondary" title={t(copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink')}
-                testID={`${props.idPrefix}document-share-signed-in-link-copy`} onPress={() => {
-                    void perform(async () => {
-                        setCopied(false);
-                        if (!await copy(props.shareUrl!)) throw new Error('clipboard_unavailable');
-                        setCopied(true);
-                    }, false);
-                }} loading={pending} />
-        </> : props.value && props.onReplace ? <RoundButton size="small" display="secondary"
+        {/* The link handed over as one line, as every link to take elsewhere is; Copy runs on the document's Home. */}
+        {props.shareUrl ? <CopyValueField value={props.shareUrl} accessibilityLabel={t('shareSheet.documents.signedInLink.title')}
+            scope={props.scope} testID={`${props.idPrefix}document-share-signed-in-link-url`}
+            copyTestID={`${props.idPrefix}document-share-signed-in-link-copy`} /> : props.value && props.onReplace ? <RoundButton size="small" display="secondary"
             title={t('session.sharing.regeneratePublicLink')} loading={pending} disabled={props.disabled || pending}
             onPress={() => { void perform(props.onReplace!); }} /> : null}
         {issue?.diagnosticDetail ? <SurfaceStateCard size="line" kind="error" title={issue.message}

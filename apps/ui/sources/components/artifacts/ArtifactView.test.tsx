@@ -97,6 +97,7 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
 });
 import { ArtifactView } from './ArtifactView';
 import { useArtifactOperations } from './useArtifactOperations';
+import { useDocCollaboration } from './useDocCollaboration';
 import { useArtifactTitleProjections } from './useArtifactTitleProjections';
 import { ArtifactDetailContent, ArtifactDetailScreen } from '@/app/(app)/artifacts/[id]';
 import { EditArtifactContent, EditArtifactScreen } from '@/app/(app)/artifacts/edit/[id]';
@@ -978,6 +979,20 @@ describe('Artifact composed view reads', () => {
             expect(hook.getCurrent()).toMatchObject({ canEdit, canManage, canShare });
         } finally {
             await hook.unmount();
+        }
+    });
+
+    it('offers Doc comments to a view grantee while withholding edits (signed-in link joiners comment as themselves)', async () => {
+        const { row } = await setup('document');
+        const viewer: DecryptedArtifact = { ...row, access: 'view', body: 'The garden keeps one cedar tree.' };
+        const operations = await renderHook(() => useArtifactOperations(viewer));
+        const collaboration = await renderHook(() => useDocCollaboration(viewer, false));
+        try {
+            expect(operations.getCurrent().canEdit).toBe(false);
+            expect(collaboration.getCurrent()?.margin.startComment).toBeTypeOf('function');
+        } finally {
+            await collaboration.unmount();
+            await operations.unmount();
         }
     });
 

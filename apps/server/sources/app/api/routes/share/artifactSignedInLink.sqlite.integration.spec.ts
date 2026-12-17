@@ -8,7 +8,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL
     computeContentPublicKeyFingerprint, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1,
     sealPublicShareDataKeyV1, openPublicShareDataKeyV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactHeaderMetadataV1Schema, ArtifactSignedInLinkJoinReadV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -149,6 +149,8 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
         { mode: 'e2ee', kind: 'bot_template.v1' },
         { mode: 'plain', kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
         { mode: 'e2ee', kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 },
+        // A preview adds nobody by name, yet its link admits joiners and turning the link off stops new ones.
+        { mode: 'plain', kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
     ] as const)('joins $mode $kind links only as self, isolates anonymous routes and separates link from grant revocation', async ({ mode, kind }) => {
         const account = (accountMode = mode) => db.account.create({ data: { encryptionMode: accountMode,
             ...(accountMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });

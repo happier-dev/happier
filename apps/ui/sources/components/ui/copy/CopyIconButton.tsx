@@ -6,6 +6,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton, type IconButtonVariant } from '@/components/ui/buttons/IconButton';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 const ICON_SIZE = 14;
@@ -27,13 +28,15 @@ export type CopyIconButtonProps = Readonly<{
     /** There is nothing to copy yet. */
     disabled?: boolean;
     testID?: string;
+    /** The Account the copied value comes from; the active Home's otherwise. */
+    scope?: ServerAccountScope;
 }>;
 
-export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, testID, variant = 'plain', interactiveTargetEdgesPx, disabled }) => {
+export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, testID, variant = 'plain', interactiveTargetEdgesPx, disabled, scope }) => {
     const { theme } = useUnistyles();
     const { copy, isCopied } = useHappierCopyFeedback();
     const copied = isCopied();
-    const writeClipboard = useClipboardWrite();
+    const writeClipboard = useClipboardWrite(scope);
 
     const onCopy = React.useCallback(() => copy(
         () => writeClipboard(typeof text === 'function' ? text() : text),

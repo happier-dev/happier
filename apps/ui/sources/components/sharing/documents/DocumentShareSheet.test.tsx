@@ -109,6 +109,11 @@ const host = vi.hoisted(() => ({
     document: { header: {} as Record<string, unknown>, body: '' },
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
+    // The Home keeps a document's signed-in link apart from its guest link: own routes, own row.
+    signedInShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
+    signedInRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
+    signedInListError: null as string | null,
+    signedInDeleteError: null as string | null,
     publicCreateError: null as string | null,
     publicCreateErrorBody: null as object | null,
     publicListError: null as string | null,
@@ -302,7 +307,8 @@ async function serveHome(): Promise<void> {
                     : [storedArtifact(buildWidgetSurfaceArtifactIdV1(layout.data.surface))]);
             }
             if (request.path.startsWith('/v1/public-shares') || request.path.startsWith('/v1/artifact-signed-in-links')) {
-                host.publicRequests.push({ method: request.method, ...(request.body ? { body: request.body } : {}) });
+                const signed = request.path.startsWith('/v1/artifact-signed-in-links');
+                (signed ? host.signedInRequests : host.publicRequests).push({ method: request.method, ...(request.body ? { body: request.body } : {}) });
                 if (request.path.endsWith('/access-log') && host.publicAuditError) return Response.json({ error: host.publicAuditError }, { status: 403 });
                 if (request.path.endsWith('/access-log')) return Response.json({ accessLog: [{ id: 'visit-1',
                     accessedAt: 1780000000000, ipAddress: '192.0.2.1', userAgent: 'Browser' }] });
@@ -315,17 +321,17 @@ async function serveHome(): Promise<void> {
                     if (host.publicCreateError || host.publicCreateErrorBody) {
                         return Response.json(host.publicCreateErrorBody ?? { error: host.publicCreateError }, { status: 503 });
                     }
-                    const signed = request.path.startsWith('/v1/artifact-signed-in-links');
                     const signedInput = signed ? ArtifactSignedInLinkCreateRequestV1Schema.parse(request.body) : null;
                     const input = StoredContentPublicShareCreateRequestV1Schema.parse(signedInput ? {
                         subject: { kind: 'artifact', id: signedInput.artifactId }, lookupId: signedInput.lookupId,
                         keyDerivation: 'fragment_v1',
                     } : request.body);
-                    host.publicShare = { id: 'share-1', subject: input.subject, expiresAt: input.expiresAt ?? null,
+                    const created = { id: 'share-1', subject: input.subject, expiresAt: input.expiresAt ?? null,
                         maxUses: input.maxUses ?? null, useCount: 0, isConsentRequired: input.isConsentRequired ?? false,
                         networkOff: input.networkOff ?? false, createdAt: 1, updatedAt: 1, keyDerivation: input.keyDerivation,
                         ...(signed ? { audience: 'signed_in' as const } : {}) };
-                    return Response.json({ publicShare: host.publicShare, viewerOrigin: 'https://document-share-sheet.test' });
+                    if (signed) host.signedInShare = created; else host.publicShare = created;
+                    return Response.json({ publicShare: created, viewerOrigin: 'https://document-share-sheet.test' });
                 }
                 if (request.method === 'PATCH') {
                     if (host.publicUpdateError) return Response.json({ error: host.publicUpdateError }, { status: 409 });
@@ -334,11 +340,15 @@ async function serveHome(): Promise<void> {
                     return Response.json({ publicShare: host.publicShare });
                 }
                 if (request.method === 'DELETE') {
-                    if (host.publicDeleteError) return Response.json({ error: host.publicDeleteError }, { status: 403 });
-                    host.publicShare = null; return Response.json({ success: true });
+                    const refusal = signed ? host.signedInDeleteError : host.publicDeleteError;
+                    if (refusal) return Response.json({ error: refusal }, { status: 403 });
+                    if (signed) host.signedInShare = null; else host.publicShare = null;
+                    return Response.json({ success: true });
                 }
-                if (host.publicListError) return Response.json({ error: host.publicListError }, { status: 403 });
-                return Response.json({ publicShares: host.publicShare ? [host.publicShare] : [] });
+                const refusal = signed ? host.signedInListError : host.publicListError;
+                if (refusal) return Response.json({ error: refusal }, { status: 403 });
+                const share = signed ? host.signedInShare : host.publicShare;
+                return Response.json({ publicShares: share ? [share] : [] });
             }
             if (request.path.endsWith(`/blobs/${binaryBlobId()}`)) return host.blobUnavailable
                 ? Response.json({ error: 'content_unavailable' }, { status: 404 }) : Response.json({
@@ -591,10 +601,10 @@ describe('DocumentShareSheet', () => {
         try {
             const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
             await settle();
-            expect(host.publicRequests).toEqual([]);
+            expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
             await act(async () => { roster.resolve(); });
             await settle();
-            expect(host.publicRequests).toEqual([]);
+            expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
             expect(screen.findByTestId('document-share-public-link')).toBeNull();
         } finally { roster.resolve(); host.grantReadGate = null; }
     });
@@ -889,6 +899,10 @@ describe('DocumentShareSheet', () => {
         host.document = WORKFLOW_DOCUMENT;
         host.publicShare = null;
         host.publicRequests = [];
+        host.signedInShare = null;
+        host.signedInRequests = [];
+        host.signedInListError = null;
+        host.signedInDeleteError = null;
         host.publicCreateError = null;
         host.publicCreateErrorBody = null;
         host.publicListError = null;
@@ -1186,7 +1200,7 @@ describe('DocumentShareSheet', () => {
         expect(screen.getTextContent()).toContain('People need access to this Project to open its Dashboard.');
         expect(screen.findByTestId('document-share-grant-account:ana')).not.toBeNull();
         expect(renderedTestIds(screen, 'document-share-public-link')).toEqual([]);
-        expect(host.publicRequests).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
         expect(screen.findByTestId('document-share-copy-link')).toBeNull();
         await screen.pressByTestIdAsync('document-share-grant-team:studio');
         await screen.pressByTestIdAsync('document-share-remove:team:studio');
@@ -1500,16 +1514,16 @@ describe('DocumentShareSheet', () => {
             reviewedSelection={{ onSubmit: submit }} />);
         await settle();
         expect(host.requests).toEqual([]);
-        expect(host.publicRequests).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
         await screen.pressByTestIdAsync('document-share-public-link');
         const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
         await act(async () => { toggle.props.onValueChange(true); });
         expect(submit).not.toHaveBeenCalled();
-        expect(host.publicRequests).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
         await screen.pressByTestIdAsync('document-share-submit');
         expect(submit).toHaveBeenCalledWith({ recipients: [], signedInLink: true });
         expect(host.requests).toEqual([]);
-        expect(host.publicRequests).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
     });
 
     it('manages a released template link through signed-in create and revoke without anonymous options', async () => {
@@ -1518,40 +1532,40 @@ describe('DocumentShareSheet', () => {
                 instructions: { markdown: 'Grow herbs' }, skills: [], memoryRules: [],
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } } } };
         host.document = { header: projectBotTemplateArtifactHeaderV1(release), body: JSON.stringify(release) };
-        host.publicListError = 'artifact_access_forbidden';
+        host.signedInListError = 'artifact_access_forbidden';
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="bot_template.v1" />);
         await settle();
         // A template has no guest link: its signed-in link sits with the people, and there is no Link tab.
         expect(screen.findByTestId('document-share-public-link')).toBeNull();
         await openLinkFailureDetails(screen);
         expect(screen.getTextContent().includes(`${t('browserDiagnostics.host.devtools.fields.requestId')}: `)).toBe(true);
-        host.publicListError = null;
+        host.signedInListError = null;
         const retry = screen.find(node => node.props.accessibilityLabel === t('common.retry') && typeof node.props.onPress === 'function');
         await act(async () => { retry.props.onPress(); });
         await settle();
         const toggle = () => screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
         await act(async () => { await toggle().props.onValueChange(true); });
         await settle();
-        const creates = host.publicRequests.filter(request => request.method === 'POST');
+        const creates = host.signedInRequests.filter(request => request.method === 'POST');
         expect(creates).toHaveLength(1);
         expect(creates[0]?.body).toEqual({ artifactId: 'wf-1', lookupId: expect.any(String) });
-        expect(screen.getTextContent()).toContain('/share/artifact/');
-        host.publicDeleteError = 'artifact_access_forbidden';
+        expect(screen.findHostByTestId('document-share-signed-in-link-url')?.props.value).toContain('/share/artifact/');
+        host.signedInDeleteError = 'artifact_access_forbidden';
         await act(async () => { await toggle().props.onValueChange(false); });
         await settle();
-        expect(host.publicRequests.filter(request => request.method === 'DELETE')).toHaveLength(0);
+        expect(host.signedInRequests.filter(request => request.method === 'DELETE')).toHaveLength(0);
         await answerNativeReview();
-        expect(host.publicRequests.filter(request => request.method === 'DELETE')).toHaveLength(1);
+        expect(host.signedInRequests.filter(request => request.method === 'DELETE')).toHaveLength(1);
         await settle();
         expect(screen.getTextContent().includes(t('errors.permissionDenied'))).toBe(true);
         await openLinkFailureDetails(screen);
         expect(screen.getTextContent().includes(`${t('browserDiagnostics.host.devtools.fields.requestId')}: `)).toBe(true);
-        expect(host.publicShare).not.toBeNull();
-        host.publicDeleteError = null;
+        expect(host.signedInShare).not.toBeNull();
+        host.signedInDeleteError = null;
         await act(async () => { await toggle().props.onValueChange(false); });
         await answerNativeReview();
         await settle();
-        expect(host.publicShare).toBeNull();
+        expect(host.signedInShare).toBeNull();
     });
 
     it('keeps Design Work signed-in access in People and offers a distinct frozen guest link', async () => {
@@ -1564,14 +1578,14 @@ describe('DocumentShareSheet', () => {
                 && typeof node.props.onValueChange === 'function');
             await act(async () => { await toggle.props.onValueChange(true); });
             await settle();
-            expect(host.publicRequests.filter(request => request.method === 'POST')).toMatchObject([
+            expect(host.signedInRequests.filter(request => request.method === 'POST')).toMatchObject([
                 { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
             ]);
-            expect(host.publicShare?.audience).toBe('signed_in');
+            expect(host.signedInShare?.audience).toBe('signed_in');
             expect(screen.findByTestId('document-share-pane:link')).toBeNull();
             await screen.pressByTestIdAsync('document-share-public-link');
             expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
-            expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
+            expect(host.signedInRequests.filter(request => request.method === 'POST')).toHaveLength(1);
         } finally { await screen.unmount(); }
     });
 
@@ -1838,11 +1852,11 @@ describe('DocumentShareSheet', () => {
         await act(async () => { await toggle.props.onValueChange(true); });
         await settle();
         expect(screen.getTextContent()).toContain(t('botTemplates.signedInLinkKeepsAccess'));
-        expect(host.publicRequests.filter(request => request.method === 'POST')).toMatchObject([
+        expect(host.signedInRequests.filter(request => request.method === 'POST')).toMatchObject([
             { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
         ]);
-        expect(host.publicShare?.audience).toBe('signed_in');
-        expect(screen.getTextContent()).toContain('/share/artifact/');
+        expect(host.signedInShare?.audience).toBe('signed_in');
+        expect(screen.findHostByTestId('document-share-signed-in-link-url')?.props.value).toContain('/share/artifact/');
     });
 
     it('lists a workflow\'s grants with the document labels and the Team-run rule', async () => {
@@ -1934,7 +1948,7 @@ describe('DocumentShareSheet', () => {
         await startAdding(screen);
         expect(screen.findByTestId('document-share-candidate-team:payments')).not.toBeNull();
         expect(screen.findByTestId('document-share-public-link')).toBeNull();
-        expect(host.publicRequests).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
         await screen.pressByTestIdAsync('document-share-level:account:ana');
         expect(renderedTestIds(screen, 'document-share-level:account:ana:')).toEqual([
             'document-share-level:account:ana:view', 'document-share-level:account:ana:edit',
@@ -2018,7 +2032,41 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-remove:account:ana')).toBeNull();
         expect(screen.findByTestId('document-share-level:account:ana:admin')).toBeNull();
         expect(screen.findByTestId('document-share-public-link')).toBeNull();
-        expect(host.publicRequests).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+    });
+
+    it('offers both a guest link and a signed-in link for an ordinary document kind', async () => {
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        expect(screen.findByTestId('document-share-public-link')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('shareSheet.documents.signedInLink.off'));
+        const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
+        await act(async () => { await toggle.props.onValueChange(true); });
+        await settle();
+        expect(host.signedInRequests.filter(request => request.method === 'POST')).toMatchObject([
+            { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
+        ]);
+        expect(host.signedInShare?.audience).toBe('signed_in');
+        // The two links stay separate choices: turning on one leaves the other off.
+        expect(host.publicShare).toBeNull();
+    });
+
+    it('offers a signed-in link for a design preview and says joined people keep access after it is turned off', async () => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_preview.v1" />);
+        await settle();
+        const toggle = () => screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
+        await act(async () => { await toggle().props.onValueChange(true); });
+        await settle();
+        expect(host.signedInShare?.audience).toBe('signed_in');
+        // Said while the link is on, before the owner turns it off.
+        expect(screen.getTextContent()).toContain(t('botTemplates.signedInLinkKeepsAccess'));
+        await act(async () => { await toggle().props.onValueChange(false); });
+        await answerNativeReview();
+        await settle();
+        expect(host.signedInRequests.filter(request => request.method === 'DELETE')).toHaveLength(1);
+        expect(host.signedInShare).toBeNull();
+        expect(screen.getTextContent()).toContain(t('shareSheet.documents.signedInLink.off'));
     });
 
     it('offers the owner link creation in the existing share sheet', async () => {

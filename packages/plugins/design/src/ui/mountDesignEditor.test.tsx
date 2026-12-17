@@ -1146,6 +1146,62 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-pin')).not.toBeNull();
     });
 
+    it('lets a person with view access reply on a Work comment as themselves (signed-in link joiners)', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frame = work.frames['pricing-page']!;
+        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'owner-thread';
+        const firstMessage = {
+            id: 'comment', seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer',
+            accountActor: null, producerV1: null, mentionedAccountIds: [],
+            messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'comment' },
+            content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: layerIdByName(work, frame.frameId, 'Start a Team') },
+                content: { v: 1, parts: [{ t: 'text', text: 'Is the contrast enough?' }] } },
+        };
+        const executeAction = vi.fn(async (id: string) => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{
+                firstMessage, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'view', keyReadiness: true, dataEncryptionKey: null,
+                creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: false, archive: false,
+                    restore: false, askAgent: false, sendToSession: false, manageAccess: false, leave: true },
+                latestMessage: { id: 'comment', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+            }] };
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
+                hasMoreOlder: false, messageSeq: 1, incomplete: false };
+            if (id === 'discussion.reply') return { v: 1, serverId: 'home', messageSeq: 2, message: { ...firstMessage, id: 'viewer-reply', seq: 2,
+                authorAccountId: 'viewer', content: { v: 1, parts: [{ t: 'text', text: 'Reads fine to me.' }] },
+                messageRef: { ...firstMessage.messageRef, messageId: 'viewer-reply' } } };
+            throw new Error(id);
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        // A signed-in link joiner holds a view grant: the Work opens without edit tools, and comments stay open.
+        await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
+            serverId: 'home', chrome: 'studio', opened: { artifactId: 'work', revision, title: 'Pricing', work, canEdit: false }, canEdit: false,
+            onStatus() {},
+        }); });
+        const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
+        expect(pin, host.dataset.status).not.toBeNull();
+        await act(async () => pin!.click());
+        const composer = host.querySelector<HTMLInputElement>('.dce-thread input');
+        expect(composer).not.toBeNull();
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Reads fine to me.');
+            composer!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        expect(executeAction).toHaveBeenCalledWith('discussion.reply',
+            expect.objectContaining({ discussionId, replyTarget: { kind: 'message', messageId: firstMessage.id } }), expect.anything());
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Reads fine to me.');
+    });
+
     it('adds and removes a reaction on an open Design comment without reloading the discussion history', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

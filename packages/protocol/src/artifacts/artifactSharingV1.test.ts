@@ -143,6 +143,17 @@ describe('Document sharing kind owner', () => {
     expect(getArtifactUseTargetV1(resource, 'signed_in').publicLinkAllowed).toBe(true);
     expect(getArtifactUseTargetV1(resource, 'anonymous').publicLinkAllowed).toBe(false);
   });
+  it('offers a signed-in link for every kind that allows an anonymous link, and none for private kinds', () => {
+    for (const kind of ['markdown', 'workflow-definition.v1', DESIGN_PREVIEW_ARTIFACT_KIND_V1]) {
+      expect(getArtifactKindPolicyV1(kind).publicLinkAllowed).toBe(true);
+      expect(getArtifactKindPolicyV1(kind)).toMatchObject({ signedInLinkAllowed: true });
+      expect(getArtifactKindPolicyV1(kind, 'signed_in').publicLinkAllowed).toBe(true);
+    }
+    for (const kind of ['review.v1', PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1, 'theme_profile.v1']) {
+      expect(getArtifactKindPolicyV1(kind)).toMatchObject({ publicLinkAllowed: false, signedInLinkAllowed: false });
+      expect(getArtifactKindPolicyV1(kind, 'signed_in').publicLinkAllowed).toBe(false);
+    }
+  });
   it('keeps private theme documents out of browsing, sharing, legacy delivery, and body excerpts', () => {
     const header = { kind: 'theme_profile.v1', title: 'Private theme', excerpt: 'stale private content' };
     expect(getArtifactKindPolicyV1(header.kind)).toMatchObject({

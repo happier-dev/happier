@@ -8,6 +8,7 @@ import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 const READ_ONLY = () => {};
 /** About a short address: long enough to read as a value, short enough for a phone. */
@@ -27,6 +28,8 @@ export type CopyValueFieldProps = Readonly<{
   pending?: boolean;
   /** Where the platform can share text, the caller's share action beside Copy. */
   share?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+  /** The Account the value comes from, so Copy runs there; the active Home's otherwise. */
+  scope?: ServerAccountScope;
 }>;
 
 /**
@@ -62,7 +65,7 @@ export const CopyValueField = React.memo(function CopyValueField(
       leading={leading ? <View style={styles.leading}>{leading}</View> : undefined}
       trailing={
         <View style={styles.actions}>
-          <CopyIconButton text={props.value} testID={copyTestID} disabled={props.pending} />
+          <CopyIconButton text={props.value} testID={copyTestID} disabled={props.pending} scope={props.scope} />
           {props.share ? (
             <RoundButton
               testID={props.share.testID}
