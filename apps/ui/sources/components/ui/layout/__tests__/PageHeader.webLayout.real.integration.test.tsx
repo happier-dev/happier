@@ -15,6 +15,7 @@ import { NavigationTitleChromeProvider, PageHeader } from '../PageHeader';
 import { PageHeaderMenu } from '../PageHeaderEntityParts';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
