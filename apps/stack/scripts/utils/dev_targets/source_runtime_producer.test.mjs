@@ -7,12 +7,14 @@ import { startDevReloadCoordinator } from '../dev/devReloadCoordinator.mjs';
 import { resolveRemoteCommandPolicy, renderNativeCommandPolicy } from './remote_commands.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { spawnProc } from '../proc/proc.mjs';
+import { runCaptureResult, spawnProc } from '../proc/proc.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { PassThrough } from 'node:stream';
 import { createSourceRevisionArchiveRequests } from './source_revision_archive_transport.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
+import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { prepareSourceRuntimeProducerOnTarget, createSourceRuntimeProducerReload } from './source_runtime_producer.mjs';
 
 for (const outcome of ['success', 'worker-failure', 'upload-failure', 'cancelled']) {
@@ -106,6 +108,99 @@ test('remote producer dispatch carries the controller authority and requested ho
   }
 });
 
+test('a cold remote App producer retains the reload priority and arrival at acquisition', {
+  skip: process.platform !== 'linux', timeout: 10000,
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'cold-app-priority-' });
+  const native = await installNativeAdmissionFixture({ root: fixture.root, totalCpuCores: 32 });
+  const repoDir = fixture.path('native-owner');
+  await fs.writeFile(join(repoDir, 'package.json'), '{"workspaces":[]}');
+  await fs.writeFile(join(repoDir, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'), '');
+  // The simulated worker substitutes a tiny payload for Expo. Its admission
+  // adapter and the POSIX SSH command, custody and broker remain real.
+  await fs.writeFile(join(repoDir, 'apps/stack/scripts/utils/dev_targets/source_runtime_producer.mjs'), `
+    import { runWorkspaceBuildAdmission } from '../proc/workspace_build_admission.mjs';
+    import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from './command_resources.mjs';
+    const request = JSON.parse(process.argv[3]);
+    const result = await runWorkspaceBuildAdmission({ repoDir: request.repoDir,
+      launcherPath: ${JSON.stringify(native.launcher)}, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS,
+      command: process.execPath, args: ['-e', 'console.log(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT)'],
+      stdio: ['ignore', 'pipe', 'pipe'],
+      onStdout: chunk => process.stdout.write(chunk), onStderr: chunk => process.stderr.write(chunk) });
+    if (result.error) throw result.error;
+    process.exitCode = result.status;
+  `);
+  const holder = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 64 * 1024 * 1024, availableKiB: 1 });
+  const workerEnv = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_STORAGE_DIR: fixture.root,
+    HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '', HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '',
+    HAPPIER_COMMIT_GATE_ARRIVED_AT: '' };
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, t.signal]);
+  const target = { name: 'publisher', platform: 'posix', ssh: 'fixture-publisher', repoDir,
+    cliHomeDir: fixture.path('remote'), remotePath: [dirname(process.execPath)] };
+  const tasks = [];
+  const start = ({ priority, arrivedAt, revision }) => {
+    const stdout = [];
+    let result, failure;
+    const completion = prepareSourceRuntimeProducerOnTarget({ target, repoDir,
+      producerStackBaseDir: fixture.path('producer'), producerStackName: 'producer', components: [],
+      web: { revision, uiInputDigest: 'a'.repeat(64) }, signal,
+      env: { ...workerEnv, HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1',
+        HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: priority, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) },
+      logger: { log() {}, error() {} },
+    }, {
+      runCaptureResult: ({ command, args }) => command === 'ssh'
+        ? runCaptureResult('bash', ['-c', args.at(-1)], { env: workerEnv, forwardParentSignals: false })
+        : captureDevTargetSyncFixture(command, args),
+      spawnProcess: input => spawnProc(input.label, 'bash', ['-c', input.args.at(-1)], workerEnv, {
+        stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true, silent: true,
+        onLine: line => {
+          input.onLine(line);
+          if (line.stream === 'stdout') stdout.push(line.line);
+        },
+      }),
+    }).then(value => { result = value; }, error => { failure = error; });
+    const task = { completion, stdout, assertSettled: () => {
+      assert.ifError(failure);
+      assert.equal(result?.code, 0);
+    }, assertPending: () => {
+      assert.ifError(failure);
+      assert.equal(result, undefined, 'the App must remain queued while memory is held');
+    } };
+    tasks.push(task);
+    return task;
+  };
+  const queued = async count => {
+    for (;;) {
+      const sample = await native.brokerStatus();
+      for (const task of tasks) task.assertPending();
+      if (sample.waitingCount === count) return sample.head;
+      await delay(10, undefined, { signal });
+    }
+  };
+  try {
+    const submittedAt = Date.now();
+    const ordinaryArrival = submittedAt - 120_000;
+    const reloadArrival = submittedAt - 60_000;
+    const ordinary = start({ priority: '', arrivedAt: ordinaryArrival, revision: '1'.repeat(40) });
+    const ordinaryHead = await queued(1);
+    assert.equal(ordinaryHead.className, 'source-web-export');
+    assert.equal(ordinaryHead.queueFirst === true, false, 'preparation priority alone cannot prioritize the App');
+    const reload = start({ priority: '1', arrivedAt: reloadArrival, revision: '2'.repeat(40) });
+    const reloadHead = await queued(2);
+    assert.equal(reloadHead.className, 'source-web-export');
+    assert.equal(reloadHead.queueFirst, true, 'the reload App must take precedence over the older ordinary App');
+    await holder.release();
+    await Promise.all(tasks.map(task => task.completion));
+    for (const task of tasks) task.assertSettled();
+    assert.deepEqual(ordinary.stdout, [String(ordinaryArrival)]);
+    assert.deepEqual(reload.stdout, [String(reloadArrival)]);
+  } finally {
+    controller.abort();
+    await Promise.allSettled(tasks.map(task => task.completion));
+  }
+});
+
 test('rolling mirror production answers revision archive requests through its control pipe', async t => {
   const fixture = await createTempFixture(t, { prefix: 'source-producer-archive-' });
   await fs.writeFile(fixture.path('package.json'), JSON.stringify({ workspaces: [] }));
@@ -168,6 +263,11 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   gitIn('init', '--quiet');
   gitIn('add', '-A');
   gitIn('commit', '--quiet', '-m', 'rev');
+  const finitePriorityEnv = {
+    HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1',
+    HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1',
+  };
+  const finiteArrivedAt = String(Date.now() - 60_000);
   const syncSourceDir = fixture.path('primary-checkout');
   const services = { server: false, daemon: false, expo: false };
   const targets = ['windows', 'nl3', 'mac-disabled'].map(name => ({ name, platform: 'posix', ssh: name,
@@ -179,7 +279,9 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
     localServicePlan: services,
     localComponents: [{ component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }, { component: 'daemon' }],
     remoteComponents: [{ component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }, { component: 'daemon' }],
-    env: { PATH: process.env.PATH, HAPPIER_STACK_STORAGE_DIR: fixture.root, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture' },
+    env: { PATH: process.env.PATH, HAPPIER_STACK_STORAGE_DIR: fixture.root,
+      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture', ...finitePriorityEnv,
+      HAPPIER_COMMIT_GATE_ARRIVED_AT: finiteArrivedAt },
     logger: { log() {}, error(message) {
       if (message.includes('unavailable')) failures.push(message);
       if (message.startsWith('[source-producer:local]')) localAttempts.push(message);
@@ -196,7 +298,15 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   }, { transferFile: async upload => { uploads.push(upload); } });
   assert.deepEqual(producer.descriptors.map(descriptor => descriptor.paths[0]), [join(fixture.root, '.git/logs/HEAD')],
     'the producer follows HEAD, not other lanes\' checkout edits');
-  await producer.executor.build();
+  let watch;
+  const coordinator = startDevReloadCoordinator({
+    descriptors: producer.descriptors, executors: [producer.executor],
+    logger: { log() {}, warn() {}, error(message) { assert.fail(message); } },
+  }, {
+    watchDebouncedImpl(options) { watch = options; return { close() {} }; },
+  });
+  t.after(() => coordinator.close());
+  await coordinator.requestReload('source-runtime');
   assert.deepEqual(localAttempts, [], 'the controller has no placed runtime role to build');
   assert.equal(uploads.length, 2, 'each eligible host receives the controller\'s revision description');
   assert.ok(requests.every(request => request.args.some(arg => arg.includes('"descriptorPath"'))));
@@ -210,6 +320,24 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   assert.ok(webRequests[0].args.includes('nl3'));
   assert.equal(failures.length, 1);
   assert.match(failures[0], /source_runtime_producer_unavailable/);
+
+  gitIn('commit', '--quiet', '--allow-empty', '-m', 'next revision');
+  const nextRevision = gitIn('rev-parse', 'HEAD').toString().trim();
+  const headLog = producer.descriptors[0].paths[0];
+  await watch.onChange({ eventType: 'change', watchPath: headLog, filename: 'HEAD' });
+  assert.equal(requests.length, 4, 'the same watcher places both eligible hosts for the next HEAD');
+  const nextWeb = requests.slice(2).find(request => request.args.at(-1).includes(`"revision":"${nextRevision}"`));
+  assert.ok(nextWeb?.args.includes('nl3'), 'the later worker request publishes the new revision');
+  for (const request of [webRequests[0], nextWeb]) {
+    const remoteCommand = request.args.at(-1);
+    for (const key of Object.keys(finitePriorityEnv)) {
+      assert.ok(!remoteCommand.includes(`${key}=`), `rolling App publication must start without inherited ${key}`);
+      assert.equal(request.env[key], undefined, `rolling worker subprocesses must start without inherited ${key}`);
+    }
+    // Remote command preparation can stamp a new arrival for this turn.
+    assert.ok(!remoteCommand.includes(finiteArrivedAt), 'rolling App publication must discard the finite request arrival');
+    assert.equal(request.env.HAPPIER_COMMIT_GATE_ARRIVED_AT, undefined);
+  }
 });
 
 test('source producer transport leaves finite compiler admission at the producer', async t => {
