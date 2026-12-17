@@ -89,7 +89,7 @@ it.each([
             requests.push(input);
             return JSON.stringify({ items: input.environmentIds.map(environmentId => ({
                 environmentId, value: keyed ? 38 : 1234.567, facts: {
-                    ...(keyed ? { latency: { value: 1234.567 } } : {}), errors: { value: 7 }, issues: { value: 9 },
+                    ...(keyed ? { latency: { value: 1234.567 } } : {}), errors: { value: 0.2 }, issues: { value: 9 },
                 },
             })) });
         },
@@ -103,7 +103,8 @@ it.each([
             filterFields: [
                 { id: 'latency', title: 'Latency', value: { kind: 'number' as const, unit: 'ms' },
                     ...(wideColumn ? { column: { width: 128, priority: 20 } } : {}) },
-                { id: 'errors', title: 'Errors', value: { kind: 'number' as const, unit: '{issue}' } },
+                { id: 'errors', title: 'Errors', value: { kind: 'number' as const, unit: '1' },
+                    ...(wideColumn ? { column: { width: 104, priority: 19 } } : {}) },
                 { id: 'issues', title: 'Issues', value: { kind: 'number' as const, unit: '{issue}' } },
             ].map(field => ({ ...field, byline: true, source: { resource: 'status',
                 ...(field.id === 'latency' && !keyed ? {} : { fact: field.id }) } })),
@@ -126,8 +127,16 @@ it.each([
             }]} />
     </AppShellPluginUiProjectionValueProvider>);
     try {
+        if (wideColumn) {
+            await act(async () => {
+                screen.findHostByTestId('phone-services.table:stage')!.props.onLayout({ nativeEvent: { layout: { width: 1440, height: 640 } } });
+            });
+        }
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Issues 9'));
         if (wideColumn) {
+            const errors = buildQualifiedPluginContributionKey({ pluginId: harness.pluginId, localId: 'errors' });
+            expect(screen.findByTestId(`phone-services.row.env-phone:column:${errors}`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain('20%');
             const field = buildQualifiedPluginContributionKey({ pluginId: harness.pluginId, localId: 'latency' });
             expect(screen.findByTestId(`phone-services.row.env-phone:column:${field}`)).not.toBeNull();
             expect(screen.getTextContent()).not.toMatch(/Latency\s+1[.,\s]/u);
@@ -140,7 +149,7 @@ it.each([
         });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Latency'));
         expect(screen.getTextContent()).toContain('Ship the storefront');
-        expect(screen.getTextContent()).toContain('Errors 7');
+        expect(screen.getTextContent()).toContain('Errors 20%');
         expect.soft(screen.getTextContent()).not.toContain('Issues 9');
         expect.soft(screen.findAll(node => typeof node.props.accessibilityLabel === 'string'
             && node.props.accessibilityLabel.includes('Latency')

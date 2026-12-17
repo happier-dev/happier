@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DatabaseCaptureFindingDetailV1 } from '@happier-dev/plugin-sdk/database';
 import type {
   DatabaseCaptureEndpointV1,
   DatabaseCaptureSummaryV1,
@@ -32,6 +33,7 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { Item } from '@/components/ui/lists/Item';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -1021,8 +1023,73 @@ export function TelemetryRequestDetail(props: Readonly<{
   const findings = active && read.kind === 'ready'
     ? read.trace.findings?.filter(candidate => candidate.verification.observationKey === request.id)
     : undefined;
-  const selectedFinding = findings?.[0];
-  const dismissal = React.useMemo(() => selectedFinding && buildProductionCaptureFindingDismissalInputV1(selectedFinding), [selectedFinding]);
+  const status = request.httpStatusCode === null || request.httpStatusCode === undefined ? null : String(request.httpStatusCode);
+  const facts = [
+    request.serviceName ?? null,
+    status,
+    request.durationMs === null || request.durationMs === undefined ? null : formatHappierDuration(request.durationMs, locale),
+    formatWithCachedDateTimeFormatter(request.at, locale, REQUEST_TIME_FORMAT_OPTIONS),
+  ].filter((part): part is string => part !== null && part.length > 0);
+  return (
+    <HappierColumnEdgeContext.Provider value={columnEdgePx + detailInsetPx}>
+    <View style={[styles.detail, { paddingHorizontal: detailInsetPx }]} testID="project-deployments.telemetry.request">
+      <View style={styles.detailHeader}>
+        {props.onBack ? (
+          <TextLinkButton testID="project-deployments.telemetry.request.back" icon="caret-left" label={props.backLabel ?? t('deploymentTelemetry.request.back')}
+            onPress={props.onBack} tone="quiet" size="meta" />
+        ) : null}
+        {/* The request's identity (title step, its facts under it) leads; its actions stand at the line's end and, where
+            the line is short, wrap under the whole identity (lab dbCapture-traces: "GET /invoices/48210 … Logs for this
+            request"; tracep: title, then facts). */}
+        <View style={styles.titleLine}>
+          <View style={styles.identity}>
+            <Text variant="title" style={styles.requestTitle} numberOfLines={2}>{request.kind === 'log'
+              ? request.serviceName ?? t('deploymentTelemetry.tabs.traces') : requestLabelOf(request)}</Text>
+            <Text variant="meta" style={styles.facts}>
+              {[...facts, ...(queries === null ? [] : [t('deploymentTelemetry.request.queries', { count: queries })])].map((part, index) => (
+                <React.Fragment key={index}>
+                  {index === 0 ? null : ' · '}
+                  {/* Only the failing status speaks; the rest of the line stays quiet (lab p7AddNow-trace "500"). */}
+                  {part === status && captureSummaryFailed(request) ? <Text variant="meta" style={styles.failedStatus}>{part}</Text> : part}
+                </React.Fragment>
+              ))}
+            </Text>
+          </View>
+          {onAddCheck && serviceName && endpointMethod && endpointRoute ? (
+            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.add-check"
+              title={t('deploymentTelemetry.addCheck')}
+              onPress={() => onAddCheck({ serviceName, method: endpointMethod, route: endpointRoute })} />
+          ) : null}
+        </View>
+      </View>
+      {read.kind === 'loading' ? (
+        <SurfaceStateCard kind="loading" size="line" title={t('deploymentTelemetry.request.reading')} />
+      ) : read.kind === 'unavailable' ? (
+        <SurfaceStateCard testID="project-deployments.telemetry.request.unavailable" kind="unavailable" size="line"
+          title={read.reason ?? t('deploymentTelemetry.request.unavailable')} diagnosticCode={read.code}
+          diagnosticDetail={read.failure ? formatActionFailureDetails(read.failure) : undefined}
+          action={{ label: t('common.retry'), onPress: () => setAttempt(value => value + 1) }} />
+      ) : (
+        <>
+          {findings?.map(finding => <TraceFindingRow key={finding.evidenceIdentity}
+            finding={finding} requestLabel={requestLabelOf(request)} traceId={traceId} reads={reads} lifetime={lifetime} />)}
+          <CapturedRequestWaterfall trace={read.trace} locale={locale} title={t('deploymentTelemetry.request.waterfall')} showSlowest />
+          <CapturedRequestLogs trace={read.trace} locale={locale} readBody={readBody} />
+        </>
+      )}
+    </View>
+    </HappierColumnEdgeContext.Provider>
+  );
+}
+
+function TraceFindingRow({ finding, requestLabel, traceId, reads, lifetime }: Readonly<{
+  finding: DatabaseCaptureFindingDetailV1;
+  requestLabel: string;
+  traceId: string | null;
+  reads: TelemetryCaptureReads;
+  lifetime: ServerAccountScopeLifetime | null;
+}>) {
+  const dismissal = React.useMemo(() => buildProductionCaptureFindingDismissalInputV1(finding), [finding]);
   const [dismissedFinding, setDismissedFinding] = React.useState<typeof dismissal>();
   const [dismissalReady, setDismissalReady] = React.useState<typeof dismissal>();
   const [dismissing, setDismissing] = React.useState(false);
@@ -1061,18 +1128,16 @@ export function TelemetryRequestDetail(props: Readonly<{
     }
   };
   const hidden = dismissal !== undefined && dismissedFinding === dismissal;
-  const finding = hidden ? undefined : selectedFinding;
-  const eventSeed = (hidden ? findings?.slice(1) : findings)?.map(candidate => buildProductionCaptureFindingWorkflowSeedV1(candidate))
-    .find(seed => seed !== undefined);
-  const workflowFinding = finding?.kind === 'suspected_n_plus_one'
+  const eventSeed = buildProductionCaptureFindingWorkflowSeedV1(finding);
+  const workflowFinding = finding.kind === 'suspected_n_plus_one'
     && finding.verification.readBefore.input.source.kind === 'environment' ? finding : undefined;
   const [openingWorkflow, setOpeningWorkflow] = React.useState(false);
   const workflowRead = React.useRef<AbortController | null>(null);
-  React.useEffect(() => () => workflowRead.current?.abort(), [active, lifetime, reads, traceId]);
+  React.useEffect(() => () => workflowRead.current?.abort(), [lifetime, reads, traceId]);
   const openWorkflow = async () => {
     if (!lifetime?.isCurrent() || workflowRead.current) return;
     const open = (seed: NonNullable<ReturnType<typeof buildProductionCaptureFindingWorkflowSeedV1>>) => {
-      const entry = prepareWorkflowSentenceEditorEntry({ name: requestLabelOf(request), eventSeed: seed }, lifetime);
+      const entry = prepareWorkflowSentenceEditorEntry({ name: requestLabel, eventSeed: seed }, lifetime);
       if (entry) router.push(entry);
     };
     if (!workflowFinding || !traceId) {
@@ -1099,77 +1164,28 @@ export function TelemetryRequestDetail(props: Readonly<{
       setOpeningWorkflow(false);
     }
   };
-  const { openingBrief, openBrief } = useDeploymentTelemetryBrief(lifetime, active ? reads : null);
-  const status = request.httpStatusCode === null || request.httpStatusCode === undefined ? null : String(request.httpStatusCode);
-  const facts = [
-    request.serviceName ?? null,
-    status,
-    request.durationMs === null || request.durationMs === undefined ? null : formatHappierDuration(request.durationMs, locale),
-    formatWithCachedDateTimeFormatter(request.at, locale, REQUEST_TIME_FORMAT_OPTIONS),
-  ].filter((part): part is string => part !== null && part.length > 0);
-  return (
-    <HappierColumnEdgeContext.Provider value={columnEdgePx + detailInsetPx}>
-    <View style={[styles.detail, { paddingHorizontal: detailInsetPx }]} testID="project-deployments.telemetry.request">
-      <View style={styles.detailHeader}>
-        {props.onBack ? (
-          <TextLinkButton testID="project-deployments.telemetry.request.back" icon="caret-left" label={props.backLabel ?? t('deploymentTelemetry.request.back')}
-            onPress={props.onBack} tone="quiet" size="meta" />
-        ) : null}
-        {/* The request's identity (title step, its facts under it) leads; its actions stand at the line's end and, where
-            the line is short, wrap under the whole identity (lab dbCapture-traces: "GET /invoices/48210 … Logs for this
-            request"; tracep: title, then facts). */}
-        <View style={styles.titleLine}>
-          <View style={styles.identity}>
-            <Text variant="title" style={styles.requestTitle} numberOfLines={2}>{request.kind === 'log'
-              ? request.serviceName ?? t('deploymentTelemetry.tabs.traces') : requestLabelOf(request)}</Text>
-            <Text variant="meta" style={styles.facts}>
-              {[...facts, ...(queries === null ? [] : [t('deploymentTelemetry.request.queries', { count: queries })])].map((part, index) => (
-                <React.Fragment key={index}>
-                  {index === 0 ? null : ' · '}
-                  {/* Only the failing status speaks; the rest of the line stays quiet (lab p7AddNow-trace "500"). */}
-                  {part === status && captureSummaryFailed(request) ? <Text variant="meta" style={styles.failedStatus}>{part}</Text> : part}
-                </React.Fragment>
-              ))}
-            </Text>
-          </View>
-          {onAddCheck && serviceName && endpointMethod && endpointRoute ? (
-            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.add-check"
-              title={t('deploymentTelemetry.addCheck')}
-              onPress={() => onAddCheck({ serviceName, method: endpointMethod, route: endpointRoute })} />
-          ) : null}
-          {finding && lifetime ? (
-            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.investigate"
-              title={t('deploymentTelemetry.request.investigate')}
-              onPress={() => { void openBrief(() => finding); }} disabled={openingBrief} loading={openingBrief} />
-          ) : null}
-          {dismissal && dismissalReady === dismissal && !hidden ? (
-            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.dismiss"
-              title={t('plugins.database.insights.dismissFinding')}
-              onPress={() => { void dismiss(); }} disabled={dismissing} loading={dismissing} />
-          ) : null}
-          {(eventSeed || workflowFinding) && lifetime ? (
-            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.automate"
-              title={t('workflows.triggers.section.automate')} onPress={() => { void openWorkflow(); }}
-              disabled={openingWorkflow} loading={openingWorkflow} />
-          ) : null}
-        </View>
-      </View>
-      {read.kind === 'loading' ? (
-        <SurfaceStateCard kind="loading" size="line" title={t('deploymentTelemetry.request.reading')} />
-      ) : read.kind === 'unavailable' ? (
-        <SurfaceStateCard testID="project-deployments.telemetry.request.unavailable" kind="unavailable" size="line"
-          title={read.reason ?? t('deploymentTelemetry.request.unavailable')} diagnosticCode={read.code}
-          diagnosticDetail={read.failure ? formatActionFailureDetails(read.failure) : undefined}
-          action={{ label: t('common.retry'), onPress: () => setAttempt(value => value + 1) }} />
-      ) : (
-        <>
-          <CapturedRequestWaterfall trace={read.trace} locale={locale} title={t('deploymentTelemetry.request.waterfall')} showSlowest />
-          <CapturedRequestLogs trace={read.trace} locale={locale} readBody={readBody} />
-        </>
-      )}
+  const { openingBrief, openBrief } = useDeploymentTelemetryBrief(lifetime, reads);
+  if (hidden) return null;
+  const testId = 'project-deployments.telemetry.request';
+  return <Item title={finding.title} accessoryLayout="adaptive" rightElement={
+    <View style={styles.titleLine}>
+      {lifetime ? (
+        <RoundButton size="small" display="secondary" testID={`${testId}.investigate:${finding.evidenceIdentity}`}
+          title={t('deploymentTelemetry.request.investigate')}
+          onPress={() => { void openBrief(() => finding); }} disabled={openingBrief} loading={openingBrief} />
+      ) : null}
+      {dismissal && dismissalReady === dismissal ? (
+        <RoundButton size="small" display="secondary" testID={`${testId}.dismiss:${finding.evidenceIdentity}`}
+          title={t('plugins.database.insights.dismissFinding')}
+          onPress={() => { void dismiss(); }} disabled={dismissing} loading={dismissing} />
+      ) : null}
+      {(eventSeed || workflowFinding) && lifetime ? (
+        <RoundButton size="small" display="secondary" testID={`${testId}.automate:${finding.evidenceIdentity}`}
+          title={t('workflows.triggers.section.automate')} onPress={() => { void openWorkflow(); }}
+          disabled={openingWorkflow} loading={openingWorkflow} />
+      ) : null}
     </View>
-    </HappierColumnEdgeContext.Provider>
-  );
+  } />;
 }
 
 type QueryRead =

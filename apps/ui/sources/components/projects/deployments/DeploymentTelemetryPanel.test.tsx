@@ -943,7 +943,7 @@ describe('Environment Telemetry tabs', () => {
       ).not.toBeNull();
       expect(screen.findByTestId('telemetry.request.slowest')).not.toBeNull();
       expect(screen.findByTestId('telemetry.request.log.log-1')).not.toBeNull();
-      expect(screen.findByTestId('project-deployments.telemetry.request.investigate')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.request.investigate:retained-request-failure')).not.toBeNull();
       // The request opens beside the list (CaptureTraces detail): the list stays, and the detail has no way back of its own.
       expect(screen.findByTestId('project-deployments.telemetry.request.back')).toBeNull();
       expect(
@@ -1096,29 +1096,54 @@ describe('Environment Telemetry tabs', () => {
     }
   });
 
-  it('dismisses the selected production finding and keeps the trace visible', async () => {
-    let dismissed = false;
+  it('keeps the second finding actionable after dismissing the first and reopening the trace', async () => {
+    const dismissed = new Set<string>();
+    const repeated = 'retained-repeated-query';
+    const failure = 'retained-request-failure';
     const { invoke, calls } = collector(call => {
-      if (call.actionId === DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1) return { ok: true, dismissed };
-      if (call.actionId === DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1) {
-        dismissed = true;
+      if (call.actionId === DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1
+        || call.actionId === DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1) {
+        const { evidenceKey } = call.input as { evidenceKey: string };
+        if (call.actionId === DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1) return { ok: true, dismissed: dismissed.has(evidenceKey) };
+        dismissed.add(evidenceKey);
         return { ok: true };
       }
-      return answers(call);
+      const result = answers(call);
+      if (call.actionId !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || !('findings' in result) || !result.findings) return result;
+      return { ...result, findings: [{
+        ...result.findings[0], evidenceIdentity: repeated, kind: 'suspected_n_plus_one', title: 'Suspected N+1 queries',
+        normalizedShape: 'SELECT * FROM orders WHERE id = ?', summary: { records: 1, calls: '3', totalTimeMs: 120 },
+      }, ...result.findings] };
     });
-    const screen = await mount(invoke);
-    try {
+    let screen = await mount(invoke);
+    const openTrace = async () => {
       await screen.pressByTestIdAsync('project-deployments.telemetry.tab:traces');
       await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.traces');
       await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
       await settle();
-      const dismiss = 'project-deployments.telemetry.request.dismiss';
-      await screen.pressByTestIdAsync(dismiss);
+    };
+    const action = (name: string, evidence: string) => `project-deployments.telemetry.request.${name}:${evidence}`;
+    try {
+      await openTrace();
+      expect(screen.getTextContent()).toContain('Suspected N+1 queries');
+      expect(screen.getTextContent()).toContain('Endpoint request failed');
+      for (const evidence of [repeated, failure]) {
+        for (const name of ['investigate', 'dismiss', 'automate']) {
+          expect(screen.findByTestId(action(name, evidence))).not.toBeNull();
+        }
+      }
+      await screen.pressByTestIdAsync(action('dismiss', repeated));
       await settle();
-      expect(calls.find(call => call.actionId === DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1))
-        .toMatchObject({ collectorMachineId: 'collector', input: { source, evidenceKey: expect.any(String) } });
-      expect(screen.findByTestId(dismiss)).toBeNull();
-      expect(screen.findByTestId('project-deployments.telemetry.request.automate')).toBeNull();
+      expect(calls.filter(call => call.actionId === DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1))
+        .toEqual([expect.objectContaining({ collectorMachineId: 'collector', input: { source, evidenceKey: expect.any(String) } })]);
+      expect(screen.findByTestId(action('dismiss', repeated))).toBeNull();
+      expect(screen.findByTestId(action('investigate', failure))).not.toBeNull();
+      await screen.unmount();
+      screen = await mount(invoke);
+      await openTrace();
+      expect(screen.findByTestId(action('investigate', repeated))).toBeNull();
+      expect(screen.findByTestId(action('automate', failure))).not.toBeNull();
       expect(screen.findByTestId('telemetry.request.slowest')).not.toBeNull();
     } finally { await screen.unmount(); }
   });
@@ -1203,7 +1228,7 @@ describe('Environment Telemetry tabs', () => {
       await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
       await settle();
       const readsBefore = calls.length;
-      await screen.pressByTestIdAsync('project-deployments.telemetry.request.automate');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.request.automate:retained-request-failure');
       expect(router.spies.push).toHaveBeenCalledWith({
         pathname: '/workflows/[id]', params: { id: 'new', definitionDraftSeedId: expect.any(String), serverId: source.serverId },
       });
@@ -1254,7 +1279,7 @@ describe('Environment Telemetry tabs', () => {
       await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
       await settle();
       expect(createReads).toHaveLength(0);
-      await screen.pressByTestIdAsync('project-deployments.telemetry.request.automate');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.request.automate:retained-exact-n-plus-one');
       await settle();
       expect(createReads).toEqual([expect.objectContaining({ collectorMachineId: 'collector', input: expect.objectContaining({
         source, traceId: 'trace-1', workflowFindingId: evidenceIdentity,
@@ -1354,7 +1379,7 @@ describe('Environment Telemetry tabs', () => {
         await reportCollectionLayout(screen, 'telemetry.capture.traces');
         await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
         await settle();
-        await screen.pressByTestIdAsync('project-deployments.telemetry.request.investigate');
+        await screen.pressByTestIdAsync('project-deployments.telemetry.request.investigate:retained-request-failure');
       } else if (feature === 'setup') {
         await screen.pressByTestIdAsync('project-deployments.telemetry.menu');
         await waitForHomeGovernance(() => {
@@ -1492,7 +1517,7 @@ describe('Environment Telemetry tabs', () => {
       await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
       await settle();
       expect(screen.findByTestId('telemetry.request.slowest')).not.toBeNull();
-      expect(screen.findByTestId('project-deployments.telemetry.request.investigate')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.request.investigate:retained-request-failure')).toBeNull();
     } finally {
       await screen.unmount();
     }
@@ -1549,7 +1574,7 @@ describe('Environment Telemetry tabs', () => {
       await settle();
       await screen.pressByTestIdAsync('project-deployments.telemetry.request.unavailable-details-toggle');
       expect(screen.findByTestId('project-deployments.telemetry.request.unavailable-details-code')?.props.children).toContain(code);
-      expect(screen.findByTestId('project-deployments.telemetry.request.investigate')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.request.investigate:retained-request-failure')).toBeNull();
     } finally {
       await screen.unmount();
     }

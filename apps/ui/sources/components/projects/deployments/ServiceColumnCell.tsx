@@ -24,25 +24,34 @@ function formatServiceNumber(value: number, locale: string, style: ServiceNumber
   return formatWithCachedNumberFormatter(value, locale, numberOptions[style]);
 }
 
+function formatServiceFieldValue(field: AdmittedPluginListFilterFieldV1, scalar: ServiceColumnValue['value'] | undefined, locale: string): string | null {
+  const declared = field.declaration.value;
+  if (scalar === null || scalar === undefined) return null;
+  if (typeof scalar !== 'number' || declared.kind !== 'number') {
+    return Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
+  }
+  if (declared.unit === '1') return formatServiceNumber(scalar, locale, 'percent');
+  const formatted = formatServiceNumber(scalar, locale, 'exact');
+  if (declared.unit === '{request}') return t('projects.deployments.monitoring.keyFlowRequests', { count: scalar, formatted });
+  return declared.unit === '{issue}' ? formatted : `${formatted} ${declared.unit}`;
+}
+
 /**
  * The one readout of a contributed Services fact, for a column cell and a folded byline fact alike: its title, the
  * producer's full value and unit, where it comes from, its window and producers, and how complete the measurement is.
  */
 export function serviceFieldReadout(fact: Pick<DeploymentEnvironmentBylineFact, 'title' | 'source'> & Readonly<{
   field: AdmittedPluginListFilterFieldV1 }>, value: ServiceColumnValue | null, locale: string, nowMs: number): string {
-  const scalar = value?.value;
-  const declared = fact.field.declaration.value;
-  const fullValue = scalar === null || scalar === undefined ? t('common.unavailable')
-    : typeof scalar === 'number' && declared.kind === 'number'
-      ? declared.unit === '1' ? formatServiceNumber(scalar, locale, 'percent')
-        : declared.unit === '{request}' ? t('projects.deployments.monitoring.keyFlowRequests', { count: scalar, formatted: formatServiceNumber(scalar, locale, 'exact') })
-          : declared.unit === '{issue}' ? formatServiceNumber(scalar, locale, 'exact') : `${formatServiceNumber(scalar, locale, 'exact')} ${declared.unit}`
-      : Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
+  return formatServiceFieldReadout(fact, value, formatServiceFieldValue(fact.field, value?.value, locale), nowMs);
+}
+
+function formatServiceFieldReadout(fact: Pick<DeploymentEnvironmentBylineFact, 'title' | 'source'>,
+  value: ServiceColumnValue | null, formattedValue: string | null, nowMs: number): string {
   const measurement = value?.provenance;
   // Producers are named by service and version; an instance id is the collector's key, and its replicas are one producer.
   const producers = measurement ? new Set(measurement.producers.map(producer =>
     [producer.serviceName, producer.serviceVersion].filter(Boolean).join(' · '))) : null;
-  return [`${fact.title} ${fullValue}`, fact.source,
+  return [`${fact.title} ${formattedValue ?? t('common.unavailable')}`, fact.source,
     ...(measurement && producers ? [formatMomentRange(measurement.window.since, measurement.window.until, nowMs),
       ...producers,
       ...(measurement.basis === 'sampled_spans' || measurement.basis === 'mixed_telemetry' ? [t('deploymentTelemetry.measurement.sampled')] : []),
@@ -56,10 +65,8 @@ export function ServiceColumnCell(props: Readonly<{ column: DeploymentEnvironmen
   const { theme } = useUnistyles();
   const value = useServiceColumnValue({ ...props, pluginId: props.column.pluginId, field: props.column.field });
   const locale = getPreferredLanguage();
-  const scalar = value?.value;
-  const text = scalar === null || scalar === undefined ? '—' : typeof scalar === 'number'
-    ? formatServiceNumber(scalar, locale, 'exact') : Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
-  const label = serviceFieldReadout(props.column, value, locale, Date.now());
+  const formattedValue = formatServiceFieldValue(props.column.field, value?.value, locale);
+  const label = formatServiceFieldReadout(props.column, value, formattedValue, Date.now());
   const points = React.useMemo(() => value?.trend?.map(interval => ({
     id: String(interval.at), x: interval.at, y: interval.value,
   })), [value?.trend]);
@@ -70,7 +77,7 @@ export function ServiceColumnCell(props: Readonly<{ column: DeploymentEnvironmen
         justifyContent: props.column.align === 'end' ? 'flex-end' : 'flex-start' }}>
       {points && <ServiceTrendChart seriesId={props.column.key} label={props.column.title} color={theme.colors.text.secondary} points={points} />}
       <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary, ...Typography.tabular() }}
-        numberOfLines={1}>{text}</Text>
+        numberOfLines={1}>{formattedValue ?? '—'}</Text>
     </View>
   </Tooltip>;
 }
