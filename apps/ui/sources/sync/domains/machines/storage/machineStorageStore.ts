@@ -311,7 +311,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         const current = piles.getState(input);
         piles.publish(input, retainDeep(current, { ...current, page: reconcilePile(current.page, page), pending: !!pileWrites.get(machineKey(input))?.writes.length }));
         const report = summaries.getState(input).summary;
-        if (report) summaries.publish(input, { kind: 'summary_overlay', summary: { ...report, pile: page.summary } });
+        if (report) summaries.publish(input, { kind: 'summary_overlay', summary: { ...report, pile: page.summary, pileRevision: base.revision } });
     };
     const scanClient = clients.scanClient ?? (async input => (await import('./machineRpc')).fetchMachineStorageScanViaAction(input));
     const scans = createSharedSubscriptionStore<MachineStorageScanInput, MachineStorageScanState, MachineStorageScanGetResultV1, typeof scanClient>({
@@ -370,9 +370,14 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             ...(result.mode === 'trash' ? { trash: createStorageTrashReceipt(result) } : {}) });
     };
     /** Explicit cleanup still refreshes retained pages if the summary read is unavailable. */
-    const afterEffect = (input: MachineStorageKey) => {
-        retirePreparedQuickest(machineKey(input));
+    const refreshEffectSummary = async (input: MachineStorageKey) => {
         summaries.invalidate(input);
+        await summaries.read(input);
+        return summaries.getState(input).status === 'ready';
+    };
+    const afterEffect = async (input: MachineStorageKey) => {
+        retirePreparedQuickest(machineKey(input));
+        if (await refreshEffectSummary(input)) return;
         for (const entry of categoryDemands.values()) if (machineKey(entry.input) === machineKey(input)) categories.invalidate(entry.input);
         for (const entry of scanDemands.values()) if (machineKey(entry.input) === machineKey(input)) scans.invalidate(entry.input);
         for (const entry of itemDemands.values()) if (machineKey(entry.input) === machineKey(input)) itemLists.invalidate(entry.input);
@@ -383,7 +388,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
     };
     async function effect<I extends MachineStorageKey, T>(input: I, invoke: (input: I) => Promise<MachineStorageResult<T>>) {
         const response = await invoke(input);
-        if (response.ok) afterEffect(input);
+        if (response.ok) void afterEffect(input);
         else reportPolicyFailure(input, response);
         return response;
     }
@@ -415,7 +420,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         if (!response.ok && response.reason === 'policy_unavailable') {
             piles.publish(input, retainDeep(piles.getState(input), { ...piles.getState(input), status: failureStatus(response.reason) }));
             reportPolicyFailure(input, response);
-        } else summaries.invalidate(input);
+        }
         return response;
     }
     const restoreTrash = async (input: MachineStorageTrashRestoreInput): Promise<MachineStorageResult<TrashRestoreResultV1>> => {
@@ -464,12 +469,15 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         if (response.ok) {
             // The Action answer is already an authorized scan state. Do not make the mounted view
             // wait for the next summary/watch round trip to discover the scan it just started.
-            summaries.invalidate(input);
             publishScanState(input, response.value);
             const summary = summaries.getState(input).summary;
             if (summary) summaries.publish(input, { kind: 'summary_overlay', summary: { ...summary,
                 wholeDisk: { ...summary.wholeDisk, scans: [...summary.wholeDisk.scans.filter(scan => scan.scanId !== response.value.scanId), response.value] } } });
-            for (const entry of scanDemands.values()) if (machineKey(entry.input) === machineKey(input)) scans.invalidate(entry.input);
+            void refreshEffectSummary(input).then(refreshed => {
+                if (!refreshed) for (const entry of scanDemands.values()) {
+                    if (machineKey(entry.input) === machineKey(input)) scans.invalidate(entry.input);
+                }
+            });
         }
         else reportPolicyFailure(input, response);
         return response;
@@ -571,13 +579,13 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             const response = mode === 'trash'
                 ? await moveToTrash({ ...rest, items: items.map(item => ({ ...item, claimedVerdict: item.claimedVerdict ?? 'safe' })) })
                 : await (clients.deleteNowClient ?? (async value => (await rpc()).deleteMachineStorageNowViaAction(value)))({ ...rest, reviewedByPerson: true, items: items.map(item => ({ ref: item.ref, expect: item.expect })) });
-            if (response.ok) { acceptApplyReceipt(input, response.value, Object.fromEntries(items.map(item => [item.ref.itemId, item.ref.path]))); if (mode === 'delete') afterEffect(input); }
+            if (response.ok) { acceptApplyReceipt(input, response.value, Object.fromEntries(items.map(item => [item.ref.itemId, item.ref.path]))); if (mode === 'delete') void afterEffect(input); }
             else reportPolicyFailure(input, response);
             return response;
         },
         acceptTrashMove(input: MachineStorageKey, result: PileApplyResultV1) {
             acceptApplyReceipt(input, result, {});
-            afterEffect(input);
+            void afterEffect(input);
         },
         /**
          * The low-disk moment's preparation (STO-23), run from the person's tap on "Free up space": the

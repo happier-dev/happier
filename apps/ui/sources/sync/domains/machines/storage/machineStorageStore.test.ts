@@ -87,6 +87,85 @@ function harness() {
 }
 
 describe('machine storage subscription owner', () => {
+    it('S5-03 lets a scan summary refresh the demanded scan exactly once', async () => {
+        let revision = 1;
+        const scan = DiskScanStateV1Schema.parse({ scanId: 'scan', target: { folderPath: '/scan' },
+            status: 'running', startedAt: 100, progress: { sizedBytes: 0, items: 0 },
+            unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: '/fixture' } } });
+        const report = () => ({ ...summary(revision), wholeDisk: { enabled: true, scans: [scan] } });
+        const scanClient = vi.fn<NonNullable<MachineStorageClients['scanClient']>>(async () => ({ ok: true,
+            value: MachineStorageScanGetResultV1Schema.parse({ state: scan, coverage: [], nodes: [] }) }));
+        const store = createMachineStorageStore({ summaryClient: async () => ({ ok: true, value: report() }),
+            categoryClient: async () => ({ ok: true, value: category() }),
+            refreshClient: async () => ({ ok: true, value: report() }), watchClient: () => new Promise(() => {}),
+            scanClient, scanCancelClient: async () => { revision++; return { ok: true, value: { ...scan, status: 'cancelled' } }; } });
+        stores.push(store);
+        const input = { ...key, scanId: 'scan' };
+        const release = store.demandScan(input);
+        try {
+            await vi.waitFor(() => expect(store.getScan(input).status).toBe('ready'));
+            await store.read(key);
+            scanClient.mockClear();
+            await store.cancelScan(input);
+            await vi.waitFor(() => expect(store.getState(key).summary?.revision).toBe(2));
+            await store.read(key);
+            expect(scanClient).toHaveBeenCalledTimes(1);
+        } finally { release(); }
+    });
+
+    it('S5-01 publishes the pile reply revision without another summary or pile RPC', async () => {
+        let report = { ...summary(), pileRevision: 10 };
+        const summaryClient = vi.fn<MachineStorageClients['summaryClient']>(async () => ({ ok: true, value: report }));
+        const pileClient = vi.fn<NonNullable<MachineStorageClients['pileClient']>>(async () => ({ ok: true,
+            value: { revision: report.pileRevision, items: [], summary: report.pile } }));
+        const store = createMachineStorageStore({ summaryClient, pileClient,
+            pileSetClient: async () => ({ ok: true, value: { revision: 11, items: [], summary: { ...report.pile, count: 0 } } }),
+            categoryClient: async () => ({ ok: true, value: category() }),
+            refreshClient: summaryClient, watchClient: () => new Promise(() => {}) });
+        stores.push(store);
+        const release = store.demandPile(key);
+        try {
+            await vi.waitFor(() => expect(store.getPile(key).status).toBe('ready'));
+            // Wait for the initial summary-driven pile read too.
+            await store.readPile(key);
+            summaryClient.mockClear(); pileClient.mockClear();
+            await store.setPile({ ...key, clear: true });
+            expect(store.getState(key).summary?.pileRevision).toBe(11);
+            expect(summaryClient).not.toHaveBeenCalled();
+            expect(pileClient).not.toHaveBeenCalled();
+            // The later authoritative echo consumes the same content revision.
+            report = { ...report, revision: 2, pileRevision: 11 };
+            await store.read(key);
+            expect(pileClient).not.toHaveBeenCalled();
+        } finally { release(); }
+    });
+
+    it.each([false, true])('S5-03 refreshes demanded cleanup details once (summary failure=%s)', async failure => {
+        let revision = 1;
+        const report = () => ({ ...summary(revision), pileRevision: revision, itemsRevision: revision,
+            categories: summary(revision).categories.map(row => ({ ...row, revision })) });
+        const categoryClient = vi.fn<MachineStorageClients['categoryClient']>(async () => ({ ok: true, value: category(revision) }));
+        const store = createMachineStorageStore({
+            summaryClient: async () => failure && revision > 1 ? { ok: false, reason: 'request_failed' } : { ok: true, value: report() },
+            categoryClient, refreshClient: async () => ({ ok: true, value: report() }),
+            watchClient: () => new Promise(() => {}),
+            trashMoveClient: async () => { revision++; return { ok: true, value: {
+                batchId: 'batch', mode: 'trash', outcomes: [], freedBytes: 0, inTrashBytes: 0 } }; },
+        });
+        stores.push(store);
+        const input = { ...key, categoryId: 'logs' as const };
+        const release = store.demandCategory(input);
+        try {
+            await vi.waitFor(() => expect(store.getCategory(input).status).toBe('ready'));
+            await store.readCategory(input);
+            categoryClient.mockClear();
+            await store.applyPile({ ...key, mode: 'trash', items: [] });
+            await vi.waitFor(() => expect(store.getCategory(input).page?.revision).toBe(2));
+            expect(categoryClient).toHaveBeenCalledTimes(1);
+        } finally { release(); }
+    });
+
     it('recovers a held Storage watch on Home reconnect', async () => {
         const h = harness();
         const release = h.store.demand(key);
