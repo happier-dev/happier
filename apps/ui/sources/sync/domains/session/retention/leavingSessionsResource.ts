@@ -17,9 +17,10 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
 /**
  * The session list's shared loader for the first page of `GET /v2/sessions/leaving`.
  *
- * Demand-driven like the plan resource: the session list mounting is the demand. It reads once when
- * the first consumer mounts, once when the app comes back to the foreground while one is mounted,
- * with no timer or polling. The Keep stack reads the complete batch separately. A pin made after the read does not
+ * The Session list and Account Storage share the first page. A consumer reads on first demand
+ * and on a foreground transition. Between foreground transitions a reopen can use the settled
+ * page. Without demand, a foreground transition retires the page without reading again.
+ * The Keep stack reads the complete batch separately. A pin made after the read does not
  * re-read: consumers drop pinned sessions locally (see `useLeavingSessionsView`), so a Keep is one
  * pin write and nothing else. A session crossing into the window is seen at the next foreground.
  *
@@ -142,16 +143,19 @@ function handleRuntimeActiveChange(): void {
     wasRuntimeActive = active;
     if (!cameToForeground) return;
     const serverId = activeServerId();
-    if ((demand.get(serverId) ?? 0) > 0) void load(serverId);
+    const hasDemand = demand.has(serverId);
+    retireEntries(id => id !== serverId || !hasDemand);
+    if (hasDemand) void load(serverId);
 }
 
-function totalDemand(): number {
-    let total = 0;
-    for (const count of demand.values()) total += count;
-    return total;
+function stopForegroundListenerIfUnused(): void {
+    // The existing listener also expires a settled result when no view is holding demand.
+    if (demand.size > 0 || entries.size > 0) return;
+    stopForegroundListener?.();
+    stopForegroundListener = null;
 }
 
-/** Registers one mounted consumer (the session list); the first one reads. Returns the release. */
+/** Registers one mounted consumer and returns its release. */
 export function retainLeavingSessions(): () => void {
     const serverId = activeServerId();
     const count = demand.get(serverId) ?? 0;
@@ -160,7 +164,8 @@ export function retainLeavingSessions(): () => void {
         wasRuntimeActive = isRuntimeActive();
         stopForegroundListener = subscribeToRuntimeActiveChange(handleRuntimeActiveChange);
     }
-    if (count === 0) void load(serverId);
+    const status = entries.get(serverId)?.status;
+    if (count === 0 && status !== 'ready' && status !== 'off') void load(serverId);
     let released = false;
     return () => {
         if (released) return;
@@ -168,10 +173,7 @@ export function retainLeavingSessions(): () => void {
         const remaining = (demand.get(serverId) ?? 1) - 1;
         if (remaining <= 0) demand.delete(serverId);
         else demand.set(serverId, remaining);
-        if (totalDemand() === 0 && stopForegroundListener) {
-            stopForegroundListener();
-            stopForegroundListener = null;
-        }
+        stopForegroundListenerIfUnused();
     };
 }
 
@@ -218,19 +220,24 @@ function subscribe(listener: () => void): () => void {
     };
 }
 
-/** Retire account-owned notice data when a Home changes Accounts or credentials are removed. */
-export function retireLeavingSessions(homeId?: string): void {
+function retireEntries(matches: (serverId: string) => boolean): void {
     const knownServerIds = new Set([...entries.keys(), ...inFlight.keys(), ...idleEntries.keys()]);
     let changed = false;
     for (const serverId of knownServerIds) {
-        if (homeId !== undefined && !areServerProfileIdentifiersEquivalent(homeId, serverId)) continue;
+        if (!matches(serverId)) continue;
         const running = inFlight.get(serverId);
         inFlight.delete(serverId);
         running?.controller.abort();
         idleEntries.delete(serverId);
         changed = entries.delete(serverId) || changed;
     }
+    stopForegroundListenerIfUnused();
     if (changed) for (const listener of listeners) listener();
+}
+
+/** Retire account-owned notice data when a Home changes Accounts or credentials are removed. */
+export function retireLeavingSessions(homeId?: string): void {
+    retireEntries(serverId => homeId === undefined || areServerProfileIdentifiersEquivalent(homeId, serverId));
 }
 
 /** Selects without adding demand: for leaves under a surface that already retains the read. */
