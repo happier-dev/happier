@@ -10,7 +10,7 @@ import type { SessionListStorageFilter } from '@/sync/domains/session/sessionSto
 import { sessionListStyles } from './sessionListStyles';
 import { SessionListDropOverlay } from './drag/SessionListDropOverlay';
 import { SessionListVirtualizedContent } from './sessionListVirtualizedContent';
-import { projectMyWorkSourceRows, useMyWorkSourceProjection } from './myWorkSourceRows';
+import { projectMyWorkSourceEntries, projectMyWorkSourceStatuses, useMyWorkSourceProjection } from './myWorkSourceRows';
 import { useMyWorkSources } from './useMyWorkSources';
 import { joinMyWorkReviewsToRuns } from '@/sync/domains/sessionList/sessionListIndex';
 import { SessionListSearchChrome } from './search/SessionListSearchChrome';
@@ -443,10 +443,18 @@ function VisibleSessionsListViewContent(
             ? props.paneState : { ...props.paneState, conditionValueCounts },
     [conditionValueCounts, props.paneState]);
     const showKindMarks = displayFilters.show.length > 1;
-    const mixedRows = React.useMemo(() => projectMyWorkSourceRows({
-        sources, discussions: discussionRows, unboundHomes, reviews: joinedReviews, controller: props.filterController, active: surfaceOwnership.dataActive,
-        showEmpty: props.emptyBody == null, showKindMarks,
-    }), [sources, discussionRows, unboundHomes, joinedReviews, props.emptyBody, props.filterController, showKindMarks, surfaceOwnership.dataActive]);
+    const entries = React.useMemo(() => projectMyWorkSourceEntries({
+        discussions: discussionRows, reviews: joinedReviews, showKindMarks,
+    }), [discussionRows, joinedReviews, showKindMarks]);
+    const { filters, defaultFilters, viewContext, includeInactive, resetFilters, setIncludeInactive } = props.filterController;
+    const isDataActive = React.useCallback(() => surfaceDataActiveRef.current, []);
+    const showEmpty = props.emptyBody == null;
+    const statuses = React.useMemo(() => projectMyWorkSourceStatuses({
+        sources, unboundHomes,
+        controller: { filters, defaultFilters, viewContext, includeInactive, resetFilters, setIncludeInactive },
+        isDataActive, showEmpty,
+    }), [sources, unboundHomes, filters, defaultFilters, viewContext, includeInactive, resetFilters, setIncludeInactive, isDataActive, showEmpty]);
+    const mixedRows = React.useMemo(() => ({ entries, statuses }), [entries, statuses]);
     const hasMixedRows = mixedRows.entries.length > 0 || mixedRows.statuses.length > 0;
     const viewState = useSessionListViewStateFromPaneState(props.storageKind, renderedPaneState, props.filterController, {
         pathname: props.pathname,

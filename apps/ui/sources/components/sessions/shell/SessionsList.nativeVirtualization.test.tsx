@@ -16,6 +16,7 @@ import { findGestureByKind } from '@/dev/testkit/mocks/gestureHandler';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import type { SessionListVirtualizedNode } from './sessionListVirtualizedNodes';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
@@ -337,18 +338,33 @@ function resetVisibleSessionListViewData(): void {
 let mockQueryPresentation: import('@/sync/domains/session/listing/sessionListIndexPresentation').SessionListQueryPresentation | undefined;
 let NativeSessionsListView: typeof import('./SessionsList').SessionsListView;
 let useFixtureFolderSupport: typeof import('@/sync/domains/session/listing/useSessionListQuerySourceState').useSessionListFeatureHomeSupportByServerId;
+let useSessionOrganizationProjections: typeof import('@/sync/domains/state/storage').useSessionOrganizationProjections;
+let buildSessionOrganizationListViewStateForServers: typeof import('@/sync/domains/session/organization/viewState').buildSessionOrganizationListViewStateForServers;
 
 function SessionsList(props: React.ComponentProps<typeof import('./SessionsList').SessionsList> = {}) {
     const folderSupport = useFixtureFolderSupport('sessions.folders', mockAllowedServerIds, true);
+    const folderFeatureEnabledServerIds = React.useMemo(() => mockAllowedServerIds.filter(
+        serverId => folderSupport[serverId] === true,
+    ), [folderSupport, mockAllowedServerIds]);
+    const organizationProjectionsByServerId = useSessionOrganizationProjections(mockAllowedServerIds);
+    const organizationListViewState = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
+        serverIds: mockAllowedServerIds,
+        projectionsByServerId: organizationProjectionsByServerId,
+        folderPresentationServerIds: folderFeatureEnabledServerIds,
+    }), [folderFeatureEnabledServerIds, organizationProjectionsByServerId, mockAllowedServerIds]);
     const paneState = React.useMemo(() => ({
         summary: { sessionsReady: true, sessionCount: mockVisibleSessionListViewData.filter((item) => item.type === 'session').length },
         visibleSessionListIndex: buildSessionListIndexFromViewData(mockVisibleSessionListViewData),
         hasHiddenInactiveSessions: false,
-        folderFeatureEnabledServerIds: mockAllowedServerIds.filter((serverId) => folderSupport[serverId] === true),
+        folderFeatureEnabledServerIds,
+        organizationListViewState,
+        organizationProjectionsByServerId,
+        sessionTags: organizationListViewState.sessionTagsV1,
         showLoading: false,
         showEmptyState: false,
         queryPresentation: mockQueryPresentation,
-    } satisfies import('@/hooks/session/useVisibleSessionListPaneState').VisibleSessionListPaneState), [mockVisibleSessionListViewData, mockAllowedServerIds, folderSupport, mockQueryPresentation]);
+    } satisfies import('@/hooks/session/useVisibleSessionListPaneState').VisibleSessionListPaneState), [mockVisibleSessionListViewData, folderFeatureEnabledServerIds, organizationListViewState,
+        organizationProjectionsByServerId, mockQueryPresentation]);
     return <NativeSessionsListView {...props} paneState={paneState} />;
 }
 
@@ -378,6 +394,8 @@ async function renderSessionsList(props: React.ComponentProps<typeof import('./S
     });
     NativeSessionsListView = (await import('./SessionsList')).SessionsListView;
     useFixtureFolderSupport = (await import('@/sync/domains/session/listing/useSessionListQuerySourceState')).useSessionListFeatureHomeSupportByServerId;
+    useSessionOrganizationProjections = (await import('@/sync/domains/state/storage')).useSessionOrganizationProjections;
+    buildSessionOrganizationListViewStateForServers = (await import('@/sync/domains/session/organization/viewState')).buildSessionOrganizationListViewStateForServers;
     publishPresentationFixture();
     if (filteredListingEnabled) {
         const { getCachedServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -394,6 +412,13 @@ async function renderSessionsList(props: React.ComponentProps<typeof import('./S
     // Resolve the fixture's async secure-storage reads before identity baselines are captured.
     await flushHookEffects();
     return screen;
+}
+
+function changedVirtualizedNodes(
+    previous: readonly SessionListVirtualizedNode[],
+    current: readonly SessionListVirtualizedNode[],
+): string {
+    return current.flatMap((node, index) => previous[index] === node ? [] : [node.kind + ' ' + node.id]).join(', ');
 }
 
 async function renderSessionsListWithSurfaceOwnership(surfaceOwnership: Readonly<{
@@ -537,6 +562,7 @@ describe('SessionsList (native virtualization)', () => {
         clearSessionListViewFilterRetentionForTests();
         resetSessionListPaneRetentionForTests();
         mockAllowedServerIds = ['srv_server_a'];
+        mockQueryPresentation = undefined;
         nativeBoundary.platformOs = 'ios';
         filteredListingEnabled = false;
         readDisplayMachineTargetSpy.mockClear();
@@ -1173,23 +1199,36 @@ describe('SessionsList (native virtualization)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('invalidates mounted cells when a Section gains a member, so its header count follows the row', async () => {
-        await renderSessionsList();
-        const { storage } = await import('@/sync/domains/state/storageStore');
-        await act(async () => {
-            await applySessionOrganizationLegacyTestSettings({
-                serverId: 'srv_server_a',
-                sessionFoldersV1: { folders: [{ id: 'section-a', workspace: { t: 'managedSessions' }, parentId: null, name: 'Payments', createdAt: 1, updatedAt: 1 }] },
-            });
+    it('updates the visible Section count when its roster gains an assigned Session', async () => {
+        const { buildSessionSectionGroupKey } = await import('@/sync/domains/session/organization/sections');
+        const serverId = 'srv_server_a';
+        const folderId = 'section-a';
+        const sectionKey = buildSessionSectionGroupKey({ serverId, sectionId: folderId });
+        const features = createRootLayoutFeaturesResponse({
+            features: { search: { enabled: true }, sessions: { folders: { enabled: true }, filteredListing: { enabled: false } } },
         });
-        await flushHookEffects();
-        const before = virtualizedListState.current?.props.extraData;
-        expect(before).toBeTruthy();
-        await act(async () => {
-            storage.getState().setSessionOrganizationFolderAssignmentOptimistic('srv_server_a', sessionB.id, 'section-a');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        mockVisibleSessionListViewData = [
+            { type: 'header', headerKind: 'folder', title: 'Payments', groupKey: sectionKey, folderId, serverId },
+            { type: 'session', groupKind: 'folder', groupKey: sectionKey, folderId, serverId, session: sessionA },
+        ];
+        const screen = await renderSessionsList();
+        const snapshot = buildSessionOrganizationSnapshotFromLegacyTestSettings({
+            serverId,
+            sessionFoldersV1: { folders: [{ id: folderId, workspace: null, parentId: null, name: 'Payments', createdAt: 1, updatedAt: 1 }] },
+            folderAssignmentsBySessionId: { [sessionA.id]: folderId },
         });
-        await flushHookEffects();
-        expect(virtualizedListState.current?.props.extraData === before, 'the membership change reached extraData').toBe(false);
+        await act(async () => {
+            realStorage.getState().applySessionOrganizationSnapshot(serverId, snapshot, { includeAllFolderAssignments: true });
+        });
+        const sectionCount = () => screen.findByTestId('session-folder-header-section-a')
+            .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'number')
+            .map(node => node.props.children);
+        expect(sectionCount()).toEqual([1]);
+        await act(async () => {
+            realStorage.getState().setSessionOrganizationFolderAssignmentOptimistic(serverId, sessionB.id, folderId);
+        });
+        expect(sectionCount()).toEqual([2]);
     });
 
     it('does not rederive settled rows for five unrelated shared-clock wakes', async () => {
@@ -1429,6 +1468,7 @@ describe('SessionsList (native virtualization)', () => {
     });
 
     it('keeps one stable search field across multiple primary sections while typing', async () => {
+        mockQueryPresentation = { kind: 'ready', complete: true };
         mockVisibleSessionListViewData = [
             {
                 type: 'header',
@@ -1508,7 +1548,8 @@ describe('SessionsList (native virtualization)', () => {
         expect(screen.findByTestId('session-list-search-input')).toBe(inputOnOpen);
         expect(screen.findAllByType(SessionItem).filter(item => item.props.session?.id === 'sess_a')).toHaveLength(0);
         expect(screen.findAllByType(SessionItem).filter(item => item.props.session?.id === 'sess_b')).toHaveLength(0);
-        expect(screen.findAllByTestId('session-list-filtered-no-results').length).toBeGreaterThan(0);
+        expect(screen.findHostByTestId('session-list-query-empty-state')).not.toBeNull();
+        expect(screen.findHostByTestId('session-list-query-action:clear_filters')).not.toBeNull();
 
         // Clearing keeps the same field mounted and restores the prior list state.
         await act(async () => {
@@ -2358,7 +2399,7 @@ describe('SessionsList (native virtualization)', () => {
         await screen.update(<SessionsList />);
 
         const updatedData = virtualizedListState.current?.props?.data;
-        expect(updatedData).toBe(initialData);
+        expect(updatedData, changedVirtualizedNodes(initialData, updatedData)).toBe(initialData);
         expect(Array.isArray(updatedData) ? updatedData[0] : null).toBe(initialFirstNode);
     });
 
@@ -2776,7 +2817,7 @@ describe('SessionsList (native virtualization)', () => {
             virtualizedListState.current?.props?.data,
             'expected inactive visible virtualized-list data',
         );
-        expect(inactiveData).toBe(activeData);
+        expect(inactiveData, changedVirtualizedNodes(activeData, inactiveData)).toBe(activeData);
 
         await screen.update(
             <ResolvedSessionsList
@@ -2801,10 +2842,25 @@ describe('SessionsList (native virtualization)', () => {
     });
 
     it('retains native virtualization and node identity when the surface is hidden and shown', async () => {
+        const { DISCUSSION_HTTP_PATHS_V1, DiscussionListResponseV1Schema } = await import('@happier-dev/protocol/discussions/api');
+        const { ReviewListResponseV1Schema } = await import('@happier-dev/protocol/reviews/reviewListV1');
+        home.answer(homeA, `GET ${DISCUSSION_HTTP_PATHS_V1.collection}`, {
+            body: DiscussionListResponseV1Schema.parse({ discussions: [], nextCursor: 'older-discussions' }),
+        });
+        home.answer(homeA, 'POST /v1/reviews/list', {
+            body: ReviewListResponseV1Schema.parse({ items: [], cursor: 'older-reviews' }),
+        });
         const screen = await renderSessionsListWithSurfaceOwnership({
             visible: true,
             interactive: true,
             dataActive: true,
+        });
+        await waitForHomeGovernance(() => {
+            for (const kind of ['discussions', 'reviews']) {
+                const state = screen.findByTestId(`my-work-source:${kind}:srv_server_a`);
+                expect(state.findAll(node => typeof node.type === 'string'
+                    && node.props.testID === 'session-list-query-action:load_more')).toHaveLength(1);
+            }
         });
         const originalList = screen.root.findByType('LegendList' as any);
         const originalData = originalList.props.data;
@@ -2820,11 +2876,11 @@ describe('SessionsList (native virtualization)', () => {
         );
 
         expect(screen.root.findByType('LegendList' as any)).toBe(originalList);
-        expect(originalList.props.data).toBe(originalData);
+        expect(originalList.props.data, changedVirtualizedNodes(originalData, originalList.props.data)).toBe(originalData);
 
         await screen.update(<SessionsList surfaceOwnership={{ visible: true, interactive: true, dataActive: true }} />);
         expect(screen.root.findByType('LegendList' as any)).toBe(originalList);
-        expect(originalList.props.data).toBe(originalData);
+        expect(originalList.props.data, changedVirtualizedNodes(originalData, originalList.props.data)).toBe(originalData);
     });
 
     it('does not expose load-more work while the surface is not data-active', async () => {

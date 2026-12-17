@@ -170,18 +170,12 @@ export function useMyWorkSourceProjection(input: Readonly<{
     return { ...projection, conditionValueCounts };
 }
 
-export function projectMyWorkSourceRows(input: Readonly<{
-    sources: readonly MyWorkSourceState[];
+export function projectMyWorkSourceEntries(input: Readonly<{
     discussions: ReturnType<typeof useMyWorkSourceProjection>['discussions'];
-    unboundHomes: ReadonlyMap<string, MyWorkUnboundHome>;
     reviews: readonly Readonly<{ review: QualifiedMyWorkReview; run: RunRow | null }>[];
-    controller: SessionListViewFilterController;
-    active: boolean;
-    showEmpty: boolean;
     showKindMarks: boolean;
-}>): MixedWorkVirtualizedRows {
+}>): MixedWorkVirtualizedRows['entries'] {
     const entries: MixedWorkVirtualizedRows['entries'][number][] = [];
-    const statuses: SessionListVirtualizedNode[] = [];
     for (const { review, run } of input.reviews) {
         entries.push({
             node: { kind: 'my_work_source', id: JSON.stringify(['review', review.serverId, review.item.reviewId]),
@@ -205,6 +199,18 @@ export function projectMyWorkSourceRows(input: Readonly<{
             });
         }
     }
+    return entries;
+}
+
+export function projectMyWorkSourceStatuses(input: Readonly<{
+    sources: readonly MyWorkSourceState[];
+    unboundHomes: ReadonlyMap<string, MyWorkUnboundHome>;
+    controller: Pick<SessionListViewFilterController,
+        'filters' | 'defaultFilters' | 'viewContext' | 'includeInactive' | 'resetFilters' | 'setIncludeInactive'>;
+    isDataActive: () => boolean;
+    showEmpty: boolean;
+}>): MixedWorkVirtualizedRows['statuses'] {
+    const statuses: SessionListVirtualizedNode[] = [];
     for (const [serverId, resolution] of input.unboundHomes) {
         const id = `my-work-source:home:${serverId}`;
         statuses.push({
@@ -218,7 +224,7 @@ export function projectMyWorkSourceRows(input: Readonly<{
         const count = state.snapshot.items?.length ?? 0;
         if (presentation.kind === 'ready' && presentation.complete && (count > 0 || !input.showEmpty)) continue;
         const { binding, retry, loadMore } = state.source;
-        const { controller, active } = input;
+        const { controller, isDataActive } = input;
         const id = `my-work-source:${state.kind}:${binding.serverId}`;
         const label = [readWorkKindLabel(state.kind, { sessions: '', runs: '' }),
             resolveHomeDisplayLabel(getServerProfileById(binding.serverId), binding.serverId)].join(' · ');
@@ -236,11 +242,11 @@ export function projectMyWorkSourceRows(input: Readonly<{
                 selectedHomeServerIds={[binding.serverId]} filters={controller.filters} defaults={controller.defaultFilters}
                 viewContext={controller.viewContext} includeInactive={controller.includeInactive}
                 hasHiddenInactiveSessions={false} visibleSessionCount={count}
-                onRetry={() => { if (active && binding.isCurrent()) fireAndForget(retry(), { tag: 'myWork.retry' }); }}
-                onLoadMore={() => { if (active && binding.isCurrent()) fireAndForget(loadMore(), { tag: 'myWork.loadMore' }); }}
+                onRetry={() => { if (isDataActive() && binding.isCurrent()) fireAndForget(retry(), { tag: 'myWork.retry' }); }}
+                onLoadMore={() => { if (isDataActive() && binding.isCurrent()) fireAndForget(loadMore(), { tag: 'myWork.loadMore' }); }}
                 onClearFilters={controller.resetFilters} onBrowseAllAccessible={controller.resetFilters}
                 onShowInactive={() => controller.setIncludeInactive(true)} />,
         });
     }
-    return { entries, statuses };
+    return statuses;
 }
