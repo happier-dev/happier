@@ -365,18 +365,27 @@ function normalizeProjectionSeq(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : null;
 }
 
-function shouldReportReadyProjectionAdvance(
+type SocketReadyProjectionObserver = (sessionId: string, observation: Readonly<{
+    seq: number;
+    advancesUnreadProjection: boolean;
+}>) => void;
+
+function observeSocketReadyProjection(
     previous: Pick<SessionListRenderableSession, 'latestReadyEventSeq' | 'lastViewedSessionSeq' | 'metadata'> | Pick<Session, 'latestReadyEventSeq' | 'lastViewedSessionSeq' | 'metadata'> | null | undefined,
-    nextReadySeq: unknown,
-): nextReadySeq is number {
-    const normalizedReadySeq = normalizeProjectionSeq(nextReadySeq);
-    if (normalizedReadySeq === null) return false;
+    updateBody: Readonly<{ id: string; latestReadyEventSeq?: number | null }>,
+    onReadyProjection?: SocketReadyProjectionObserver,
+): boolean {
+    const seq = normalizeProjectionSeq(updateBody.latestReadyEventSeq);
     const previousReadySeq = normalizeProjectionSeq(previous?.latestReadyEventSeq) ?? 0;
+    if (seq === null || seq === 0 || seq < previousReadySeq) return false;
     const lastViewedSessionSeq =
         normalizeProjectionSeq(previous?.lastViewedSessionSeq)
         ?? normalizeProjectionSeq(previous?.metadata?.readStateV1?.sessionSeq)
         ?? 0;
-    return normalizedReadySeq > previousReadySeq && normalizedReadySeq > lastViewedSessionSeq;
+    const advancesUnreadProjection = seq > previousReadySeq && seq > lastViewedSessionSeq;
+    // HTTP can materialize this sequence before its socket Ready arrives.
+    onReadyProjection?.(updateBody.id, { seq, advancesUnreadProjection });
+    return advancesUnreadProjection;
 }
 
 function isTerminalTurnStatus(value: unknown): boolean {
@@ -1193,7 +1202,7 @@ export async function handleSocketUpdate(params: {
     markSessionTranscriptDeferred?: (sessionId: string, marker: { updateType: 'new-message' | 'message-updated'; seq: number | null; messageId?: string }) => void;
     markSessionTranscriptStale?: (sessionId: string, marker: { updateType: 'new-message' | 'message-updated'; seq: number | null; messageId?: string }) => void;
     markSessionStateHydrationDeferred?: (sessionId: string) => void;
-    onReadyProjectionAdvance?: (sessionId: string, seq: number) => void;
+    onReadyProjection?: SocketReadyProjectionObserver;
     assumeUsers: (userIds: string[]) => Promise<void>;
     applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
     invalidateMachines: () => void;
@@ -1231,7 +1240,7 @@ export async function handleSocketUpdate(params: {
         markSessionTranscriptDeferred,
         markSessionTranscriptStale,
         markSessionStateHydrationDeferred,
-        onReadyProjectionAdvance,
+        onReadyProjection,
         assumeUsers,
         applyTodoSocketUpdates,
         invalidateMachines,
@@ -1275,7 +1284,7 @@ export async function handleSocketUpdate(params: {
         markSessionTranscriptDeferred,
         markSessionTranscriptStale,
         markSessionStateHydrationDeferred,
-        onReadyProjectionAdvance,
+        onReadyProjection,
         assumeUsers,
         applyTodoSocketUpdates,
         invalidateMachines,
@@ -1346,7 +1355,7 @@ export async function handleUpdateContainer(params: {
     markSessionTranscriptDeferred?: (sessionId: string, marker: { updateType: 'new-message' | 'message-updated'; seq: number | null; messageId?: string }) => void;
     markSessionTranscriptStale?: (sessionId: string, marker: { updateType: 'new-message' | 'message-updated'; seq: number | null; messageId?: string }) => void;
     markSessionStateHydrationDeferred?: (sessionId: string) => void;
-    onReadyProjectionAdvance?: (sessionId: string, seq: number) => void;
+    onReadyProjection?: SocketReadyProjectionObserver;
     assumeUsers: (userIds: string[]) => Promise<void>;
     applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
     invalidateMachines: () => void;
@@ -1384,7 +1393,7 @@ export async function handleUpdateContainer(params: {
         markSessionTranscriptDeferred,
         markSessionTranscriptStale,
         markSessionStateHydrationDeferred,
-        onReadyProjectionAdvance,
+        onReadyProjection,
         assumeUsers,
         applyTodoSocketUpdates,
         invalidateMachines,
@@ -1692,12 +1701,7 @@ export async function handleUpdateContainer(params: {
                     updateSeq: updateData.seq,
                     updateCreatedAt: updateData.createdAt,
                 });
-                if (
-                    shouldReportReadyProjectionAdvance(previousRenderable, updateData.body.latestReadyEventSeq)
-                    && typeof updateData.body.latestReadyEventSeq === 'number'
-                ) {
-                    onReadyProjectionAdvance?.(updateData.body.id, Math.trunc(updateData.body.latestReadyEventSeq));
-                }
+                observeSocketReadyProjection(previousRenderable, updateData.body, onReadyProjection);
                 if (updateData.body.agentState != null) {
                     markSessionStateHydrationDeferred?.(updateData.body.id);
                 }
@@ -1756,12 +1760,7 @@ export async function handleUpdateContainer(params: {
                 updateSeq: updateData.seq,
                 updateCreatedAt: updateData.createdAt,
             });
-            if (
-                shouldReportReadyProjectionAdvance(previousRenderable, updateData.body.latestReadyEventSeq)
-                && typeof updateData.body.latestReadyEventSeq === 'number'
-            ) {
-                onReadyProjectionAdvance?.(updateData.body.id, Math.trunc(updateData.body.latestReadyEventSeq));
-            }
+            observeSocketReadyProjection(previousRenderable, updateData.body, onReadyProjection);
             if (updateData.body.agentState != null) {
                 markSessionStateHydrationDeferred?.(updateData.body.id);
             }
@@ -1900,10 +1899,7 @@ export async function handleUpdateContainer(params: {
             };
         }
         const agentState = nextSession.agentState;
-        const readyAdvanced = shouldReportReadyProjectionAdvance(currentSession, nextSession.latestReadyEventSeq);
-        if (readyAdvanced && typeof nextSession.latestReadyEventSeq === 'number') {
-            onReadyProjectionAdvance?.(updateData.body.id, nextSession.latestReadyEventSeq);
-        }
+        const readyAdvanced = observeSocketReadyProjection(currentSession, updateData.body, onReadyProjection);
         enqueueSocketSessionApplyGuarded(applySessions, [nextSession], shouldContinue);
         if (readyAdvanced || isTurnEndOrNewRequest(currentSession, nextSession)
             || currentSession.cloudCopyLeftAt !== nextSession.cloudCopyLeftAt) {

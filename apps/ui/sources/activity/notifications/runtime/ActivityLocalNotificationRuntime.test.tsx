@@ -529,9 +529,13 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
     });
 
-    it('enforces a focused browser tab off or silent policy in other hidden same-origin tabs via localStorage presence', async () => {
+    it('honors a focused browser tab’s latest preference in hidden tabs of the same server and account', async () => {
         const memoryStorage = new Map<string, string>();
         vi.stubGlobal('localStorage', {
+            get length() {
+                return memoryStorage.size;
+            },
+            key: (index: number) => Array.from(memoryStorage.keys())[index] ?? null,
             getItem: (key: string) => memoryStorage.get(key) ?? null,
             setItem: (key: string, value: string) => {
                 memoryStorage.set(key, value);
@@ -551,20 +555,36 @@ describe('ActivityLocalNotificationRuntime', () => {
         vi.stubGlobal('document', hostDocument);
 
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
-        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
-        const { WEB_FOCUSED_TAB_PRESENCE_KEY } = await import('./webFocusedTabPresence');
+        const { notifyActivityAgentRequest, notifyActivityReady } = await import('./activityLocalNotificationBus');
 
         // Tab A focuses Happier with `off` and publishes its presence to shared localStorage.
+        const originalScope = storage.getState().profileScope!;
         storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'off' });
         const tabA = await renderScreen(<ActivityLocalNotificationRuntime />);
-        const offSnapshot = memoryStorage.get(WEB_FOCUSED_TAB_PRESENCE_KEY);
+        const [focusKey, offSnapshot] = Array.from(memoryStorage.entries())[0]!;
         expect(offSnapshot).toBeTruthy();
+
+        await act(async () => {
+            storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'silent' });
+        });
+        const silentSnapshot = memoryStorage.get(focusKey);
+        expect(silentSnapshot).toBeTruthy();
+
+        await act(async () => {
+            storage.setState({ profileScope: null });
+        });
+        expect(memoryStorage.has(focusKey)).toBe(false);
+        await act(async () => {
+            storage.setState({ profileScope: originalScope });
+        });
+        expect(memoryStorage.has(focusKey)).toBe(true);
 
         await act(async () => {
             tabA.tree.unmount();
         });
-        // Simulate Tab A remaining open & focused in another browser tab while this tab is hidden (Tab B).
-        memoryStorage.set(WEB_FOCUSED_TAB_PRESENCE_KEY, offSnapshot!);
+        // The receiving tab retains its own Full setting while it reads focus in the peer.
+        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'full' });
+        memoryStorage.set(focusKey, offSnapshot);
         hostDocument.visibilityState = 'hidden';
         hostDocument.hasFocus = () => false;
 
@@ -574,12 +594,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
         expect(browser.shown).toHaveLength(0);
 
-        // Switching the focused tab to `silent` makes hidden Tab B notify silently.
-        memoryStorage.set(WEB_FOCUSED_TAB_PRESENCE_KEY, JSON.stringify({
-            ...JSON.parse(offSnapshot!),
-            updatedAtMs: Date.now(),
-            foregroundBehavior: 'silent',
-        }));
+        memoryStorage.set(focusKey, silentSnapshot!);
         await act(async () => {
             notifyActivityReady('session-2', [], 11);
         });
@@ -587,12 +602,36 @@ describe('ActivityLocalNotificationRuntime', () => {
         expect(browser.shown[0].options?.silent).toBe(true);
 
         // Once no Happier tab is focused, hidden Tab B returns to full notifications.
-        memoryStorage.delete(WEB_FOCUSED_TAB_PRESENCE_KEY);
+        memoryStorage.delete(focusKey);
         await act(async () => {
             notifyActivityReady('session-2', [], 12);
         });
         expect(browser.shown).toHaveLength(2);
         expect(browser.shown[1].options?.silent).toBeUndefined();
+
+        // A focused tab must not suppress alerts in another account on its server.
+        memoryStorage.set(focusKey, offSnapshot);
+        await act(async () => {
+            storage.setState({ profileScope: { ...originalScope, accountId: 'account-2' } });
+            notifyActivityReady('session-2', [], 13);
+        });
+        expect(browser.shown).toHaveLength(3);
+        expect(browser.shown[2].options?.silent).toBeUndefined();
+
+        const otherServer = profiles.upsertServerProfile({ serverUrl: 'https://other.example.test', name: 'Other' });
+        await act(async () => {
+            profiles.setActiveServerId(otherServer.id, { scope: 'device' });
+            storage.setState({ profileScope: { serverId: otherServer.id, accountId: originalScope.accountId } });
+            notifyActivityAgentRequest({
+                sessionId: 'session-2',
+                requestId: 'permission-1',
+                requestKind: 'permission',
+                toolName: 'Bash',
+                toolArgs: {},
+            });
+        });
+        expect(browser.shown).toHaveLength(4);
+        expect(browser.shown[3].options?.silent).toBeUndefined();
 
         await act(async () => {
             tabB.tree.unmount();

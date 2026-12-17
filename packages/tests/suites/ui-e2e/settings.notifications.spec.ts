@@ -1,6 +1,10 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type WebSocket } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 
+import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { postEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
@@ -106,5 +110,96 @@ test.describe('ui e2e: settings notifications', () => {
         await confirmPrompt(page, 'https://hooks.example.test/notify');
 
         await expect(webhookRows).toHaveCount(1, { timeout: 60_000 });
+    });
+
+    test('delivers live Ready in the open session and while the browser is hidden', async ({ context, page, request }) => {
+        test.setTimeout(180_000);
+        if (!server || !uiBaseUrl) throw new Error('Missing notification test stack');
+
+        await context.grantPermissions(['notifications'], { origin: uiBaseUrl });
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.addInitScript(() => {
+            if (typeof window.Notification !== 'function') return;
+            const observed = { hidden: false, tags: [] as string[] };
+            Object.assign(window, { notificationObservation: observed });
+            // Control page visibility in headless Chromium and observe the actual browser
+            // notification constructor. The SPA, permission and authenticated socket stay real.
+            Object.defineProperty(document, 'visibilityState', {
+                get: () => observed.hidden ? 'hidden' : 'visible',
+            });
+            window.Notification = new Proxy(window.Notification, {
+                construct(target, args: [string, NotificationOptions?]) {
+                    const notification = new target(...args);
+                    if (args[1]?.tag) observed.tags.push(args[1].tag);
+                    return notification;
+                },
+            });
+        });
+
+        await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
+        await waitForInitialAppUi({ page, timeoutMs: 180_000 });
+        await ensureAccountReadyForConnect({ page, timeoutMs: 120_000 });
+        // Use only the account created by this browser test.
+        const credentials = await page.evaluate(() => {
+            const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('auth_credentials'));
+            if (!key) return null;
+            const candidate = JSON.parse(localStorage.getItem(key) ?? '{}') as { token?: unknown; secret?: unknown };
+            if (typeof candidate.token !== 'string' || typeof candidate.secret !== 'string') return null;
+            return { token: candidate.token, secret: candidate.secret };
+        });
+        if (!credentials) throw new Error('Missing test account credentials');
+        const serverUrl = server.baseUrl;
+        const secret = Buffer.from(credentials.secret, 'base64url');
+        const { sessionId } = await createSessionWithCiphertexts({
+            baseUrl: serverUrl,
+            token: credentials.token,
+            metadataCiphertextBase64: encryptLegacyBase64({ path: '/tmp/browser-notifications', host: 'notification-test' }, secret),
+        });
+        const postReady = async () => {
+            const localId = randomUUID();
+            const response = await request.post(`${serverUrl}/v2/sessions/${sessionId}/messages`, {
+                headers: { Authorization: `Bearer ${credentials.token}` },
+                data: {
+                    localId, messageRole: 'event', sessionEventType: 'ready',
+                    ciphertext: encryptLegacyBase64({
+                        role: 'agent', content: { type: 'event', id: localId, data: { type: 'ready' } },
+                    }, secret),
+                },
+            });
+            expect(response.status()).toBe(200);
+            const { message } = await response.json() as { message: { seq: number } };
+            return `happier:${sessionId}:ready:seq:${message.seq}`;
+        };
+        await page.goto('about:blank');
+        const marker = 'Transcript present before this browser opened';
+        await postEncryptedUiTextMessage({ baseUrl: serverUrl, token: credentials.token, secret, sessionId, text: marker });
+        const historicalTag = await postReady();
+
+        const sockets: WebSocket[] = [];
+        page.on('websocket', (socket) => {
+            if (new URL(socket.url()).pathname === '/v1/updates/') sockets.push(socket);
+        });
+        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionId}?happier_hmr=0`);
+        await expect(page.getByText(marker, { exact: true })).toBeVisible({ timeout: 60_000 });
+        await expect.poll(() => sockets.some((socket) => !socket.isClosed())).toBe(true);
+        const readTags = () => page.evaluate(() => {
+            return (window as Window & { notificationObservation?: { tags: string[] } }).notificationObservation?.tags;
+        });
+        const openSessionTag = await postReady();
+        await expect.poll(readTags).toEqual([openSessionTag]);
+        expect(await readTags()).not.toContain(historicalTag);
+
+        await page.evaluate(() => {
+            const observation = (window as Window & { notificationObservation?: { hidden: boolean } }).notificationObservation;
+            if (!observation) throw new Error('Missing visibility control');
+            observation.hidden = true;
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        const hiddenTag = await postReady();
+        await expect.poll(readTags).toEqual([openSessionTag, hiddenTag]);
+        const socket = [...sockets].reverse().find((candidate) => !candidate.isClosed());
+        if (!socket) throw new Error('Missing live socket before document freeze');
+        await page.evaluate(() => { document.dispatchEvent(new Event('freeze')); });
+        await expect.poll(() => socket.isClosed()).toBe(true);
     });
 });

@@ -511,9 +511,22 @@ export function savePendingSettings(settings: Partial<Settings>) {
     }
 }
 
+const LOCAL_SETTINGS_KEY = 'local-settings';
+// The web implementation of the default MMKV instance prefixes localStorage keys with its id.
+const WEB_LOCAL_SETTINGS_KEY = `mmkv.default\\${LOCAL_SETTINGS_KEY}`;
+
+export function subscribeToBrowserLocalSettingsChanges(onChange: () => void): void {
+    if (!isWebRuntime()) return;
+    window.addEventListener('storage', (event) => {
+        if (event.key !== WEB_LOCAL_SETTINGS_KEY && event.key !== null) return;
+        if (event.storageArea !== window.localStorage) return;
+        onChange();
+    });
+}
+
 export function loadLocalSettings(): LocalSettings {
     const mmkv = getPersistenceStorage();
-    const localSettings = mmkv.getString('local-settings');
+    const localSettings = mmkv.getString(LOCAL_SETTINGS_KEY);
     if (localSettings) {
         try {
             const parsed = JSON.parse(localSettings);
@@ -528,7 +541,7 @@ export function loadLocalSettings(): LocalSettings {
 
 export function saveLocalSettings(settings: LocalSettings) {
     const mmkv = getPersistenceStorage();
-    mmkv.set('local-settings', JSON.stringify(settings));
+    mmkv.set(LOCAL_SETTINGS_KEY, JSON.stringify(settings));
 }
 
 export type ThemeRuntimeLocalState = Readonly<{
@@ -547,7 +560,7 @@ function readLocalSettingsJsonForThemeRuntime(raw: string): unknown | null {
 
 export function loadThemeRuntimeLocalState(): ThemeRuntimeLocalState {
     const mmkv = getPersistenceStorage();
-    const localSettingsRaw = mmkv.getString('local-settings');
+    const localSettingsRaw = mmkv.getString(LOCAL_SETTINGS_KEY);
     if (!localSettingsRaw) {
         return {
             themePreference: localSettingsDefaults.themePreference,
@@ -584,7 +597,7 @@ export function loadThemeRuntimeLocalState(): ThemeRuntimeLocalState {
             ...(typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {}),
             themeProfiles: migratedProfiles.state,
         });
-        mmkv.set('local-settings', JSON.stringify(healedSettings));
+        mmkv.set(LOCAL_SETTINGS_KEY, JSON.stringify(healedSettings));
     }
 
     return {

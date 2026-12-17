@@ -1,10 +1,11 @@
 import * as React from 'react';
 
+import { DEFAULT_NOTIFICATIONS_SETTINGS_V1 } from '@happier-dev/protocol';
 import { Platform } from 'react-native';
 
-import { storage, useLocalSetting, useSettings } from '@/sync/domains/state/storage';
+import { storage, useLocalSetting, useSetting } from '@/sync/domains/state/storage';
 import { getActiveViewingSessionId } from '@/sync/domains/session/activeViewingSession';
-import { getActiveServerUrl } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerUrl, resolveServerProfileScopeIdForIdentifier, subscribeActiveServer } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { isTauriDesktop } from '@/utils/platform/tauri';
@@ -16,7 +17,7 @@ import { resolveForegroundNotificationBehavior, type ForegroundNotificationBehav
 import { sendExpoLocalNotification } from '../channels/sendExpoLocalNotification';
 import { sendTauriLocalNotification } from '../channels/sendTauriLocalNotification';
 import { sendWebLocalNotification } from '../channels/sendWebLocalNotification';
-import { publishWebFocusedTabPresence, readFocusedWebTabBehavior } from './webFocusedTabPresence';
+import { publishWebFocusedTabPresence, readFocusedWebTabPreferences } from './webFocusedTabPresence';
 import { subscribeActivityLocalNotifications, type ActivityLocalNotificationEvent } from './activityLocalNotificationBus';
 import { useDesktopNotificationClickRouting } from './useDesktopNotificationClickRouting';
 import { navigateToLocalNotificationSession } from './navigateToLocalNotificationSession';
@@ -110,26 +111,42 @@ function resolveWebNotificationTag(event: ActivityLocalNotificationEvent): strin
 
 /**
  * The in-app choice applies while someone is using this browser tab or desktop window, or while
- * another same-origin Happier browser tab is actively focused. Native applies it via Expo.
+ * a browser tab for the same server and account is actively focused. Native applies it via Expo.
  */
 function resolveDocumentHostForegroundBehavior(browserTabId: string): ForegroundNotificationBehavior {
-    const state = storage.getState();
     if (isHostActivelyViewed()) {
+        const state = storage.getState();
         return resolveForegroundNotificationBehavior({
             localSettings: state.localSettings,
             accountSettings: state.settings,
         });
     }
-    if (!isTauriDesktop()) {
-        return readFocusedWebTabBehavior({ excludeTabId: browserTabId }) ?? 'full';
-    }
-    return 'full';
+    const scope = isTauriDesktop() ? null : readBrowserNotificationScope();
+    if (!scope) return 'full';
+
+    const preferences = readFocusedWebTabPreferences({ scope, excludeTabId: browserTabId });
+    if (!preferences) return 'full';
+
+    return resolveForegroundNotificationBehavior({
+        localSettings: preferences,
+        accountSettings: {
+            notificationsSettingsV1: {
+                ...DEFAULT_NOTIFICATIONS_SETTINGS_V1,
+                foregroundBehavior: preferences.accountForegroundBehavior ?? DEFAULT_NOTIFICATIONS_SETTINGS_V1.foregroundBehavior,
+            },
+        },
+    });
+}
+
+function readBrowserNotificationScope() {
+    const scope = getActiveServerAccountScope();
+    return scope ? { ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) } : null;
 }
 
 export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
     const localSettings = useActivityLocalNotificationSettings();
     const localNotificationsForegroundBehavior = useLocalSetting('localNotificationsForegroundBehavior');
-    const settings = useSettings();
+    const accountForegroundBehavior = useSetting('notificationsSettingsV1').foregroundBehavior;
     const reconcilePresentedRequests = usePresentedAgentRequestSettlement();
     const browserTabId = React.useMemo(() => randomUUID(), []);
     const focusedTabPresenceSyncRef = React.useRef<(() => void) | null>(null);
@@ -141,17 +158,28 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
         }
         const publisher = publishWebFocusedTabPresence({
             tabId: browserTabId,
-            readBehavior: () => {
+            readScope: readBrowserNotificationScope,
+            readPreferences: () => {
                 const state = storage.getState();
-                return resolveForegroundNotificationBehavior({
-                    localSettings: state.localSettings,
-                    accountSettings: state.settings,
-                });
+                return {
+                    localNotificationsEnabled: state.localSettings.localNotificationsEnabled,
+                    localNotificationsForegroundBehavior: state.localSettings.localNotificationsForegroundBehavior,
+                    accountForegroundBehavior: state.settings.notificationsSettingsV1.foregroundBehavior,
+                };
             },
+        });
+        const unsubscribeServer = subscribeActiveServer(publisher.syncNow);
+        const unsubscribeProfileScope = storage.subscribe((state, previous) => {
+            if (state.profileScope?.serverId !== previous.profileScope?.serverId
+                || state.profileScope?.accountId !== previous.profileScope?.accountId) {
+                publisher.syncNow();
+            }
         });
         focusedTabPresenceSyncRef.current = publisher.syncNow;
         return () => {
             focusedTabPresenceSyncRef.current = null;
+            unsubscribeProfileScope();
+            unsubscribeServer();
             publisher.dispose();
         };
     }, [browserTabId]);
@@ -161,7 +189,7 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
     }, [
         localSettings.localNotificationsEnabled,
         localNotificationsForegroundBehavior,
-        settings.notificationsSettingsV1,
+        accountForegroundBehavior,
     ]);
 
     React.useEffect(() => {
@@ -174,9 +202,6 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
                 return;
             }
 
-            if (Platform.OS === 'web') {
-                focusedTabPresenceSyncRef.current?.();
-            }
             const foregroundBehavior = Platform.OS === 'web'
                 ? resolveDocumentHostForegroundBehavior(browserTabId)
                 : 'full';

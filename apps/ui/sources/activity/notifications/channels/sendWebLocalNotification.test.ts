@@ -81,39 +81,43 @@ describe('sendWebLocalNotification', () => {
         expect(readBrowserNotificationPermission()).toBeNull();
     });
 
-    it('subscribes to navigator.permissions notifications change events and cleans up on dispose', async () => {
-        const listeners = new Set<() => void>();
-        const addEventListener = vi.fn((event: string, listener: () => void) => {
-            if (event === 'change') listeners.add(listener);
-        });
-        const removeEventListener = vi.fn((event: string, listener: () => void) => {
-            if (event === 'change') listeners.delete(listener);
-        });
-        const query = vi.fn(async () => ({
-            addEventListener,
-            removeEventListener,
-        }));
+    it('publishes the latest Notification permission when observation attaches and when it changes', async () => {
+        installBrowserNotificationApiStub('granted');
+        const status = new EventTarget();
+        const query = vi.fn(async () => status);
         vi.stubGlobal('navigator', { permissions: { query } });
 
-        const onChange = vi.fn();
+        const onChange = vi.fn(() => readBrowserNotificationPermission());
         const unsubscribe = subscribeBrowserNotificationPermissionChange(onChange);
+        // Browser settings can change while the initial Permissions API query is still resolving.
+        installBrowserNotificationApiStub('denied');
         await Promise.resolve();
         await Promise.resolve();
 
         expect(query).toHaveBeenCalledWith({ name: 'notifications' });
-        expect(listeners.size).toBe(1);
+        expect(onChange.mock.results.map((result) => result.value)).toEqual(['denied']);
 
-        for (const listener of listeners) {
-            listener();
-        }
-        expect(onChange).toHaveBeenCalledTimes(1);
+        installBrowserNotificationApiStub('granted');
+        status.dispatchEvent(new Event('change'));
+        status.dispatchEvent(new Event('change'));
+        expect(onChange.mock.results.map((result) => result.value)).toEqual(['denied', 'granted']);
 
         unsubscribe();
-        expect(removeEventListener).toHaveBeenCalledTimes(1);
-        expect(listeners.size).toBe(0);
+        installBrowserNotificationApiStub('denied');
+        status.dispatchEvent(new Event('change'));
+        expect(onChange).toHaveBeenCalledTimes(2);
     });
 
-    it('returns a safe no-op cleanup when navigator.permissions is missing or rejects', async () => {
+    it('returns safe cleanup when navigator.permissions is missing or unsupported', async () => {
+        vi.stubGlobal('navigator', {
+            permissions: {
+                query: vi.fn(() => {
+                    throw new TypeError('Unsupported');
+                }),
+            },
+        });
+        expect(() => subscribeBrowserNotificationPermissionChange(vi.fn())()).not.toThrow();
+
         vi.stubGlobal('navigator', {
             permissions: {
                 query: vi.fn(async () => {

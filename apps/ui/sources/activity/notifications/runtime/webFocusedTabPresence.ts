@@ -1,137 +1,119 @@
-import type { ForegroundNotificationBehavior } from '../resolveForegroundNotificationBehavior';
+import { ForegroundBehaviorSchema } from '@happier-dev/protocol';
+import { z } from 'zod';
+
+import { serverAccountScopedStorageKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     isHostActivelyViewed,
     startRuntimeActiveGatedInterval,
     subscribeToRuntimeActiveChange,
 } from '@/utils/runtime/isRuntimeActive';
 
-export const WEB_FOCUSED_TAB_PRESENCE_KEY = 'happier-web-focused-tab-v1';
-export const WEB_FOCUSED_TAB_PRESENCE_TTL_MS = 45_000;
-export const WEB_FOCUSED_TAB_PRESENCE_HEARTBEAT_MS = 15_000;
+const WEB_FOCUSED_TAB_PRESENCE_PREFIX = 'happier-web-focused-tab-v2';
+const WEB_FOCUSED_TAB_PRESENCE_TTL_MS = 45_000;
+const WEB_FOCUSED_TAB_PRESENCE_HEARTBEAT_MS = 15_000;
 
-type WebFocusedTabPresenceRecord = Readonly<{
-    tabId: string;
-    updatedAtMs: number;
-    foregroundBehavior: ForegroundNotificationBehavior;
-}>;
+const WebFocusedTabPreferencesSchema = z.object({
+    localNotificationsEnabled: z.boolean().optional(),
+    localNotificationsForegroundBehavior: ForegroundBehaviorSchema.optional(),
+    accountForegroundBehavior: ForegroundBehaviorSchema.optional(),
+});
 
-type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+type WebFocusedTabPreferences = z.infer<typeof WebFocusedTabPreferencesSchema>;
 
-function readWebLocalStorage(): StorageLike | null {
-    try {
-        const candidate = (globalThis as { localStorage?: unknown }).localStorage as Partial<StorageLike> | undefined;
-        if (
-            candidate
-            && typeof candidate.getItem === 'function'
-            && typeof candidate.setItem === 'function'
-            && typeof candidate.removeItem === 'function'
-        ) {
-            return candidate as StorageLike;
-        }
-    } catch {
-        // Storage access can throw in restricted browser contexts.
-    }
-    return null;
+const WebFocusedTabPresenceSchema = z.object({
+    updatedAtMs: z.number().finite(),
+    preferences: WebFocusedTabPreferencesSchema,
+});
+
+type WebFocusedTabPresence = z.infer<typeof WebFocusedTabPresenceSchema>;
+
+function scopedPresenceKeyPrefix(scope: ServerAccountScope): string {
+    return `${serverAccountScopedStorageKey(WEB_FOCUSED_TAB_PRESENCE_PREFIX, scope)}:`;
 }
 
-function parsePresenceRecord(raw: string | null): WebFocusedTabPresenceRecord | null {
+function parsePresence(raw: string | null): WebFocusedTabPresence | null {
     if (!raw) return null;
     try {
-        const parsed = JSON.parse(raw) as Partial<WebFocusedTabPresenceRecord> | null;
-        if (!parsed || typeof parsed !== 'object') return null;
-        if (typeof parsed.tabId !== 'string' || parsed.tabId.trim().length === 0) return null;
-        if (typeof parsed.updatedAtMs !== 'number' || !Number.isFinite(parsed.updatedAtMs)) return null;
-        if (
-            parsed.foregroundBehavior !== 'full'
-            && parsed.foregroundBehavior !== 'silent'
-            && parsed.foregroundBehavior !== 'off'
-        ) {
-            return null;
-        }
-        return {
-            tabId: parsed.tabId,
-            updatedAtMs: parsed.updatedAtMs,
-            foregroundBehavior: parsed.foregroundBehavior,
-        };
+        const parsed = WebFocusedTabPresenceSchema.safeParse(JSON.parse(raw));
+        return parsed.success ? parsed.data : null;
     } catch {
         return null;
     }
 }
 
-/**
- * Reads the active foreground notification policy advertised by another focused same-origin
- * Happier browser tab (excluding `excludeTabId` so a tab never reads its own stale record).
- */
-export function readFocusedWebTabBehavior(
-    options: Readonly<{ nowMs?: number; excludeTabId?: string }> = {},
-): ForegroundNotificationBehavior | null {
-    const store = readWebLocalStorage();
-    if (!store) return null;
+/** Reads the newest fresh focus observation from another tab using the same server and account. */
+export function readFocusedWebTabPreferences(params: Readonly<{
+    scope: ServerAccountScope;
+    excludeTabId: string;
+    nowMs?: number;
+}>): WebFocusedTabPreferences | null {
+    const prefix = scopedPresenceKeyPrefix(params.scope);
+    const ownKey = `${prefix}${params.excludeTabId}`;
+    const nowMs = params.nowMs ?? Date.now();
+    let newest: WebFocusedTabPresence | null = null;
     try {
-        const record = parsePresenceRecord(store.getItem(WEB_FOCUSED_TAB_PRESENCE_KEY));
-        if (!record) return null;
-        if (options.excludeTabId && record.tabId === options.excludeTabId) {
-            return null;
+        const store = globalThis.localStorage;
+        if (!store) return null;
+        const keyCount = store.length;
+        for (let index = 0; index < keyCount; index += 1) {
+            const key = store.key(index);
+            if (!key?.startsWith(prefix) || key === ownKey) continue;
+
+            const presence = parsePresence(store.getItem(key));
+            if (!presence) continue;
+            const ageMs = nowMs - presence.updatedAtMs;
+            if (ageMs > WEB_FOCUSED_TAB_PRESENCE_TTL_MS || ageMs < -5_000) continue;
+            if (!newest || presence.updatedAtMs > newest.updatedAtMs) newest = presence;
         }
-        const nowMs = options.nowMs ?? Date.now();
-        const ageMs = nowMs - record.updatedAtMs;
-        if (ageMs > WEB_FOCUSED_TAB_PRESENCE_TTL_MS || ageMs < -5_000) {
-            return null;
-        }
-        return record.foregroundBehavior;
     } catch {
+        // Storage can be unavailable in restricted browser contexts.
         return null;
     }
+    return newest?.preferences ?? null;
 }
 
-function clearPresenceIfOwned(store: StorageLike | null, tabId: string): void {
-    if (!store) return;
-    try {
-        const existing = parsePresenceRecord(store.getItem(WEB_FOCUSED_TAB_PRESENCE_KEY));
-        if (existing?.tabId === tabId) {
-            store.removeItem(WEB_FOCUSED_TAB_PRESENCE_KEY);
-        }
-    } catch {
-        // ignore
-    }
-}
-
-/**
- * Publishes this browser tab's active-focus state and foreground notification preference so hidden
- * same-origin tabs honor `off` / `silent` while the user is actively looking at Happier in another tab.
- */
+/** Publishes focus and its preference inputs for peers in the tab's current server and account. */
 export function publishWebFocusedTabPresence(params: Readonly<{
     tabId: string;
-    readBehavior: () => ForegroundNotificationBehavior;
+    readScope: () => ServerAccountScope | null;
+    readPreferences: () => WebFocusedTabPreferences;
 }>): Readonly<{
     syncNow: () => void;
     dispose: () => void;
 }> {
     let disposed = false;
+    let publishedKey: string | null = null;
 
-    const syncNow = () => {
-        if (disposed) return;
-        const store = readWebLocalStorage();
-        if (!store) return;
-        if (!isHostActivelyViewed()) {
-            clearPresenceIfOwned(store, params.tabId);
-            return;
-        }
-        const record: WebFocusedTabPresenceRecord = {
-            tabId: params.tabId,
-            updatedAtMs: Date.now(),
-            foregroundBehavior: params.readBehavior(),
-        };
+    // Each publisher owns its key so there is no read-modify-delete race with a tab gaining focus.
+    const clearPresence = () => {
+        if (!publishedKey) return;
         try {
-            store.setItem(WEB_FOCUSED_TAB_PRESENCE_KEY, JSON.stringify(record));
+            globalThis.localStorage?.removeItem(publishedKey);
+            publishedKey = null;
         } catch {
-            // ignore storage quota / privacy mode failures
+            // An observation that cannot be removed will expire.
         }
     };
 
-    const onHardHide = () => {
+    const syncNow = () => {
         if (disposed) return;
-        clearPresenceIfOwned(readWebLocalStorage(), params.tabId);
+        const scope = isHostActivelyViewed() ? params.readScope() : null;
+        if (!scope) {
+            clearPresence();
+            return;
+        }
+        const key = `${scopedPresenceKeyPrefix(scope)}${params.tabId}`;
+        if (key !== publishedKey) clearPresence();
+
+        const presence = { updatedAtMs: Date.now(), preferences: params.readPreferences() };
+        try {
+            const store = globalThis.localStorage;
+            if (!store) return;
+            store.setItem(key, JSON.stringify(presence));
+            publishedKey = key;
+        } catch {
+            // Storage can be unavailable in restricted browser contexts.
+        }
     };
 
     syncNow();
@@ -141,8 +123,7 @@ export function publishWebFocusedTabPresence(params: Readonly<{
     const hostWindow = (globalThis as unknown as { window?: Window }).window;
     const hasWindowListeners = typeof hostWindow?.addEventListener === 'function' && typeof hostWindow?.removeEventListener === 'function';
     if (hasWindowListeners) {
-        hostWindow.addEventListener('pagehide', onHardHide);
-        hostWindow.addEventListener('beforeunload', onHardHide);
+        hostWindow.addEventListener('pagehide', clearPresence);
     }
 
     return {
@@ -153,10 +134,9 @@ export function publishWebFocusedTabPresence(params: Readonly<{
             detachRuntimeChange();
             stopHeartbeat();
             if (hasWindowListeners) {
-                hostWindow.removeEventListener('pagehide', onHardHide);
-                hostWindow.removeEventListener('beforeunload', onHardHide);
+                hostWindow.removeEventListener('pagehide', clearPresence);
             }
-            clearPresenceIfOwned(readWebLocalStorage(), params.tabId);
+            clearPresence();
         },
     };
 }

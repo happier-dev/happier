@@ -20,10 +20,13 @@ type PermissionStatusLike = {
 };
 
 /**
- * Subscribes to browser notification permission changes via the Permissions API when supported.
- * Falls back safely to a no-op cleanup where unsupported or rejected.
+ * Observes the same permission used when sending notifications. Browsers without
+ * permission change events can recheck at their existing lifecycle boundaries.
  */
-export function subscribeBrowserNotificationPermissionChange(onChange: () => void): () => void {
+export function subscribeBrowserNotificationPermissionChange(
+    onChange: () => void,
+    options?: Readonly<{ onWatchingChanges?: () => void }>,
+): () => void {
     const permissions = (globalThis as {
         navigator?: {
             permissions?: {
@@ -31,49 +34,50 @@ export function subscribeBrowserNotificationPermissionChange(onChange: () => voi
             };
         };
     }).navigator?.permissions;
-    if (typeof permissions?.query !== 'function') {
+    if (typeof permissions?.query !== 'function') return () => {};
+
+    let lastPermission = readBrowserNotificationPermission();
+    let query: Promise<PermissionStatusLike>;
+    try {
+        query = permissions.query({ name: 'notifications' });
+    } catch {
+        // A browser can expose Permissions without supporting notifications queries.
         return () => {};
     }
 
     let disposed = false;
-    let status: PermissionStatusLike | null = null;
-    let attachedMode: 'eventListener' | 'onchange' | null = null;
-    const listener = () => {
-        if (!disposed) {
-            onChange();
-        }
+    let detach: (() => void) | null = null;
+    const publishChange = () => {
+        if (disposed) return;
+        const permission = readBrowserNotificationPermission();
+        if (permission === lastPermission) return;
+        lastPermission = permission;
+        onChange();
     };
 
-    void Promise.resolve(permissions.query({ name: 'notifications' as PermissionName }))
-        .then((resolved) => {
-            if (!resolved || disposed) {
-                return;
-            }
-            status = resolved;
-            if (typeof resolved.addEventListener === 'function') {
-                resolved.addEventListener('change', listener);
-                attachedMode = 'eventListener';
-            } else if ('onchange' in resolved) {
-                resolved.onchange = listener;
-                attachedMode = 'onchange';
-            }
-        })
-        .catch(() => {
-            // Browsers that omit or reject the notifications descriptor simply rely on periodic re-checks.
-        });
+    void query.then((status) => {
+        if (!status || disposed) return;
+        if (typeof status.addEventListener === 'function') {
+            status.addEventListener('change', publishChange);
+            detach = () => status.removeEventListener?.('change', publishChange);
+        } else if ('onchange' in status) {
+            status.onchange = publishChange;
+            detach = () => {
+                if (status.onchange === publishChange) status.onchange = null;
+            };
+        }
+        if (!detach) return;
+        options?.onWatchingChanges?.();
+        // Permission might have changed while the query was pending.
+        publishChange();
+    }, () => {
+        // Unsupported notification descriptors can also reject asynchronously.
+    });
 
     return () => {
         disposed = true;
-        if (!status) {
-            return;
-        }
-        if (attachedMode === 'eventListener') {
-            status.removeEventListener?.('change', listener);
-        } else if (attachedMode === 'onchange' && status.onchange === listener) {
-            status.onchange = null;
-        }
-        status = null;
-        attachedMode = null;
+        detach?.();
+        detach = null;
     };
 }
 

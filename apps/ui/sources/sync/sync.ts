@@ -1123,8 +1123,6 @@ class Sync {
         private safeCursorLagState: SafeCursorLagTripwireState | null = null;
         private webSyncClientIdentity: WebSyncClientIdentity | null = null;
         private webSyncClientIdentityHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
-        private webLifecycleHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
-        private webLifecycleHeartbeatLastNowMs: number | null = null;
         private userRequestLeases = new Set<symbol>();
         private deferredWebVisibilityTeardown: (() => void) | null = null;
 		      private lastSocketDisconnectedAtMs: number | null = null;
@@ -1256,8 +1254,14 @@ class Sync {
         dbgSettings('Sync.constructor: loaded pendingSettings', {
             pendingKeys: Object.keys(this.pendingSettings).sort(),
         });
-        if (this.shouldKeepBackgroundSyncConnected()) {
-            this.isForeground = true;
+        const browserDocument = Platform.OS === 'web' && !this.usesPersistentDesktopSync
+            && typeof document !== 'undefined' && typeof document.addEventListener === 'function'
+            ? document
+            : null;
+        const supportsBackgroundNotifications = browserDocument !== null && !isWebMobileHost();
+        if (browserDocument) {
+            this.isForeground = browserDocument.visibilityState === 'visible'
+                || this.shouldKeepWebBackgroundSyncConnected(supportsBackgroundNotifications);
         }
         applyInitialAppStateConnectivityGate({
             isForeground: this.isForeground,
@@ -1390,213 +1394,164 @@ class Sync {
             );
             this.machineActivityAccumulator = new MachineActivityAccumulator(this.flushMachineActivityUpdates.bind(this), 300);
 
-          // Listen for app state changes to pause sync + run a single centralized resume pipeline.
-          AppState.addEventListener('change', (nextAppState) => {
-              if (nextAppState !== 'active' && this.shouldKeepBackgroundSyncConnected()) {
-                  this.clearNativeInactiveCheckpointTimer();
-                  this.isForeground = true;
-                  setServerReachabilityNetworkAllowed(true);
-                  this.pauseController.resume();
-                  if (!this.usesPersistentDesktopSync) {
-                      this.flushBackgroundSyncCheckpointsNow();
-                  }
-                  return;
-              }
-              if (nextAppState === 'active') {
-                  this.clearNativeInactiveCheckpointTimer();
-                  this.isForeground = true;
-                  this.resumeNativeCryptoWorkerDispatchAfterForeground('Sync.nativeCryptoWorkerQueue.active.appState');
-                  setServerReachabilityNetworkAllowed(true);
-                  log.log('📱 App became active');
-                  this.pauseController.resume();
-                  fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'Sync.invalidateAllServerReachabilitySupervisors' });
-                  this.resumeAfterForegroundTransition('Sync.resumeSync.app-foreground');
-              } else {
-                  this.isForeground = false;
-                  this.markNativeCryptoWorkerBackgroundQuiescent();
-                  setServerReachabilityNetworkAllowed(false);
-                  log.log(`📱 App state changed to: ${nextAppState}`);
-                  this.pauseController.pause();
-                  try {
-                      this.disconnectSocketIntentionally();
-                  } catch {
-                      // ignore
-                  }
-                  fireAndForget(stopServerReachabilitySupervisors(), { tag: 'Sync.stopServerReachabilitySupervisors' });
-                  if (nextAppState === 'inactive') {
-                      this.scheduleNativeInactiveCheckpoint();
-                  } else {
+          // React Native Web AppState reports the same visibility event as the document.
+          if (browserDocument) {
+              this.bindBrowserLifecycle(browserDocument, supportsBackgroundNotifications);
+          } else {
+              AppState.addEventListener('change', (nextAppState) => {
+                  if (nextAppState !== 'active' && this.usesPersistentDesktopSync) {
                       this.clearNativeInactiveCheckpointTimer();
-                      this.flushBackgroundSyncCheckpointsNow();
+                      this.isForeground = true;
+                      setServerReachabilityNetworkAllowed(true);
+                      this.pauseController.resume();
+                      return;
                   }
-              }
-          });
-
-          // Web: AppState events are not always reliable when tabs are backgrounded. Mirror the
-          // pause/resume behavior using document visibility.
-          if (Platform.OS === 'web' && !this.usesPersistentDesktopSync) {
-              const doc = (globalThis as unknown as { document?: any }).document;
-              if (doc && typeof doc.addEventListener === 'function' && typeof doc.removeEventListener === 'function') {
-                  const pauseForWebBackground = (tag: string, hardBoundary = false) => {
-                      if (hardBoundary) {
-                          this.userRequestLeases.clear();
-                          this.deferredWebVisibilityTeardown = null;
-                      } else if (this.userRequestLeases.size > 0) {
-                          this.deferredWebVisibilityTeardown = () => pauseForWebBackground(tag);
-                          return;
-                      }
+                  if (nextAppState === 'active') {
+                      this.clearNativeInactiveCheckpointTimer();
+                      this.isForeground = true;
+                      this.resumeNativeCryptoWorkerDispatchAfterForeground('Sync.nativeCryptoWorkerQueue.active.appState');
+                      setServerReachabilityNetworkAllowed(true);
+                      log.log('📱 App became active');
+                      this.pauseController.resume();
+                      fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'Sync.invalidateAllServerReachabilitySupervisors' });
+                      this.resumeAfterForegroundTransition('Sync.resumeSync.app-foreground');
+                  } else {
                       this.isForeground = false;
                       this.markNativeCryptoWorkerBackgroundQuiescent();
                       setServerReachabilityNetworkAllowed(false);
+                      log.log(`📱 App state changed to: ${nextAppState}`);
                       this.pauseController.pause();
                       try {
                           this.disconnectSocketIntentionally();
                       } catch {
                           // ignore
                       }
-                      fireAndForget(stopServerReachabilitySupervisors(), { tag });
-                      this.flushBackgroundSyncCheckpointsNow();
-                  };
-                  const resumeForWebForeground = (tag: string) => {
-                      this.deferredWebVisibilityTeardown = null;
-                      this.isForeground = true;
-                      this.resumeNativeCryptoWorkerDispatchAfterForeground(`${tag}.nativeCryptoWorkerQueue`);
-                      setServerReachabilityNetworkAllowed(true);
-                      this.pauseController.resume();
-                      fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: `${tag}.reachability` });
-                      this.resumeAfterForegroundTransition(tag);
-                  };
-                  const onVisibilityChange = () => {
-                      const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                      if (state === 'visible') {
-                          this.deferredWebVisibilityTeardown = null;
-                      }
-                      if (state === 'hidden' || state === 'visible') {
-                          const nextIsForeground = state === 'visible';
-                          if (this.isForeground === nextIsForeground) {
-                              return;
-                          }
-                      }
-                      if (state === 'hidden') {
-                          if (this.shouldKeepBackgroundSyncConnected()) {
-                              this.deferredWebVisibilityTeardown = null;
-                              this.isForeground = true;
-                              setServerReachabilityNetworkAllowed(true);
-                              this.pauseController.resume();
-                              this.flushBackgroundSyncCheckpointsNow();
-                              return;
-                          }
-                          pauseForWebBackground('Sync.stopServerReachabilitySupervisors.visibility');
-                          return;
-                      }
-                      if (state === 'visible') {
-                          resumeForWebForeground('Sync.resumeSync.visibility');
-                      }
-                  };
-                  const onPageHide = () => {
-                      pauseForWebBackground('Sync.stopServerReachabilitySupervisors.pagehide', true);
-                  };
-                  const onPageShow = (event?: { persisted?: boolean }) => {
-                      const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                      if (event?.persisted === true || state === 'visible') {
-                          resumeForWebForeground('Sync.resumeSync.pageshow');
-                      }
-                  };
-                  const onFreeze = () => {
-                      pauseForWebBackground('Sync.stopServerReachabilitySupervisors.freeze', true);
-                  };
-                  const onResume = () => {
-                      resumeForWebForeground('Sync.resumeSync.page-lifecycle-resume');
-                  };
-                  const reconcileHiddenBackgroundSyncEligibility = (
-                      options?: Readonly<{ syncPersistedLocalSettings?: boolean }>,
-                  ) => {
-                      if (options?.syncPersistedLocalSettings === true) {
-                          const persistedEnabled = loadLocalSettings().localNotificationsEnabled !== false;
-                          try {
-                              if (typeof storage !== 'undefined' && typeof storage.getState === 'function') {
-                                  const currentEnabled = storage.getState().localSettings.localNotificationsEnabled !== false;
-                                  if (currentEnabled !== persistedEnabled) {
-                                      storage.setState((current) => ({
-                                          localSettings: {
-                                              ...current.localSettings,
-                                              localNotificationsEnabled: persistedEnabled,
-                                          },
-                                      }));
-                                  }
-                              }
-                          } catch {
-                              // ignore
-                          }
-                      }
-                      const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                      if (state !== 'hidden') return;
-                      if (!this.isForeground && this.pauseController.isPaused()) return;
-                      if (this.shouldKeepBackgroundSyncConnected()) return;
-                      pauseForWebBackground('Sync.stopServerReachabilitySupervisors.visibility');
-                  };
-                  const startWebLifecycleHeartbeat = () => {
-                      if (this.webLifecycleHeartbeatTimer) return;
-                      this.webLifecycleHeartbeatLastNowMs = Date.now();
-                      this.webLifecycleHeartbeatTimer = setInterval(() => {
-                          reconcileHiddenBackgroundSyncEligibility({ syncPersistedLocalSettings: true });
-                          const previous = this.webLifecycleHeartbeatLastNowMs ?? Date.now();
-                          const now = Date.now();
-                          this.webLifecycleHeartbeatLastNowMs = now;
-                          this.evaluateSafeCursorLagTripwireNow(now);
-                          const elapsedMs = now - previous;
-                          if (elapsedMs < this.syncTuning.webLifecycleHeartbeatDriftMs) {
-                              return;
-                          }
-                          const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                          if (state === 'visible') {
-                              resumeForWebForeground('Sync.resumeSync.lifecycle-heartbeat');
-                          }
-                      }, this.syncTuning.webLifecycleHeartbeatTickMs);
-                      try {
-                          (this.webLifecycleHeartbeatTimer as unknown as { unref?: () => void }).unref?.();
-                      } catch {
-                          // ignore
-                      }
-                  };
-                  try {
-                      doc.addEventListener('visibilitychange', onVisibilityChange);
-                  } catch {
-                      // ignore
-                  }
-                  const eventTarget = globalThis as unknown as {
-                      addEventListener?: (event: string, listener: (event?: { persisted?: boolean }) => void) => void;
-                  };
-                  try {
-                      eventTarget.addEventListener?.('pagehide', onPageHide);
-                      eventTarget.addEventListener?.('pageshow', onPageShow);
-                      eventTarget.addEventListener?.('freeze', onFreeze);
-                      eventTarget.addEventListener?.('resume', onResume);
-                      eventTarget.addEventListener?.('storage', () => reconcileHiddenBackgroundSyncEligibility({ syncPersistedLocalSettings: true }));
-                  } catch {
-                      // ignore
-                  }
-                  subscribeBrowserNotificationPermissionChange(() => {
-                      reconcileHiddenBackgroundSyncEligibility();
-                  });
-                  startWebLifecycleHeartbeat();
-                  if (doc.wasDiscarded === true) {
-                      syncReliabilityTelemetry.recordCritical('sync.webPage.wasDiscarded', {
-                          visibilityState: String(doc.visibilityState ?? ''),
-                      });
-                      const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                      if (state !== 'hidden') {
-                          resumeForWebForeground('Sync.resumeSync.document-was-discarded');
+                      fireAndForget(stopServerReachabilitySupervisors(), { tag: 'Sync.stopServerReachabilitySupervisors' });
+                      if (nextAppState === 'inactive') {
+                          this.scheduleNativeInactiveCheckpoint();
+                      } else {
+                          this.clearNativeInactiveCheckpointTimer();
+                          this.flushBackgroundSyncCheckpointsNow();
                       }
                   }
-                  // Seed initial visibility state so a tab that starts hidden is treated as backgrounded immediately.
-                  try {
-                      onVisibilityChange();
-                  } catch {
-                      // ignore
-                  }
-              }
+              });
           }
+      }
+
+      private bindBrowserLifecycle(doc: Document, supportsBackgroundNotifications: boolean): void {
+          let phase: 'visible' | 'hidden-connected' | 'paused' | null = null;
+          let suspended = false;
+          const isHidden = () => doc.visibilityState !== 'visible';
+
+          const reconcile = (reason: string, recoverVisible = false) => {
+              const hidden = isHidden();
+              if (suspended || (hidden && !this.shouldKeepWebBackgroundSyncConnected(supportsBackgroundNotifications))) {
+                  if (!suspended && this.userRequestLeases.size > 0) {
+                      this.deferredWebVisibilityTeardown = () => reconcile(reason);
+                      return;
+                  }
+                  this.deferredWebVisibilityTeardown = null;
+                  if (phase === 'paused') return;
+                  phase = 'paused';
+                  this.isForeground = false;
+                  this.markNativeCryptoWorkerBackgroundQuiescent();
+                  setServerReachabilityNetworkAllowed(false);
+                  this.pauseController.pause();
+                  try {
+                      this.disconnectSocketIntentionally();
+                  } catch (error) {
+                      log.log(`Web lifecycle could not disconnect the sync socket: ${error instanceof Error ? error.message : String(error)}`);
+                  }
+                  fireAndForget(stopServerReachabilitySupervisors(), { tag: `Sync.stopServerReachabilitySupervisors.${reason}` });
+                  this.flushBackgroundSyncCheckpointsNow();
+                  return;
+              }
+
+              this.deferredWebVisibilityTeardown = null;
+              const previous = phase;
+              phase = hidden ? 'hidden-connected' : 'visible';
+              if (previous === phase && !recoverVisible) return;
+
+              const tag = `Sync.resumeSync.${reason}`;
+              if (previous === 'paused' || recoverVisible) {
+                  this.isForeground = true;
+                  this.resumeNativeCryptoWorkerDispatchAfterForeground(`${tag}.nativeCryptoWorkerQueue`);
+                  setServerReachabilityNetworkAllowed(true);
+                  this.pauseController.resume();
+              }
+              if (hidden) {
+                  this.flushBackgroundSyncCheckpointsNow();
+                  if (previous === 'paused') {
+                      try {
+                          // Use the normal post-subscription catch-up without starting a foreground refresh.
+                          this.connectSocketWithPostSubscriptionCatchUp();
+                      } catch (error) {
+                          log.log(`Web lifecycle could not reconnect the notification socket: ${error instanceof Error ? error.message : String(error)}`);
+                      }
+                  }
+              } else if (previous !== null || recoverVisible) {
+                  fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: `${tag}.reachability` });
+                  this.resumeAfterForegroundTransition(tag);
+              }
+          };
+
+          const suspend = (reason: string) => {
+              if (suspended) return;
+              suspended = true;
+              this.userRequestLeases.clear();
+              if (phase === 'paused') this.flushBackgroundSyncCheckpointsNow();
+              reconcile(reason);
+          };
+          const restore = (reason: string) => {
+              suspended = false;
+              reconcile(reason);
+          };
+
+          doc.addEventListener('visibilitychange', () => reconcile('visibility'));
+          doc.addEventListener('freeze', () => suspend('freeze'));
+          doc.addEventListener('resume', () => restore('page-lifecycle-resume'));
+          globalThis.addEventListener?.('pagehide', () => suspend('pagehide'));
+          globalThis.addEventListener?.('pageshow', () => restore('pageshow'));
+
+          let observingPermissionChanges = false;
+          if (supportsBackgroundNotifications) {
+              subscribeBrowserNotificationPermissionChange(
+                  () => { if (isHidden()) reconcile('notification-permission'); },
+                  { onWatchingChanges: () => { observingPermissionChanges = true; } },
+              );
+              // The Sync singleton can initialize before storage during module evaluation.
+              queueMicrotask(() => {
+                  storage.subscribe((state, previous) => {
+                      if (state.localSettings.localNotificationsEnabled !== previous.localSettings.localNotificationsEnabled && isHidden()) {
+                          reconcile('notification-settings');
+                      }
+                  });
+                  if (isHidden()) reconcile('notification-settings');
+              });
+          }
+
+          let previousHeartbeatAt = Date.now();
+          const timer = setInterval(() => {
+              const now = Date.now();
+              const elapsedMs = now - previousHeartbeatAt;
+              previousHeartbeatAt = now;
+              this.evaluateSafeCursorLagTripwireNow(now);
+              if (suspended) return;
+              if (isHidden()) {
+                  if (supportsBackgroundNotifications && !observingPermissionChanges && this.readLocalNotificationsEnabled()) {
+                      reconcile('notification-permission-heartbeat');
+                  }
+              } else if (elapsedMs >= this.syncTuning.webLifecycleHeartbeatDriftMs) {
+                  reconcile('lifecycle-heartbeat', true);
+              }
+          }, this.syncTuning.webLifecycleHeartbeatTickMs);
+          (timer as unknown as { unref?: () => void }).unref?.();
+
+          const wasDiscarded = 'wasDiscarded' in doc && doc.wasDiscarded === true;
+          if (wasDiscarded) {
+              syncReliabilityTelemetry.recordCritical('sync.webPage.wasDiscarded', { visibilityState: doc.visibilityState });
+          }
+          reconcile(wasDiscarded ? 'document-was-discarded' : 'visibility', wasDiscarded && !isHidden());
       }
 
       public getSyncTuning(): SyncTuning {
@@ -6742,7 +6697,8 @@ class Sync {
           const normalizedMessages = normalizeDirectTranscriptMessages(items);
           if (normalizedMessages.length > 0) {
               const applied = this.applyMessages(sessionId, normalizedMessages, { notifyVoice: false, notifyActivity: true });
-              if (!applied.hasReadyEvent) {
+              // Keep the legacy Direct text fallback for the native and desktop apps.
+              if (!applied.hasReadyEvent && (Platform.OS !== 'web' || this.usesPersistentDesktopSync)) {
                   const sessionMessages = storage.getState().sessionMessages[sessionId];
                   const changedMessages = applied.changed
                       .map((messageId) => sessionMessages?.messagesMap[messageId] ?? null)
@@ -8515,7 +8471,9 @@ class Sync {
               markSessionTranscriptDeferred: (sessionId, marker) => this.markSessionTranscriptDeferred(sessionId, marker),
               markSessionTranscriptStale: (sessionId, marker) => this.markSessionTranscriptStale(sessionId, marker),
               markSessionStateHydrationDeferred: (sessionId) => this.markSessionStateHydrationDeferred(sessionId),
-              onReadyProjectionAdvance: (sessionId, seq) => this.notifyReadyProjectionAdvance(sessionId, seq, sourceServerId),
+              onReadyProjection: (sessionId, { seq, advancesUnreadProjection }) => {
+                  this.notifyReadyFromSocketProjection(sessionId, seq, advancesUnreadProjection, sourceServerId);
+              },
               assumeUsers: (userIds) => this.assumeUsers(userIds),
               applyTodoSocketUpdates: (changes) => this.applyTodoSocketUpdates(changes),
               invalidateMachines: () => this.machinesSync.invalidate(),
@@ -8641,12 +8599,10 @@ class Sync {
         return loadLocalSettings().localNotificationsEnabled !== false;
     }
 
-    private shouldKeepBackgroundSyncConnected(): boolean {
-        if (this.usesPersistentDesktopSync) return true;
-        if (Platform.OS !== 'web') return false;
-        if (isWebMobileHost()) return false;
-        if (!this.readLocalNotificationsEnabled()) return false;
-        return readBrowserNotificationPermission() === 'granted';
+    private shouldKeepWebBackgroundSyncConnected(supportsBackgroundNotifications: boolean): boolean {
+        return supportsBackgroundNotifications
+            && this.readLocalNotificationsEnabled()
+            && readBrowserNotificationPermission() === 'granted';
     }
 
     private canApplyLiveTranscriptReadyForSession(
@@ -8760,10 +8716,16 @@ class Sync {
         };
     }
 
-    private notifyReadyProjectionAdvance(sessionId: string, seq: number, sourceServerId?: string | null): void {
+    private notifyReadyFromSocketProjection(
+        sessionId: string,
+        seq: number,
+        advancesUnreadProjection: boolean,
+        sourceServerId?: string | null,
+    ): void {
+        if (!advancesUnreadProjection && (Platform.OS !== 'web' || this.usesPersistentDesktopSync)) return;
         const wantActivity = !this.canApplyLiveTranscriptReadyForSession(sessionId, sourceServerId, seq);
         const decision = this.advanceReadyProjectionProgress(sessionId, seq, wantActivity);
-        if (decision.notifyVoice) {
+        if (advancesUnreadProjection && decision.notifyVoice) {
             voiceHooks.onReady(sessionId, []);
         }
         if (decision.notifyActivity) {

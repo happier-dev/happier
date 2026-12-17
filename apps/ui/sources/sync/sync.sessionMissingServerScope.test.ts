@@ -1,5 +1,6 @@
 import { createServerFetchWithReachabilityProbe, getServerFetchUrl, matchServerFetchUrl } from '@/dev/testkit/mocks/serverFetch';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { subscribeActivityLocalNotifications, type ActivityLocalNotificationEvent } from '@/activity/notifications/runtime/activityLocalNotificationBus';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 
 vi.mock('react-native', async () => {
@@ -30,7 +31,6 @@ const resolvePreferredServerIdForSessionIdMock = vi.hoisted(() => vi.fn());
 const sessionRpcWithPreferredSessionScopeMock = vi.hoisted(() => vi.fn());
 const emitSessionMetadataUpdateWithServerScopeMock = vi.hoisted(() => vi.fn());
 const createEphemeralMetadataSocketMock = vi.hoisted(() => vi.fn());
-const notifyActivityReadyMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/sync/ops/machineDirectSessions', () => ({
     machineDirectSessionTranscriptPage: machineDirectSessionTranscriptPageMock,
@@ -71,9 +71,6 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateW
 }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient', () => ({
     createEphemeralServerSocketClient: createEphemeralMetadataSocketMock,
-}));
-vi.mock('@/activity/notifications/runtime/activityLocalNotificationBus', () => ({
-    notifyActivityReady: (...args: unknown[]) => notifyActivityReadyMock(...args),
 }));
 
 import { storage } from './domains/state/storage';
@@ -189,7 +186,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         resolvePreferredServerIdForSessionIdMock.mockReset();
         sessionRpcWithPreferredSessionScopeMock.mockReset();
         emitSessionMetadataUpdateWithServerScopeMock.mockReset();
-        notifyActivityReadyMock.mockReset();
         resolvePreferredServerIdForSessionIdMock.mockReturnValue(undefined);
     });
 
@@ -2609,12 +2605,20 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const sessionId = 'direct_session_push_ready_notification';
         storage.getState().applySessions([createDirectSession(sessionId)]);
 
+        const notifications: ActivityLocalNotificationEvent[] = [];
+        onTestFinished(subscribeActivityLocalNotifications((event) => {
+            if (event.sessionId === sessionId) notifications.push(event);
+        }));
         const { sync } = await import('./sync');
-        (sync as any).encryption = {
-            getSessionEncryption: () => null,
+        const syncAccess = sync as unknown as {
+            credentials: { token: string } | null;
+            handleEphemeralUpdate: (update: unknown) => void;
         };
+        const previousCredentials = syncAccess.credentials;
+        syncAccess.credentials = { token: 'direct-notification-test' };
+        onTestFinished(() => { syncAccess.credentials = previousCredentials; });
 
-        (sync as any).handleEphemeralUpdate({
+        syncAccess.handleEphemeralUpdate({
             type: 'direct-session-transcript-delta',
             sessionId,
             items: [
@@ -2635,21 +2639,29 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             nextCursor: 'ready-tail-cursor-1',
             truncated: false,
         });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-
-        expect(notifyActivityReadyMock).toHaveBeenCalledWith(sessionId, expect.any(Array), null);
+        await vi.waitFor(() => expect(notifications).toEqual([
+            expect.objectContaining({ kind: 'ready', sessionId }),
+        ]));
     });
 
-    it('emits activity notifications for pushed direct-session agent replies without requiring a ready event', async () => {
+    it('renders pushed direct-session agent text without treating it as Ready in a browser', async () => {
         const sessionId = 'direct_session_push_agent_reply_notification';
         storage.getState().applySessions([createDirectSession(sessionId)]);
 
+        const notifications: ActivityLocalNotificationEvent[] = [];
+        onTestFinished(subscribeActivityLocalNotifications((event) => {
+            if (event.sessionId === sessionId) notifications.push(event);
+        }));
         const { sync } = await import('./sync');
-        (sync as any).encryption = {
-            getSessionEncryption: () => null,
+        const syncAccess = sync as unknown as {
+            credentials: { token: string } | null;
+            handleEphemeralUpdate: (update: unknown) => void;
         };
+        const previousCredentials = syncAccess.credentials;
+        syncAccess.credentials = { token: 'direct-notification-test' };
+        onTestFinished(() => { syncAccess.credentials = previousCredentials; });
 
-        (sync as any).handleEphemeralUpdate({
+        syncAccess.handleEphemeralUpdate({
             type: 'direct-session-transcript-delta',
             sessionId,
             items: [
@@ -2672,14 +2684,14 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             nextCursor: 'agent-reply-tail-cursor-1',
             truncated: false,
         });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-
-        expect(notifyActivityReadyMock).toHaveBeenCalledWith(sessionId, [
-            expect.objectContaining({
+        await vi.waitFor(() => {
+            const messages = storage.getState().sessionMessages[sessionId]?.messagesById ?? {};
+            expect(Object.values(messages)).toContainEqual(expect.objectContaining({
                 kind: 'agent-text',
                 text: 'followed direct reply',
-            }),
-        ]);
+            }));
+        });
+        expect(notifications).toEqual([]);
     });
 
     it.each([

@@ -11,6 +11,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import type { AgentRequestKind } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { getSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
 import type { ActivityLocalNotificationEvent } from './runtime/activityLocalNotificationBus';
 
@@ -25,24 +26,6 @@ type ActivityLocalNotificationContent = Readonly<{
 }>;
 
 type NotificationSessionLike = Session | SessionListRenderableSession;
-
-function resolveSessionNotificationTitle(session: NotificationSessionLike | null | undefined): string {
-    const metadata = session?.metadata;
-    const summaryText = metadata && 'summary' in metadata && typeof metadata.summary?.text === 'string'
-        ? metadata.summary.text.trim()
-        : '';
-    if (summaryText) return summaryText;
-
-    const projectionSummaryText = metadata && 'summaryText' in metadata && typeof metadata.summaryText === 'string'
-        ? metadata.summaryText.trim()
-        : '';
-    if (projectionSummaryText) return projectionSummaryText;
-
-    const name = typeof metadata?.name === 'string' ? metadata.name.trim() : '';
-    if (name) return name;
-
-    return t('notifications.activity.defaultSessionTitle');
-}
 
 function summarizeReadyPreviewText(messages?: Message[]): string | null {
     const latestAssistantText = Array.isArray(messages)
@@ -79,7 +62,7 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
     includeReadyMessageText?: boolean;
     includeRequestMessageText?: boolean;
 }>): ActivityLocalNotificationContent {
-    const title = resolveSessionNotificationTitle(params.session);
+    const title = getSessionDisplayTitle(params.session) ?? t('notifications.activity.defaultSessionTitle');
     const baseData = {
         sessionId: params.event.sessionId,
         serverUrl: params.serverUrl,

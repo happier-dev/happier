@@ -20,10 +20,11 @@ vi.mock('@/track', () => ({
 }));
 
 const apiRequestMock = vi.hoisted(() => vi.fn());
+const apiEmitWithAckMock = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/api/session/apiSocket', () => ({
     apiSocket: {
         request: apiRequestMock,
-        emitWithAck: vi.fn(),
+        emitWithAck: apiEmitWithAckMock,
         send: vi.fn(),
         onMessage: vi.fn(),
         onStatusChange: vi.fn(),
@@ -65,6 +66,9 @@ vi.mock('@/activity/notifications/runtime/activityLocalNotificationBus', () => (
     notifyActivityReady: (...args: unknown[]) => notifyActivityReadyMock(...args),
 }));
 
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+
+import type { ApiUpdateContainer } from './api/types/apiTypes';
 import { clearActiveViewingSessionsForServerScopeReset, markSessionVisible } from './domains/session/activeViewingSession';
 import { storage } from './domains/state/storage';
 import type { Session } from './domains/state/storageTypes';
@@ -73,7 +77,9 @@ import type { NormalizedMessage } from './typesRaw';
 const initialStorageState = storage.getState();
 
 type SyncReadyNotificationTestAccess = {
-    notifyReadyProjectionAdvance: (sessionId: string, seq: number, sourceServerId?: string | null) => void;
+    handleUpdate: (update: ApiUpdateContainer) => Promise<void>;
+    credentials: AuthCredentials | null;
+    notifyReadyFromSocketProjection: (sessionId: string, seq: number, advancesUnreadProjection: boolean) => void;
     applyMessages: (sessionId: string, messages: NormalizedMessage[], options?: { notifyVoice?: boolean; notifyActivity?: boolean }) => unknown;
     markSessionTranscriptDeferred: (sessionId: string, marker: { updateType: 'new-message' | 'message-updated'; seq: number | null; messageId?: string }) => void;
     refreshSessionMessages: (sessionId: string) => Promise<void>;
@@ -138,7 +144,7 @@ function plainReadyApiMessage(seq: number) {
         createdAt: 1_000 + seq,
         updatedAt: 1_000 + seq,
         content: {
-            t: 'plain',
+            t: 'plain' as const,
             v: {
                 role: 'agent',
                 content: {
@@ -147,6 +153,17 @@ function plainReadyApiMessage(seq: number) {
                     data: { type: 'ready' },
                 },
             },
+        },
+    };
+}
+
+function readyProjectionUpdate(sessionId: string, readySeq: number): ApiUpdateContainer {
+    return {
+        id: `ready-projection-${readySeq}`,
+        seq: readySeq + 10,
+        createdAt: 1_000 + readySeq,
+        body: {
+            t: 'update-session', id: sessionId, latestReadyEventSeq: readySeq, latestReadyEventAt: 1_000 + readySeq,
         },
     };
 }
@@ -184,6 +201,7 @@ describe('Sync ready notification dedupe', () => {
         clearActiveViewingSessionsForServerScopeReset();
         storage.setState(initialStorageState, true);
         apiRequestMock.mockReset();
+        apiEmitWithAckMock.mockReset();
         voiceOnReadyMock.mockReset();
         voiceOnMessagesMock.mockReset();
         notifyActivityReadyMock.mockReset();
@@ -202,7 +220,7 @@ describe('Sync ready notification dedupe', () => {
         storage.getState().applySessions([createSession('s1')]);
         markSessionVisible('s1');
 
-        syncForTest.notifyReadyProjectionAdvance('s1', 2);
+        syncForTest.notifyReadyFromSocketProjection('s1', 2, true);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
         expect(voiceOnReadyMock).toHaveBeenNthCalledWith(1, 's1', []);
         expect(notifyActivityReadyMock).not.toHaveBeenCalled();
@@ -245,7 +263,7 @@ describe('Sync ready notification dedupe', () => {
         const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
         storage.getState().applySessions([createSession('s1')]);
 
-        syncForTest.notifyReadyProjectionAdvance('s1', 2);
+        syncForTest.notifyReadyFromSocketProjection('s1', 2, true);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
         expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
         expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's1', [], 2);
@@ -346,7 +364,7 @@ describe('Sync ready notification dedupe', () => {
         syncForTest.isForeground = true;
         markSessionVisible('s-race-a');
 
-        syncForTest.notifyReadyProjectionAdvance('s-race-a', 2);
+        syncForTest.notifyReadyFromSocketProjection('s-race-a', 2, true);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
         expect(notifyActivityReadyMock).not.toHaveBeenCalled();
 
@@ -380,7 +398,7 @@ describe('Sync ready notification dedupe', () => {
         expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
     });
 
-    it('notifies once when an in-flight fetchMessages applies a live ready event before its socket update-session arrives (Race B)', async () => {
+    it.each([false, true])('notifies once when HTTP applies a live Ready before the socket, with read cursor advanced = %s', async (advanceReadCursor) => {
         const { sync } = await import('./sync');
         const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
         storage.getState().applySessions([createSession('s-race-b', { seq: 2 })]);
@@ -402,16 +420,57 @@ describe('Sync ready notification dedupe', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
         ));
         await syncForTest.refreshSessionMessages('s-race-b');
+        expect(storage.getState().sessions['s-race-b'].latestReadyEventSeq).toBe(2);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
         expect(notifyActivityReadyMock).not.toHaveBeenCalled();
 
-        syncForTest.notifyReadyProjectionAdvance('s-race-b', 2);
+        syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
+        if (advanceReadCursor) {
+            apiEmitWithAckMock.mockResolvedValueOnce({ result: 'success', lastViewedSessionSeq: 2 });
+            await sync.markSessionViewed('s-race-b', { sessionSeq: 2 });
+            expect(storage.getState().sessions['s-race-b'].lastViewedSessionSeq).toBe(2);
+        }
+
+        const message = plainReadyApiMessage(2);
+        const messageUpdate = {
+            id: 'ready-message',
+            seq: 10,
+            createdAt: message.createdAt,
+            body: { t: 'new-message', sid: 's-race-b', message },
+        } satisfies ApiUpdateContainer;
+        await syncForTest.handleUpdate(messageUpdate);
+        await syncForTest.handleUpdate({
+            id: 'unrelated-projection', seq: 11, createdAt: message.createdAt,
+            body: { t: 'update-session', id: 's-race-b', active: true },
+        });
+        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+
+        const readyUpdate = readyProjectionUpdate('s-race-b', 2);
+        await syncForTest.handleUpdate(readyUpdate);
         expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
         expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
         expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's-race-b', [], 2);
 
-        syncForTest.notifyReadyProjectionAdvance('s-race-b', 2);
+        await syncForTest.handleUpdate(messageUpdate);
+        await syncForTest.handleUpdate(readyUpdate);
         expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('notifies once from a live socket Ready when a hidden session projection already has its sequence', async () => {
+        const { sync } = await import('./sync');
+        const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
+        storage.getState().applySessions([{ ...createSession('s-projected', { seq: 2 }), latestReadyEventSeq: 2 }]);
+        syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
+        syncForTest.encryption = { getSessionEncryption: () => null };
+
+        const readyUpdate = readyProjectionUpdate('s-projected', 2);
+        await syncForTest.handleUpdate(readyUpdate);
+        await syncForTest.handleUpdate(readyUpdate);
+
+        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
+        expect(notifyActivityReadyMock).toHaveBeenCalledWith('s-projected', [], 2);
+        expect(voiceOnReadyMock).not.toHaveBeenCalled();
+        expect(storage.getState().sessionMessages['s-projected']).toBeUndefined();
     });
 
     it('notifies immediately when a deferred hidden ready message is followed by opening the session before update-session arrives', async () => {
@@ -422,7 +481,7 @@ describe('Sync ready notification dedupe', () => {
         syncForTest.markSessionTranscriptDeferred('s-deferred', { updateType: 'new-message', seq: 2 });
         markSessionVisible('s-deferred');
 
-        syncForTest.notifyReadyProjectionAdvance('s-deferred', 2);
+        syncForTest.notifyReadyFromSocketProjection('s-deferred', 2, true);
         expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
         expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's-deferred', [], 2);
     });

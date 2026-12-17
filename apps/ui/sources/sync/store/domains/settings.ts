@@ -17,7 +17,13 @@ import {
     type AccountSettingsScope,
 } from '../../domains/settings/scope/accountSettingsScope';
 import { prepareAccountProfileScopeForActivation } from '../../domains/state/accountProfilePersistence';
-import { loadLocalSettings, loadSettings, saveLocalSettings, saveSettings } from '../../domains/state/persistence';
+import {
+    loadLocalSettings,
+    loadSettings,
+    saveLocalSettings,
+    saveSettings,
+    subscribeToBrowserLocalSettingsChanges,
+} from '../../domains/state/persistence';
 import { buildSessionListViewDataForCachedServer, buildSessionListViewDataForRenderableState } from './sessionListRenderableCommit';
 import {
     getActiveServerIdForSessionListCache,
@@ -28,6 +34,7 @@ import { areServerProfileIdentifiersEquivalent } from '../../domains/server/serv
 import { emitLocalSettingChangedEvents } from '@/track/settingsAnalytics/emitSettingChangedEvent';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import { setPreferredLanguageFromSettings } from '@/text/i18n';
+import { isTauriDesktop } from '@/utils/platform/tauri';
 
 import type { StoreGet, StoreSet } from './_shared';
 
@@ -145,6 +152,18 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
     const settings = settingsParse(rawSettings);
     safeSetPreferredLanguageFromSettings(settings.preferredLanguage);
     const localSettings = loadLocalSettings();
+    if (!isTauriDesktop()) {
+        subscribeToBrowserLocalSettingsChanges(() => {
+            const { localNotificationsEnabled } = loadLocalSettings();
+            set((state) => {
+                if (state.localSettings.localNotificationsEnabled === localNotificationsEnabled) return state;
+                return {
+                    ...state,
+                    localSettings: { ...state.localSettings, localNotificationsEnabled },
+                };
+            });
+        });
+    }
 
     return {
         settings,
