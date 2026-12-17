@@ -3034,7 +3034,7 @@ if [ "$requires_remote_workspace_preparation" -eq 1 ]; then
   if [ -n "$policy_uiAssetPreparation" ]; then
     remote_setup_script="${remote_setup_script%;} $(quote_remote "--ui-asset-preparation=$policy_uiAssetPreparation");"
   fi
-  # A focused test run's preparation does not queue either (owner ruling 2026-11-16).
+  # Focused UI assets prepare inline. Server renderer builds still need admission.
   if heavyweight_focused_test_class "$policy_heavyClass"; then
     remote_setup_script="${remote_setup_script%;} --focused-test"
     if [ -n "$policy_vitestConfig" ]; then

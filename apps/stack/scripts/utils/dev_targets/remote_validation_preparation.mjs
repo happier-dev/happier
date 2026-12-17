@@ -1,3 +1,4 @@
+import { exitWithCommandResult } from '../proc/proc.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withDependencyConsumption } from '../proc/dependency_refresh.mjs';
@@ -19,6 +20,8 @@ if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
       || error?.name === 'WorkspacePackageBuildError' || Array.isArray(error?.errors)) {
       console.error('[preferred-execution] If another lane’s uncommitted source caused this error, retry from a sparse lane worktree with hstack-exec --repo. See docs/testing.md#routed-development-worktrees.');
     }
-    throw error;
+    if (!error?.commandResult) throw error;
+    console.error(error.message);
+    exitWithCommandResult(error.commandResult);
   }
 }

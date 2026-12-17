@@ -42,6 +42,105 @@ function readOutputPublicationIdentity(paths) {
   });
 }
 
+test('Server preparation CLI returns a capacity refusal without starting the renderer', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-renderer-refusal-' });
+  const native = await installWorkspaceAdmissionProcessFixture(t, fixture.root);
+  const renderer = fixture.path('apps/server/scripts/preparePublicRendererAssets.mjs');
+  const started = fixture.path('unexpected-render');
+  mkdirSync(join(renderer, '..'), { recursive: true });
+  writeFileSync(renderer, `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(started)}, '');
+export async function preparePublicRendererAssets() {}
+`);
+  const insufficient = resolveHeavyweightMemoryFloorKiB('source-asset');
+  await native.setMemoryObservation({ availableMemoryKiB: insufficient, totalMemoryKiB: insufficient });
+  await assertNativeAdmissionIdle(native);
+  const result = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./remote_validation_preparation.mjs', import.meta.url)),
+    '--component-relative-dir=apps/server', '--validation-kind=source-test', '--focused-test',
+  ], { cwd: fixture.root, env: native.env, encoding: 'utf8' });
+  assert.equal(existsSync(started), false, result.stderr);
+  assert.match(result.stderr, /HSTACK_MEMORY_CAPACITY/);
+  assert.equal(result.status, 75, result.stderr);
+  await assertNativeAdmissionIdle(native);
+});
+
+test('Server preparation CLI preserves focused local placement and admitted renderer termination', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-renderer-terminal-' });
+  const native = await installWorkspaceAdmissionProcessFixture(t, fixture.root);
+  const renderer = fixture.path('apps/server/scripts/preparePublicRendererAssets.mjs');
+  const result = fixture.path('renderer.json');
+  mkdirSync(join(renderer, '..'), { recursive: true });
+  writeFileSync(renderer, `import { writeFileSync } from 'node:fs';
+import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
+export async function preparePublicRendererAssets() {
+  const { activeCount } = await requestAdmissionSample(${JSON.stringify(native.admissionRoot)});
+  writeFileSync(${JSON.stringify(result)}, JSON.stringify(activeCount));
+  if (activeCount) process.kill(process.pid, 'SIGTERM');
+}
+if (process.argv[1] === ${JSON.stringify(renderer)}) await preparePublicRendererAssets();
+`);
+  await assertNativeAdmissionIdle(native);
+  const run = env => spawnSync(process.execPath, [
+    fileURLToPath(new URL('./remote_validation_preparation.mjs', import.meta.url)),
+    '--component-relative-dir=apps/server', '--validation-kind=source-test', '--focused-test',
+  ], { cwd: fixture.root, env, encoding: 'utf8' });
+  const localEnv = { ...native.env, HAPPIER_HSTACK_EXECUTION: '1' };
+  delete localEnv.HAPPIER_DEV_TARGET_EXECUTION;
+  delete localEnv.HAPPIER_REMOTE_EXECUTION_ID;
+  // JS remote commands can carry the caller's environment inside remote custody.
+  const remote = run({ ...localEnv, HAPPIER_REMOTE_EXECUTION_ID: 'remote-renderer' });
+  assert.equal(readFileSync(result, 'utf8'), '1', remote.stderr);
+  assert.equal(remote.status, 143, remote.stderr);
+  assert.equal(remote.signal, null);
+  unlinkSync(result);
+  const local = run(localEnv);
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(readFileSync(result, 'utf8'), '0');
+  await assertNativeAdmissionIdle(native);
+});
+
+test('Server source renderers run under one real grant for ordinary and inherited focused preparation', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-renderer-admission-' });
+  const native = await installWorkspaceAdmissionProcessFixture(t, fixture.root);
+  const renderer = fixture.path('apps/server/scripts/preparePublicRendererAssets.mjs');
+  const result = fixture.path('renderer.json');
+  mkdirSync(join(renderer, '..'), { recursive: true });
+  // Observe the broker from the compiler boundary in the worker checkout.
+  writeFileSync(renderer, `import { writeFileSync } from 'node:fs';
+import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
+export async function preparePublicRendererAssets() {
+  const { activeCount } = await requestAdmissionSample(${JSON.stringify(native.admissionRoot)});
+  writeFileSync(${JSON.stringify(result)}, JSON.stringify({ activeCount, slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT }));
+}
+if (process.argv[1] === ${JSON.stringify(renderer)}) await preparePublicRendererAssets();
+`);
+  const options = { repoDir: fixture.root, componentRelativeDir: 'apps/server',
+    validationKind: 'source-test', focusedTest: true };
+  await assertNativeAdmissionIdle(native);
+  await prepareRemoteValidationWorkspace({ ...options, env: native.env });
+  assert.equal(JSON.parse(readFileSync(result, 'utf8')).activeCount, 1, 'ordinary renderer needs its own grant');
+  await assertNativeAdmissionIdle(native);
+  unlinkSync(result);
+  const source = `import { prepareRemoteValidationWorkspace } from ${JSON.stringify(new URL('./remote_validation_preparation.mjs', import.meta.url).href)};
+    await prepareRemoteValidationWorkspace(${JSON.stringify(options)});
+    const { readFileSync } = await import('node:fs');
+    const observed = JSON.parse(readFileSync(${JSON.stringify(result)}, 'utf8'));
+    if (observed.activeCount !== 1 || observed.slot !== process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT) process.exitCode = 1;`;
+  const phase = await runWorkspaceBuildAdmission({
+    cwd: fixture.root, env: native.env, admissionClass: 'focused-validation',
+    command: process.execPath, args: ['--input-type=module', '--eval', source], signal: t.signal,
+  });
+  assert.equal(phase.status, 0, 'exact renderer must reuse the enclosing phase grant');
+  await assertNativeAdmissionIdle(native);
+});
+
 test('UI source preparation launches zero unadmitted esbuild producers', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-prep-admission-' });
   const native = await installWorkspaceAdmissionProcessFixture(t, fixture.root);

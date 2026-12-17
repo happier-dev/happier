@@ -1,4 +1,4 @@
-import { withDependencyConsumption } from '../proc/dependency_refresh.mjs';
+import { resolveDependencyRefreshLockPath, waitForDependencyRefresh, withDependencyConsumption } from '../proc/dependency_refresh.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -131,6 +131,7 @@ export async function prepareRemoteValidationWorkspace({
   validationKind = 'runtime',
   requiredTools = '',
   preparationScope = '',
+  executionPlacement = 'remote',
   focusedTest = false,
   pairedUiAssets,
   vitestConfig,
@@ -163,10 +164,25 @@ export async function prepareRemoteValidationWorkspace({
     }
     const rendererPrep = join(componentDir, 'scripts/preparePublicRendererAssets.mjs');
     if (normalizedComponentPath === 'apps/server' && existsSync(rendererPrep)) {
-      await withDependencyConsumption({ installDir: repoDir, env, signal }, async () => {
-        const { preparePublicRendererAssets } = await import(pathToFileURL(rendererPrep).href);
-        await preparePublicRendererAssets({ projectDir: componentDir });
+      if (focusedTest && executionPlacement === 'local') {
+        await withDependencyConsumption({ installDir: repoDir, env, signal }, async () => {
+          const { preparePublicRendererAssets } = await import(pathToFileURL(rendererPrep).href);
+          await preparePublicRendererAssets({ projectDir: componentDir });
+        });
+        return { ok: true, built: [], skipped: ['workspace-source-test'] };
+      }
+      // Ordinary remote setup precedes payload admission. Use the existing
+      // package build grant and reader together; exact phases inherit their slot.
+      await waitForDependencyRefresh({ installDir: repoDir, env, signal });
+      const result = await runWorkspaceBuildAdmission({
+        command: process.execPath, args: [rendererPrep], cwd: repoDir, env, signal,
+        locks: [{ kind: 'dependency', installDir: repoDir, path: resolveDependencyRefreshLockPath(repoDir, env) }],
+        stdio: 'inherit',
       });
+      if (result.error) throw result.error;
+      if (result.status !== 0 || result.signal) {
+        throw Object.assign(new Error('Server renderer preparation failed'), { commandResult: result, exitCode: result.status, signal: result.signal });
+      }
     }
     return { ok: true, built: [], skipped: ['workspace-source-test'] };
   }
@@ -291,6 +307,9 @@ export async function runRemoteValidationPreparationCli() {
       validationKind: kind,
       preparationScope,
       focusedTest: process.argv.includes('--focused-test'),
+      // The local launcher and a selected --repo helper can be different revisions.
+      executionPlacement: env.HAPPIER_HSTACK_EXECUTION === '1' && env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
+        && !env.HAPPIER_REMOTE_EXECUTION_ID ? 'local' : 'remote',
       vitestConfig: process.argv.slice(2).find(value => value.startsWith('--vitest-config='))?.slice('--vitest-config='.length),
       uiAssetPreparation: process.argv.slice(2).find(value => value.startsWith('--ui-asset-preparation='))?.slice('--ui-asset-preparation='.length),
       requiredTools: process.argv.slice(2).find(value => value.startsWith('--required-tools='))?.slice('--required-tools='.length) ?? '',
