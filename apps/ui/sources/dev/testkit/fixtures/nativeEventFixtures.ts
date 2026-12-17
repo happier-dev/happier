@@ -1,4 +1,4 @@
-import type { LayoutChangeEvent, LayoutRectangle, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import type { GestureResponderEvent, LayoutChangeEvent, LayoutRectangle, NativeScrollEvent, NativeSyntheticEvent, NativeTouchEvent } from 'react-native';
 
 export type NativeGeometryEventFixtureOptions = Readonly<{
     target?: NativeSyntheticEvent<unknown>['target'];
@@ -55,4 +55,18 @@ export function createNativeScrollEvent(
     options: NativeGeometryEventFixtureOptions = {},
 ): NativeSyntheticEvent<NativeScrollEvent> {
     return createNativeGeometryEvent('scroll', nativeEvent, options);
+}
+
+export function createNativePressEvent({ locationX, locationY }: Pick<NativeTouchEvent, 'locationX' | 'locationY'>): GestureResponderEvent {
+    return createNativeGeometryEvent<NativeTouchEvent>('press', {
+        locationX,
+        locationY,
+        pageX: locationX,
+        pageY: locationY,
+        identifier: '0',
+        target: 'fixture',
+        timestamp: 0,
+        changedTouches: [],
+        touches: [],
+    }, {});
 }

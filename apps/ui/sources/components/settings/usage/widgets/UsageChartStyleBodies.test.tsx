@@ -10,6 +10,7 @@ import {
   type UsageQueryResultSlice,
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
+import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
 import { UsageChartPending, UsageCrewBody, UsagePlanetBody, UsageScoreBody } from './UsageChartStyleBodies';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -63,9 +64,12 @@ it.each([720, 390])('distinguishes known idle and unrecorded hours in Score exac
       const plot = screen.findByTestId(`${chartId}.plot`)!;
       const idleTick = screen.findByTestId(chartId)!.findAll(node => String(node.type) === 'Rect')[0]!;
       const { x, y, width: tickWidth, height: tickHeight } = idleTick.props;
-      await React.act(async () => plot.findByType(Pressable).props.onPress({
-        nativeEvent: { locationX: x + tickWidth / 2, locationY: y + tickHeight / 2 },
-      }));
+      const onPress = plot.findByType(Pressable).props.onPress;
+      if (!onPress) throw new Error('Score plot has no press handler');
+      await React.act(async () => onPress(createNativePressEvent({
+        locationX: x + tickWidth / 2,
+        locationY: y + tickHeight / 2,
+      })));
       expect(screen.findByTestId(`${chartId}.hour.0.0.1`)?.props.accessibilityLabel).toMatch(new RegExp(`: ${idle}$`));
     }
   } finally {
