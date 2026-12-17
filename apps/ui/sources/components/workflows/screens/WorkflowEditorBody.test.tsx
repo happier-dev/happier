@@ -4835,7 +4835,11 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         paneState.detailsAvailable = false;
         const harness = await loadHarness();
         const screen = await renderBody(harness, { onRunNow: () => {} });
-        const headerShown = () => (screen.findAll((node) => node.type === 'StackScreen').at(-1)?.props.options as { headerShown?: boolean } | undefined)?.headerShown;
+        const headerShown = () => {
+            // The navigation test boundary renders a custom host tag.
+            const screens = screen.findAll((node) => typeof node.type === 'string' && String(node.type) === 'StackScreen');
+            return (screens.at(-1)?.props.options as { headerShown?: boolean } | undefined)?.headerShown;
+        };
         expect(headerShown()).not.toBe(false);
         await screen.pressByTestIdAsync('workflow-editor-step-analyze-open');
         // One Back line on the page, naming the workflow, beside the step's pager and Test (lab io-agent 390).

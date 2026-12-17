@@ -1664,7 +1664,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                 sourceGenerationRef.current += 1;
                                 sourceIsCurrent = captureSourceGeneration();
                                 setAgentSession(null);
-                                setAgentDraft(null);
                                 setAgentSeedState((current) => ({ ...current, seed: null }));
                                 observedAgentRevisionRef.current = null;
                                 setHighlightedBlockIds(NO_HIGHLIGHTED_BLOCKS);
