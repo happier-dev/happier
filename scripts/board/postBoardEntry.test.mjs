@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from '../../apps/stack/scripts/utils/dev_targets/mutagen_ignore_paths.mjs';
-import { postBoardEntry } from './postBoardEntry.mjs';
+import { liveBoardArchives, postBoardEntry } from './postBoardEntry.mjs';
 
 const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
 const run = promisify(execFile);
@@ -109,6 +109,25 @@ test('the board keeps a bounded hour of complete pre-replace versions', async t 
   assert.ok(versions.some(version => version.equals(before)), 'keeps the byte-exact previous board');
   assert.ok(!versions.some(version => version.equals(first)), 'prunes the oldest board');
 });
+
+for (const rotateBefore of [undefined, '2026-10-31']) {
+  test(`outside loss after ${rotateBefore ? 'rotation' : 'posting'} retains the last intact backup`, async t => {
+    const intact = header + newPost + 'x'.repeat(1000) + '\n' + oldPost;
+    const { directory, board, entryFile } = await fixture(t, intact);
+    const backups = path.join(directory, '.board-backups', 'HANDOFF.md');
+    await postBoardEntry(board, entryFile, { rotateBefore });
+    await fs.writeFile(board, header + newPost);
+    await fs.writeFile(entryFile, '### 2026-10-31 13:00 UTC — Writer → Writer — ASK — added\nNew body.\n\n');
+    for (let post = 0; post < 122; post++) await postBoardEntry(board, entryFile);
+    await postBoardEntry(board, entryFile, { rotateBefore: '2026-11-01' });
+    await postBoardEntry(board, entryFile);
+    const files = await fs.readdir(backups);
+    assert.equal(files.length, 120);
+    const versions = await Promise.all(files.map(file => fs.readFile(path.join(backups, file), 'utf8')));
+    assert.ok(versions.includes(intact), 'retains the last pre-loss bytes even after new traffic exceeds their size');
+    assert.ok(!(await fs.readFile(board, 'utf8')).includes(oldPost), 'never restores history automatically');
+  });
+}
 
 test('a short backup write leaves the live board intact', async t => {
   const { board, entryFile } = await fixture(t);
@@ -655,6 +674,23 @@ test('screening stops at proven senders but follows unresolved actions into the 
     assert.ok((await fs.readFile(f.board, 'utf8')).includes(entry));
     assert.equal(archiveReads, recipient === 'LIVE' ? 0 : 1);
   }
+});
+
+test('recovered senders fill a gap even when an older live heading precedes the lookback', async t => {
+  const now = Date.now();
+  const heading = (time, sender) => `### ${utcHeading(time)} UTC — ${sender} → P03 ORCH — CLAIM — handoff\n\n`;
+  const old = now - 25 * 60 * 60_000;
+  const f = await fixture(t, header + heading(now - 60_000, 'WRITER') + heading(old, 'OLD'));
+  const recovered = 'board-archive/HANDOFF-recovered-2026-12-16T10-to-17T0754-p03.md';
+  await seed(f.directory, { [recovered]: heading(now - 120_000, 'RECENT') + heading(old, 'EXPIRED') });
+  assert.deepEqual(await liveBoardArchives(f.board, now - 72 * 60 * 60_000), [path.join(f.directory, recovered)]);
+  assert.deepEqual(await liveBoardArchives(f.board, 0), [], 'partial recoveries cannot suppress rolling verdicts');
+  const post = async name => {
+    await fs.writeFile(f.entryFile, `### ${utcHeading(now)} UTC — WRITER → ${name} (act) — ASK — refresh\nBody\n`);
+    await postBoardEntry(f.board, f.entryFile);
+  };
+  await post('RECENT');
+  await assert.rejects(post('EXPIRED'), /EXPIRED.*24 hours/s);
 });
 
 test('a board that covers the live window screens (act) addressees without reading rotation archives', async t => {

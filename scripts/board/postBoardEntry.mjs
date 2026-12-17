@@ -241,15 +241,27 @@ function laneReportVerdict(line) {
     .exec(line.replace(/^\uFEFF/u, '').replace(/^#+\s*/u, '').replace(/^status:?\s*/iu, ''))?.[1];
 }
 
-export async function liveBoardArchives(board, cutoff) {
+export async function liveBoardArchives(board, cutoff, { covered = false } = {}) {
   const directory = path.join(path.dirname(board), 'board-archive');
-  const prefix = `${path.basename(board, '.md')}-before-`;
+  const stem = path.basename(board, '.md');
+  const prefix = `${stem}-before-`;
   let files;
   try { files = await fs.readdir(directory); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   const cutoffDay = new Date(cutoff).toISOString().slice(0, 10);
-  return files.filter(file => file.startsWith(prefix) && file.endsWith('.md') && file.slice(prefix.length, prefix.length + 10) >= cutoffDay)
+  const archives = files.filter(file => !covered && file.startsWith(prefix) && file.endsWith('.md') && file.slice(prefix.length, prefix.length + 10) >= cutoffDay)
     .map(file => path.join(directory, file));
+  // Recovery can fill a hole inside the live window. Only a recent reconstruction
+  // can contain a recent post. The heading timestamp still decides liveness.
+  // The unbounded verdict-key lookup needs only original rotation archives.
+  if (cutoff > 0) {
+    for (const file of files) {
+      if (!file.startsWith(`${stem}-recovered-`) || !file.endsWith('.md')) continue;
+      const archive = path.join(directory, file);
+      if ((await fs.stat(archive)).mtimeMs >= cutoff) archives.push(archive);
+    }
+  }
+  return archives;
 }
 
 /** Known names come from existing sources only: report and lane-folder names on the report
@@ -300,7 +312,9 @@ async function inspectNames(board, headings, entries, actions) {
   let covered = false;
   const files = async function* () {
     yield board;
-    if (actions.length && !covered) yield* await liveBoardArchives(board, cutoff);
+    if (actions.length && (!covered || missingLive.size)) {
+      yield* await liveBoardArchives(board, cutoff, { covered });
+    }
     yield ARCHIVED_BOARD_PATH;
   };
   history: for await (const file of files()) {
@@ -435,17 +449,29 @@ function preserveHeadings(current, output) {
   }
 }
 
-async function savePreviousBoard(board, current, mode) {
+async function savePreviousBoard(board, current, mode, minimumLiveBytes) {
   const directory = path.join(path.dirname(board), '.board-backups', path.basename(board));
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const entries = await fs.readdir(directory);
-  const versions = entries.filter(name => /^\d{16}\.md$/u.test(name)).sort();
+  const versionName = /^\d{16}(?:-(\d+))?\.md$/u;
+  const versions = entries.filter(name => versionName.test(name)).sort();
+  const newest = versions.at(-1);
+  const stamp = Math.max(Date.now(), Number(newest?.slice(0, 16) ?? 0) + 1);
+  // Both sides of the final rename are valid, including an authorized rotation.
+  // Legacy versions only have the pre-write bytes available for comparison.
+  const recovery = 'before-shrink.md';
+  let reserved = entries.includes(recovery);
+  const expected = newest && (versionName.exec(newest)[1] ?? (await fs.stat(path.join(directory, newest))).size);
+  if (Number(expected) > current.length) {
+    await fs.rename(path.join(directory, newest), path.join(directory, recovery));
+    versions.pop();
+    reserved = true;
+  }
   // Only this board's writer makes these drafts, under the same lock.
-  const interrupted = entries.filter(name => /^\d{16}\.md\.draft$/u.test(name));
-  await Promise.all([...interrupted, ...versions.slice(0, Math.max(0, versions.length - PRE_REPLACE_VERSIONS + 1))]
+  const interrupted = entries.filter(name => name.endsWith('.draft') && versionName.test(name.slice(0, -6)));
+  await Promise.all([...interrupted, ...versions.slice(0, Math.max(0, versions.length - PRE_REPLACE_VERSIONS + 1 + Number(reserved)))]
     .map(name => fs.rm(path.join(directory, name))));
-  const stamp = Math.max(Date.now(), Number(versions.at(-1)?.slice(0, 16) ?? 0) + 1);
-  const version = path.join(directory, `${String(stamp).padStart(16, '0')}.md`);
+  const version = path.join(directory, `${String(stamp).padStart(16, '0')}-${minimumLiveBytes}.md`);
   const temporary = `${version}.draft`;
   try {
     await fs.writeFile(temporary, current, { flag: 'wx', mode });
@@ -480,7 +506,7 @@ async function replaceBoard(board, { current, observed }, candidate, mode, minim
     const verified = await fs.readFile(temporary);
     if (!verified.equals(candidate)) throw new Error('Board byte verification failed; board was not replaced');
     await fs.chmod(temporary, mode);
-    await savePreviousBoard(board, current, mode);
+    await savePreviousBoard(board, current, mode, Math.min(current.length, candidate.length));
     // Detect an outside writer without reading the board again under the lock.
     if (boardVersion(await fs.stat(board, { bigint: true })) !== boardVersion(observed)) {
       throw new Error('Board changed outside the lock; refusing a stale replacement');
