@@ -30,7 +30,10 @@ export function resolveAgentInputControlLines(params: Readonly<{
         header: pinned.filter(control => control.line === 'header').map(control => control.id),
         primary: row.filter(control => params.singleRow || control.line === 'primary').map(control => control.id),
         secondary: params.singleRow ? [] : row.filter(control => control.line === 'secondary').map(control => control.id),
-        collapsed: resolved.overflow.map(control => control.id),
+        collapsed: resolved.ordered.filter(control => {
+            const placement = resolved.effectivePlacements[control.id];
+            return placement === 'overflow' || (placement === 'pinned' && control.menu?.showWhenPinned === true);
+        }).map(control => control.id),
         accessories: resolved.pinned.filter(control => control.slot === 'fieldAccessory').map(control => control.id),
         hidden: resolved.hidden.map(control => control.id),
         effectivePlacements: resolved.effectivePlacements,

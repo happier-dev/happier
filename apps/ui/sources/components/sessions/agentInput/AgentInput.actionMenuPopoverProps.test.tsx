@@ -48,7 +48,8 @@ vi.mock('@expo/vector-icons', () => ({
 }));
 vi.mock('@/text', async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
+        return createTextModuleMock({ translate: (key, params) => key === 'workflows.triggers.summary.weekdaysAt'
+            ? `Weekdays at ${params?.time}` : key });
 });
 vi.mock('@/modal', async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -1046,6 +1047,38 @@ describe('AgentInput (action menu popover props)', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('retains the chosen Section and schedule as values in the plus menu', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const { createNewSessionTriggersActionChip } = await import('../new/components/NewSessionTriggersActionChip');
+        const { createNewSessionOrganizationPlacementActionChips } =
+            await import('../new/organization/newSessionOrganizationPlacementActionChips');
+        const address = { serverId: 'home-a', sectionId: 'section-hotfix' };
+        const organization = createNewSessionOrganizationPlacementActionChips({
+            enabled: true, sectionAddress: address, tagIds: [], tags: [], iconColor: '#fff',
+            sections: [{ address, sortKey: 'a0', display: { status: 'available', value: { name: 'Hotfixes', icon: 'rocket' } } }],
+            onSectionSelect: () => {}, onTagToggle: () => {},
+        });
+        const automation = createNewSessionTriggersActionChip({
+            initialTriggers: [], onInitialTriggersChange: () => {}, machineId: null, serverId: null,
+            newSessionAutomation: {
+                availability: 'available', readPrompt: () => '', openEditor: () => null,
+                triggers: [{ clientId: 'weekdays-1042', definition: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'cron', scheduleExpr: '42 10 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } } }],
+            },
+        });
+        const screen = await renderScreen(<AgentInput value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+            extraActionChips={[...organization, automation]} />);
+        expect(screen.findByTestId('new-session-organization-folder-chip')).toBeTruthy();
+        expect(screen.findByTestId('new-session-triggers-chip')).toBeTruthy();
+        await screen.pressByTestIdAsync('agent-input-action-menu-button');
+        expect(getCapturedActionMenuActions()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'organization-folder', value: 'Hotfixes' }),
+            expect.objectContaining({ id: automation.key, value: expect.stringContaining('10:42') }),
+        ]));
+        await screen.unmount();
     });
 
     it('routes an overflow resume through the shared content popover beside its + menu row', async () => {

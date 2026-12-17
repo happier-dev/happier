@@ -14,6 +14,8 @@ export type AgentInputControlMenuMetadata = Readonly<{
     disclosure?: boolean;
     /** The control's one + menu group; undeclared is `controls`. */
     group?: AgentInputControlMenuGroup;
+    /** The row, including its current value, also appears while the chip is pinned. */
+    showWhenPinned?: boolean;
 }>;
 
 export type AgentInputControlPlacement = Readonly<{
@@ -107,7 +109,7 @@ export type AgentInputResolvedControlLines = Readonly<{
     header: readonly string[];
     primary: readonly string[];
     secondary: readonly string[];
-    /** Effective overflow, retained at the existing + menu boundary. */
+    /** The + menu IDs in placement order, including pinned controls with a retained row. */
     collapsed: readonly string[];
     accessories: readonly string[];
     hidden: readonly string[];

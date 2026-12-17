@@ -15,7 +15,8 @@ function listingPlacement(
 
 export function getNewSessionOrganizationActionChipPlacement(id: 'organization' | 'tags', options?: Readonly<{ chosen?: boolean }>): AgentInputControlPlacement {
     return id === 'organization'
-        ? listingPlacement(id, t('sessionsList.sectionTitle'), 'list', options?.chosen === true)
+        ? { ...listingPlacement(id, t('sessionsList.sectionTitle'), 'list', options?.chosen === true),
+            menu: { group: 'listing', showWhenPinned: true } }
         : listingPlacement(id, t('sessionTags.title'), 'tag', options?.chosen === true);
 }
 
@@ -27,5 +28,5 @@ export function getNewSessionSpaceActionChipPlacement(options?: Readonly<{ chose
 
 export function getNewSessionTriggersActionChipPlacement(options?: Readonly<{ chosen?: boolean }>): AgentInputControlPlacement {
     return { id: `automation:${NEW_SESSION_TRIGGERS_CHIP_KEY}`, title: t('workflows.triggers.section.title'), icon: 'lightning',
-        menu: { group: 'start' }, defaultPlacement: 'auto', hasContent: options?.chosen === true };
+        menu: { group: 'start', showWhenPinned: true }, defaultPlacement: 'auto', hasContent: options?.chosen === true };
 }
