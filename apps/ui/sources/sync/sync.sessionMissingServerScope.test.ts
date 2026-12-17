@@ -4682,7 +4682,12 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 holdRecorded: false, holdFailure: 'metadata_privacy_upgrade_required' });
             return;
         }
-        if (scenario === 'stale' || scenario === 'self') {
+        if (scenario === 'stale') {
+            expect(effects).toEqual([]);
+            expect(result).toMatchObject({ success: false, ok: false, errorCode: 'action_account_scope_changed' });
+            return;
+        }
+        if (scenario === 'self') {
             expect(effects).toEqual([]);
             expect(result).toMatchObject({ success: false, code: 'session_stop_control_unavailable' });
             return;
