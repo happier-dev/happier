@@ -120,24 +120,14 @@ export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
             if (grant.accountId) ownerControlled.add(ownershipKey(grant.artifactId, 'account', grant.accountId));
         }
     }
-    // A Home Artifact from an encrypted Account cannot be supplied as prepared Machine content.
-    const plainOwnerIds = new Set(inputs.flatMap(({ reference, preserveOwnerMode }) => {
-        if (!preserveOwnerMode) return [];
-        const read = reads.get(reference.contentArtifactId);
-        return read?.ok && read.artifact.encryptionMode === 'plain' ? [read.artifact.ownerAccountId] : [];
-    }));
-    const plainOwners = new Set<string>();
-    for (const ids of portableQueryChunks({ values: [...plainOwnerIds], bindingsPerValue: 1, fixedBindings: 1 })) {
-        const accounts = await tx.account.findMany({ where: { id: { in: [...ids] }, encryptionMode: 'plain' }, select: { id: true } });
-        for (const account of accounts) plainOwners.add(account.id);
-    }
     return inputs.map(({ reference, owner, expectedStoredKind, access = 'write', pendingDeploy, preserveOwnerMode }) => {
         const read = reads.get(reference.contentArtifactId);
         if (!read?.ok) return deploymentFailure('deployment_content_unavailable');
         const authorityFailure = projectDeploymentStoredContentAuthority(read.artifact, owner, expectedStoredKind, access,
             ownerControlled.has(ownershipKey(read.artifact.id, owner.kind, owner.kind === 'team' ? owner.teamId : owner.accountId)));
         if (authorityFailure) return authorityFailure;
-        if (preserveOwnerMode && read.artifact.encryptionMode === 'plain' && !plainOwners.has(read.artifact.ownerAccountId)) {
+        // A Home Artifact from an encrypted Account cannot be supplied as prepared Machine content.
+        if (preserveOwnerMode && read.artifact.encryptionMode === 'plain' && read.artifact.ownerEncryptionMode !== 'plain') {
             return deploymentFailure('deployment_content_unavailable');
         }
         if (pendingDeploy && (read.artifact.encryptionMode === 'plain') !== (pendingDeploy.t === 'plain')) {

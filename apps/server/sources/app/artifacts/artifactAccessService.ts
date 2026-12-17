@@ -414,6 +414,7 @@ export interface ArtifactForCaller {
     sharedTeamIds?: readonly string[];
     sharedWithTeamScope?: ResourceTeamShareScopeV1;
     encryptionMode: "plain" | "e2ee";
+    ownerEncryptionMode?: "plain" | "e2ee";
     header: Uint8Array<ArrayBuffer>;
     body: Uint8Array<ArrayBuffer>;
     headerVersion: number;
@@ -723,7 +724,13 @@ function projectArtifactHeaderForRecipient(row: Prisma.ArtifactGetPayload<{ sele
     actorAccountId: string, access: ArtifactAccess, recipientReadiness?: AccountRecipientEnvelopeReadiness,
     currentRecipient?: CurrentAccountResourceRecipient): ArtifactHeaderReadResult {
     const projected = projectArtifactRecipientHeader(row, actorAccountId, access, recipientReadiness, currentRecipient);
-    return projected.ok ? { ok: true, artifact: { ...projected.artifact, ownerDisplayName: resolveAccountDisplayLabelV1(row.account) } } : projected;
+    if (!projected.ok) return projected;
+    const ownerMode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
+    return { ok: true, artifact: {
+        ...projected.artifact,
+        ownerDisplayName: resolveAccountDisplayLabelV1(row.account),
+        ...(ownerMode.status === 'ready' ? { ownerEncryptionMode: ownerMode.mode } : {}),
+    } };
 }
 
 /** A fenced write consumes the editor grant and validates the caller's key against the captured header. */
