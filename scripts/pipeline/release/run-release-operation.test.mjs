@@ -881,11 +881,11 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       }
     }
   });
-  await t.test('server and stack Darwin signing skips Yarn while CLI smoke and desktop finalization have it', async () => {
+  await t.test('Darwin archive signing enables Yarn and selects the required control dependencies', async () => {
     const job = workflow.jobs.release_node_darwin;
-    for (const [id, needsYarn] of [
-      ['server:sign-darwin', false], ['stack:sign-darwin', false],
-      ['cli:sign-darwin', true], ['desktop:finalize-darwin-aarch64', true],
+    for (const [id, profile] of [
+      ['server:sign-darwin', 'runtime'], ['stack:sign-darwin', 'runtime'],
+      ['cli:sign-darwin', 'binary'], ['desktop:finalize-darwin-aarch64', undefined],
     ]) {
       const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find((node) => node.id === id)], {
         repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha, ciRunId: '21',
@@ -896,10 +896,9 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       for (const action of ['enable-corepack-yarn', 'install-yarn-dependencies']) {
         const step = job.steps.find(({ uses }) => uses?.endsWith(action));
         assert.ok(step);
-        assert.equal(!step.if || Boolean(evaluate(step.if, inputs, {}, {}, steps)), needsYarn, `${id} / ${action}`);
+        assert.ok(!step.if || Boolean(evaluate(step.if, inputs, {}, {}, steps)), `${id} / ${action}`);
       }
-      if (!needsYarn) assert.equal(signingDependencyProfile(id), undefined, `${id} installs in its control tree`);
-      if (id === 'cli:sign-darwin') assert.equal(signingDependencyProfile(id), 'binary');
+      assert.equal(signingDependencyProfile(id), profile, `${id} control dependencies`);
     }
   });
   await t.test('release notes and the detached iOS coordinator skip Yarn while mobile submission and publication keep it', async () => {
