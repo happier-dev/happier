@@ -204,6 +204,76 @@ function reviewDetailResponse(artifact: DecryptedArtifact) {
 }
 
 describe('Artifact composed view reads', () => {
+    it('publishes the addressed Artifact record while reading without carrying its editor commands', async () => {
+        const id = 'side-chat-record';
+        const body = 'The shared garden keeps two cedar trees.';
+        const title = 'Shared garden';
+        const saved: Extract<DecryptedArtifact, { isDecrypted: true }> = {
+            id, title, header: { kind: 'markdown', title }, isDecrypted: true, body,
+            storageMode: 'plain', ownerAccountId: 'reader-owner', access: 'owner',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        };
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'addressed', serverUrl: 'https://addressed-artifact-record.test', accountId: 'reader-owner', currentAccount: true },
+                { key: 'active', serverUrl: 'https://active-artifact-record.test', accountId: 'active-owner', currentAccount: true },
+            ],
+            route: request => {
+                if (request.home === 'addressed' && request.method === 'GET' && request.path === `/v1/artifacts/${id}`) {
+                    return Response.json(createPlainArtifactHttpFixture(saved, 'reader-owner'));
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+            },
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const activeScope = { serverId: served.homes.active!.id, accountId: 'active-owner' };
+        const addressedScope = { serverId: served.homes.addressed!.id, accountId: 'reader-owner' };
+        getStorage().getState().addArtifact({ ...saved, sourceServerId: activeScope.serverId, ownerAccountId: activeScope.accountId,
+            title: 'Private garden', header: { kind: 'markdown', title: 'Private garden' }, body: 'Notes from the active Home.' });
+
+        const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
+        const Wrapper = await createMountedCurrentUiContextWrapper({ withCurrentUiActionPort: false });
+        let context: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReadContext() { context = useOptionalCurrentUiContextReader(); return null; }
+        const tree = (edit: boolean) => <CurrentRouteLocationProvider value={{
+            pathname: edit ? `/artifacts/edit/${id}` : `/artifacts/${id}`, params: reviewDestinationNavigation.params,
+        }}><Wrapper><ReadContext />{edit ? <EditArtifactScreen /> : <ArtifactDetailScreen />}</Wrapper></CurrentRouteLocationProvider>;
+
+        reviewDestinationNavigation.params = { id, serverId: addressedScope.serverId };
+        const record = { kind: 'artifact', id };
+        const screen = await renderScreen(tree(true));
+        const current = context as ReturnType<typeof useOptionalCurrentUiContextReader>;
+        try {
+            if (!current) throw new Error('Expected the mounted context reader');
+            await waitForHomeGovernance(() => expect(current.readCurrentUiContext(record, addressedScope)?.commands
+                .some(command => command.title === 'common.edit')).toBe(true));
+            expect(current.readCurrentRecordRef?.(activeScope)).toBeNull();
+
+            await screen.update(tree(false));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(body));
+            expect(current.readCurrentRecordRef?.(addressedScope), 'the opened reader supplies the Switcher record').toEqual(record);
+            expect(current.readCurrentRecordRef?.(activeScope)).toBeNull();
+            const read = current.readCurrentUiContext(record, addressedScope);
+            expect(read).toMatchObject({ entity: { kind: 'artifact', label: title }, commands: [] });
+            expect(JSON.stringify(read)).not.toContain(body);
+
+            reviewDestinationNavigation.params = { id };
+            await screen.update(tree(false));
+            expect(screen.getTextContent()).toContain('Notes from the active Home.');
+            expect(current.readCurrentRecordRef?.(addressedScope)).toBeNull();
+            expect(current.readCurrentUiContext(record, activeScope)).toMatchObject({
+                entity: { kind: 'artifact', label: 'Private garden' }, commands: [],
+            });
+        } finally {
+            await screen.unmount();
+        }
+        expect(current?.readCurrentRecordRef?.(activeScope)).toBeNull();
+    });
+
     it('bounds the bodies of 50 closed Artifacts and reads an evicted body only on reopen', async () => {
         const ids = Array.from({ length: 50 }, (_, index) => `retention-doc-${String(index).padStart(2, '0')}`);
         const body = (id: string) => `Document text for ${id}`;

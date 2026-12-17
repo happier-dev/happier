@@ -4,6 +4,8 @@ import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointe
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { Redirect, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -17,8 +19,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { artifactEditRoute } from './artifactViewRoute';
 import { ArtifactBodyReadFailure } from './ArtifactBodyReadFailure';
 
@@ -136,6 +138,22 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const collaboration = useDocCollaboration(artifact, operations.canEdit, addressedScope);
     const activeScope = useActiveServerAccountScope();
     const scope = addressedScope ?? activeScope;
+    // The full page is the foreground reader. The collection owns context while its preview sits beside the list.
+    const opened = props.presentation === 'page' && body.state === 'ready' && artifact?.isDecrypted ? artifact : null;
+    const artifactId = opened?.id;
+    const title = opened?.title;
+    const sourceServerId = opened?.sourceServerId;
+    const mountedContext = React.useMemo<CurrentUiContextMountedEnrichment | null>(() => {
+        if (!artifactId) return null;
+        const recordScope = addressedScope ?? (sourceServerId ? selectActiveServerAccountScopeForServer(activeScope, sourceServerId) : activeScope);
+        if (!recordScope) return null;
+        return {
+            recordRef: { kind: 'artifact', id: artifactId },
+            recordScope,
+            entity: { kind: 'artifact', label: title || t('artifacts.untitled') },
+        };
+    }, [activeScope, addressedScope, artifactId, sourceServerId, title]);
+    usePublishCurrentUiContext(mountedContext);
     const menuKey = collaboration && scope ? JSON.stringify([scope.serverId, scope.accountId, props.artifactId]) : null;
     const [threadMenu, setThreadMenu] = React.useState<Readonly<{ key: string | null; open: boolean }>>({ key: null, open: false });
     const onThreadMenuOpenChange = React.useCallback((open: boolean) => setThreadMenu({ key: menuKey, open }), [menuKey]);
