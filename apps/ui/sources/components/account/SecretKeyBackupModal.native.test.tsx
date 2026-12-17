@@ -12,7 +12,7 @@ const platform = vi.hoisted(() => ({
         return choices[this.OS] ?? choices.native ?? choices.default;
     },
 }));
-const sharing = vi.hoisted(() => ({ available: true, failed: false, observed: vi.fn() }));
+const sharing = vi.hoisted(() => ({ available: true, failed: false, canceled: false, observed: vi.fn(), saved: vi.fn() }));
 // iOS hands the cache file to the system Share sheet (RN Share); Android and others use their own SDK boundary.
 installAccountCommonModuleMocks({
     reactNative: async () => ({
@@ -24,7 +24,7 @@ installAccountCommonModuleMocks({
             share: async ({ url }: { url: string }) => {
                 await sharing.observed(url, undefined, undefined);
                 if (sharing.failed) throw new Error('native_share_failed');
-                return { action: 'sharedAction' };
+                return { action: sharing.canceled ? 'dismissedAction' : 'sharedAction' };
             },
         },
     }),
@@ -46,6 +46,11 @@ vi.mock('expo-sharing', () => ({
 vi.mock('expo-modules-core', async (importOriginal) => ({
     ...await importOriginal<typeof import('expo-modules-core')>(),
     requireOptionalNativeModule: (name: string) => name === 'HappierFileActions' ? {
+        saveFile: async (uri: string, name: string) => {
+            await sharing.saved(uri, name);
+            if (sharing.failed) throw new Error('native_save_failed');
+            return { canceled: sharing.canceled };
+        },
         shareFile: async (uri: string, name: string, mimeType?: string) => {
             await sharing.observed(uri, name, mimeType);
             if (sharing.failed) throw new Error('native_share_failed');
@@ -60,6 +65,8 @@ afterEach(() => {
     fs.files.clear();
     vi.clearAllMocks();
     sharing.observed.mockReset();
+    sharing.saved.mockReset();
+    sharing.canceled = false;
     sharing.available = true;
     sharing.failed = false;
     platform.OS = 'ios';
@@ -67,41 +74,52 @@ afterEach(() => {
 
 // Synthetic recovery material only; no persisted credentials enter this test.
 const syntheticKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-async function shareSyntheticKey() {
+async function exportSyntheticKey() {
     const screen = await renderScreen(<SecretKeyBackupModal secret={syntheticKey} onClose={vi.fn()} />);
     await screen.pressByTestIdAsync('recovery-key-download');
     // RoundButton's onPress intentionally returns synchronously; wait for the real
     // disclosure's SDK/presentation result before clearing the filesystem boundary.
-    await vi.waitFor(() => expect(sharing.observed.mock.calls.length + vi.mocked(Modal.alert).mock.calls.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(sharing.observed.mock.calls.length + sharing.saved.mock.calls.length + vi.mocked(Modal.alert).mock.calls.length).toBeGreaterThan(0));
     await flushHookEffects();
 }
 
 describe('Recovery key native disclosure', () => {
-    it.each(['ios', 'android'] as const)('preserves the %s recipient custody of the plaintext backup', async (os) => {
+    it.each(['ios', 'android'] as const)('cleans the staging copy after the %s backup is delivered', async (os) => {
         platform.OS = os;
-        sharing.observed.mockImplementation((uri: string, name?: string, mimeType?: string) => {
+        const handoff = os === 'android' ? sharing.saved : sharing.observed;
+        const otherHandoff = os === 'android' ? sharing.observed : sharing.saved;
+        const delivered: string[] = [];
+        handoff.mockImplementation((uri: string) => {
             expect(fs.close).toHaveBeenCalledWith(uri);
-            expect(new TextDecoder().decode(new Uint8Array(fs.files.get(uri)!))).toBe(`${formatRecoveryKeyForDisplay(syntheticKey)}\n`);
-            // The iOS Share sheet infers the type from the file; the SDK boundaries carry it explicitly.
-            expect(mimeType).toBe(os === 'ios' ? undefined : 'text/plain');
+            delivered.push(new TextDecoder().decode(new Uint8Array(fs.files.get(uri)!)));
         });
-        await shareSyntheticKey();
-        expect(sharing.observed).toHaveBeenCalledOnce();
-        if (os === 'android') expect(sharing.observed.mock.calls[0][1]).toBe('happier-recovery-key.txt');
+        await exportSyntheticKey();
+        expect(handoff, `${os} must complete the backup through its platform handoff`).toHaveBeenCalledOnce();
+        expect(otherHandoff).not.toHaveBeenCalled();
+        expect(delivered).toEqual([`${formatRecoveryKeyForDisplay(syntheticKey)}\n`]);
+        if (os === 'android') expect(sharing.saved.mock.calls[0][1]).toBe('happier-recovery-key.txt');
+        await vi.waitFor(() => expect(fs.files.size).toBe(0));
         expect(Modal.alert).not.toHaveBeenCalled();
-        expect(fs.files.size).toBe(os === 'android' ? 1 : 0);
-        expect(sharing.observed.mock.calls[0][0]).toContain('/happier-downloads/');
     });
     it.each(['ios', 'android'] as const)('cleans a rejected %s disclosure and preserves the error UI', async (os) => {
         platform.OS = os;
         sharing.failed = true;
-        await shareSyntheticKey();
+        await exportSyntheticKey();
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyCopyFailed'));
         expect(fs.files.size).toBe(0);
-        expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyCopyFailed');
+    });
+    it.each(['ios', 'android'] as const)('cleans the staging copy when the %s destination chooser is dismissed', async (os) => {
+        platform.OS = os;
+        sharing.canceled = true;
+        await exportSyntheticKey();
+        const handoff = os === 'android' ? sharing.saved : sharing.observed;
+        expect(handoff, `${os} must reach the destination chooser before dismissing it`).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyCopyFailed'));
+        expect(fs.files.size).toBe(0);
     });
     it('cleans an unavailable iOS disclosure and preserves the error UI', async () => {
         sharing.available = false;
-        await shareSyntheticKey();
+        await exportSyntheticKey();
         expect(fs.files.size).toBe(0);
         expect(sharing.observed).not.toHaveBeenCalled();
         expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyCopyFailed');

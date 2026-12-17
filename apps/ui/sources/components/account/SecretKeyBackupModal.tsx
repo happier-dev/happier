@@ -15,7 +15,7 @@ import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { Icon } from '@/components/ui/icons/Icon';
 import { downloadWebFile } from '@/sync/runtime/files/downloadWebFile';
-import { createNativeCacheFileSink, shareNativeCacheFile } from '@/sync/runtime/files/nativeCacheFileSink';
+import { shareNativeDownload } from '@/sync/runtime/files/nativeCacheFileSink';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 
@@ -105,23 +105,12 @@ export function SecretKeyBackupModal(props: Props) {
                 downloadWebFile(new Blob([contents], { type: 'text/plain;charset=utf-8' }), 'happier-recovery-key.txt', async () => {});
                 return;
             }
-            const sink = await createNativeCacheFileSink({
-                directoryName: 'happier-downloads',
-                fileName: 'happier-recovery-key.txt',
-            });
-            if (!sink.ok) throw new Error(sink.error);
-            let retainCacheFile = false;
-            try {
-                await sink.writeBytes(new TextEncoder().encode(contents));
-                await sink.close();
-                const result = await shareNativeCacheFile({
-                    fileUri: sink.fileUri, name: 'happier-recovery-key.txt', mimeType: 'text/plain',
-                });
-                if (result.status !== 'shared') throw new Error('sharing_unavailable');
-                retainCacheFile = result.retainCacheFile;
-            } finally {
-                if (!retainCacheFile) await sink.cleanup();
-            }
+            const result = await shareNativeDownload({
+                name: 'happier-recovery-key.txt',
+                mimeType: 'text/plain',
+                action: 'save',
+            }, sink => sink.writeBytes(new TextEncoder().encode(contents)));
+            if (result.status !== 'shared') throw new Error('sharing_unavailable');
         } catch {
             Modal.alert(t('common.error'), t('settingsAccount.secretKeyCopyFailed'));
         }
