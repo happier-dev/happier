@@ -8513,6 +8513,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         connectedServiceSwitchUnavailable: {
             startFreshAction: 'Comença de nou amb el nou compte',
         },
+        startTargetChanged: "La destinació d’inici ha canviat. Revisa-la i torna a prémer Inicia.",
         startingSession: 'Iniciant la sessió...',
         startNewSessionInFolder: 'Nova sessió aquí',
         noMachineSelected: 'Si us plau, selecciona una màquina per iniciar la sessió',

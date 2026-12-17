@@ -9364,6 +9364,7 @@ localTailscale: {
       `ディレクトリ ${directory} は存在しません。作成しますか？`,
     sessionStarted: "セッションが開始されました",
     sessionStartedMessage: "セッションが正常に開始されました。",
+    startTargetChanged: "起動先が変更されました。確認して、もう一度「開始」を押してください。",
     startingSession: "セッションを開始中...",
     startNewSessionInFolder: "このフォルダで新しいセッション",
     failedToStart:

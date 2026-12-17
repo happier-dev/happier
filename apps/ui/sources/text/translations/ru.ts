@@ -8826,6 +8826,7 @@ export const ru: TranslationStructure = {
     connectedServiceSwitchUnavailable: {
       startFreshAction: "Начать заново под новой учётной записью",
     },
+    startTargetChanged: "Цель запуска изменилась. Проверьте её и снова нажмите «Запустить».",
     startingSession: "Запуск сессии...",
     startNewSessionInFolder: "Новая сессия здесь",
     noMachineSelected: "Пожалуйста, выберите машину для запуска сессии",

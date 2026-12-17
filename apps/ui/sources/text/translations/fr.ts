@@ -8906,6 +8906,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     connectedServiceSwitchUnavailable: {
       startFreshAction: "Repartir de zéro sous le nouveau compte",
     },
+    startTargetChanged: "La cible de lancement a changé. Vérifiez-la et appuyez de nouveau sur Démarrer.",
     startingSession: "Démarrage de la session…",
     startNewSessionInFolder: "Nouvelle session ici",
     noMachineSelected:

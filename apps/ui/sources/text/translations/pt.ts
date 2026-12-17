@@ -9191,6 +9191,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     connectedServiceSwitchUnavailable: {
       startFreshAction: "Começar do zero na nova conta",
     },
+    startTargetChanged: "O destino de arranque mudou. Revê-o e carrega novamente em Iniciar.",
     startingSession: "Iniciando sessão...",
     startNewSessionInFolder: "Nova sessão aqui",
     noMachineSelected: "Por favor, selecione uma máquina para iniciar a sessão",

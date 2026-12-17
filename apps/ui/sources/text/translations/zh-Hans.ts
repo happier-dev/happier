@@ -8753,6 +8753,7 @@ export const zhHans: TranslationStructure = {
       `目录 ${directory} 不存在。您要创建它吗？`,
     sessionStarted: "会话已启动",
     sessionStartedMessage: "会话已成功启动。",
+    startTargetChanged: "启动目标已更改。请检查目标，然后再次按下“启动”。",
     startingSession: "正在启动会话...",
     startNewSessionInFolder: "在此文件夹中启动新会话",
     failedToStart: "无法启动会话。请重试，或检查所选机器和会话设置。",

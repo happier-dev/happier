@@ -7497,6 +7497,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 	        createDirectoryConfirm: ({ directory }: { directory: string }) => `目錄 ${directory} 不存在。您要建立它嗎？`,
 	        sessionStarted: '工作階段已啟動',
         sessionStartedMessage: '工作階段已成功啟動。',
+        startTargetChanged: "啟動目標已變更。請確認目標，然後再次按下「啟動」。",
         startingSession: '正在啟動工作階段...',
         startNewSessionInFolder: '在此資料夾中啟動新工作階段',
         failedToStart: '無法啟動工作階段。請重試，或檢查所選機器和工作階段設定。',

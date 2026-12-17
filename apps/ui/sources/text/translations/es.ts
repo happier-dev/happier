@@ -9085,6 +9085,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     connectedServiceSwitchUnavailable: {
       startFreshAction: "Empezar de cero con la nueva cuenta",
     },
+    startTargetChanged: "El destino de inicio ha cambiado. Revísalo y vuelve a pulsar Iniciar.",
     startingSession: "Iniciando sesión...",
     startNewSessionInFolder: "Nueva sesión aquí",
     noMachineSelected:

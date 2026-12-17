@@ -9282,6 +9282,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       `La directory ${directory} non esiste. Vuoi crearla?`,
     sessionStarted: "Sessione avviata",
     sessionStartedMessage: "La sessione è stata avviata con successo.",
+    startTargetChanged: "La destinazione di avvio è cambiata. Controllala e premi di nuovo Avvia.",
     startingSession: "Avvio sessione...",
     startNewSessionInFolder: "Nuova sessione qui",
     failedToStart:

@@ -8927,6 +8927,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     connectedServiceSwitchUnavailable: {
       startFreshAction: "Zacznij od nowa na nowym koncie",
     },
+    startTargetChanged: "Cel uruchomienia się zmienił. Sprawdź go i ponownie naciśnij Uruchom.",
     startingSession: "Rozpoczynanie sesji...",
     startNewSessionInFolder: "Nowa sesja tutaj",
     noMachineSelected: "Proszę wybrać maszynę do rozpoczęcia sesji",
