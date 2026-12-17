@@ -212,7 +212,7 @@ async function openMachineRows(params: Readonly<{
         })] as const));
         for (const row of encryptedRows) {
             const key = row.dataEncryptionKey
-                ? await encryption.decryptEncryptionKey(row.dataEncryptionKey)
+                ? await encryption.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: 'machine' })
                 : null;
             if (row.dataEncryptionKey && !key) {
                 throw new AccountEncryptionMachineKeyUnavailableError(row.id);

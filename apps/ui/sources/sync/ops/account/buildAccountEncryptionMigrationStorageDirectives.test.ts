@@ -56,6 +56,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
+import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, buildReviewCommentEventRequestBindingV1, buildReviewCommentEventSensitivePayloadV1, bindReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { ReviewCommentV1, ReviewCommentEventV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createPackageAssetArchiveV1, encodePackageAssetArchiveBodyV1 } from '@happier-dev/protocol/plugins/availability';
@@ -504,6 +505,48 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(plain.machines.items[0]).toMatchObject({ expectedDataEncryptionKey: item.dataEncryptionKey });
         expect(decodePlainMachineStoredContent(plain.machines.items[0]!.metadata)).toEqual(metadata);
         expect(decodePlainMachineStoredContent(plain.machines.items[0]!.daemonState!)).toEqual(daemonState);
+    });
+
+    it('converts an enrolled Machine after the Account has moved to current-only custody', async () => {
+        const homeId = 'srv_synthetic_machine_home';
+        const accountId = 'account-a';
+        const recoverySecret = new Uint8Array(32).fill(44);
+        const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret });
+        const contentRoot = deriveAccountContentRootV2(recoverySecret);
+        const machineKey = new Uint8Array(32).fill(23);
+        const holderKey = x25519.getPublicKey(machineKey);
+        const writer = await Encryption.createFromContentKeyPair({ publicKey: holderKey, machineKey, contentRoot });
+        const currentReader = Encryption.createForRotatedAccount({ readContentRoot: async () => contentRoot.slice() });
+        const metadata = { host: 'synthetic-host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/synthetic',
+            happyHomeDir: '/home/synthetic/.happier', privateFixture: ['keep this field'] };
+        const daemonState = { status: 'running', pid: 42, privateFixture: { counter: 1 } };
+        const historical = new AES256Encryption(machineKey);
+        const [encodedMetadata, encodedDaemon] = await historical.encrypt([metadata, daemonState]);
+        let row: MachinePublishedRowV1 = { id: 'machine', managedMachineRef: null, dataEncryptionKey: null,
+            metadata: Buffer.from(encodedMetadata!).toString('base64'), metadataVersion: 3,
+            daemonState: Buffer.from(encodedDaemon!).toString('base64'), daemonStateVersion: 4, storageMode: 'e2ee' };
+        try {
+            await writer.prepareMachineContentKey({ machineId: row.id, custodianAccountId: accountId, readAccountMode: async () => 'e2ee',
+                accountE2eeCustody: 'active', observe: async () => row, accountRecipient: { homeId, read: async () => projection },
+                transition: async ({ next }) => {
+                    row = { ...row, ...next, metadataVersion: 4, daemonStateVersion: 5 };
+                    return { kind: 'committed', machine: row };
+                }, isCurrent: () => true,
+            });
+            expect(readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey ?? '')).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+            const conversion = buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
+                fromMode: 'e2ee', toMode: 'plain', sourceEncryption: currentReader, targetEncryption: null, machines: [row],
+                todos: [], artifacts: [], sessions: [], sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: tokenOnlyCredentials,
+            });
+            await expect(conversion).resolves.toMatchObject({ machines: { action: 'migrate', items: [{ expectedDataEncryptionKey: row.dataEncryptionKey }] } });
+            const converted = await conversion;
+            if (converted.machines.action !== 'migrate') throw new Error('Missing Machine conversion');
+            expect(decodePlainMachineStoredContent(converted.machines.items[0]!.metadata)).toEqual(metadata);
+            expect(decodePlainMachineStoredContent(converted.machines.items[0]!.daemonState!)).toEqual(daemonState);
+        } finally {
+            currentReader.retireAccountMaterial();
+            writer.retireAccountMaterial();
+        }
     });
 
     it('identifies the live Machine whose E2EE envelope cannot be opened', async () => {
