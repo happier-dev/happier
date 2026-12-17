@@ -98,7 +98,8 @@ function sender(provider: Provider) {
   return async (request: NotificationSendRequest, context: SendContext): Promise<NotificationSendResult> => {
     const identity = { deliveryId: request.deliveryId, channelId: request.channelId };
     context.signal.throwIfAborted();
-    if (request.attachments?.length) return { ...identity, status: 'failed', code: 'notification_attachments_unsupported', retryable: false };
+    // These services take text, so the HTML body stays behind and its inline pictures with it. A file sent on its own can't.
+    if (request.attachments?.some(attachment => !request.html || attachment.cid === undefined)) return { ...identity, status: 'failed', code: 'notification_attachments_unsupported', retryable: false };
     let outgoing: Awaited<ReturnType<typeof buildRequest>>;
     try {
       outgoing = await buildRequest(provider, request, context);

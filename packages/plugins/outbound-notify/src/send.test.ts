@@ -30,6 +30,21 @@ describe('outbound notification provider contracts', () => {
       });
     expect(http).not.toHaveBeenCalled();
   });
+  it.each(Object.keys(senders) as (keyof typeof senders)[])('%s sends the text of a message whose picture belongs to its HTML', async provider => {
+    const { http, context } = boundary();
+    expect(await senders[provider]({ ...request, html: '<p>Revenue</p><img src="cid:chart.png">', attachments: [{ cid: 'chart.png',
+      filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] }, context)).toMatchObject({ status: 'accepted' });
+    expect(http).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(http.mock.calls[0]![0].body)).toContain(request.body);
+  });
+  it.each(Object.keys(senders) as (keyof typeof senders)[])('%s refuses a file tagged with a content id when there is no HTML', async provider => {
+    const { http, context } = boundary();
+    expect(await senders[provider]({ ...request, attachments: [{ cid: 'chart.png', filename: 'chart.png',
+      mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] }, context)).toMatchObject({
+        status: 'failed', code: 'notification_attachments_unsupported', retryable: false,
+      });
+    expect(http).not.toHaveBeenCalled();
+  });
   it('admits and activates the contributed senders through the public SDK', async () => {
     const kit = await createPluginTestkit({ manifest: outboundNotifyPlugin.manifest, module: outboundNotifyPlugin });
     try {
