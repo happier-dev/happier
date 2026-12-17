@@ -144,14 +144,17 @@ async function killProcessTree(proc, opts, enumerate = psList) {
     probeFailed,
     signallingFailed,
   });
-  const expectedFingerprints = proc.processInstanceFingerprint === undefined
-    ? null : new Map([[pid, proc.processInstanceFingerprint]]);
-  const retainedRoots = new Set([pid]);
+  const primaryFingerprint = proc.processInstanceFingerprint;
+  const expectedFingerprints = primaryFingerprint === undefined ? null : new Map([[pid, primaryFingerprint]]);
+  // Root admission uses the retained generations. A fresh child can reuse
+  // one of these PIDs without acquiring that root's authority.
+  const rootFingerprints = new Map([[pid, primaryFingerprint]]);
   const pendingAncestry = new Set();
   if (expectedFingerprints) {
     for (const target of opts?.retainedDescendants ?? []) {
-      if (expectedFingerprints.has(target.pid)) continue;
-      (target.ancestryUnverified ? pendingAncestry : retainedRoots).add(target.pid);
+      if (expectedFingerprints.get(target.pid) === target.processInstanceFingerprint) continue;
+      if (target.ancestryUnverified) pendingAncestry.add(target.pid);
+      else rootFingerprints.set(target.pid, target.processInstanceFingerprint);
       expectedFingerprints.set(target.pid, target.processInstanceFingerprint);
     }
   }
@@ -168,21 +171,24 @@ async function killProcessTree(proc, opts, enumerate = psList) {
     if (isAlive(targetPid)) probeFailed = true;
     return false;
   };
-  const kill = (targetPid, signal) => {
-    if (!stillOwned(targetPid)) return false;
+  const kill = (targetPid, signal, expected) => {
+    if (!stillOwned(targetPid, expected)) return false;
     bestEffortKillPid(targetPid, signal, onSignalFailure);
     return true;
   };
+  const killPrimary = signal => kill(pid, signal, primaryFingerprint);
+  const stillOwnsPrimary = () => stillOwned(pid, primaryFingerprint);
+  const stillOwnedRoot = target => stillOwned(target, rootFingerprints.get(target));
   const releaseOnOwnerExit = () => {
-    kill(pid, 'SIGTERM');
-    kill(pid, 'SIGCONT');
+    killPrimary('SIGTERM');
+    killPrimary('SIGCONT');
   };
 
   // An owned ChildProcess can be stopped during discovery because its exit observation
   // also lets the exit guard release the fence. A retained PID requires a readable birth
   // witness at every effect. If that read fails after SIGSTOP, we cannot safely resume it.
-  let rootObservedAlive = isAlive(pid) && stillOwned(pid);
-  const roots = expectedFingerprints ? [...retainedRoots].filter(target => isAlive(target) && stillOwned(target)) : [pid];
+  let rootObservedAlive = isAlive(pid) && stillOwnsPrimary();
+  const roots = expectedFingerprints ? [...rootFingerprints.keys()].filter(target => isAlive(target) && stillOwnedRoot(target)) : [pid];
   if (expectedFingerprints && roots.length === 0 && !probeFailed) {
     if ([...pendingAncestry].some(target => isAlive(target) && stillOwned(target)) || probeFailed) {
       discoveryFailed = true;
@@ -193,25 +199,21 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   const rootStopped = !expectedFingerprints && process.platform !== 'win32' && rootObservedAlive;
   if (rootStopped) {
     holdFencedRoot(releaseOnOwnerExit);
-    kill(pid, 'SIGSTOP');
+    killPrimary('SIGSTOP');
   }
 
   let descendants = [];
-  // A new child can reuse the PID of a retained root. Its witness can hold
-  // cleanup open, but cannot change which generation supplies root authority.
-  const rootFingerprints = new Map(roots.map(target => [target, expectedFingerprints?.get(target)]));
-  const stillOwnedRoot = target => stillOwned(target, rootFingerprints.get(target));
   // A census can establish which live generations need observation even when
   // it cannot establish authority to signal them.
   const witnessChildren = (observed) => {
     const changed = new Set();
     const observableRoots = roots.filter(target => stillOwnedRoot(target) || !isAlive(target));
     for (const target of observed(observableRoots, false)) {
-      if (target === pid || !isAlive(target)) continue;
+      if (!isAlive(target)) continue;
       const fingerprint = readFingerprint?.(target);
       if (!fingerprint) {
         probeFailed = true;
-      } else if (expectedFingerprints.get(target) !== fingerprint) {
+      } else if (!(target === pid && fingerprint === primaryFingerprint) && expectedFingerprints.get(target) !== fingerprint) {
         expectedFingerprints.set(target, fingerprint);
         pendingAncestry.add(target);
         changed.add(target);
@@ -227,7 +229,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
     const admitted = confirmed.filter(target => !changed.has(target) && isAlive(target) && stillOwned(target));
     const admittedPids = new Set(admitted);
     if ([...pendingAncestry].some(target => !admittedPids.has(target) && stillOwned(target))) discoveryFailed = true;
-    return admitted.filter(target => target !== pid);
+    return admitted.filter(target => target !== pid || expectedFingerprints.get(target) !== primaryFingerprint);
   };
   try {
     const first = roots.length ? await resolveDescendantPids(enumerate) : () => [];
@@ -267,7 +269,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   }
   // Discovery yields to the OS: an externally killed root may have lost its descendants.
   // Retain discovered descendants, but never resume or signal an exited root by its stale PID.
-  if (!stillOwned(pid)) rootObservedAlive = false;
+  if (!stillOwnsPrimary()) rootObservedAlive = false;
   // An incomplete snapshot is retryable while the retained root still owns its children.
   // Killing that root would orphan the unverified children and erase their ancestry.
   if (expectedFingerprints && opts?.retainDescendants && (discoveryFailed || probeFailed)) throw incomplete();
@@ -276,8 +278,8 @@ async function killProcessTree(proc, opts, enumerate = psList) {
 
   // Try graceful first (children-first).
   for (const targetPid of descendants) kill(targetPid, 'SIGTERM');
-  if (rootStopped) kill(pid, 'SIGCONT');
-  kill(pid, 'SIGTERM');
+  if (rootStopped) killPrimary('SIGCONT');
+  killPrimary('SIGTERM');
   if (rootStopped) releaseFencedRoot(releaseOnOwnerExit);
   await waitForAllGone(all, graceMs, isAlive);
 

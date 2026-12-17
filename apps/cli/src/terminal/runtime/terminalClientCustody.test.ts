@@ -150,6 +150,63 @@ describe('native terminal client retirement custody', () => {
     });
   });
 
+  it.each([false, true])('tracks a child that reuses the departed launcher PID (confirmed ancestry: %s)', async confirmed => {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
+    await withTempDir('borrowed-reused-launcher-', async happyHomeDir => {
+      const target = { happyHomeDir, sessionId: 'native-reused-launcher' };
+      const pid = 123_456_789;
+      const parent = pid + 1;
+      const processInstanceFingerprint = `win32-cim:${os.creationDate}`;
+      const identity = { pid, processInstanceFingerprint };
+      const replacementBirth = '2026-10-02T12:00:01.0000000Z';
+      const realKill = process.kill.bind(process);
+      const signals: number[] = [];
+      vi.spyOn(process, 'kill').mockImplementation((targetPid, signal) => {
+        if (targetPid !== pid && targetPid !== parent) return realKill(targetPid, signal);
+        if (os.processCreationDates.get(targetPid) === null) throw Object.assign(new Error('exited'), { code: 'ESRCH' });
+        if (signal) {
+          signals.push(targetPid);
+          os.processCreationDates.set(targetPid, null);
+        }
+        return true;
+      });
+      const observedChild = [{ pid, ppid: parent, name: 'leaf', cmd: '' }];
+      os.census.mockResolvedValueOnce(observedChild).mockImplementation(async () => {
+        if (confirmed) return observedChild;
+        os.processCreationDates.set(parent, null);
+        return [];
+      });
+      const attachmentId = createTerminalAttachmentId();
+      await writeTerminalAttachmentInfo({ ...target, attachmentId, lifecycle: 'borrowed', nativeClientProcess: identity,
+        handle: { attachmentId, kind: 'tmux', sessionName: 'user', paneId: 'shell', socketDir: happyHomeDir,
+          attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine',
+            maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' } },
+        terminal: { mode: 'tmux', tmux: { target: 'user:shell', tmpDir: happyHomeDir } },
+      });
+      await withBorrowedTerminalClientCustody({ ...target, attachmentId, identity }, async owner => {
+        await owner.retainDescendants([{ pid: parent, processInstanceFingerprint }]);
+      });
+      os.processCreationDates.set(pid, replacementBirth);
+      const request = { ...target, expectedAttachmentId: attachmentId,
+        intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' } } as const;
+      if (confirmed) {
+        await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'retired' });
+        expect(signals).toEqual([pid, parent]);
+        await expect(readTerminalAttachmentInfo(target)).resolves.toBeNull();
+        return;
+      }
+      await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
+      await expect(readTerminalAttachmentInfo(target)).resolves.toMatchObject({ nativeClientProcess: identity,
+        nativeClientDescendants: expect.arrayContaining([
+          { pid, processInstanceFingerprint: `win32-cim:${replacementBirth}`, ancestryUnverified: true },
+        ]) });
+      await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
+      expect(signals).toEqual([]);
+      os.processCreationDates.set(pid, null);
+      await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'retired' });
+    });
+  });
+
   it.each(['discovery', 'grace'] as const)('leaves a replacement launcher untouched during %s', async (when) => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     vi.useFakeTimers();

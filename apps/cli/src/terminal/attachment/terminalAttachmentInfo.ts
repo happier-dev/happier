@@ -186,11 +186,14 @@ function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAt
     if (!isNativeProcessIdentity(process)) return null;
   }
   if ('nativeClientDescendants' in candidate) {
-    if (candidate.version !== 3 || !candidate.nativeClientProcess || !Array.isArray(candidate.nativeClientDescendants)
-      || !candidate.nativeClientDescendants.every(member => isNativeProcessIdentity(member)
-        && (!('ancestryUnverified' in member) || member.ancestryUnverified === true))
-      || new Set([candidate.nativeClientProcess.pid, ...candidate.nativeClientDescendants.map(member => member.pid)]).size
-        !== candidate.nativeClientDescendants.length + 1) return null;
+    if (candidate.version !== 3) return null;
+    const { nativeClientProcess, nativeClientDescendants } = candidate;
+    if (!nativeClientProcess || !Array.isArray(nativeClientDescendants)
+      || !nativeClientDescendants.every(member => isNativeProcessIdentity(member)
+        && (!('ancestryUnverified' in member) || member.ancestryUnverified === true)
+        && (member.pid !== nativeClientProcess.pid
+          || member.processInstanceFingerprint !== nativeClientProcess.processInstanceFingerprint))
+      || new Set(nativeClientDescendants.map(member => member.pid)).size !== nativeClientDescendants.length) return null;
   }
   if (!candidate.terminal) return null;
   if (typeof candidate.attachmentId !== 'string' || candidate.attachmentId.trim().length === 0) return null;
