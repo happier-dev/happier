@@ -7,6 +7,7 @@ import type { Automation, AutomationRun } from '../domains/automations/automatio
 import type { FeedItem } from '../domains/social/feedTypes';
 import type { RelationshipUpdatedEvent, UserProfile } from '../domains/social/friendTypes';
 import type { LocalSettings } from '../domains/settings/localSettings';
+import type { saveLocalSettings } from '../domains/state/persistence';
 import type { ReviewCommentDraft } from '../domains/input/reviewComments/reviewCommentTypes';
 import type { Session, Machine, ScmStatus, ScmWorkingSnapshot } from '../domains/state/storageTypes';
 import type { ScmCommitSelectionPatch } from '../domains/state/storageTypes';
@@ -49,12 +50,12 @@ export interface SettingsDomainSlice {
     localSettings: LocalSettings;
     applySettings: (settings: Settings, version: number) => void;
     replaceSettings: (settings: Settings, version: number) => void;
-    activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => void;
+    activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => void | Promise<void>;
     clearSettingsScope: () => void;
     applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number) => void;
     replaceSettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number) => void;
     applySettingsLocal: (settings: Partial<Settings>) => void;
-    applyLocalSettings: (settings: Partial<LocalSettings>, options?: { source?: SettingsAnalyticsSource }) => void;
+    applyLocalSettings: (edit: Parameters<typeof saveLocalSettings>[0], options?: { source?: SettingsAnalyticsSource }) => void | Promise<void>;
 }
 
 export interface ProfileDomainSlice {

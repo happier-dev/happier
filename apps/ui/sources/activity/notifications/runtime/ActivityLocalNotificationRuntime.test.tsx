@@ -429,12 +429,12 @@ describe('ActivityLocalNotificationRuntime', () => {
         const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
 
         try {
-            saveLocalSettings({ ...loadLocalSettings(), localNotificationsShowReadyMessageText: false });
+            await saveLocalSettings({ ...loadLocalSettings(), localNotificationsShowReadyMessageText: false });
             expect(storage.getState().localSettings.localNotificationsShowReadyMessageText).toBe(true);
 
             await act(async () => {
                 notifyActivityReady('session-1', [{
-                    kind: 'agent-text', id: 'live-reply', createdAt: 1, text: 'Private assistant response.',
+                    kind: 'agent-text', id: 'live-reply', localId: null, createdAt: 1, text: 'Private assistant response.',
                 }], 19);
             });
 

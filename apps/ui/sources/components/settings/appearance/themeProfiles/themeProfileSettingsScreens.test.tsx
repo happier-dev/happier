@@ -131,7 +131,7 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
         overrides: {
             useThemeProfilesMutable: () => {
                 const before = resolveView(shared.settingsState.themeProfiles as ThemeProfilesLocalStateV1);
-                return [before.state, next => {
+                return [before.state, async next => {
                     shared.settingsState.themeProfiles = next;
                     return resolveView(next);
                 }, before];

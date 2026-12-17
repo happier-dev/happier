@@ -1910,12 +1910,12 @@ class Sync {
         storage.getState().resetAccountSettingsSyncStatus();
     }
 
-    private activateAccountSettingsScope(accountId: string): AccountSettingsScope | null {
+    private activateAccountSettingsScope(accountId: string): void | Promise<void> {
         const serverId = String(getActiveServerSnapshot().serverId ?? '').trim();
         const scope = createAccountSettingsScope(serverId, accountId);
         if (!scope) {
             this.clearActiveAccountSettingsScope();
-            return null;
+            return;
         }
 
         if (!areAccountSettingsScopesEqual(this.pendingSettingsScope, scope)) {
@@ -1932,7 +1932,7 @@ class Sync {
         migratePendingNotificationActionScopes(scope, legacyScopes);
         migratePendingNotificationNavScopes(scope, legacyScopes);
         actionOperationStore.activateScope(scope);
-        storage.getState().activateSettingsScope(scope, legacyScopes);
+        const activation = storage.getState().activateSettingsScope(scope, legacyScopes);
         storage.getState().activateProfileScope(scope, legacyScopes);
         storage.getState().activatePetsScope(scope, legacyScopes);
         storage.getState().activateSessionLocalStateScope(scope, legacyScopes);
@@ -1947,7 +1947,7 @@ class Sync {
             scope,
             pendingKeys: Object.keys(this.pendingSettings).sort(),
         });
-        return scope;
+        return activation;
     }
 
     private parseAccountIdForSettingsScope(
@@ -1964,11 +1964,6 @@ class Sync {
             });
             return null;
         }
-    }
-
-    private activateAccountSettingsScopeForCredentials(credentials: AuthCredentials): AccountSettingsScope | null {
-        const accountId = this.parseAccountIdForSettingsScope(credentials, 'activate');
-        return accountId ? this.activateAccountSettingsScope(accountId) : null;
     }
 
     private flushPendingSettingsForCurrentScopeNow(): void {
@@ -2019,7 +2014,8 @@ class Sync {
         this.serverID = accountId;
         this.admitAccountToActiveHome(accountId);
         setWarmCacheAccountScope(this.serverID);
-        this.activateAccountSettingsScope(accountId);
+        const activation = this.activateAccountSettingsScope(accountId);
+        if (activation) await activation;
         this.changesCursor = loadChangesCursor(this.getChangesCursorScope());
         // Derive a stable per-account key for field-level secret settings.
         // This is separate from the outer settings blob encryption.
@@ -2047,7 +2043,6 @@ class Sync {
     async restore(credentials: AuthCredentials, encryption: Encryption) {
         const accountId = this.parseAccountIdForSettingsScope(credentials, 'restore');
         if (!accountId) throw new Error('Invalid auth token');
-        // NOTE: No awaiting anything here, we're restoring from a disk (ie app restarted)
         this.configureEncryptionRuntime(encryption, accountId);
         this.credentials = credentials;
         this.encryption = encryption;
@@ -2055,7 +2050,8 @@ class Sync {
         this.serverID = accountId;
         this.admitAccountToActiveHome(accountId);
         setWarmCacheAccountScope(this.serverID);
-        this.activateAccountSettingsScope(accountId);
+        const activation = this.activateAccountSettingsScope(accountId);
+        if (activation) await activation;
         this.changesCursor = loadChangesCursor(this.getChangesCursorScope());
         try {
             const keySet = deriveSettingsSecretsKeySet(resolveAccountScopedCryptoMaterialFromCredentials(credentials));

@@ -86,7 +86,7 @@ installSessionSettingsEntryModuleMocks({
                 useSettingMutable: mutableSetting as typeof import('@/sync/domains/state/storage')['useSettingMutable'],
                 useThemeProfilesMutable: () => {
                     const before = resolveView(shared.settingsState.themeProfiles as ThemeProfilesLocalStateV1);
-                    return [before.state, next => {
+                    return [before.state, async next => {
                         shared.settingsState.themeProfiles = next;
                         return resolveView(next);
                     }, before];

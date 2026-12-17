@@ -2,7 +2,6 @@ import type { Machine, Session } from '../../domains/state/storageTypes';
 import type { SessionListViewItem } from '../../domains/session/listing/sessionListViewData';
 import type { SessionListRenderableSession } from '../../domains/session/listing/sessionListRenderable';
 import type { MachineDisplayRenderable } from '../../domains/machines/machineDisplayRenderable';
-import type { LocalSettings } from '../../domains/settings/localSettings';
 import { applySettings, settingsDefaults, settingsParse, type Settings } from '../../domains/settings/settings';
 import { reconcileSettingsReferences } from '../../domains/settings/reconcileSettingsReferences';
 import { LOCAL_NOTIFICATION_SETTING_KEYS } from '../../domains/settings/registry/local/localSettingDefinitions';
@@ -33,12 +32,12 @@ import {
 } from '../sessionListCache';
 import { areServerProfileIdentifiersEquivalent } from '../../domains/server/serverProfiles';
 import { emitLocalSettingChangedEvents } from '@/track/settingsAnalytics/emitSettingChangedEvent';
-import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import { setPreferredLanguageFromSettings } from '@/text/i18n';
 import { isTauriDesktop } from '@/utils/platform/tauri';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { StoreGet, StoreSet } from './_shared';
+import type { SettingsDomainSlice } from '../types';
 
 function safeSetPreferredLanguageFromSettings(preferredLanguage: unknown): void {
     try {
@@ -49,20 +48,7 @@ function safeSetPreferredLanguageFromSettings(preferredLanguage: unknown): void 
     }
 }
 
-export type SettingsDomain = {
-    settings: Settings;
-    settingsVersion: number | null;
-    settingsScope: AccountSettingsScope | null;
-    localSettings: LocalSettings;
-    applySettingsLocal: (delta: Partial<Settings>) => void;
-    applySettings: (settings: Settings, version: number) => void;
-    replaceSettings: (settings: Settings, version: number) => void;
-    activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => void;
-    clearSettingsScope: () => void;
-    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number) => void;
-    replaceSettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number) => void;
-    applyLocalSettings: (edit: Parameters<typeof saveLocalSettings>[0], options?: { source?: SettingsAnalyticsSource }) => void | Promise<void>;
-};
+export type SettingsDomain = SettingsDomainSlice;
 
 type SettingsDomainDependencies = Readonly<{
     sessions: Record<string, Session>;
@@ -145,6 +131,7 @@ function shouldAcceptScopedSettings(scope: AccountSettingsScope, nextVersion: nu
 
 export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDependencies>({
     set,
+    get,
 }: {
     set: StoreSet<S>;
     get: StoreGet<S>;
@@ -210,29 +197,21 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 saveSettings(nextSettings, nextVersion);
                 return buildSettingsProjectionState(state, nextSettings, nextVersion, null);
             }),
-        activateSettingsScope: (scope, legacyScopes = []) =>
+        activateSettingsScope: (scope, legacyScopes = []) => {
             set((state) => {
                 prepareAccountSettingsScopeForActivation(scope, legacyScopes);
                 prepareAccountProfileScopeForActivation(scope, legacyScopes);
                 const loaded = loadParsedAccountSettings(scope);
-                let localSettings = state.localSettings;
-                if (legacyScopes.length > 0) {
-                    const previous = readLocalSettingsForUpdate(state.localSettings);
-                    if (legacyScopes.some((legacyScope) => areAccountSettingsScopesEqual(
-                        previous.themeProfileLegacyAccountScope, legacyScope,
-                    ))) {
-                        localSettings = reconcileSettingsReferences(
-                            state.localSettings,
-                            persistLocalSettingsUpdate(previous, { themeProfileLegacyAccountScope: scope }),
-                        );
-                    }
-                }
                 saveActiveAccountSettingsScope(scope);
-                return {
-                    ...buildSettingsProjectionState(state, loaded.settings, loaded.version, scope),
-                    localSettings,
-                };
-            }),
+                return buildSettingsProjectionState(state, loaded.settings, loaded.version, scope);
+            });
+            if (legacyScopes.length === 0) return;
+            return get().applyLocalSettings(current => (
+                areAccountSettingsScopesEqual(get().settingsScope, scope)
+                    && legacyScopes.some(legacyScope => areAccountSettingsScopesEqual(current.themeProfileLegacyAccountScope, legacyScope))
+                    ? { themeProfileLegacyAccountScope: scope } : null
+            ));
+        },
         clearSettingsScope: () => {
             saveActiveAccountSettingsScope(null);
             set((state) => buildSettingsProjectionState(state, { ...settingsDefaults }, null, null));
