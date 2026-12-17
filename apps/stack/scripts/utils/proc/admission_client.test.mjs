@@ -1568,7 +1568,8 @@ test('a scoped carrier suppresses a detached offer and rebinds a fresh native ac
       for (;;) {
         const { value, done } = await lines.next();
         assert.equal(done, false, stderr);
-        const frame = JSON.parse(value);
+        const { ioFullPressureAvg10, ...frame } = JSON.parse(value);
+        if (ioFullPressureAvg10 !== undefined) assert.ok(ioFullPressureAvg10 >= 0 && ioFullPressureAvg10 <= 100);
         if (frame.kind !== 'stream') return frame;
         child.stdin.write(JSON.stringify({ kind: 'output-written', attemptId: frame.attemptId, stream: frame.stream }) + '\n');
       }
@@ -1707,7 +1708,8 @@ test('one scoped capacity watch preserves each offer’s host floors and incumbe
       for (;;) {
         const { value, done } = await lines.next();
         assert.equal(done, false, stderr);
-        const response = JSON.parse(value);
+        const { ioFullPressureAvg10, ...response } = JSON.parse(value);
+        if (ioFullPressureAvg10 !== undefined) assert.ok(ioFullPressureAvg10 >= 0 && ioFullPressureAvg10 <= 100);
         if (response.kind !== 'stream') return response;
         child.stdin.write(frame({ kind: 'output-written', attemptId: response.attemptId, stream: response.stream }));
       }

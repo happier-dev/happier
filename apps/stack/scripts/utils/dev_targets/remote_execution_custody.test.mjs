@@ -1025,6 +1025,45 @@ test('lifeline EOF cancels a detached payload without an owned job scope', { ski
   await waitFor(() => !running(detachedPid), 'detached worker survived loss of its lifeline');
 });
 
+test('exact scratch keeps the eager native path and refuses an unregistrable launch without cancellation', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'exact-control-' });
+  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_REMOTE_EXEC_LIFELINE: '1',
+    HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1', HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1' };
+  delete env.TMPDIR;
+  for (const mode of ['legacy', 'collision']) {
+    const child = spawn('/bin/bash', [custody, 'run', join(root, 'remote-exec', mode + '.pid'), mode,
+      process.execPath, '--input-type=module', '-e', `
+        import { writeFileSync } from 'node:fs';
+        import { receiveExactLaunch } from ${JSON.stringify(new URL('../proc/admission_client.mjs', import.meta.url).href)};
+        const path = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+        if (!path || process.env.TMPDIR !== path) process.exit(91);
+        const marker = path + '/.happier-test-temp-owner';
+        if (process.argv[1] === 'collision') writeFileSync(marker, 'occupied', { flag: 'wx' });
+        await receiveExactLaunch('fixture', process.env);
+        console.log('launched');
+      `, mode], { env: mode === 'legacy' ? env : { ...env, HAPPIER_REMOTE_EXEC_EXACT_LAUNCH: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'] });
+    const closed = once(child, 'close');
+    let output = '', error = '';
+    child.stderr.on('data', chunk => { error += chunk; });
+    child.stdout.on('data', chunk => {
+      output += chunk;
+      if (output.trimEnd() === 'HSTACK_EXACT_REQUEST_TURN:fixture') child.stdin.write('"exit 0"\n');
+    });
+    const result = await closed;
+    if (mode === 'legacy') {
+      assert.deepEqual(result, [0, null], error);
+      assert.match(output, /launched/);
+    } else {
+      assert.doesNotMatch(output, /launched/);
+      assert.deepEqual(result, [1, null], error);
+      assert.match(error, /registration failed/);
+    }
+  }
+});
+
 test('control input survives the native admitted process tree', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-admitted-control-' });
   const native = await installNativeAdmissionFixture({ root, prepareDependencies: true });

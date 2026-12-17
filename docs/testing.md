@@ -1422,6 +1422,11 @@ and reinvocation, never an unrelated Stack restart.
 
 In 0.3 development, routed Linux commands get a unique disk-backed `/var/tmp/hstack-*` lifetime root before admission, preparation and payload execution, exported as `HAPPIER_REMOTE_EXEC_COMMAND_TEMP`. It supplies the default `TMPDIR`; an explicit `TMPDIR` stays unchanged and caller-owned. The 22-byte default path leaves room for the 45-byte Chromium singleton socket suffix within Linux's 107-byte Unix socket path limit. After the payload group stops, custody reuses its process-binding inventory to remove that command's scratch, including package-manager scratch and killed test fixtures. A surviving group, inherited command-root/`TMPDIR`/test-root binding or unavailable newer-process observation retains it. Worker disk maintenance sweeps `/var/tmp` and the former target CLI home's `tmp` using the same retention rules. Non-Linux commands still default to shared disk-backed `tmp` under the configured worker CLI home.
 
+For scoped exact offers without external readiness probes, Linux custody can
+reserve the default scratch path and register it at launch. A definitive
+pre-grant refusal releases the empty directory directly. Admitted payloads
+still require the full live-reference check, as do nonempty directories.
+
 In current 0.3 development, the POSIX remote custody owner emits `[preferred-execution] custody_signal ` followed by one JSON object for each TERM/KILL it attempts. Find these lines in command stderr or the controller log that already captures it, including successful explicit cancellation through either dispatcher. The event carries UTC time sampled immediately before the signal, execution id, teardown reason (`completed`, `lifeline_eof`, `signal`, `orphan`), signal, target PID/PGID, the collected PID/start-token members and the actual syscall result (`0` for success). It is written as one complete line immediately after the syscall, with no argv or environment. Completion with no signal attempt emits no signal event. These records establish this owner's attempted signals; their absence does not identify an external signal sender or explain a historical daemon exit.
 
 In current 0.3 development, explicit routed cancellation asks the worker to
@@ -2449,6 +2454,10 @@ checkout's controller by default. `HAPPIER_COMMIT_TYPECHECK_WORKERS`
 restricts the eligible workers. Once selected, the scoped route reports
 its own outcome without retrying through ordinary placement.
 Pending phases share a carrier per compatible worker.
+For a new phase at the front of two compatible queues, the controller prefers
+the worker reporting lower full I/O pressure. The existing worker events
+carry Linux PSI avg10. Readings expire after the ten-second window. Without
+comparable readings the existing order stands. Only the broker can grant work.
 The worker broker decides each actual no-wait offer and retains an achievable
 protected head on one carrier when needed. The controller sends offers when
 the running worker broker advertises head support. Each offer carries its

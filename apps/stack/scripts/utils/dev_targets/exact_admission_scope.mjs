@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { readLinuxFullPressureAvg10 } from '../proc/admission_memory.mjs';
 import { receiveExactLaunch, resolveNativeHostAdmissionContext, watchAdmissionSamples } from '../proc/admission_client.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -11,6 +12,11 @@ const launcher = './apps/stack/bin/hstack-exec';
 
 function send(frame) {
   if (!process.stdout.destroyed) process.stdout.write(`${JSON.stringify(frame)}\n`);
+}
+
+// Piggyback on selection opportunities only. Never sample on payload output.
+function sendCapacity(frame) {
+  send({ ...frame, ioFullPressureAvg10: readLinuxFullPressureAvg10('io') });
 }
 
 async function observeCapacity(signal, watch) {
@@ -35,7 +41,7 @@ async function observeCapacity(signal, watch) {
         }
         advertisedHeadSupport = supportsHead;
         watch.id = capacityWatchId;
-        send({ kind: 'baseline', capacityWatchId, capacityWatchSequence, ...(supportsHead ? { offerVersion: 2 } : {}) });
+        sendCapacity({ kind: 'baseline', capacityWatchId, capacityWatchSequence, ...(supportsHead ? { offerVersion: 2 } : {}) });
         watch.started.resolve(true);
       } else if (!watch.id) {
         send({ kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true });
@@ -43,9 +49,9 @@ async function observeCapacity(signal, watch) {
       } else if (sample.capacityChanged === true && capacityWatchId === watch.id
         && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence > 0) {
         if (typeof retiredOfferSlotId === 'string' && retiredOfferSlotId) {
-          send({ kind: 'offer-retired', capacityWatchId, capacityWatchSequence, retiredOfferSlotId });
+          sendCapacity({ kind: 'offer-retired', capacityWatchId, capacityWatchSequence, retiredOfferSlotId });
         } else if (typeof capacityReason === 'string' && capacityReason) {
-          send({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason });
+          sendCapacity({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason });
         }
       }
     }
@@ -79,7 +85,9 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
   hostMemoryFloorKiB, hostDiskFloorBytes }, cliHomeDir, worker) {
   const execution = randomUUID();
   const env = { ...process.env, HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1',
-    HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1' };
+    HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1',
+    // External readiness probes may hand scratch to another process before admission.
+    HAPPIER_REMOTE_EXEC_EXACT_LAUNCH: admission.requiredTools ? '0' : '1' };
   if (hostMemoryFloorKiB !== undefined) env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB = String(hostMemoryFloorKiB);
   if (hostDiskFloorBytes !== undefined) env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = String(hostDiskFloorBytes);
   if (env.TMPDIR === env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete env.TMPDIR;
@@ -125,7 +133,7 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
       const admittedAt = Number(stamp);
       if (slotId && Number.isSafeInteger(admittedAt) && admittedAt > 0) {
         granted = true;
-        send({ kind: 'grant', attemptId, slotId, admittedAt });
+        sendCapacity({ kind: 'grant', attemptId, slotId, admittedAt });
         requestPayload();
         return true;
       }
@@ -164,7 +172,7 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
   const completion = Promise.all([closed, stdout, stderr]).then(([status]) => {
     const retiredBeforeGrant = !cancelled && !granted && status > 0 && status !== 130;
     const completedWithoutPayload = status === 0 && !launchSent;
-    send({ kind: 'settled', attemptId, status: cancelled ? 130 : completedWithoutPayload ? 1 : status ?? 1,
+    sendCapacity({ kind: 'settled', attemptId, status: cancelled ? 130 : completedWithoutPayload ? 1 : status ?? 1,
       ...(retiredBeforeGrant && refused ? refused : retiredBeforeGrant && status === 64 && ineligible ? {
         code: 'HSTACK_COMMAND_REQUIREMENTS_MISSING', ineligible: true,
       } : completedWithoutPayload ? { code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' } : failure ? { code: failure } : {}),

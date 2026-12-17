@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { on, once } from 'node:events';
-import { appendFileSync, watch } from 'node:fs';
+import { appendFileSync, existsSync, watch } from 'node:fs';
 import { mkdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -289,7 +289,7 @@ test('a live worker trace exposes only complete records and rejects malformed li
   await assert.rejects(readWireRecords(path), SyntaxError);
 });
 
-async function exerciseExactWorkerPool(t, { outputOnly = false } = {}) {
+async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = false } = {}) {
   const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
     await import('../../testkit/core/native_admission_fixture.mjs');
   const { brokerAddress } = await import('../proc/admission_socket.mjs');
@@ -310,6 +310,8 @@ async function exerciseExactWorkerPool(t, { outputOnly = false } = {}) {
   const diskInitiallyRoomy = fixture.path('disk-initially-roomy');
   const payloadRuns = fixture.path('payload-runs');
   const payloadGate = gates.path('g');
+  const idleIoSample = fixture.path('idle-io-sample');
+  const ioClock = fixture.path('io-clock');
   const burstByte = 0xa5;
   const burstChunkBytes = 64 * 1024;
   const burstChunks = 128;
@@ -347,9 +349,15 @@ async function exerciseExactWorkerPool(t, { outputOnly = false } = {}) {
     writeFile(payloadRuns, ''),
     writeFile(fixture.path(dockerPayload), "import '../../../payload.cjs';\n"),
     writeFile(ackHook, `
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { Socket, createConnection } from 'node:net';
 if (process.argv[2] === '--serve' && process.argv[1].endsWith('/controller_coalescing.mjs')) {
+  if (${ioPlacement}) {
+    // Control PSI sample age independently of the time real Git and SSH operations take.
+    Object.defineProperty(globalThis.performance, 'now', {
+      value: () => Number(readFileSync(${JSON.stringify(ioClock)}, 'utf8')),
+    });
+  }
   // Observe the actual carrier bytes after the controller's data handlers.
   const emit = Socket.prototype.emit;
   const partial = new WeakMap();
@@ -412,6 +420,9 @@ const { appendFileSync } = require('node:fs');
 const { createConnection } = require('node:net');
 const { createInterface } = require('node:readline');
 const gate = createConnection(${JSON.stringify(payloadGate)}, () => {
+  if (process.argv[2] === '2') appendFileSync(${JSON.stringify(wireTrace)}, JSON.stringify({
+    kind: 'admitted-scratch', root: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, tmpdir: process.env.TMPDIR,
+  }) + '\\n');
   appendFileSync(${JSON.stringify(payloadRuns)}, 'GREEN\\n');
   process.stdout.write(Buffer.from([0xff, 0x0a]));
   gate.write(process.argv[2] + '\\n');
@@ -555,7 +566,7 @@ export const createAdmissionBroker = options => {
           arrivedAt = request.arrivedAt;
           const forwardAcquire = () => {
             assert.ok(back.writable, `expected the held ${name} acquisition socket`);
-            appendWire({ kind: 'broker-acquire', worker: name, arrivedAt,
+            appendWire({ kind: 'broker-acquire', worker: name, arrivedAt, diskScratch: request.diskScratch,
               capacityWatchId: request.capacityWatchId, capacityHeadId: request.capacityHeadId });
             back.write(line + '\n');
           };
@@ -607,12 +618,23 @@ export const createAdmissionBroker = options => {
     proxy.listen(proxyAddress);
     await once(proxy, 'listening', { signal: t.signal });
     const proxyHook = join(home, 'exact-broker-proxy.mjs');
+    const ioSample = name === 'nl3' ? join(home, 'io-sample') : idleIoSample;
+    if (ioPlacement && name === 'nl3') await writeFile(ioSample,
+      'some avg10=70.05 avg60=65.48 avg300=61.97 total=380700000\nfull avg10=53.48 avg60=52.42 avg300=50.81 total=320700000\n');
     await writeFile(proxyHook, `
 import { ChildProcess } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import fs, { appendFileSync } from 'node:fs';
 import net from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
+if (process.argv[2] === '--retire-command-temp-root') {
+  appendFileSync(${JSON.stringify(wireTrace)}, JSON.stringify({ kind: 'scratch-census', path: process.argv[3] }) + '\\n');
+}
 if (process.argv[2] === '--scope' && process.argv[1]?.endsWith('/exact_admission_scope.mjs')) {
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = (path, ...args) => {
+    if (path === '/proc/pressure/io') return readFileSync(${JSON.stringify(ioSample)}, ...args);
+    return readFileSync(path, ...args);
+  };
   const spawn = ChildProcess.prototype.spawn;
   ChildProcess.prototype.spawn = function (options) {
     const result = spawn.call(this, options);
@@ -703,6 +725,8 @@ async function main() {
   const env = { ...buildNativeAdmissionFixtureEnv(), HOME: worker.home, HAPPIER_STACK_HOME_DIR: worker.home,
     HAPPIER_STACK_STORAGE_DIR: worker.storage };
   delete env.HAPPIER_ADMISSION_DISK_SLOT;
+  delete env.TMPDIR;
+  delete env.P03_COMMIT_TREE_WORK_DIR;
   process.chdir(worker.home);
   if (!command.includes('exact_admission_scope.mjs')) {
     record(command.startsWith('git-receive-pack ') ? 'git-push'
@@ -778,8 +802,8 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
   await mkdir(fixture.path('apps/stack/bin'), { recursive: true });
   const executionConfig = {
     version: 3,
-    commandExecution: { mode: 'auto', targets: workers.map(({ name }) => name) },
-    targets: workers.map(({ name, connection }) => ({
+    commandExecution: { mode: 'auto', targets: (ioPlacement ? workers.toReversed() : workers).map(({ name }) => name) },
+    targets: (ioPlacement ? workers.toReversed() : workers).map(({ name, connection }) => ({
       name, platform: 'posix', ssh: connection.alias, sshConfigFile: connection.config,
       cliHomeDir: connection.cliHomeDir, repoDir: connection.executorRepoDir, remotePath: connection.remotePath,
       autoHostMemoryFloorKiB: connection.hostMemoryFloorKiB, hostDiskFloorBytes: connection.hostDiskFloorBytes,
@@ -930,6 +954,56 @@ ${diagnostics.join('\n')}`);
     const { socket, messages } = await call.beforeExit(opened, 'payload connection');
     subtest.after(() => { messages.close(); socket.destroy(); });
     return { ...call, socket, messages: messages[Symbol.asyncIterator]() };
+  }
+
+  if (ioPlacement) {
+    await setAvailable(workers[0], 8 * gib);
+    await writeFile(ioClock, '0');
+    const start = async (id, eligible) => {
+      const payload = payloadFor(id);
+      const client = await startClient([publicRunner, ...inputArgs(id, 'focused-validation')], {
+        ...monitoredEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: eligible,
+        HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival + id),
+      }, { signal: t.signal });
+      const { socket, messages } = await client.beforeExit(payload, 'payload connection');
+      t.after(() => { messages.close(); socket.destroy(); });
+      return { ...client, socket };
+    };
+    const finish = async client => {
+      client.socket.end();
+      assert.deepEqual(await client.closed, [0, null], client.output.join(''));
+    };
+    const assertPlacement = async (id, name) => {
+      const trace = await readWire();
+      const offers = trace.filter(row => row.kind === 'offer' && row.arrivedAt === arrival + id);
+      assert.deepEqual(offers.map(row => row.worker), [name], 'one offer on the expected worker');
+      const grant = trace.findIndex(row => row.kind === 'grant' && row.attemptId === offers[0].attemptId);
+      const payload = trace.findIndex(row => row.kind === 'payload' && row.attemptId === offers[0].attemptId);
+      assert.ok(grant >= 0 && payload > grant, 'the granted attempt alone transfers its payload');
+    };
+
+    // Holding real granted phases keeps both carriers selectable before each
+    // new submitter arrives. With no lower comparable sample, nl3 comes first.
+    const busy = await start(-21, 'nl3');
+    const idle = await start(-20, 'nl1');
+    await finish(await start(-19, 'nl3 nl1'));
+    await assertPlacement(-19, 'nl3');
+
+    await writeFile(idleIoSample, 'some avg10=2.24 avg60=1.89 avg300=0.27 total=340000\nfull avg10=1.25 avg60=0.98 avg300=0.21 total=220000\n');
+    // Refresh the low-stall carrier through its next real grant and settlement.
+    await finish(await start(-18, 'nl1'));
+    await finish(await start(-17, 'nl3 nl1'));
+    await assertPlacement(-17, 'nl1');
+
+    await writeFile(ioClock, '10001');
+    await finish(await start(-16, 'nl3 nl1'));
+    await assertPlacement(-16, 'nl3');
+
+    assert.equal(busy.child.exitCode, null, 'the original high-stall grant stays active');
+    assert.equal(idle.child.exitCode, null, 'the original low-stall grant stays active');
+    await finish(busy);
+    await finish(idle);
+    return;
   }
 
   if (outputOnly) {
@@ -1329,6 +1403,14 @@ await Promise.all(lifetimes);
   const status = await waitForParked();
   const parked = await readWire();
   assert.equal(parked.filter(refused).length, initialOfferCount);
+  const unusedRoots = new Set(parked.filter(row => row.kind === 'broker-acquire').map(row => row.diskScratch));
+  assert.equal(unusedRoots.size, initialOfferCount);
+  for (const root of unusedRoots) {
+    assert.ok(root, 'the disk reservation needs its private scratch path before admission');
+    assert.equal(existsSync(root), false, 'a refused attempt must release its reserved empty root');
+  }
+  assert.equal(parked.filter(row => row.kind === 'scratch-census' && unusedRoots.has(row.path)).length, 0,
+    'an unlaunched exact attempt should not scan all worker processes to release empty scratch');
   assert.deepEqual(workCounts(parked), { offers: initialOfferCount,
     brokerAcquires: initialOfferCount, workerChildren: initialOfferCount,
     transfers: 0, brokerGrants: 0, scopeGrants: 0, newScopeSshStarts: workers.length });
@@ -1556,11 +1638,15 @@ await Promise.all(lifetimes);
   const recoveryAttempts = recovery.filter(row => row.kind === 'offer');
   assert.ok(recoveryAttempts.every(row => row.worker === 'nl1'));
   assert.equal(new Set(recoveryAttempts.map(row => row.arrivedAt)).size, recoveryAttempts.length);
-  assert.equal(workCounts(recovery).brokerAcquires, recoveryAttempts.length);
-  assert.equal(workCounts(recovery).workerChildren, recoveryAttempts.length);
   const recoveryPush = recovery.findIndex(row => row.kind === 'git-push');
   assert.ok(recoveryPush > recovery.indexOf(recoveryGrants[0]), 'the worker grants before Git transfer');
   const recoveredCapacity = await blockedWorker.native.brokerStatus();
+  const grantedRoot = recovery.find(row => row.kind === 'broker-acquire' && row.worker === recoveryOffer.worker
+    && row.arrivedAt === recoveryOffer.arrivedAt)?.diskScratch;
+  assert.ok(grantedRoot);
+  assert.deepEqual(recovery.find(row => row.kind === 'admitted-scratch'),
+    { kind: 'admitted-scratch', root: grantedRoot, tmpdir: grantedRoot });
+  assert.ok(existsSync(join(grantedRoot, '.happier-test-temp-owner')), 'launched scratch needs a registered owner');
   assert.equal(recoveredCapacity.activeCount, 1);
   assert.ok(recoveredCapacity.reservedMemoryKiB >= gib);
   assert.equal(recoveredCapacity.reservedCpuCores, 1);
@@ -1576,7 +1662,19 @@ await Promise.all(lifetimes);
   recoveredPayload.end();
   assert.deepEqual(await clients[2].closed, [0, null], clients[2].output.join(''));
   await waitForParked(count - 1);
-  const recoveryWork = workCounts((await readWire()).slice(beforeWake.length));
+  const recoveredRows = (await waitForWire(rows => {
+    const visible = rows.slice(beforeWake.length);
+    const settled = new Set(visible.filter(row => row.kind === 'settled').map(row => row.attemptId));
+    return visible.every(row => row.kind !== 'offer' || settled.has(row.attemptId));
+  })).slice(beforeWake.length);
+  assert.ok(recoveredRows.some(row => row.kind === 'scratch-census' && row.path === grantedRoot),
+    'an admitted payload still needs the full live-reference check');
+  assert.equal(existsSync(grantedRoot), false);
+  const recoveryWork = workCounts(recoveredRows);
+  // A younger offer can still be spawning when the first payload connects.
+  // Compare only a snapshot with a terminal outcome for each visible offer.
+  assert.equal(recoveryWork.brokerAcquires, recoveryWork.offers);
+  assert.equal(recoveryWork.workerChildren, recoveryWork.offers);
   assert.equal(recoveryWork.brokerGrants, 1);
   assert.equal(recoveryWork.scopeGrants, 1);
   assert.equal(recoveryWork.transfers, 1);
@@ -1868,6 +1966,9 @@ test('100 exact submitters share worker scopes and transfer only after a real gr
 
 test('a stopped exact stdout bounds worker output while a sibling on its carrier completes',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { outputOnly: true }));
+
+test('interchangeable exact work prefers the less-stalled eligible worker before the grant',
+  exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { ioPlacement: true }));
 
 const incumbentController = process.env.HAPPIER_TEST_V3_CONTROLLER_PATH;
 for (const historical of [false, true]) test(historical

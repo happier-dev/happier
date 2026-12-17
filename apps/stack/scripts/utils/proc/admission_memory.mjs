@@ -194,13 +194,14 @@ export function readLinuxRamDiskUsage() {
   } catch { return null; }
 }
 
-function readLinuxMemoryFullPressureAvg10() {
+export function readLinuxFullPressureAvg10(resource) {
   try {
-    const pressure = readFileSync('/proc/pressure/memory', 'utf8');
+    const pressure = readFileSync(`/proc/pressure/${resource}`, 'utf8');
     const average = /^full avg10=(\d+(?:\.\d+)?)\s/m.exec(pressure);
     return average ? Number(average[1]) : undefined;
   } catch (error) {
-    // Older kernels and kernels with PSI disabled still provide the byte budget.
+    // I/O is only an optional placement hint. Memory admission retains its error policy.
+    if (resource === 'io') return undefined;
     if (['ENOENT', 'ENOTDIR', 'EOPNOTSUPP'].includes(error.code)) return undefined;
     throw error;
   }
@@ -218,7 +219,7 @@ export function readLinuxHostMemory() {
   // MemAvailable already charges resident Shmem and the resident swap cache.
   // Keep headroom for pages currently held only in swap to return to RAM.
   const swappedOutKiB = Math.max(0, swapUsedKiB - swapCachedKiB);
-  const memoryFullPressureAvg10 = readLinuxMemoryFullPressureAvg10();
+  const memoryFullPressureAvg10 = readLinuxFullPressureAvg10('memory');
   return { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB,
     ...(memoryFullPressureAvg10 === undefined ? {} : { memoryFullPressureAvg10 }) };
 }

@@ -186,6 +186,13 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   let child;
   let endCode;
   let capacityWatchId;
+  let ioPressure;
+  let ioObservedAt;
+  function observeIo({ ioFullPressureAvg10 }) {
+    ioPressure = Number.isFinite(ioFullPressureAvg10) && ioFullPressureAvg10 >= 0 && ioFullPressureAvg10 <= 100
+      ? ioFullPressureAvg10 : undefined;
+    ioObservedAt = performance.now();
+  }
   // The carrier already owns a remote lifeline. Closing it joins normal
   // custody teardown without opening another SSH session to send a cancel.
   const closeInput = () => child?.stdin.end();
@@ -206,6 +213,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     if (frame?.kind === 'baseline' && frame.offerVersion === 2 && !endCode
       && typeof frame.capacityWatchId === 'string' && frame.capacityWatchId && capacityWatchSequence === 0) {
       capacityWatchId = frame.capacityWatchId;
+      observeIo(frame);
       ready.resolve(true);
       onCapacity?.({ kind: 'baseline', capacityWatchId, capacityWatchSequence });
       return;
@@ -213,16 +221,19 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     if (capacityWatchId && frame?.capacityWatchId === capacityWatchId
       && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence > 0) {
       if (frame.kind === 'edge' && typeof frame.capacityReason === 'string' && frame.capacityReason) {
+        observeIo(frame);
         onCapacity?.({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason: frame.capacityReason });
         return;
       }
       if (frame.kind === 'offer-retired' && typeof frame.retiredOfferSlotId === 'string' && frame.retiredOfferSlotId) {
+        observeIo(frame);
         onCapacity?.({ kind: 'offer-retired', capacityWatchId, capacityWatchSequence, retiredOfferSlotId: frame.retiredOfferSlotId });
         return;
       }
     }
     if (frame?.kind === 'unknown' && !endCode) {
       capacityWatchId = undefined;
+      ioPressure = undefined;
       const terminal = frame.terminal === true;
       if (terminal) endCode = frame.code ?? 'worker-exact-scope-ended';
       onUnavailable?.({ code: frame.code, terminal });
@@ -237,6 +248,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     const attempt = attempts.get(frame?.attemptId);
     if (!attempt) return;
     if (frame.kind === 'grant' && !attempt.granted) {
+      observeIo(frame);
       attempt.granted = true;
       attempt.onGrant?.({ slotId: frame.slotId, admittedAt: frame.admittedAt });
     } else if (frame.kind === 'transfer' && attempt.granted && !attempt.preparation && !attempt.transfer.signal.aborted) {
@@ -259,6 +271,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
         }
       }, attempt.cancel);
     } else if (frame.kind === 'settled') {
+      observeIo(frame);
       const code = attempt.preparationError ?? frame.code;
       void settle(attempt, { status: frame.status, ...(code ? { code } : {}),
         ...(!attempt.granted && frame.preGrant === true ? { preGrant: true,
@@ -298,6 +311,10 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   });
   return {
     completion,
+    get ioFullPressureAvg10() {
+      // Ignore a sample older than the kernel's ten-second averaging window.
+      return capacityWatchId && performance.now() - ioObservedAt < 10_000 ? ioPressure : undefined;
+    },
     dropCapacityHead({ watchId, capacityHeadId }) {
       if (watchId === capacityWatchId && !endCode && !scopeSignal.aborted && child?.stdin.writable) {
         send({ kind: 'drop-capacity-head', capacityWatchId, capacityHeadId });

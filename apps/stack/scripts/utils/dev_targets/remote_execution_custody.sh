@@ -409,6 +409,8 @@ command_temp=
 command_temp_parent=
 command_temp_token=
 command_temp_group=
+reserved_temp=
+unset HAPPIER_REMOTE_EXEC_RESERVED_TEMP
 if [ -d /proc/self ]; then
   command_temp_parent=/var/tmp
 elif [ -z "${TMPDIR-}" ]; then
@@ -472,7 +474,7 @@ cleanup() {
   fi
   [ -z "$lifetime_pid" ] || wait "$lifetime_pid" 2>/dev/null || true
   rm -f -- "$pid_file"
-  if [ -n "$command_temp" ]; then
+  if [ -n "$command_temp" ] && [ -d "$command_temp" ]; then
     # Producer custody owns lifetime. Detached descendants can drop TMPDIR;
     # the canonical reaper also checks cwd, descriptors, mappings and inodes.
     local snapshot
@@ -565,8 +567,15 @@ if [ -n "$command_temp_parent" ]; then
   export HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$command_temp"
   if [ -z "${TMPDIR-}" ]; then
     export TMPDIR="$command_temp"
+    # Preserve eager disk accounting with older native clients. Only an
+    # opted-in exact launch can defer its marker until the first control line.
+    if [ "${HAPPIER_REMOTE_EXEC_EXACT_LAUNCH-}:$lifetime_stdin:$control_stdin:$framed_script" = 1:1:1:0 ]; then
+      reserved_temp=$command_temp
+      export HAPPIER_REMOTE_EXEC_RESERVED_TEMP="$command_temp"
+    fi
   fi
 fi
+unset HAPPIER_REMOTE_EXEC_EXACT_LAUNCH
 if [ "$framed_script" = 1 ]; then
   # A framed body can exceed the exec argument limit again at the custody
   # payload or jobs-slice boundary. Execute the exact bytes from a private file
@@ -598,21 +607,31 @@ else
 fi
 remote_child_pid=$!
 command_temp_group=$remote_child_pid
-if [ -n "$command_temp" ]; then
-  if owner_record=$(print_native_temp_owner "$$" "$command_temp_token" "$command_temp_group"); then
-    (umask 077; set -C; printf '%s\n' "$owner_record" > "$command_temp/.happier-test-temp-owner") ||
-      printf '[preferred-execution] command temporary root registration failed: %s\n' "$command_temp" >&2
-  else
-    printf '[preferred-execution] command temporary root identity unavailable: %s\n' "$command_temp" >&2
+register_command_temp() {
+  local owner_record
+  if owner_record=$(print_native_temp_owner "$$" "$command_temp_token" "$command_temp_group") &&
+    (umask 077; set -C; printf '%s\n' "$owner_record" > "$command_temp/.happier-test-temp-owner"); then
+    return 0
   fi
-fi
+  printf '[preferred-execution] command temporary root registration failed: %s\n' "$command_temp" >&2
+  return 1
+}
+if [ -n "$command_temp" ] && [ -z "$reserved_temp" ]; then register_command_temp; fi
 if [ "$lifetime_stdin" = 1 ]; then
   (
     [ -z "$control_pipe" ] || exec 4>&-
     # Read until the controller-owned writer disappears. No heartbeat, timeout,
     # external registry, or process-name scan supplies execution authority.
     while IFS= read -r line; do
-      if [ "$control_stdin" = 1 ]; then printf '%s\n' "$line" > "$control_pipe"; fi
+      if [ "$control_stdin" = 1 ]; then
+        if [ -n "$reserved_temp" ]; then
+          # The exact reader rejects a non-string launch as an error. EOF
+          # instead means cancellation and would hide the setup failure.
+          register_command_temp || line=null
+          reserved_temp=
+        fi
+        printf '%s\n' "$line" > "$control_pipe"
+      fi
     done
     # Leader exit can make the wrapper's wait finish during TERM. Once EOF is
     # observed, cleanup must not interrupt the final KILL of stubborn children.

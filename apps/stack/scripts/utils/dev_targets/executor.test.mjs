@@ -67,7 +67,7 @@ exec "$EXACT_NODE" "$EXACT_PEER"
 const send = data => console.log(JSON.stringify(data));
 const blockingOfferSlotId = ${JSON.stringify(blocker)};
 let watch = 'test-watch-A';
-send({kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerVersion: 2});
+send({kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerVersion: 2, ioFullPressureAvg10: 53.48});
 // An obsolete marker can neither replace this baseline nor admit a turn.
 send({kind: 'scope-ready'});
 createInterface({input: process.stdin}).on('line', line => {
@@ -109,6 +109,7 @@ createInterface({input: process.stdin}).on('line', line => {
   const stop = new AbortController();
   const timeline = [];
   const reconnected = Promise.withResolvers();
+  const pressures = [];
   let interruptedOffer;
   t.after(() => stop.abort());
   const scope = openDevTargetExactAdmission({ worker: { name: target.name, connection: {
@@ -118,6 +119,7 @@ createInterface({input: process.stdin}).on('line', line => {
     EXACT_NODE: process.execPath, EXACT_PEER: peer, HAPPIER_STACK_RETAINED_QA_CUTS: '[]' },
   signal: AbortSignal.any([stop.signal, t.signal]),
   onCapacity(change) {
+    if (change.kind === 'baseline') pressures.push(scope.ioFullPressureAvg10);
     timeline.push(change);
     if (change.capacityWatchId === 'test-watch-B') interruptedOffer = scope.attempt({
       attemptId: 'interrupted-offer', admission, arrivedAt, signal: t.signal,
@@ -133,6 +135,7 @@ createInterface({input: process.stdin}).on('line', line => {
   assert.deepEqual(refused, { worker: target.name, status: 75, code: 'HSTACK_MEMORY_BUSY', preGrant: true,
     capacityWatchArmed: true, capacityReason: 'memory', capacityWatchSequence: 0, blockingOfferSlotId: blocker });
   await reconnected.promise;
+  assert.deepEqual(pressures, [53.48, undefined, undefined], 'a replacement carrier must not inherit stale I/O pressure');
   assert.deepEqual(timeline, [
     { kind: 'baseline', capacityWatchId: 'test-watch-A', capacityWatchSequence: 0 },
     { kind: 'edge', capacityWatchId: 'test-watch-A', capacityReason: 'memory', capacityWatchSequence: 1 },

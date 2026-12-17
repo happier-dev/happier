@@ -311,27 +311,54 @@ function createExactPendingQueue(onIdle) {
     }
   }
 
+  function selectable(worker) {
+    return worker.available && worker.session && !worker.stop.signal.aborted && !worker.selecting;
+  }
+
+  function nextCall(worker) {
+    let next;
+    for (const call of worker.calls) {
+      if (call.attempt || call.declines.has(worker)) continue;
+      // Focused classes have equal broker rank. Leave all other classes on
+      // their existing admission path, which also handles class priority.
+      if (!next || call.queueFirst > next.queueFirst ||
+        (call.queueFirst === next.queueFirst && call.arrivedAt < next.arrivedAt)) next = call;
+    }
+    return next;
+  }
+
+  function preferLowerIoPressure(worker, call) {
+    let preferred = worker;
+    let pressure = worker.session.ioFullPressureAvg10;
+    if (call.capacityHead || pressure === undefined) return worker;
+    for (const candidate of call.workers.keys()) {
+      if (candidate === worker || !selectable(candidate)) continue;
+      const observed = candidate.session.ioFullPressureAvg10;
+      // Both workers must be able to select this request without passing
+      // work already ahead of it. The broker still decides admission.
+      if (observed === undefined || observed >= pressure || nextCall(candidate) !== call) continue;
+      preferred = candidate;
+      pressure = observed;
+    }
+    return preferred;
+  }
+
   function wake(worker) {
-    if (!worker.available || !worker.session || worker.stop.signal.aborted || worker.selecting || worker.scheduled) return;
+    if (!selectable(worker) || worker.scheduled) return;
     worker.scheduled = true;
     setImmediate(() => {
       worker.scheduled = false;
-      if (!worker.available || !worker.session || worker.stop.signal.aborted || worker.selecting) return;
-      let next;
-      for (const call of worker.calls) {
-        if (call.attempt || call.declines.has(worker)) continue;
-        // Focused classes have equal broker rank. Leave all other classes on
-        // their existing admission path, which also handles class priority.
-        if (!next || call.queueFirst > next.queueFirst ||
-          (call.queueFirst === next.queueFirst && call.arrivedAt < next.arrivedAt)) next = call;
-      }
+      if (!selectable(worker)) return;
+      const next = nextCall(worker);
       // Keep one unfinished offer per request. Other runnable requests may
       // use this worker while a compatible peer is deciding an older offer.
       if (!next) return;
+      const selected = preferLowerIoPressure(worker, next);
       const attempt = { id: randomUUID(), accepted: Promise.withResolvers(), stop: new AbortController() };
-      worker.selecting = attempt;
+      selected.selecting = attempt;
       next.attempt = attempt;
-      void runAttempt(worker, next, attempt);
+      void runAttempt(selected, next, attempt);
+      if (selected !== worker) wake(worker);
     });
   }
 

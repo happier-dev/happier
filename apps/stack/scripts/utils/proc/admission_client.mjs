@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
-import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath, rmdir, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { constants, tmpdir, userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
@@ -64,7 +64,12 @@ async function startBroker(root) {
   }
   // A node:test runner's child context would keep the detached broker attached to
   // that test run (it never exits, even when its root is removed).
-  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const { NODE_TEST_CONTEXT, HAPPIER_REMOTE_EXEC_RESERVED_TEMP, ...env } = process.env;
+  // A detached successor must not inherit the short-lived attempt's scratch.
+  if (HAPPIER_REMOTE_EXEC_RESERVED_TEMP) {
+    delete env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+    delete env.TMPDIR;
+  }
   await new Promise((ready, reject) => {
     const child = spawn(process.execPath, [brokerPath, '--serve', root], {
       detached: true, stdio: ['ignore', 'pipe', 'ignore'],
@@ -310,6 +315,7 @@ class StalledAdmission extends Error {
 
 export async function receiveExactLaunch(attemptId, env, signal) {
   signal?.throwIfAborted();
+  delete env.HAPPIER_REMOTE_EXEC_RESERVED_TEMP;
   const path = join(env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, 'exact-launch.sh');
   const input = createInterface({ input: process.stdin, signal });
   try {
@@ -1204,6 +1210,11 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     if (error.name === 'AbortError') return 130;
     const refusal = error instanceof AdmissionRefusal ? error : null;
     if (exactAdmission && refusal) {
+      // Only a definitive refusal precedes all launch traffic. Unexpected
+      // contents or any other outcome leave retirement to normal custody.
+      if (refusal.preGrant && !payloadStarted && runEnv.HAPPIER_REMOTE_EXEC_RESERVED_TEMP) {
+        await rmdir(runEnv.HAPPIER_REMOTE_EXEC_RESERVED_TEMP).catch(() => {});
+      }
       return failure(refusal.code, options.failureId, refusal.cause, { refusal, exact: true, payloadStarted });
     }
     if (refusal?.code === 'HSTACK_ADMISSION_INHERITANCE_REQUIRED') {
