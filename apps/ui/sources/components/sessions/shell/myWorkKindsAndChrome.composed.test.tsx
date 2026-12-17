@@ -9,6 +9,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { t } from '@/text';
+import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import type { SessionListViewFilterController } from './search/useSessionListViewFilterController';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
@@ -223,7 +224,7 @@ it('searches for the title produced by the Artifact writer on the Review’s sel
     } finally { await screen.unmount(); restore(); }
 });
 
-it('draws the kind glyphs for mixed Review and Discussion rows without replacing a participant face', async () => {
+it('draws the kind glyphs and the Review age for mixed rows without replacing a participant face', async () => {
     const { home, restore } = await prepareMyWork({ fresh: true });
     const solo = discussionPage('mixed-solo', 'alice', null).discussions[0]!;
     const group = discussionPage('mixed-group', 'alice', null).discussions[0]!;
@@ -234,6 +235,7 @@ it('draws the kind glyphs for mixed Review and Discussion rows without replacing
     try {
         await waitForHomeGovernance(() => {
             expect(screen.findByTestId('my-work-review:release-review:kind-mark')).not.toBeNull();
+            expect(screen.findByTestId('my-work-review:release-review:age')?.props.children).toBe(formatShortRelativeTime(2));
             expect(screen.findByTestId('session-discussion-row-glyph-mixed-solo')).not.toBeNull();
             expect(screen.findByTestId('session-discussion-row-recent-author-mixed-group-bob')).not.toBeNull();
         });

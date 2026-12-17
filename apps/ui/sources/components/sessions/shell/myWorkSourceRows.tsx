@@ -1,5 +1,7 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
+import { HAPPIER_META_COLUMN_STYLE } from '@happier-dev/plugin-ui/presentation';
 import {
     compileSessionListFilterV1, type SessionListFilterFactsV1, type SessionListFilterV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -18,6 +20,7 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { Typography } from '@/constants/Typography';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
@@ -32,13 +35,20 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { compileSessionListTitleSearch } from './sessionListFilters';
 import type { SessionListViewFilters } from './search/sessionListViewFilters';
+import { SESSION_LIST_GROUP_ROW_PROPS } from './SessionListGroup';
 import { SessionListViewEmptyState } from './SessionListViewEmptyState';
+import { useSessionRowActivityAge } from './row/SessionRowActivityTime';
 import { readWorkKindLabel } from './search/sessionListFilterEditorModel';
 import type { SessionListViewFilterController } from './search/useSessionListViewFilterController';
 import type { MixedWorkVirtualizedRows, SessionListVirtualizedNode } from './sessionListVirtualizedNodes';
 import type { MyWorkSourceState, MyWorkUnboundHome, QualifiedMyWorkReview } from './useMyWorkSources';
 
 type RunRow = Extract<SessionListIndexItem, { type: 'workflow_run' }>;
+
+const styles = StyleSheet.create((theme) => ({
+    // The age's role in this list, as the Session and Discussion rows beside it draw theirs.
+    age: { ...Typography.variant('micro'), ...HAPPIER_META_COLUMN_STYLE, color: theme.colors.text.tertiary },
+}));
 
 const DiscussionWorkRow = React.memo(function DiscussionWorkRow(props: Readonly<{
     discussion: Extract<MyWorkSourceState, { kind: 'discussions' }>['snapshot']['items'][number];
@@ -64,11 +74,13 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
     const runHref = run === null ? null : runRow
         ? createWorkflowRunListRowRoute(runRow, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
     const title = review.openedTitle || t('detailsSurface.review.title');
+    const age = useSessionRowActivityAge(item.updatedAt);
     const href = artifactViewRoute(item.reviewId, { serverId: scope.serverId });
     return <WorkspaceDestinationRow href={href} entityTitle={title} entityItem={{ kind: 'artifact', scope, artifactId: item.reviewId }}>
-        <Item testID={`my-work-review:${item.reviewId}`} title={title} density="compact" showDivider={false} showChevron={false}
+        <Item {...SESSION_LIST_GROUP_ROW_PROPS} testID={`my-work-review:${item.reviewId}`} title={title} density="compact" showDivider={false} showChevron={false}
             icon={showKindMark ? <Icon name="check-square" size={ICON_SIZE.sm} testID={`my-work-review:${item.reviewId}:kind-mark`} /> : undefined}
             subtitle={reviewRowFact(item) ? <ReviewRowFactText item={item} suffix={reviewSubjectLabel(item.subjectKind)} /> : reviewSubjectLabel(item.subjectKind)}
+            detail={age} detailStyle={styles.age} detailTestID={`my-work-review:${item.reviewId}:age`}
             onPress={() => router.push(href as never)}
             rightElementOutsidePressable
             rightElement={runHref ? <TextLinkButton label={t('sessionsList.filtersShowRuns')}
