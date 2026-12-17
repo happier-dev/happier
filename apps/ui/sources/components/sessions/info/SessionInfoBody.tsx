@@ -25,7 +25,6 @@ import { resolveActionDescription } from '@/text/actionTitles';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import {
-  useWorkspaceRefs,
   storage,
   useSessionSelector,
   useProfile,
@@ -136,7 +135,7 @@ import { usePluginUiSessionPolicyEvaluationContext } from '@/components/sessions
 import { WorkspaceSyncRelationshipList } from '@/components/workspaces/sync/WorkspaceSyncRelationshipList';
 import { openWorkspaceSyncAddMachine } from '@/components/workspaces/sync/openWorkspaceSyncAddMachine';
 import { openWorkspaceSyncRelationshipDetails } from '@/components/workspaces/sync/openWorkspaceSyncRelationshipDetails';
-import { resolveSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation';
+import { useSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/useSessionWorkspaceDisplayPresentation';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { getSessionMachineLabel } from '@/utils/sessions/machineDisplayNames';
 import {
@@ -268,7 +267,7 @@ function SessionInfoContent({
   const sessionActions = useMountedActionExecution(sessionServerId);
   const commandBridge = useCurrentUiContextCommandBridge();
   const writeClipboard = useClipboardWrite(sessionServerId);
-  const profile = useProfile();
+  const currentUserId = useProfile(profile => typeof profile?.id === 'string' ? profile.id : null, ['id']);
   const sessionPluginAddress = useSessionAddressForSessionId(
     session.id,
     sessionServerId,
@@ -304,16 +303,7 @@ function SessionInfoContent({
   const actionsSettingsV1 = useSetting('actionsSettingsV1');
   const sessionReplayEnabled = useSetting('sessionReplayEnabled') === true;
   const settings = useSettingsValues(['experiments', 'featureToggles']);
-  const workspaceRefsV1 = useWorkspaceRefs();
-  const workspaceDisplay = React.useMemo(
-    () =>
-      resolveSessionWorkspaceDisplayPresentation({
-        serverId: sessionServerId,
-        metadata,
-        workspaceRefs: Array.isArray(workspaceRefsV1) ? workspaceRefsV1 : [],
-      }),
-    [metadata, sessionServerId, workspaceRefsV1],
-  );
+  const workspaceDisplay = useSessionWorkspaceDisplayPresentation({ serverId: sessionServerId, metadata });
   const hideInactiveSessions = useSetting('hideInactiveSessions') === true;
   const collaborationAdmitted = useSessionCollaborationDestinationEntryAdmitted(sessionServerId);
   const collaborationTarget = React.useMemo(
@@ -607,7 +597,6 @@ function SessionInfoContent({
   const sessionSettingsKey = sessionTagKey(sessionServerId, session.id);
   const isPinnedSession = pinnedSessionKeysV1.includes(sessionSettingsKey);
   const isArchivedSession = session.archivedAt != null;
-  const currentUserId = typeof profile?.id === 'string' ? profile.id : null;
   const attentionStanding = useSessionAttentionStandingInputs(
     organizationListViewState.attentionStandingOverridesBySessionKey,
   );

@@ -732,6 +732,35 @@ function projectionWith(...placements: readonly PluginUiSurfacePlacementProjecti
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 
 describe('SessionView header action menu visibility', () => {
+  it('updates the focused Session only for its matched workspace reference', async () => {
+    const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+    const serverId = account.home.id;
+    const machineId = 'machine-a';
+    sessionState.session = createSessionFixture({ ...sessionState.session, serverId,
+      metadata: { ...sessionState.session.metadata!, machineId, path: '/work/repo' },
+    });
+    const related = { id: 'workspace-a', serverId, machineId, rootPath: '/work/repo', label: 'Matching checkout', createdAtMs: 1 };
+    const unrelated = { ...related, id: 'workspace-b', machineId: 'machine-b', label: 'Other checkout' };
+    const publish = (workspaceRefs: readonly (typeof related)[]) =>
+      applyProjectAccountRowsFixture(canonicalStorage, { workspaceRefs });
+    await act(async () => publish([related, unrelated]));
+    let commits = 0;
+    const screen = await renderScreen(<React.Profiler id="focused-session" onRender={() => { commits += 1; }}>
+      <SessionView id="s1" routeServerId={serverId} />
+    </React.Profiler>, { wrapper: AppPaneProviderWrapper });
+    try {
+      await vi.waitFor(() => expect(chatHeaderSpy.mock.calls.at(-1)?.[0]?.subtitle).toBe('Matching checkout'));
+      await flushHookEffects({ cycles: 4 });
+      const before = commits;
+      await act(async () => publish([related, { ...unrelated, label: 'Other renamed checkout' }]));
+      expect(commits - before).toBe(0);
+      await act(async () => publish([{ ...related, label: 'Renamed matching checkout' }, unrelated]));
+      expect(chatHeaderSpy.mock.calls.at(-1)?.[0]?.subtitle).toBe('Renamed matching checkout');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it.each(['phone', 'tablet'] as const)('offers Browser in the header and presents its right pane (%s)', async deviceType => {
     realHeaderMenuState.enabled = true;
     responsiveState.deviceType = deviceType;

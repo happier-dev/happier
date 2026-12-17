@@ -1,3 +1,4 @@
+import { createWorkspaceRefResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncTransferRoute } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { WorkspaceSyncRelationshipV1Schema, type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -111,13 +112,34 @@ export function describeWorkspaceSyncEndpoint(
     };
 }
 
+const EMPTY_ENDPOINT_REFS: ReadonlyMap<string, WorkspaceRefV1 | null> = new Map();
+
+/** Resolve each watched endpoint once, keeping missing and ambiguous refs unavailable. */
+export function resolveWorkspaceSyncEndpointRefs(
+    relationships: WorkspaceSyncRelationshipModel,
+    workspaceRefs: readonly WorkspaceRefV1[],
+    serverId?: string,
+): ReadonlyMap<string, WorkspaceRefV1 | null> {
+    if (relationships.all.length === 0) return EMPTY_ENDPOINT_REFS;
+    const resolve = createWorkspaceRefResolverV1(workspaceRefs, workspaceRefResolutionContextV1());
+    const endpointIds = new Set(relationships.all.flatMap(relationship => [
+        relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId,
+    ]));
+    const endpoints = new Map<string, WorkspaceRefV1 | null>();
+    for (const id of endpointIds) {
+        const endpoint = resolve({ id, ...(serverId !== undefined ? { serverId } : {}) });
+        endpoints.set(id, endpoint.kind === 'resolved' ? endpoint.ref : null);
+    }
+    return endpoints;
+}
+
 /**
  * Canonical UI projection for endpoint identity and daemon-owned status. Repeated
  * status observations are collapsed by relationship instead of becoming rows.
  */
 export function projectWorkspaceSyncRelationshipSummaries(input: Readonly<{
     relationships: WorkspaceSyncRelationshipModel;
-    workspaceRefs: readonly WorkspaceRefV1[];
+    endpointRefs: ReadonlyMap<string, WorkspaceRefV1 | null>;
     statuses: readonly WorkspaceSyncStatusV1[];
     machineNamesById?: Readonly<Record<string, string>>;
     serverId?: string;
@@ -126,12 +148,16 @@ export function projectWorkspaceSyncRelationshipSummaries(input: Readonly<{
         input.statuses.map((status) => [status.relationshipId, status]),
     );
 
+    const describeEndpoint = (id: string) => {
+        const ref = input.endpointRefs.get(id) ?? null;
+        return describeWorkspaceSyncEndpoint(id, ref, ref ? input.machineNamesById?.[ref.machineId] : null);
+    };
     return input.relationships.all.map((relationship) => ({
         ...(input.serverId ? { serverId: input.serverId } : {}),
         relationshipId: relationship.relationshipId,
         relationship,
-        alpha: endpointFor(relationship.alphaWorkspaceRefId, input.workspaceRefs, input.machineNamesById ?? {}, input.serverId),
-        beta: endpointFor(relationship.betaWorkspaceRefId, input.workspaceRefs, input.machineNamesById ?? {}, input.serverId),
+        alpha: describeEndpoint(relationship.alphaWorkspaceRefId),
+        beta: describeEndpoint(relationship.betaWorkspaceRefId),
         status: statusesByRelationshipId.get(relationship.relationshipId) ?? null,
     }));
 }

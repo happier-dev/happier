@@ -5,9 +5,10 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import {
     type WorkspaceDisplayEllipsizeMode,
     type WorkspacePathDisplayModeV1,
-    resolveWorkspaceDisplayPresentation,
+    presentWorkspaceDisplayMatch,
 } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
 import { normalizeWorkspaceRootPath, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { normalizeSessionPathForProjectGrouping } from './sessionListProjectGroupingKeys';
 
@@ -37,23 +38,20 @@ function normalizeId(raw: unknown): string {
     return String(raw ?? '').trim();
 }
 
-export function resolveSessionWorkspaceDisplayPresentation(input: Readonly<{
+export type SessionWorkspaceDisplayInput = Readonly<{
     serverId: string | null | undefined;
     metadata: SessionWorkspaceDisplayMetadata;
     machineTarget?: SessionWorkspaceDisplayMachineTarget;
-    workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
     workspacePathDisplayModeV1?: WorkspacePathDisplayModeV1 | null;
-}>): SessionWorkspaceDisplayPresentation {
-    if (readSessionDirectoryKind(input.metadata) === 'managed') {
-        return {
-            directoryKind: 'managed',
-            displayTitle: t('session.folderless.privateToSession'),
-            subtitleEllipsizeMode: 'tail',
-            hasCustomLabel: false,
-            workspaceRefId: null,
-            workspaceScope: null,
-        };
-    }
+}>;
+
+type SessionWorkspaceDisplayPath = Readonly<{
+    workspaceScope: WorkspaceScopeBase | null;
+    fallbackPathLabel: string;
+}>;
+
+export function resolveSessionWorkspaceDisplayPath(input: SessionWorkspaceDisplayInput): SessionWorkspaceDisplayPath | null {
+    if (readSessionDirectoryKind(input.metadata) === 'managed') return null;
     const rawRootPath = input.machineTarget?.basePath ?? input.metadata?.path ?? null;
     const homeDir = normalizeId(input.metadata?.homeDir) || undefined;
     const canonicalRootPath = normalizeSessionPathForProjectGrouping(rawRootPath, homeDir);
@@ -64,16 +62,39 @@ export function resolveSessionWorkspaceDisplayPresentation(input: Readonly<{
         ? { serverId, machineId, rootPath }
         : null;
     const fallbackPathLabel = rootPath ? formatSessionPath(rootPath, normalizeWorkspaceRootPath(homeDir) ?? homeDir) : '';
-    const presentation = resolveWorkspaceDisplayPresentation({
-        scope: workspaceScope,
-        workspaceRefs: input.workspaceRefs,
-        fallbackPathLabel,
-        fallbackPathDisplayMode: input.workspacePathDisplayModeV1,
-    });
+    return { workspaceScope, fallbackPathLabel };
+}
 
+export function presentSessionWorkspaceDisplay(
+    path: SessionWorkspaceDisplayPath | null,
+    workspaceRef: WorkspaceRefV1 | null,
+    displayMode?: WorkspacePathDisplayModeV1 | null,
+): SessionWorkspaceDisplayPresentation {
+    if (!path) {
+        return {
+            directoryKind: 'managed',
+            displayTitle: t('session.folderless.privateToSession'),
+            subtitleEllipsizeMode: 'tail',
+            hasCustomLabel: false,
+            workspaceRefId: null,
+            workspaceScope: null,
+        };
+    }
     return {
-        ...presentation,
+        ...presentWorkspaceDisplayMatch({
+            scope: path.workspaceScope,
+            fallbackPathLabel: path.fallbackPathLabel,
+            fallbackPathDisplayMode: displayMode,
+        }, workspaceRef),
         directoryKind: 'path',
-        workspaceScope,
+        workspaceScope: path.workspaceScope,
     };
+}
+
+export function resolveSessionWorkspaceDisplayPresentation(input: SessionWorkspaceDisplayInput & Readonly<{
+    workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
+}>): SessionWorkspaceDisplayPresentation {
+    const path = resolveSessionWorkspaceDisplayPath(input);
+    const match = path?.workspaceScope ? findWorkspaceRefByScope(input.workspaceRefs, path.workspaceScope) : null;
+    return presentSessionWorkspaceDisplay(path, match, input.workspacePathDisplayModeV1);
 }

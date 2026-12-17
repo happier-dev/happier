@@ -33,13 +33,24 @@ function isHomeFolderPathLabel(pathLabel: string): boolean {
     return /^~[\\/]*$/.test(pathLabel.trim());
 }
 
-export function resolveWorkspaceDisplayPresentation(input: Readonly<{
+type WorkspaceDisplayInput = Readonly<{
     scope: WorkspaceScopeBase | null | undefined;
-    workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
     fallbackPathLabel: string;
     fallbackPathDisplayMode?: WorkspacePathDisplayModeV1 | null;
     legacyLabel?: string | null | undefined;
+}>;
+
+export function resolveWorkspaceDisplayPresentation(input: WorkspaceDisplayInput & Readonly<{
+    workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
 }>): WorkspaceDisplayPresentation {
+    const match = input.scope ? findWorkspaceRefByScope(input.workspaceRefs, input.scope) : null;
+    return presentWorkspaceDisplayMatch(input, match);
+}
+
+export function presentWorkspaceDisplayMatch(
+    input: WorkspaceDisplayInput,
+    workspaceRef: WorkspaceRefV1 | null,
+): WorkspaceDisplayPresentation {
     const legacyLabel = normalizeOptionalLabel(input.legacyLabel);
     const fallbackTitle = isHomeFolderPathLabel(input.fallbackPathLabel)
         ? t('workspacePresentation.homeFolder')
@@ -56,7 +67,6 @@ export function resolveWorkspaceDisplayPresentation(input: Readonly<{
         };
     }
 
-    const workspaceRef = findWorkspaceRefByScope(input.workspaceRefs, input.scope);
     const workspaceLabel = normalizeOptionalLabel(workspaceRef?.label);
     return {
         displayTitle: resolveWorkspaceDisplayLabel({

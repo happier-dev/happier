@@ -14,7 +14,7 @@ import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkspaceSyncHarness, type WorkspaceSyncRpcRequest } from '@/dev/testkit/harness/workspaceSyncHarness';
-import { projectWorkspaceSyncRelationshipSummaries, projectWorkspaceSyncRelationships } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { projectWorkspaceSyncRelationshipSummaries, projectWorkspaceSyncRelationships, resolveWorkspaceSyncEndpointRefs } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 
 const shownModal = vi.hoisted(() => vi.fn());
 const confirmModal = vi.hoisted(() => vi.fn(async () => false));
@@ -457,8 +457,9 @@ describe('Project Add machine modal', () => {
             alphaWorkspaceRefId: source().id, betaWorkspaceRefId: 'target-ref', mode: 'keep_synced' as const,
             contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
         applyProjectAccountRowsFixture(storage, { workspaceRefs: refs, relationships: [relationship] });
-        const [summary] = projectWorkspaceSyncRelationshipSummaries({ relationships: projectWorkspaceSyncRelationships([relationship]),
-            workspaceRefs: refs, statuses: [], serverId: workspace.serverId });
+        const relationships = projectWorkspaceSyncRelationships([relationship]);
+        const [summary] = projectWorkspaceSyncRelationshipSummaries({ relationships,
+            endpointRefs: resolveWorkspaceSyncEndpointRefs(relationships, refs, workspace.serverId), statuses: [], serverId: workspace.serverId });
         expect(summary).toBeTruthy();
         const row = await renderScreen(React.createElement(WorkspaceSyncRelationshipRow, { summary: summary! }));
         const menu = row.findByType(DropdownMenu);

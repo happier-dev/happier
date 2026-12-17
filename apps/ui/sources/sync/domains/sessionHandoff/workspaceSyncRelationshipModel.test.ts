@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import {
     projectWorkspaceSyncRelationships,
     projectWorkspaceSyncRelationshipSummaries,
+    resolveWorkspaceSyncEndpointRefs,
     resolveWorkspaceSyncSetAttention,
     projectWorkspaceSyncSetAttentionByWorkspaceRefId,
     selectWorkspaceSyncRelationshipSummariesForHandoff,
@@ -21,6 +23,16 @@ const policy = {
     ...policyFields,
     policyDigest: computeWorkspaceSyncPolicyDigest(policyFields),
 };
+
+function projectSummaries(input: Omit<Parameters<typeof projectWorkspaceSyncRelationshipSummaries>[0], 'endpointRefs'> & {
+    workspaceRefs: readonly WorkspaceRefV1[];
+}) {
+    const { workspaceRefs, ...summaryInput } = input;
+    return projectWorkspaceSyncRelationshipSummaries({
+        ...summaryInput,
+        endpointRefs: resolveWorkspaceSyncEndpointRefs(summaryInput.relationships, workspaceRefs, summaryInput.serverId),
+    });
+}
 
 describe('projectWorkspaceSyncRelationships', () => {
     it('reads retained relationship fields while enforcing policy digests and provenance endpoints', () => {
@@ -49,8 +61,10 @@ describe('projectWorkspaceSyncRelationships', () => {
             contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
         const input = { relationships: projectWorkspaceSyncRelationships([relationship]), statuses: [],
             workspaceRefs: [alpha, beta, { ...alpha, serverId: 'home-b' }] };
-        expect(projectWorkspaceSyncRelationshipSummaries(input)[0]?.alpha.workspaceRef).toBeNull();
-        expect(projectWorkspaceSyncRelationshipSummaries({ ...input, serverId: 'home-a' })[0]?.alpha.workspaceRef).toEqual(alpha);
+        expect(projectSummaries(input)[0]?.alpha.workspaceRef).toBeNull();
+        expect(projectSummaries({ ...input, serverId: 'home-a' })[0]?.alpha.workspaceRef).toEqual(alpha);
+        expect(projectSummaries({ ...input, serverId: 'home-a', workspaceRefs: [{ ...alpha, label: 'Renamed' }] })[0])
+            .toMatchObject({ alpha: { name: 'Renamed' }, beta: { workspaceRef: null, name: 'beta' } });
     });
     it('selects the actual controller hub when Add machine starts from a beta-controlled editable spoke', () => {
         const refs = [
@@ -63,7 +77,7 @@ describe('projectWorkspaceSyncRelationships', () => {
             mode: 'keep_both_in_sync' as const, contentPolicy: policy, enabled: true,
             createdAtMs: 1, updatedAtMs: 1,
         };
-        const summaries = projectWorkspaceSyncRelationshipSummaries({
+        const summaries = projectSummaries({
             relationships: projectWorkspaceSyncRelationships([relationship]),
             workspaceRefs: refs, statuses: [],
         });
@@ -78,7 +92,7 @@ describe('projectWorkspaceSyncRelationships', () => {
         ];
         const sourceLink = { v: 1 as const, relationshipId: 'a-c', controllerMachineId: 'machine-a', alphaWorkspaceRefId: 'hub', betaWorkspaceRefId: 'source', mode: 'keep_both_in_sync' as const, contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
         const targetLink = { ...sourceLink, relationshipId: 'a-b', betaWorkspaceRefId: 'target', mode: 'keep_synced' as const };
-        const summaries = projectWorkspaceSyncRelationshipSummaries({
+        const summaries = projectSummaries({
             relationships: projectWorkspaceSyncRelationships([sourceLink, targetLink]),
             workspaceRefs: refs,
             statuses: [],
@@ -92,7 +106,7 @@ describe('projectWorkspaceSyncRelationships', () => {
             sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'target',
             hubMachineName: 'Mac Studio', relationshipIds: ['a-c', 'a-b'],
         });
-        const receiveOnlySource = projectWorkspaceSyncRelationshipSummaries({
+        const receiveOnlySource = projectSummaries({
             relationships: projectWorkspaceSyncRelationships([{ ...sourceLink, mode: 'keep_synced' }, targetLink]),
             workspaceRefs: refs, statuses: [],
         });
@@ -187,7 +201,7 @@ describe('projectWorkspaceSyncRelationships', () => {
                 updatedAtMs: 2,
             },
         ]);
-        const summaries = projectWorkspaceSyncRelationshipSummaries({
+        const summaries = projectSummaries({
             relationships,
             workspaceRefs: [
                 { id: 'workspace-alpha', serverId: 'server-1', machineId: 'machine-alpha', rootPath: '/alpha', label: 'Alpha', createdAtMs: 1 },
@@ -288,7 +302,7 @@ describe('projectWorkspaceSyncRelationships', () => {
                 updatedAtMs: 2,
             },
         ]);
-        const summaries = projectWorkspaceSyncRelationshipSummaries({
+        const summaries = projectSummaries({
             relationships,
             workspaceRefs: [
                 { id: 'workspace-source', serverId: 'server-1', machineId: 'machine-source', rootPath: '/Users/tester/repo/', label: 'Source project', createdAtMs: 1 },

@@ -55,7 +55,7 @@ import { useSessionExecutionRunsSupported } from "@/hooks/server/useSessionExecu
 import { Modal } from "@/modal";
 import { resolveActionExecutionErrorMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
-import { useWorkspaceRefs, storage, useStorage, useEnabledAutomationsCountForSession, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import { storage, useStorage, useEnabledAutomationsCountForSession, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
 import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubscriptions";
 import type { StorageState } from "@/sync/store/types";
 import type { SessionRouteHydrationState } from "@/sync/domains/session/sessionRouteHydrationState";
@@ -202,7 +202,7 @@ import { PluginSurfacePaneLaunchScope, stagePluginSurfacePaneLaunch, type Plugin
 import type { PluginSurfaceOpenHandler, PluginSurfaceOpenOutcome } from "@/components/plugins/surfaces/openPluginSurface";
 import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from "@/sync/domains/scope/useServerCredentialAccountScopes";
 import { readExternalSessionOperationPresentationFromMetadata } from "../transcript/items/externalSessionOperationMetadata";
-import { resolveSessionWorkspaceDisplayPresentation } from "@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation";
+import { useSessionWorkspaceDisplayPresentation } from "@/sync/domains/session/listing/useSessionWorkspaceDisplayPresentation";
 import { useSessionReachableMachineTarget } from "../model/useSessionMachineReachability";
 import { useSessionMachineControlTarget, useSessionMachineDisplayIdentity } from "../model/useSessionMachineTarget";
 import { resolveSessionAuthSurfaceState, type SessionAuthSurfaceState } from "./sessionAuthSurfaceState";
@@ -1310,7 +1310,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     // `undefined` during hydration; failing closed here causes deep links like `?right=git` to be
     // ignored and makes the UI feel broken on first load.
     const multiPaneEnabled = useLocalSetting('uiMultiPanePanelsEnabled') !== false;
-    const workspaceRefsV1 = useWorkspaceRefs();
     const headerMachineTarget = useSessionReachableMachineTarget(sessionId, currentSessionRouteServerId);
     const statusControlMachineTarget = useSessionMachineControlTarget(sessionId, currentSessionRouteServerId);
     const currentSessionMachineId = statusControlMachineTarget?.machineId
@@ -1644,14 +1643,13 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         return items.length > 0 ? items : undefined;
     }, [attachedSessionTerminal.available, mobileWorkspaceExperience, programsAvailable, repeatableWorkflow.available, showAutomations, showWorkspaceExperienceToggle, theme.colors.text.secondary, workspaceExperienceToggleLabelKey]);
 
-    const headerWorkspaceDisplay = React.useMemo(() => resolveSessionWorkspaceDisplayPresentation({
+    const headerWorkspaceDisplay = useSessionWorkspaceDisplayPresentation({
         serverId: currentSessionRouteServerId,
         metadata: stableSessionForHeader
             ? readSessionOwnerMetadataView(stableSessionForHeader)
             : null,
         machineTarget: headerMachineTarget,
-        workspaceRefs: Array.isArray(workspaceRefsV1) ? workspaceRefsV1 : [],
-    }), [currentSessionRouteServerId, headerMachineTarget, stableSessionForHeader, workspaceRefsV1]);
+    });
     const headerWorkspaceSyncSummaries = useWorkspaceSyncRelationshipSummaries(headerWorkspaceDisplay.workspaceRefId, currentSessionRouteServerId ?? undefined);
     const headerWorkspaceSyncAttention = React.useMemo(
         () => headerWorkspaceDisplay.workspaceRefId

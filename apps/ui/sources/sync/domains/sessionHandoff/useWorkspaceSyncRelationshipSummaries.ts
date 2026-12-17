@@ -1,11 +1,13 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
-import { useWorkspaceSyncRelationships, useWorkspaceRefs, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
+import { useWorkspaceSyncRelationships, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
 import { useServerScopedMachineName } from '@/sync/store/hooks';
 import {
     describeWorkspaceSyncEndpoint,
     projectWorkspaceSyncRelationships,
     projectWorkspaceSyncRelationshipSummaries,
+    resolveWorkspaceSyncEndpointRefs,
     resolveWorkspaceSyncSetSummaries,
     type WorkspaceSyncRelationshipSummary,
 } from './workspaceSyncRelationshipModel';
@@ -14,7 +16,6 @@ import {
     subscribeWorkspaceSyncStatuses,
     type WorkspaceSyncStatusScope,
 } from './workspaceSyncStatusStore';
-import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import { useProjectAccountRows, useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveWorkspaceSyncRelationshipStateLabel, type WorkspaceSyncRelationshipStateLabelKey } from './workspaceSyncPresentation';
@@ -37,21 +38,20 @@ export function useWorkspaceSyncRelationshipTopology(serverId?: string): readonl
     const accountHome = useProjectAccountRows(rows => rows?.scope.serverId, serverId === undefined);
     const home = serverId ?? accountHome;
     const rawRelationships = useWorkspaceSyncRelationships();
-    const workspaceRefs = useWorkspaceRefs();
     const relationshipModel = React.useMemo(
         () => projectWorkspaceSyncRelationships(rawRelationships),
         [rawRelationships],
     );
-    const machineIds = React.useMemo(() => {
-        if (!home) return [];
-        return relationshipModel.all.flatMap((relationship) => [relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId]
-            .flatMap((id) => { const result = resolveWorkspaceRefById(workspaceRefs, id, home);
-                return result.kind === 'resolved' ? [result.ref.machineId] : []; }));
-    }, [home, relationshipModel, workspaceRefs]);
+    const endpointRefs = useProjectAccountRows(useShallow(rows =>
+        resolveWorkspaceSyncEndpointRefs(relationshipModel, rows?.workspaceRefs ?? [], home),
+    ), relationshipModel.all.length > 0);
+    const machineIds = React.useMemo(() => home
+        ? [...endpointRefs.values()].flatMap(ref => ref ? [ref.machineId] : [])
+        : [], [home, endpointRefs]);
     const machineNamesById = useMachineDisplayNamesById(machineIds, { serverId: home });
     return React.useMemo(
-        () => projectWorkspaceSyncRelationshipSummaries({ relationships: relationshipModel, workspaceRefs, statuses: [], machineNamesById, serverId: home }),
-        [home, machineNamesById, relationshipModel, workspaceRefs],
+        () => projectWorkspaceSyncRelationshipSummaries({ relationships: relationshipModel, endpointRefs, statuses: [], machineNamesById, serverId: home }),
+        [home, machineNamesById, relationshipModel, endpointRefs],
     );
 }
 
