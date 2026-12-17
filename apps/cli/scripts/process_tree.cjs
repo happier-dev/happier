@@ -195,37 +195,43 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   }
 
   let descendants = [];
+  const rootPids = new Set([pid, ...roots]);
+  // A census can establish which live generations need observation even when
+  // it cannot establish authority to signal them.
+  const witnessChildren = (observed) => {
+    const changed = new Set();
+    for (const target of observed(roots)) {
+      if (rootPids.has(target) || !isAlive(target)) continue;
+      const fingerprint = readFingerprint?.(target);
+      if (!fingerprint) {
+        probeFailed = true;
+      } else if (expectedFingerprints.get(target) !== fingerprint) {
+        expectedFingerprints.set(target, fingerprint);
+        pendingAncestry.add(target);
+        changed.add(target);
+      }
+    }
+    return changed;
+  };
   const confirm = async () => {
     const observed = await resolveDescendantPids(enumerate);
     const confirmed = observed(roots.filter(stillOwned));
-    const present = new Set(confirmed);
     // A live generation absent from either observation is not admitted.
-    if (confirmed.some(target => isAlive(target) && !stillOwned(target))
-      || [...pendingAncestry].some(target => !present.has(target) && stillOwned(target))) discoveryFailed = true;
-    return confirmed.filter(target => isAlive(target) && stillOwned(target));
+    const changed = witnessChildren(observed);
+    const admitted = confirmed.filter(target => !changed.has(target) && isAlive(target) && stillOwned(target));
+    const admittedPids = new Set(admitted);
+    if ([...pendingAncestry].some(target => !admittedPids.has(target) && stillOwned(target))) discoveryFailed = true;
+    return admitted.filter(target => target !== pid);
   };
   try {
     const first = roots.length ? await resolveDescendantPids(enumerate) : () => [];
-    const verifiedRoots = new Set([pid, ...roots]);
-    descendants = first(roots).filter(target => !verifiedRoots.has(target));
+    descendants = first(roots).filter(target => !rootPids.has(target));
     if (expectedFingerprints) {
       // PID-only census rows cannot identify children by themselves. Capture
       // their fingerprints, then confirm the same candidates still descend
       // from the exact root before allowing any of them to be signalled.
-      if (!roots.some(stillOwned)) {
-        discoveryFailed = descendants.length > 0;
-        descendants = [];
-      } else {
-        for (const childPid of descendants) {
-          const fingerprint = readFingerprint?.(childPid);
-          if (fingerprint) {
-            expectedFingerprints.set(childPid, fingerprint);
-            pendingAncestry.add(childPid);
-          }
-          else if (isAlive(childPid)) probeFailed = true;
-        }
-        descendants = (await confirm()).filter(target => target !== pid);
-      }
+      witnessChildren(first);
+      descendants = await confirm();
     }
   } catch (error) {
     // Continue best-effort cleanup for an owned child even when enumeration fails.
@@ -235,17 +241,18 @@ async function killProcessTree(proc, opts, enumerate = psList) {
     descendants = [];
   }
   if (expectedFingerprints && opts?.retainDescendants) {
-    const confirmed = new Set(descendants);
+    const confirmed = new Map(descendants.map(target => [target, expectedFingerprints.get(target)]));
     // A first observation can hold the descriptor open, but only confirmed ancestry
     // grants new signal authority. This evidence survives even failed discovery.
-    const observed = [...new Set([...confirmed, ...pendingAncestry])].map(target => ({
+    const checkpoint = () => opts.retainDescendants([...new Set([...confirmed.keys(), ...pendingAncestry])].map(target => ({
       pid: target,
       processInstanceFingerprint: expectedFingerprints.get(target),
-      ...(confirmed.has(target) ? {} : { ancestryUnverified: true }),
-    }));
+      ...(confirmed.get(target) === expectedFingerprints.get(target) ? {} : { ancestryUnverified: true }),
+    })));
     try {
-      if (await opts.retainDescendants(observed) && !discoveryFailed && !probeFailed) {
-        descendants = (await confirm()).filter(target => target !== pid);
+      if (await checkpoint() && !discoveryFailed && !probeFailed) {
+        descendants = await confirm();
+        if (discoveryFailed || probeFailed) await checkpoint();
       }
     } catch (error) {
       discoveryFailed = true;

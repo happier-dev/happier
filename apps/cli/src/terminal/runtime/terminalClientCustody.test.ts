@@ -43,7 +43,8 @@ afterEach(() => {
 });
 
 describe('native terminal client retirement custody', () => {
-  it.each(['signal denied', 'ancestry lost'] as const)('retains a surviving native descendant when %s', async failure => {
+  it.each(['signal denied', 'ancestry lost', 'root exits in first census', 'new child in confirmation', 'new child after checkpoint'] as const)(
+    'retains a surviving native descendant when %s', async failure => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     await withTempDir('borrowed-native-retry-', async happyHomeDir => {
       const root = 123_456_789;
@@ -69,14 +70,26 @@ describe('native terminal client retirement custody', () => {
         return true;
       });
       os.census.mockImplementation(async () => {
-        if (++censuses === 2 && failure === 'ancestry lost') {
+        censuses += 1;
+        if (censuses === 2 && failure === 'ancestry lost') {
           alive.delete(root);
           alive.delete(parent);
         }
-        return [
+        const rows = [
           { pid: parent, ppid: root, name: 'parent', cmd: '' },
           { pid: leaf, ppid: alive.has(parent) ? parent : 1, name: 'leaf', cmd: '' },
         ].filter(row => alive.has(row.pid));
+        if ((failure === 'new child in confirmation' && censuses < 2)
+          || (failure === 'new child after checkpoint' && censuses < 3)) {
+          return rows.filter(row => row.pid !== leaf);
+        }
+        if ((failure === 'root exits in first census' && censuses === 1)
+          || (failure === 'new child in confirmation' && censuses === 2)
+          || (failure === 'new child after checkpoint' && censuses === 3)) {
+          alive.delete(root);
+          alive.delete(parent);
+        }
+        return rows;
       });
       const attachmentId = createTerminalAttachmentId();
       const target = { happyHomeDir, sessionId: 'native-retry' };
@@ -89,12 +102,20 @@ describe('native terminal client retirement custody', () => {
       });
       const request = { ...target, expectedAttachmentId: attachmentId,
         intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' } } as const;
+      const readStoredVersion = () => JSON.parse(readFileSync(
+        join(happyHomeDir, 'terminal', 'sessions', 'native-retry.json'), 'utf8',
+      )).version;
+      expect(readStoredVersion()).toBe(3);
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
       expect([...alive]).toEqual([leaf]);
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
+      expect(readStoredVersion()).toBe(4);
       expect((await readTerminalAttachmentInfo(target))?.version).toBe(3);
       const expectedAttachmentInfo = await readTerminalAttachmentInfo(target);
       if (expectedAttachmentInfo?.version !== 3) throw new Error('Expected retained borrowed attachment');
+      expect(expectedAttachmentInfo.nativeClientDescendants).toEqual(expect.arrayContaining([
+        expect.objectContaining({ pid: leaf }),
+      ]));
 
       if (failure === 'signal denied') {
         expect(witnessedBeforeSignal).toBe(true);

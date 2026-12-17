@@ -169,14 +169,17 @@ export function terminalAttachmentMatchesTerminal(
 }
 
 function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAttachmentInfo | null {
-  const parsed = JSON.parse(raw) as Partial<TerminalAttachmentInfo> | null;
+  const parsed = JSON.parse(raw) as Partial<Omit<BorrowedTerminalAttachmentInfo, 'version'>> & { version?: number } | null;
   if (!parsed || typeof parsed !== 'object') return null;
   if (parsed.sessionId !== sessionId) return null;
   if (!parsed.terminal || typeof parsed.terminal !== 'object') return null;
   if (!isTerminalMode(parsed.terminal.mode)) return null;
   if (parsed.version === 1) return parsed as LegacyTerminalAttachmentInfo;
-  if (parsed.version !== 2 && parsed.version !== 3) return null;
-  const candidate = parsed as Partial<ExactTerminalAttachmentInfo>;
+  if (parsed.version !== 2 && parsed.version !== 3 && parsed.version !== 4) return null;
+  if (parsed.version === 4 && (!Array.isArray(parsed.nativeClientDescendants) || !parsed.nativeClientDescendants.length)) return null;
+  // The checkpoint format protects recovery on rollback. Runtime custody is
+  // still the same borrowed attachment.
+  const candidate = (parsed.version === 4 ? { ...parsed, version: 3 } : parsed) as Partial<ExactTerminalAttachmentInfo>;
   if (candidate.version === 3 && candidate.lifecycle !== 'borrowed') return null;
   if ('nativeClientProcess' in candidate) {
     const process = candidate.version === 3 ? candidate.nativeClientProcess : undefined;
@@ -232,7 +235,9 @@ export async function withBorrowedTerminalClientCustody(input: Readonly<{
       retainDescendants: async descendants => {
         if (JSON.stringify(descendants) === JSON.stringify(current.nativeClientDescendants ?? [])) return false;
         current = { ...current, nativeClientDescendants: descendants };
-        await writeJsonAtomic(path, current);
+        // Released v3 readers ignore descendants. Rejecting this checkpoint
+        // prevents them from settling or overwriting custody they cannot read.
+        await writeJsonAtomic(path, { ...current, version: 4 });
         return true;
       },
     });

@@ -1968,6 +1968,9 @@ even after the launcher dies and a child is reparented. The descriptor stays in
 place until every retained generation is gone. A concurrent caller with a
 captured descriptor can confirm an earlier release when the file is absent and
 its captured identities have exited.
+The first descendant checkpoint advances the on-disk descriptor from v3 to
+v4. A CLI that predates v4 leaves that descriptor in place. Resume the pending
+Stop with a CLI that supports v4 after rolling back.
 Retrying an already published retirement keeps its original observation.
 Runner absence requires a dead `hostPid` and a conclusive absence result from
 `classifySessionRunnerLockPresence`. A resumed runner claims that lock before
