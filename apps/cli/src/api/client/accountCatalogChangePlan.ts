@@ -40,7 +40,7 @@ export function readAccountCatalogChangePlan(changes: readonly ChangeEntry[]): r
 
 export const ACCOUNT_CATALOG_LEGACY_SETTINGS_ROOTS = {
     promptLibrary: [
-        ...Object.values(PROMPT_LIBRARY_RETAINED_ROOTS_V1).filter((key): key is string => key !== null),
+        ...Object.values(PROMPT_LIBRARY_RETAINED_ROOTS_V1).filter(key => key !== null),
         ...LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1,
     ],
     providerConnections: [...PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1],

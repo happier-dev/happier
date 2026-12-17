@@ -91,6 +91,10 @@ const RequesterCredentialCustodyStoredReadSchema = createStoredReadSchema(z.unio
   CustodySchema, WorkspaceSyncManagedTargetCustodySchema,
 ]));
 
+export type RequesterCredentialCustodyRecord =
+  | z.output<typeof CustodySchema>
+  | z.output<typeof WorkspaceSyncManagedTargetCustodySchema>;
+
 const StoredCredentialRetirementFieldsSchema = z.looseObject({
   v: z.union([z.literal(1), z.literal(2)]),
   credentials: z.looseObject({ secret: z.optional(z.unknown()), encryption: z.optional(z.unknown()) }),
@@ -150,7 +154,7 @@ export function requesterSessionCredentialPath(binding: Pick<RequesterCredential
 
 /** Retire the obsolete development record before the tolerant reader can discard its root. */
 export async function readRequesterCredentialCustodyRecord(path: string, happyHomeDir: string,
-  options?: Readonly<{ skipRetiredRecoverySecret?: boolean }>) {
+  options?: Readonly<{ skipRetiredRecoverySecret?: boolean }>): Promise<RequesterCredentialCustodyRecord | null> {
   const contents = await readPrivateOwnerFile(path);
   const record: unknown = JSON.parse(contents);
   const credentialFields = StoredCredentialRetirementFieldsSchema.safeParse(record);

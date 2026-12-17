@@ -9,6 +9,7 @@ import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { sameProviderConnectionsCatalogAuthority } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 
 import {
@@ -286,9 +287,28 @@ describe('active account settings snapshot publication', () => {
     expect(getActiveAccountSettingsSnapshot()?.acpCatalog).toBe(destination);
     setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 3, settingsSecretsReadKeys: [new Uint8Array([1])] });
     expect(getActiveAccountSettingsSnapshot()?.acpCatalog).toEqual({ status: 'loading' });
-    clearActiveAccountSettingsSnapshot();
-    setActiveAccountSettingsSnapshot({ ...base, acpCatalog: { ...destination, revision: 'absent', source: 'fresh', sourceSettingsVersion: 1 } });
-    setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 2 });
+  });
+
+  it('keeps absent ACP ready with omitted raw settings and reloads when a legacy key appears or disappears', () => {
+    const base = snapshot({ scopeKey: 'scope-acp', version: 1, timing: 'after_runtime_idle' });
+    const absent = {
+      status: 'ready',
+      record: { v: 1, definitions: [] },
+      revision: 'absent',
+      source: 'fresh',
+      sourceSettingsVersion: 1,
+    } satisfies AcpCatalogSnapshotV1;
+    const legacy = { acpCatalogSettingsV1: { v: 1, definitions: [] } };
+    setActiveAccountSettingsSnapshot({ ...base, acpCatalog: absent });
+    expect(() => setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 2 })).not.toThrow();
+    expect(getActiveAccountSettingsSnapshot()?.acpCatalog).toBe(absent);
+    setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 3, rawSettings: legacy });
+    expect(getActiveAccountSettingsSnapshot()?.acpCatalog).toEqual({ status: 'loading' });
+    expect(activeAccountSettingsSnapshot.commitActiveAcpCatalog({
+      scopeKey: base.scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+      catalog: { ...absent, sourceSettingsVersion: 3 },
+    })).toBe(true);
+    setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 4 });
     expect(getActiveAccountSettingsSnapshot()?.acpCatalog).toEqual({ status: 'loading' });
   });
 

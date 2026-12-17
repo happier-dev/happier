@@ -39,11 +39,12 @@ import { isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifact
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, openResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
   ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
-import { ArtifactJsonUpdateHttpInputV1Schema, bindReviewWorkflowLinkArtifactMutationV1, readReviewWorkflowLinkArtifactResultV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { ArtifactJsonUpdateHttpInputV1Schema, bindReviewWorkflowLinkArtifactMutationV1,
+  readReviewWorkflowLinkArtifactResultV1, type ArtifactJsonUpdateHttpInputV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
   ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, readArtifactRevisionTrimHttpFailureV1, createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
@@ -89,7 +90,7 @@ import { observeEventLoopOperation } from '@/utils/diagnostics/eventLoopFreezeWa
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
+import { MemoryDecisionSourceErrorCodeV1Schema, type MemoryDecisionSourceErrorCodeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createHttpStatusError, HttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
@@ -100,7 +101,7 @@ import { createBackoff } from '@/utils/time';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptHostInputV1Schema, DocEditAcceptTransportInputV1Schema,
   DocEditDeclineTransportInputV1Schema, DocEditDecisionResultV1Schema,
-  type DocEditAcceptHostInputV1, type DocEditDeclineInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+  type DocEditAcceptHostInputV1, type DocEditDeclineInputV1, type DocEditDecisionResultV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 
 /** Retain only the HTTP owner's typed diagnostic, never response content or credentials. */
 function artifactReadHttpError(status: number, payload?: unknown, authorizationHeaders?: Readonly<Record<string, string>>) {
@@ -377,6 +378,72 @@ function decodeBody(codec: Codec, value: string): ArtifactBodyV1 | null {
 
 export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: never } | {
   binary: Readonly<{ bytes: Uint8Array; mime: string }>; body?: never;
+}>;
+
+type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
+  authorityCeiling?: 'account_automation' }> & ArtifactWriteContent;
+
+type ArtifactUpdateNotFound = Readonly<{ ok: false; errorCode: 'not_found'; error: 'artifact_not_found' }>;
+type UnsupportedMemoryDecisionSource = Readonly<{
+  ok: false; errorCode: 'memory_decision_source_unsupported'; error: 'memory_decision_source_unsupported';
+}>;
+
+type AccountArtifactPreparedJsonUpdate =
+  | Readonly<{
+    ok: true;
+    artifactId: string;
+    mutation: ArtifactJsonUpdateHttpInputV1;
+    assertCurrent: () => Promise<void>;
+    afterCommit: () => Promise<void>;
+  }>
+  | ArtifactUpdateNotFound
+  | UnsupportedMemoryDecisionSource
+  | Readonly<{ ok: false; errorCode: 'unsupported_artifact_update'; error: 'unsupported_artifact_update' }>;
+
+type ArtifactStorageFailureCode = NonNullable<ReturnType<typeof readArtifactStorageFailureCode>>;
+type AccountArtifactUpdateFailure =
+  | NonNullable<ReturnType<typeof readWriteFailure>>
+  | ArtifactUpdateNotFound
+  | Readonly<{ ok: false; errorCode: 'update_failed'; error: 'artifact_update_failed' }>
+  | Readonly<{ ok: false; errorCode: ArtifactStorageFailureCode; error: ArtifactStorageFailureCode }>
+  | Readonly<{ ok: false; errorCode: MemoryDecisionSourceErrorCodeV1; error: MemoryDecisionSourceErrorCodeV1 }>
+  | Readonly<{
+    ok: false;
+    errorCode: 'version_mismatch';
+    error: 'artifact_version_mismatch';
+    details: Readonly<{
+      operation: 'artifact.update';
+      artifactId: string;
+      expectedRevision: AccountArtifactRevision;
+      actualRevision: Readonly<{ headerVersion: number | null; bodyVersion: number | null }>;
+    }>;
+    writeCommitted?: false;
+  }>;
+
+type AccountArtifactUpdateResult =
+  | Readonly<{ ok: true; revision: AccountArtifactRevision }>
+  | AccountArtifactUpdateFailure;
+
+type AccountArtifactCreateResult = {
+  artifactId: string;
+  revision: AccountArtifactRevision;
+  acknowledged?: AccountArtifact;
+  acknowledgedUpdate?: (input: UpdateInput) => Promise<AccountArtifactUpdateResult>;
+};
+
+/** A successful CAS returns another handle over the newly admitted revision. */
+export type AccountArtifactUpdateHandle = Readonly<{
+  artifact: AccountArtifact;
+  storageMode: Codec['mode'];
+  prepareJsonUpdate: (content: Pick<AccountArtifact, 'header'> & Readonly<{ body: ArtifactBodyV1; beforeWrite?: () => void | Promise<void> }>) => Promise<AccountArtifactPreparedJsonUpdate>;
+  sealArtifactJsonBody: (body: string) => string;
+  openAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; content: ArtifactAssociatedStoredContent }>) => unknown;
+  sealAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; value: unknown }>) => ArtifactAssociatedStoredContent;
+  associatedContentCommitment: (domain: string, components: readonly string[]) => string;
+  update: (content: Omit<UpdateInput, keyof ArtifactWriteContent | 'artifactId' | 'expectedRevision'> & ArtifactWriteContent) => Promise<
+    | Readonly<{ ok: true; revision: AccountArtifactRevision; next: AccountArtifactUpdateHandle }>
+    | AccountArtifactUpdateFailure
+  >;
 }>;
 
 async function prepareWriteContent(codec: Codec, input: ArtifactWriteContent): Promise<Readonly<{
@@ -724,7 +791,8 @@ export function createAccountArtifactStore(params: Readonly<{
     authorizedArtifactRequestConfig(accessUrl(artifactId, leaf), method, signal, authorizationHeaders, body);
   const artifactContentUrl = (artifactId: string, leaf: string) =>
     `${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(artifactId)}/${leaf}`;
-  const readAccessGrants = async (artifactId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) =>
+  const readAccessGrants = async (artifactId: string, signal?: AbortSignal,
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders): Promise<ArtifactAccessGrantsListResponseV1> =>
     ArtifactAccessGrantsListResponseV1Schema.parse(requireAccessResponse(await axios.get(accessUrl(artifactId, 'grants'),
       await authorizedAccessConfig(artifactId, 'grants', 'GET', signal, authorizationHeaders))));
   const requestPublicLink = async (request: ArtifactPublicLinkRequestV1, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
@@ -1287,8 +1355,6 @@ export function createAccountArtifactStore(params: Readonly<{
   const projectHeaderRows = (rows: readonly unknown[], options: Parameters<typeof projectHeaderPage>[1],
     timing: Parameters<typeof projectHeaderPage>[2], readAccountMode?: Parameters<typeof projectHeaderPage>[3]) =>
     withPredecessorHistory(options, history => projectHeaderPage(rows, options, timing, readAccountMode, history));
-  type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
-    authorityCeiling?: 'account_automation' }> & ArtifactWriteContent;
   const prepareUpdateContent = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec) => {
     input.signal?.throwIfAborted();
     if (input.memoryDecisionSource && typeof input.body !== 'string')
@@ -1420,11 +1486,13 @@ export function createAccountArtifactStore(params: Readonly<{
       ? { ok: true, revision: readAcknowledgedRevision(response.data), prepared } as const
       : { ok: false, errorCode: 'update_failed', error: 'artifact_update_failed' } as const;
   };
-  const update = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec, reuseAdmission = false) => {
+  const update = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec,
+    reuseAdmission = false): Promise<AccountArtifactUpdateResult> => {
     const res = await executeUpdate(input, storedBasis, openedCodec, reuseAdmission);
     return res.ok ? { ok: true, revision: res.revision } as const : res;
   };
-  const prepareJsonUpdate = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec) => {
+  const prepareJsonUpdate = async (input: UpdateInput, storedBasis?: StoredArtifact,
+    openedCodec?: Codec): Promise<AccountArtifactPreparedJsonUpdate> => {
     const prepared = await prepareUpdateContent(input, storedBasis, openedCodec);
     if (!prepared.ok) return prepared;
     if (prepared.blob !== undefined || input.memoryDecisionSource) {
@@ -1441,20 +1509,6 @@ export function createAccountArtifactStore(params: Readonly<{
       afterCommit: prepared.afterCommit,
     } as const;
   };
-  type AccountArtifactUpdateFailure = Extract<Awaited<ReturnType<typeof update>>, Readonly<{ ok: false }>>;
-  type AccountArtifactUpdateHandle = Readonly<{
-    artifact: AccountArtifact;
-    storageMode: Codec['mode'];
-    prepareJsonUpdate: (content: Pick<AccountArtifact, 'header'> & Readonly<{ body: ArtifactBodyV1; beforeWrite?: () => void | Promise<void> }>) => ReturnType<typeof prepareJsonUpdate>;
-    sealArtifactJsonBody: (body: string) => string;
-    openAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; content: ArtifactAssociatedStoredContent }>) => unknown;
-    sealAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; value: unknown }>) => ArtifactAssociatedStoredContent;
-    associatedContentCommitment: (domain: string, components: readonly string[]) => string;
-    update: (content: Omit<UpdateInput, keyof ArtifactWriteContent | 'artifactId' | 'expectedRevision'> & ArtifactWriteContent) => Promise<
-      | Readonly<{ ok: true; revision: AccountArtifactRevision; next: AccountArtifactUpdateHandle }>
-      | AccountArtifactUpdateFailure
-    >;
-  }>;
   const buildUpdateHandle = (
     stored: StoredArtifact,
     codec: Codec,
@@ -1541,7 +1595,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return { stored, codec, artifact };
   };
   /** One creation body; writeNotice passes the notice id it already derived, so creation never derives it twice. */
-  const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean }> & ArtifactWriteContent, noticeSourceId?: string) => {
+  const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean }> & ArtifactWriteContent, noticeSourceId?: string): Promise<AccountArtifactCreateResult> => {
     input.signal?.throwIfAborted();
     if (input.memoryDecisionSource && typeof input.body !== 'string')
       throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
@@ -1663,7 +1717,7 @@ export function createAccountArtifactStore(params: Readonly<{
     read,
     /** The callback's read and CAS are one admission; retained update handles remain separate operations. */
     withUpdate: async <T>(artifactId: string,
-      operation: (artifact: AccountArtifact | null, write: (input: UpdateInput) => ReturnType<typeof update>) => Promise<T>,
+      operation: (artifact: AccountArtifact | null, write: (input: UpdateInput) => Promise<AccountArtifactUpdateResult>) => Promise<T>,
       options?: Parameters<typeof projectStoredArtifact>[1]): Promise<T> => {
       const basis = await readUpdateBasis(artifactId, options);
       return operation(basis?.artifact ?? null, input => update({ ...input,
@@ -1686,7 +1740,7 @@ export function createAccountArtifactStore(params: Readonly<{
     /** Prepare with this Account's existing codec; the domain transaction owns the only write. */
     prepareJsonUpdate,
     /** One operation's read/validate/CAS, without a second row/key fetch. */
-    readForUpdate: async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1]) => {
+    readForUpdate: async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1]): Promise<AccountArtifactUpdateHandle | null> => {
       const basis = await readUpdateBasis(artifactId, options);
       return basis ? buildUpdateHandle(basis.stored, basis.codec, basis.artifact, options) : null;
     },
@@ -2231,7 +2285,7 @@ export function createAccountArtifactStore(params: Readonly<{
       | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>) & Readonly<{
         signal?: AbortSignal;
         authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
-      }>) => {
+      }>): Promise<DocEditDecisionResultV1> => {
       args.signal?.throwIfAborted();
       let body: unknown;
       if (args.actionId === 'doc.edit.accept') {
@@ -2440,12 +2494,14 @@ export function createAccountArtifactStore(params: Readonly<{
   };
 }
 
+export type AccountArtifactStore = ReturnType<typeof createAccountArtifactStore>;
+
 export function createCredentialedAccountArtifactStore(credentials: StoredCredentials,
   options: Readonly<{
     resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
     serverIdentityId?: string;
     getAccountEncryptionMode?: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
-  }> = {}) {
+  }> = {}): AccountArtifactStore {
   const accountModeApi = options.getAccountEncryptionMode ? null : createConnectedServiceCredentialApi(credentials);
   const accountId = readAccountIdFromToken(credentials.token);
   return createAccountArtifactStore({

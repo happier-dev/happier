@@ -394,8 +394,8 @@ export function preserveAccountCatalogsInSnapshot(
     && (!sameAccountSettingsReadCustody(previous, accepted)
       || accepted.acpCatalog?.status === 'ready' && accepted.acpCatalog.revision === 'absent'
         && accepted.acpCatalog.sourceSettingsVersion !== accepted.settingsVersion
-        && (Object.hasOwn(accepted.rawSettings, 'acpCatalogSettingsV1')
-          || Object.hasOwn(previous.rawSettings, 'acpCatalogSettingsV1')))) {
+        && (Object.hasOwn(accepted.rawSettings ?? {}, 'acpCatalogSettingsV1')
+          || Object.hasOwn(previous.rawSettings ?? {}, 'acpCatalogSettingsV1')))) {
     accepted = { ...accepted, acpCatalog: { status: 'loading' } };
   }
   return accepted;

@@ -12,7 +12,7 @@ import { hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1 } fro
 import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { apiTokenEncryptionAccessRequired, readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { isAcceptedWorkflowRunAuthorization } from './acceptedWorkflowRunAuthorization';
-import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -153,7 +153,7 @@ export function readOwnAccountTelemetryArtifact(input: Readonly<{
 }
 
 type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
-  [requesterDeploymentArtifacts]?: ReturnType<typeof createAccountArtifactStore>;
+  [requesterDeploymentArtifacts]?: AccountArtifactStore;
   [requesterAccountMaterial]?: AccountScopedCryptoMaterialSnapshotV1;
   [requesterTokenStorage]?: StoredCredentials;
   /** Decided once at admission; work the call admitted keeps it after the call returns. */
@@ -439,7 +439,7 @@ export function hasAdmittedRequesterApiTokenContentCustody(authorization?: Exter
 }
 
 /** Only an admitted requester projection publishes its captured Account store. */
-export function readRequesterDeploymentArtifactStore(authorization?: ExternalActionExecutionAuthorizationV1) {
+export function readRequesterDeploymentArtifactStore(authorization?: ExternalActionExecutionAuthorizationV1): AccountArtifactStore | null {
   return (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[requesterDeploymentArtifacts] ?? null;
 }
 
