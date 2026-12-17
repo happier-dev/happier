@@ -17,6 +17,7 @@ type SessionMutationResult = Readonly<{
     code?: string;
     recovery?: SessionStopRecovery;
     stopOutcome?: SessionStopOutcome;
+    holdFailure?: string;
     details?: unknown;
 }>;
 
@@ -29,6 +30,7 @@ export function readSessionStopActionResponse(value: unknown): SessionMutationRe
         success: value.success,
         ...('message' in value && typeof value.message === 'string' ? { message: value.message } : {}),
         ...('code' in value && typeof value.code === 'string' ? { code: value.code } : {}),
+        ...('holdFailure' in value && typeof value.holdFailure === 'string' ? { holdFailure: value.holdFailure } : {}),
         ...(recovery === 'wait_for_inactive' || recovery === 'retry_when_runtime_available' ? { recovery } : {}),
     };
 }
@@ -53,6 +55,7 @@ export function isAcceptedPendingSessionStop(result: SessionMutationResult): boo
         result.success === false
         && result.code === 'session_stop_requested'
         && result.recovery === 'wait_for_inactive'
+        && !result.holdFailure
     );
 }
 
@@ -60,6 +63,8 @@ export function resolveSessionStopFailureMessage(
     result: SessionMutationResult,
     fallbackMessage: string,
 ): string {
+    // A requested Stop is accepted only when its hold was recorded; the failed hold is shown beside it.
+    if (result.code === 'session_stop_requested' && result.holdFailure) return t('sessionInfo.stopSessionHoldFailed');
     if (result.recovery === 'retry_when_runtime_available') {
         return t('sessionInfo.stopSessionControlUnavailable');
     }

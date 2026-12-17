@@ -172,6 +172,35 @@ describe('stopSessionAndMaybeArchive', () => {
         expect(archiveSpy).not.toHaveBeenCalled();
     });
 
+    it('shows the failed hold beside a requested Stop instead of accepting it', async () => {
+        const requested = {
+            success: false,
+            message: 'Stop requested; waiting for the session to become inactive',
+            code: 'session_stop_requested',
+            recovery: 'wait_for_inactive' as const,
+            holdRecorded: false as const,
+            holdFailure: 'metadata_privacy_upgrade_required',
+        };
+        const { stopSessionAndMaybeArchive, readSessionStopActionResponse, isAcceptedPendingSessionStop, resolveSessionStopFailureMessage } = await import('./sessionStopArchiveFlow');
+
+        await expect(stopSessionAndMaybeArchive({
+            address: address('session_requested_hold_failed'),
+            hideInactiveSessions: false,
+            isPinned: false,
+            archiveAfterStop: 'never',
+            stopSession: vi.fn(async () => requested),
+            archiveSession: vi.fn(async () => ({ success: true })),
+            stopErrorMessage: 'stop failed',
+            archiveErrorMessage: 'archive failed',
+        })).rejects.toMatchObject({ message: 'sessionInfo.stopSessionHoldFailed' });
+
+        // The Runs surfaces read the Action's JSON through the same owner.
+        const response = readSessionStopActionResponse(requested);
+        expect(response).toMatchObject({ code: 'session_stop_requested', holdFailure: 'metadata_privacy_upgrade_required' });
+        expect(isAcceptedPendingSessionStop(response!)).toBe(false);
+        expect(resolveSessionStopFailureMessage(response!, 'fallback')).toBe('sessionInfo.stopSessionHoldFailed');
+    });
+
     it('archives an accepted pending Stop when the Home already permits Archive', async () => {
         const stopSpy = vi.fn(async () => ({
             success: false,

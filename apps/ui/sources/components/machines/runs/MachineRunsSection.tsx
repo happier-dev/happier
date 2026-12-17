@@ -8,7 +8,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/readExecutionRunSessionAssociation';
 import { formatDaemonRunProcessFacts } from '@/components/sessions/runs/runListPresentation';
-import { isAcceptedPendingSessionStop, readSessionStopActionResponse } from '@/components/sessions/sessionStopArchiveFlow';
+import { isAcceptedPendingSessionStop, readSessionStopActionResponse, resolveSessionStopFailureMessage } from '@/components/sessions/sessionStopArchiveFlow';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -146,7 +146,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                     const response = stopResult.ok ? readSessionStopActionResponse(stopResult.result) : null;
                                     if (response && (response.success || isAcceptedPendingSessionStop(response))) return;
                                     const errorCode = stopResult.ok ? response?.code ?? null : stopResult.errorCode;
-                                    const error = stopResult.ok ? response?.message : stopResult.error;
+                                    const error = stopResult.ok ? (response ? resolveSessionStopFailureMessage(response, t('runs.stop.failedToStopSession')) : undefined) : stopResult.error;
 
                                     const retryPresentation = {
                                         machine,

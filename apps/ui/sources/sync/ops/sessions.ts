@@ -1415,6 +1415,7 @@ export async function sessionStopWithServerScope(
     }
     if (!stopResult.success && stopResult.reason === 'refused') {
         return { ...stopResult.refusal, sessionId, stopped: false, success: false,
+            ...(holdFailure ? { holdRecorded: false, holdFailure } : {}),
             message: t('newSession.cloudWhere.vendorControl') };
     }
     let confirmation: SessionStopResult = stopResult.success
@@ -1428,7 +1429,8 @@ export async function sessionStopWithServerScope(
                 ...(stopResult.processFailure ? { processFailure: stopResult.processFailure } : {}),
             } : {}) };
     if (holdFailure) confirmation = { ...confirmation, holdRecorded: false, holdFailure };
-    if (holdFailure) {
+    // The hold message only speaks for a Stop that succeeded; any other Stop result keeps its own typed cause.
+    if (holdFailure && stopResult.success) {
         return { ...confirmation, success: false, code: holdFailure, message: t('sessionInfo.stopSessionHoldFailed') };
     }
     if (stopResult.success) {

@@ -278,7 +278,7 @@ import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAcc
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { admitDeploymentHomeInputV1 } from '@happier-dev/protocol/actions/executor/deploymentHomeAdmission';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
-import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isRecord, readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 
@@ -3582,7 +3582,16 @@ function deferActionPort<T>(create: () => T): () => T {
             isCurrent: accountContext.accountLifetime.isCurrent } : {}) }));
         if (!result.success && operation) finishOwnedSessionArchive(operation);
         if (result.holdRecorded === false && result.holdFailure) {
-          return { ...result, ok: false, errorCode: result.holdFailure, details: result };
+          if (result.ok === false) {
+            const primaryDetails = 'details' in result ? result.details : undefined;
+            return { ...result, details: { ...(isRecord(primaryDetails) ? primaryDetails
+              : primaryDetails === undefined ? {} : { primaryDetails }),
+            holdRecorded: result.holdRecorded, holdFailure: result.holdFailure } };
+          }
+          // The Stop owner returns the hold code only when the Stop itself succeeded.
+          if (result.code === result.holdFailure) {
+            return { ...result, ok: false, errorCode: result.holdFailure, details: result };
+          }
         }
         return result;
       } catch (error) {

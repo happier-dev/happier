@@ -1081,7 +1081,10 @@ The explicit Stop operation reports failure even when physical Stop succeeds:
 UI returns `success:false` with the metadata failure code and a localized retry
 message; CLI and Agent Actions return that code in the failure envelope. The
 physical receipt remains available alongside the hold facts, including in the
-CLI failure details. Physical-stop confirmation and hold persistence remain
+CLI failure details. When the Stop itself did not succeed (refused, requested, control unavailable,
+not found, or an unconfirmed physical Stop), the Stop's own code, message and
+recovery come back unchanged with `holdRecorded:false` and `holdFailure` beside
+them; the hold code never replaces another Stop's typed cause. Physical-stop confirmation and hold persistence remain
 separate facts. The UI's existing Stop error presenter shows the
 failure instead of announcing success or advancing to Archive.
 The metadata writer retains its existing retry policy; Stop adds no retry loop or

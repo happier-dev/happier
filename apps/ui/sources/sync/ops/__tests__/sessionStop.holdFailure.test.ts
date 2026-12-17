@@ -4,6 +4,7 @@ import { SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionOwnerCompatibilityViewV1, SessionMetadataTuplePatchV1Schema, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionExplicitStopV1FromMetadata, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { t } from '@/text';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -101,7 +102,6 @@ describe('explicit Stop hold failure through real metadata transport', () => {
 
     it.each([
         { physical: 'stopped', status: 409, code: 'metadata_privacy_upgrade_required' },
-        { physical: 'unavailable', status: 409, code: 'metadata_privacy_upgrade_required' },
         { physical: 'stopped', status: 500, code: 'session_metadata_update_failed' },
     ] as const)('reaches physical Stop and surfaces the hold failure ($physical / $code)', async ({ physical, status, code }) => {
         const home = await boundary.addHome(`https://stop-hold-${physical}-${status}.example`, 'stop-owner');
@@ -147,6 +147,50 @@ describe('explicit Stop hold failure through real metadata transport', () => {
             archiveSession: async () => { throw new Error('A failed hold must not advance to Archive'); },
             stopErrorMessage: 'Stop failed', archiveErrorMessage: 'Archive failed',
         })).rejects.toMatchObject({ name: 'HappyError', code, message: result.message });
+    });
+
+    it.each([
+        { physical: 'unavailable', code: 'session_stop_control_unavailable' },
+        { physical: 'requested', code: 'session_stop_requested' },
+        { physical: 'refused', code: 'session_stop_failed' },
+    ] as const)('keeps the Stop result when the hold write also fails ($physical)', async ({ physical, code }) => {
+        const home = await boundary.addHome(`https://stop-hold-own-${physical}.example`, 'stop-owner');
+        const sessionId = `stop-hold-own-${physical}`;
+        const metadata = createSessionMetadataHttpBoundary(() => ({}));
+        metadata.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true }));
+        boundary.setHttpResponder(async (input, init) => {
+            if (new URL(String(input)).pathname === `/v2/sessions/${sessionId}` && init?.method === 'PATCH') {
+                const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
+                const ownerMetadata = patch.mode === 'owner_migration' ? patch.target.ownerMetadata
+                    : patch.mode === 'owner' ? patch.ownerMetadata : null;
+                const owner = ownerMetadata && openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope: ownerMetadata });
+                if (owner && owner.ok && readSessionExplicitStopV1FromMetadata(owner.ownerMetadata.runtime)) {
+                    return Response.json({ error: 'Session metadata privacy upgrade required',
+                        code: 'metadata_privacy_upgrade_required' }, { status: 409 });
+                }
+            }
+            return metadata.handle(input, init);
+        });
+        boundary.setRpcAckResponder(async () => physical === 'requested' ? { ok: true, result: { status: 'requested' } }
+            : physical === 'refused' ? { ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN }
+            : { ok: false, error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+
+        const result = await sessionStopWithServerScope(sessionId, { serverId: home.id, stopIntent: 'explicit_stop' });
+        expect(result).toMatchObject({ sessionId, stopped: false, success: false, code,
+            holdRecorded: false, holdFailure: 'metadata_privacy_upgrade_required' });
+        expect(result.message).not.toBe(t('sessionInfo.stopSessionHoldFailed'));
+        const action = await createDefaultActionExecutor().execute('session.stop', { sessionId }, {
+            serverId: home.id, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        });
+        // The Action wrapper must not replace the Stop's own typed cause with the hold code either.
+        // A refused Stop is already an Action failure through its own refusal; the others are the Stop's own answer.
+        if (physical === 'refused') expect(action).toMatchObject({
+            ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: result.message,
+            ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+            details: { holdRecorded: false, holdFailure: 'metadata_privacy_upgrade_required' },
+        });
+        else expect(action).toMatchObject({ ok: true, result: { code, holdRecorded: false, holdFailure: 'metadata_privacy_upgrade_required' } });
+        expect(action).not.toMatchObject({ errorCode: 'metadata_privacy_upgrade_required' });
     });
 
     it.each(['stopped', 'requested', 'not_found'] as const)('preserves the Action confirmation for physical %s with a saved hold', async physical => {

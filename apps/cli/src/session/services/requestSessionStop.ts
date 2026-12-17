@@ -47,6 +47,7 @@ import { randomUUID } from 'node:crypto';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readSessionMetadataMutationFailureCodeV1, type SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 type RequestSessionStopResult = (
   | (Readonly<{ ok: true }> & SessionStopCommandResult)
@@ -409,6 +410,8 @@ export async function readSessionStopOwningMachineId(params: Readonly<{
   return owningMachine.ok ? owningMachine.machineId : null;
 }
 
+export const SESSION_STOP_HOLD_FAILED_MESSAGE = 'Could not save the Stop hold until Resume. Try Stop again before sending another message.';
+
 export async function requestSessionStop(params: Readonly<{
   /** Cleanup, handoff, and recovery stop the process without creating a person Stop hold. */
   stopIntent: SessionStopIntent;
@@ -694,7 +697,16 @@ export async function requestSessionStop(params: Readonly<{
   }
   })();
   if (!holdFailure) return result;
-  const details = { ...result, holdRecorded: false as const, holdFailure };
+  const hold = { holdRecorded: false as const, holdFailure };
+  const details = { ...result, ...hold };
+  if (!result.ok) {
+    if (!('errorCode' in result)) return details;
+    const primaryDetails = result.details;
+    return { ...result, ...hold, details: { ...(isRecord(primaryDetails) ? primaryDetails
+      : primaryDetails === undefined ? {} : { primaryDetails }), ...hold } };
+  }
+  // The hold message only speaks for a Stop that succeeded; an unconfirmed Stop keeps its own outcome.
+  if (result.stopped === false && result.stopOutcome?.status === 'physical_stop_unconfirmed') return details;
   return { ...details, ok: false, code: holdFailure, errorCode: holdFailure,
-    error: 'Could not save the Stop hold until Resume. Try Stop again before sending another message.', details };
+    error: SESSION_STOP_HOLD_FAILED_MESSAGE, details };
 }

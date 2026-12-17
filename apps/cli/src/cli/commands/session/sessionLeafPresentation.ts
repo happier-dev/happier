@@ -160,9 +160,15 @@ export const SESSION_STOP_PRESENTATION: ActionCliPresentation = {
           sessionId: result.sessionId,
           stopped: result.stopped,
           ...(result.stopOutcome ? { stopOutcome: result.stopOutcome } : {}),
+          ...(result.holdFailure ? { holdRecorded: result.holdRecorded, holdFailure: result.holdFailure } : {}),
         },
       });
       return true;
+    }
+    if (result.holdFailure) {
+      // Loaded only here: the other session commands in this file must not pull in the Stop service.
+      const { SESSION_STOP_HOLD_FAILED_MESSAGE } = await import('@/session/services/requestSessionStop');
+      console.log(chalk.yellow('!'), SESSION_STOP_HOLD_FAILED_MESSAGE);
     }
     if (result.stopped) {
       console.log(chalk.green('✓'), 'session stopped');

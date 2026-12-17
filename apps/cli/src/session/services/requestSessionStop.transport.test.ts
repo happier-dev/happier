@@ -15,6 +15,7 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { requestSessionStop } from './requestSessionStop';
+import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { cleanupForkChildBestEffort } from '@/session/actions/lifecycle/fork/forkChildSessionRecovery';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -971,7 +972,6 @@ describe('requestSessionStop machine transport', () => {
 
   it.each([
     { mode: 'stopped', failureCode: 'metadata_tuple_conflict', expectedCode: 'metadata_tuple_conflict' },
-    { mode: 'unavailable', failureCode: 'metadata_tuple_conflict', expectedCode: 'metadata_tuple_conflict' },
     { mode: 'stopped', failureCode: 'private-stop-error-payload', expectedCode: 'session_metadata_update_failed' },
   ])('still attempts physical Stop when hold persistence fails ($mode / $expectedCode)', async ({ mode, failureCode, expectedCode }) => {
     boundary.mode = mode;
@@ -1001,6 +1001,44 @@ describe('requestSessionStop machine transport', () => {
     expect(JSON.stringify(result)).not.toContain(privatePayload);
     expect(SessionStopResultSchema.safeParse({ sessionId, stopped: true,
       holdRecorded: false, holdFailure: privatePayload }).success).toBe(false);
+  });
+
+  it('keeps the unconfirmed physical Stop result beside a failed hold write', async () => {
+    boundary.mode = 'unavailable';
+    const savingPatch = vi.mocked(axios.patch).getMockImplementation()!;
+    vi.mocked(axios.patch).mockRejectedValue(new axios.AxiosError('Fixture metadata refusal', 'metadata_tuple_conflict'));
+    const result = await requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId });
+    // The same Stop without a hold failure answers exactly this; the failed hold only rides beside it.
+    vi.mocked(axios.patch).mockImplementation(savingPatch);
+    const withoutHoldFailure = await requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId });
+    expect(withoutHoldFailure).toMatchObject({ ok: true, sessionId, stopped: false,
+      stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' } });
+    expect(withoutHoldFailure).not.toHaveProperty('holdFailure');
+    expect(result).toMatchObject({ ok: true, sessionId, stopped: false,
+      stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' },
+      holdRecorded: false, holdFailure: 'metadata_tuple_conflict' });
+    expect(result).not.toHaveProperty('code');
+    expect(SessionStopResultSchema.parse(result)).toMatchObject({ holdRecorded: false, holdFailure: 'metadata_tuple_conflict' });
+  });
+
+  it.each([
+    { mode: 'forbidden', code: 'RPC_FORBIDDEN', message: 'RPC_FORBIDDEN', priorDetails: {} },
+    { mode: 'action_refused', code: 'unsupported_action', message: 'unsupported_action:session.stop',
+      priorDetails: { cause: 'target_outside_led_subtree' } },
+  ])('carries a failed hold through the typed Stop refusal ($mode)', async ({ mode, code, message, priorDetails }) => {
+    boundary.mode = mode;
+    vi.mocked(axios.patch).mockRejectedValue(new axios.AxiosError('Fixture metadata refusal', 'metadata_tuple_conflict'));
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null });
+    const result = await createActionExecutor(deps).execute('session.stop', { sessionId, stopIntent: 'explicit_stop' },
+      { surface: 'cli', authority: 'present_user' });
+    expect(result).toMatchObject({ ok: false, errorCode: code, error: message });
+    if (mode === 'forbidden') expect(result).toMatchObject({ failureCause: { phase: 'stop.owner_rpc', errorCode: code } });
+    const failure = normalizeActionExecuteResult(result);
+    if (failure.ok) throw new Error('Expected a typed Stop refusal');
+    expect(projectCliActionFailure(failure)).toMatchObject({ code, message,
+      details: { ...priorDetails, holdRecorded: false, holdFailure: 'metadata_tuple_conflict' } });
+    expect(issuedMethods).toEqual(['owning-machine:stop-session']);
+    expect(readPersistedStop()).toBeNull();
   });
 
   it('carries a failed hold and confirmed physical Stop through the public Action failure', async () => {

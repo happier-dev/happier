@@ -13,7 +13,7 @@ import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/r
 import { aggregateMachineRunReads, executionRunMachineAddressKey, formatDaemonRunProcessFacts, selectMachineRunsForPresentation,
   summarizeRunListPresentation, machineRunReadFailureDetail, type MachineRunReadAggregate, type RunListUnavailableMachine } from '@/components/sessions/runs/runListPresentation';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import { isAcceptedPendingSessionStop, readSessionStopActionResponse } from '@/components/sessions/sessionStopArchiveFlow';
+import { isAcceptedPendingSessionStop, readSessionStopActionResponse, resolveSessionStopFailureMessage } from '@/components/sessions/sessionStopArchiveFlow';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -440,7 +440,7 @@ export default function RunsScreen() {
                             if (!execution.isCurrent() || isExecutionRunMutationCancelled(stopResult)) return;
                             const response = stopResult.ok ? readSessionStopActionResponse(stopResult.result) : null;
                             if (response && (response.success || isAcceptedPendingSessionStop(response))) return;
-                            const error = stopResult.ok ? response?.message : stopResult.error;
+                            const error = stopResult.ok ? (response ? resolveSessionStopFailureMessage(response, t('runs.stop.failedToStopSession')) : undefined) : stopResult.error;
                             const retryPresentation = {
                               machine,
                               onRetry: () => { void stopSessionProcess(); },

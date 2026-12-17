@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { listActionCliCommandDeclarations } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { compileActionCliCommands } from '@/cli/actions/compiledCommands';
-import { captureStdout } from '@/testkit/logger/captureOutput';
+import { captureConsoleText, captureStdout } from '@/testkit/logger/captureOutput';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { summarizeSessionRecord } from '@/cli/output/session/sessionSummary';
-import { SESSION_STATUS_PRESENTATION } from './sessionLeafPresentation';
+import { SESSION_STATUS_PRESENTATION, SESSION_STOP_PRESENTATION } from './sessionLeafPresentation';
 
 describe('Session status presentation', () => {
   it('prints the pending permission and observed native controls', async () => {
@@ -22,7 +23,7 @@ describe('Session status presentation', () => {
       session: createSessionRecordFixture({ id: 'session', active: true, encryptionMode: 'plain', metadata: '{}' }) });
     const observedControls = { model: { id: 'test/selected', reasoningEffort: 'low' }, modeId: 'plan' };
     const payload = SessionStatusResultSchema.parse({ session, pendingRequests, observedControls });
-    const command = compileActionCliCommands().find(candidate => candidate.actionId === 'session.status.get');
+    const command = compileActionCliCommands(listActionCliCommandDeclarations()).find(candidate => candidate.actionId === 'session.status.get');
     if (!command) throw new Error('Missing status command');
     const output = captureStdout();
     try {
@@ -31,6 +32,39 @@ describe('Session status presentation', () => {
         pendingRequests: [{ requestId: 'permission-address', kind: 'permission', tool: 'mcp__fixture__echo', arguments: argumentsFixture }],
         observedControls,
       } });
+    } finally {
+      output.restore();
+    }
+  });
+});
+
+describe('Session stop presentation', () => {
+  const payload = { sessionId: 'session', stopped: false, holdRecorded: false, holdFailure: 'metadata_tuple_conflict',
+    stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' } };
+  const command = () => {
+    const found = compileActionCliCommands(listActionCliCommandDeclarations()).find(candidate => candidate.actionId === 'session.stop');
+    if (!found) throw new Error('Missing stop command');
+    return found;
+  };
+
+  it('shows the failed hold beside an unconfirmed Stop in JSON', async () => {
+    const output = captureStdout();
+    try {
+      await SESSION_STOP_PRESENTATION.presentSuccess!(payload, { command: command(), json: true, input: { sessionId: 'session' }, callerInput: {} });
+      expect(JSON.parse(output.text())).toMatchObject({ ok: true, kind: 'session_stop', data: {
+        stopped: false, holdRecorded: false, holdFailure: 'metadata_tuple_conflict',
+        stopOutcome: { status: 'physical_stop_unconfirmed' } } });
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('shows the failed hold beside an unconfirmed Stop in text', async () => {
+    const output = captureConsoleText();
+    try {
+      await SESSION_STOP_PRESENTATION.presentSuccess!(payload, { command: command(), json: false, input: { sessionId: 'session' }, callerInput: {} });
+      expect(output.text()).toContain('Could not save the Stop hold until Resume.');
+      expect(output.text()).toContain('stop could not be confirmed');
     } finally {
       output.restore();
     }

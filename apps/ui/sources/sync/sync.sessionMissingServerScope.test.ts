@@ -1,3 +1,4 @@
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -4657,6 +4658,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const physical = vi.spyOn(transport, 'machineRpcWithServerScope').mockImplementation(async () => {
             if (scenario === 'runner') return { status: 'not_found' };
             effects.push('physical');
+            // The Home admits Stop only for the Session owner and answers anyone else with a typed refusal.
+            if (scenario === 'shared_editor') return { error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN };
             return { status: 'stopped' };
         });
         onTestFinished(() => physical.mockRestore());
@@ -4677,9 +4680,11 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                     ledSubtreeSessionIds: [sessionId], workDepthLimit: 2, roles: {}, callerPermissionCeiling: 'default' },
             } } : {}) });
         if (scenario === 'shared_editor') {
-            expect(effects).toEqual([]);
-            expect(result).toMatchObject({ success: false, code: 'metadata_privacy_upgrade_required',
+            expect(effects).toEqual(['physical']);
+            // The Home's refusal is the answer; the failed hold write rides beside it.
+            expect(result).toMatchObject({ success: false, stopped: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
                 holdRecorded: false, holdFailure: 'metadata_privacy_upgrade_required' });
+            expect(result.code).toBe('session_stop_failed');
             return;
         }
         if (scenario === 'stale') {
