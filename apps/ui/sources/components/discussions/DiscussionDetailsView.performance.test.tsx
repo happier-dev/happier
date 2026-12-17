@@ -92,6 +92,7 @@ const { useWorkflowEditorAccountMemory } = await import('@/components/workflows/
 const { writeDiscussionSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { flushSessionDraftLocally } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { DiscussionComposer } = await import('./DiscussionComposer');
+const { buildDiscussionContent } = await import('./discussionComposerDocument');
 const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
 const { DiscussionRouteScreen } = await import('./DiscussionRouteScreen');
 const { DiscussionPhoneSurfaceHost } = await import('./DiscussionRightSidebar');
@@ -1431,9 +1432,9 @@ it.each([
     const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
         target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.root.findAllByType(DiscussionComposer)).toHaveLength(1));
-    const entry = { t: 'expression' as const, attachment: expression };
-    await act(async () => screen.root.findByType(DiscussionComposer).props.onSend(sent === 'message'
-        ? { v: 1, parts: [{ t: 'text', text: 'Still writing this' }, entry] } : { v: 1, parts: [entry] }));
+    const submittedText = sent === 'message' ? 'Still writing this' : '';
+    const content = buildDiscussionContent(submittedText, [], undefined, [], [{ t: 'expression', attachment: expression }]);
+    await act(async () => screen.root.findByType(DiscussionComposer).props.onSend(content));
     await vi.waitFor(() => expect(homes.requestsFor(path).length).toBeGreaterThan(0));
     if (sent === 'message') await act(async () => { writeDiscussionSessionDraft({ scope, address, patch: { attachments: [] } }); });
     await act(async () => { release.resolve(); });

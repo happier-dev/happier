@@ -413,10 +413,10 @@ describe('ItemDiscussionThread', () => {
       changeTextTestInstance(composerInput(screen), 'Can someone take this?');
     });
     await screen.pressByTestIdAsync('new-session-composer-send');
-    await flushHookEffects(4);
+    await flushHookEffects();
     if (next) await act(async () => { changeTextTestInstance(composerInput(screen), next); });
     await act(async () => { confirm(); });
-    await flushHookEffects(4);
+    await flushHookEffects();
     expect(discussionApi.create).toHaveBeenCalledOnce();
     expect(discussionApi.create.mock.calls[0]![0]).toMatchObject({
       anchor: { kind: 'task', entry: TASK },
