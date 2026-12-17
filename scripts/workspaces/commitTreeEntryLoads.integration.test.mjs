@@ -725,8 +725,14 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
   const tree = execFileSync('git', ['write-tree'], { cwd: repo, encoding: 'utf8' }).trim();
   const options = { repo, base, tree, paths: [sdk], env: process.env };
   assert.equal(await publicationRenderScope(options), 'full');
-  const { entries } = await renderRegisteredProductOutputs(options);
+  const { entries, inputs } = await renderRegisteredProductOutputs(options);
   assert.deepEqual(entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
+  const { runtimeGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+  const rerender = path => runtimeGeneratedInputsChanged({ ...options, inputs, paths: [path] });
+  assert.equal(rerender('scripts/workspaces/commitPackageTypecheck.mjs'), false);
+  assert.equal(rerender('scripts/workspaces/workspacePackageBuildLock.mjs'), true);
+  assert.equal(rerender('packages/protocol/scripts/generate-exports.mjs'), true);
+  assert.equal(rerender('apps/cli/package.json'), true);
 });
 
 test('revision bundles resolve candidate-only entry points and never load primary workspace dist', async t => {

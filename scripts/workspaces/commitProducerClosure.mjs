@@ -848,7 +848,7 @@ function visitCommitImports(paths, view, affected = () => false, follow = () => 
         if (runtimeOnly && typeNames && typeNames.length === names.length) continue;
         const target = view.resolveImport(file, specifier);
         if (affected(file, specifier, target)) return true;
-        if (target.kind !== 'file' || seen.has(target.path) || !COMMIT_SOURCE_PATH.test(target.path) || !follow(target.path)) continue;
+        if (target.kind !== 'file' || seen.has(target.path) || !COMMIT_SOURCE_PATH.test(target.path) || !follow(target.path, file)) continue;
         seen.add(target.path);
         next.push(target.path);
       }

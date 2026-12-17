@@ -665,7 +665,11 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
     }
     if (!runtimePaths.length) continue;
     if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
-      follow: path => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path),
+      // The source writer never requests --package-artifacts. Only that mode
+      // loads the workspace builder here. Follow every other route to it.
+      follow: (path, importer) => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
+        && !(importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
+          && path === 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'),
     }).length) return new Set(bundled.keys());
 
     // Include all plugin authoring sources. The generator chooses additional
@@ -1497,7 +1501,7 @@ async function canReuseBundledProducts({ repo, git, tree, paths, previous }) {
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
   if (recordedGeneratedInputsChanged(direct, moved) || selectBundledManifestChecks(moved).generatorChanged
     || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path)
-      || !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)|scripts\/(?:release|pipeline))\//u.test(path))) return false;
+      || !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return false;
   const bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
   if (!bundled.size) return false;
   const affected = await bundledPluginsReadingSharedSource({
@@ -1813,7 +1817,11 @@ function generatedOutputInputs(git, tree, { website, api, toolchain, dto, protoc
   const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
   return [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, 'package.json', 'pnpm-workspace.yaml',
     ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
-    ...(api || dto || protocolExports ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc'] : []),
+    ...(api || dto || protocolExports ? ['apps/stack/scripts/utils/proc'] : []),
+    // The Protocol writer imports just the two build locks. Capturing the
+    // whole directory made changing the typecheck runner invalidate exports.
+    ...(api || dto ? ['scripts/workspaces'] : protocolExports
+      ? ['scripts/workspaces/workspaceBundleLock.mjs', 'scripts/workspaces/workspacePackageBuildLock.mjs'] : []),
     ...(api ? ['scripts/api-governance'] : []),
     ...(toolchain ? SDK_TOOLCHAIN_MANIFESTS : []),
     ...(protocolExports ? ['apps/stack/scripts/utils/paths', 'apps/cli/package.json'] : []),
