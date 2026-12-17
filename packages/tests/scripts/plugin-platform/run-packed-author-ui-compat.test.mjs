@@ -9,6 +9,7 @@ import { request as httpsRequest } from 'node:https';
 import test from 'node:test';
 
 import * as tar from 'tar';
+import { ConnectedAccountDaemonControlResponseSchema } from '@happier-dev/protocol';
 import {
   computePluginUiArtifactFileSetSha256DigestV1,
 } from '@happier-dev/protocol/plugins/ui';
@@ -54,6 +55,7 @@ import {
   configureVerticalAPlugin,
   configureVerticalAManifest,
   inspectGeneratedScaffoldPackage,
+  isPackedConnectedAccountResponseContinuous,
   materializePackedCli,
   loadPackedAuthorCandidateManifest,
   loadPackedAuthorNaturalArtifacts,
@@ -76,6 +78,104 @@ import {
   VERTICAL_A_EVIDENCE_LAYER_STAGE_IDS,
   VERTICAL_A_REQUIRED_STAGE_IDS,
 } from './run-packed-author-ui-compat.mjs';
+
+function bundledClaudeDescription(overrides = {}) {
+  return {
+    status: 'described',
+    service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
+    descriptor: {
+      id: 'claude-subscription',
+      title: 'Claude',
+      authentication: {
+        defaultModeId: 'setup-token',
+        modes: [{
+          id: 'setup-token',
+          kind: 'manual',
+          outcomeReconciliation: 'none',
+          fields: [],
+        }],
+      },
+    },
+    occurrenceId: 'claude-occurrence-1',
+    sourceCustody: {
+      kind: 'bundled_first_party',
+      packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cli-1.2.3' },
+    },
+    accounts: [],
+    ...overrides,
+  };
+}
+
+function managedServiceDescription(overrides = {}) {
+  return {
+    status: 'described',
+    service: { pluginId: 'acme.vertical-a', localId: 'novel-cloud' },
+    descriptor: {
+      id: 'novel-cloud',
+      title: 'Novel Cloud',
+      authentication: {
+        defaultModeId: 'manual',
+        modes: [{
+          id: 'manual',
+          kind: 'manual',
+          outcomeReconciliation: 'none',
+          fields: [],
+        }],
+      },
+    },
+    occurrenceId: 'managed-occurrence-1',
+    sourceCustody: {
+      kind: 'managed',
+      immutableGenerationId: 'managed-generation-1',
+      installSource: 'archive',
+    },
+    accounts: [],
+    ...overrides,
+  };
+}
+
+function managedAccountConfiguration(status, overrides = {}) {
+  return {
+    status,
+    target: {
+      kind: 'account',
+      account: {
+        service: { pluginId: 'acme.vertical-a', localId: 'novel-cloud' },
+        accountId: 'managed-account-1',
+      },
+      modeId: 'manual',
+    },
+    mode: {
+      id: 'manual',
+      kind: 'manual',
+      outcomeReconciliation: 'none',
+      fields: [],
+      configuration: {
+        scope: 'account',
+        changeBehavior: 'reconnect',
+        fields: [{
+          id: 'workspace',
+          title: 'Workspace',
+          schema: { type: 'string' },
+        }],
+      },
+    },
+    occurrenceId: 'managed-occurrence-1',
+    sourceCustody: {
+      kind: 'managed',
+      immutableGenerationId: 'managed-generation-1',
+      installSource: 'archive',
+    },
+    configuration: {
+      status: 'ready',
+      revision: 'configuration-revision-1',
+      values: {},
+      configuredSecretFieldIds: [],
+      missingFieldIds: [],
+    },
+    ...overrides,
+  };
+}
 
 const packedScmIds = {
   backendId: 'acme.vertical-a/stacked',
@@ -216,6 +316,211 @@ test('qualified Connected Account HTTP failure diagnostics omit query identity a
   ]) {
     assert.equal(diagnostic.includes(forbidden), false);
   }
+});
+
+test('strict Connected Account responses reject retired top-level generation fields', () => {
+  assert.equal(
+    ConnectedAccountDaemonControlResponseSchema.safeParse(
+      bundledClaudeDescription({ immutableGenerationId: 'retired-managed-shape' }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    ConnectedAccountDaemonControlResponseSchema.safeParse(
+      bundledClaudeDescription({ generation: 'retired-runtime-shape' }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    ConnectedAccountDaemonControlResponseSchema.safeParse(
+      managedAccountConfiguration('configuration', {
+        immutableGenerationId: 'retired-managed-shape',
+      }),
+    ).success,
+    false,
+  );
+});
+
+test('Connected Account continuity uses strict identity, occurrence, and nested custody', () => {
+  const before = ConnectedAccountDaemonControlResponseSchema.parse(
+    bundledClaudeDescription(),
+  );
+  const after = ConnectedAccountDaemonControlResponseSchema.parse(
+    bundledClaudeDescription(),
+  );
+
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({ before, after }),
+    true,
+  );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before,
+      after: ConnectedAccountDaemonControlResponseSchema.parse(
+        bundledClaudeDescription({ occurrenceId: 'claude-occurrence-2' }),
+      ),
+    }),
+    false,
+  );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before: ConnectedAccountDaemonControlResponseSchema.parse(
+        bundledClaudeDescription({
+          sourceCustody: {
+            kind: 'bundled_first_party',
+            packagedRuntime: {
+              kind: 'source_declaration',
+              packageName: '@happier-dev/plugins-agent-claude',
+            },
+          },
+        }),
+      ),
+      after: ConnectedAccountDaemonControlResponseSchema.parse(
+        bundledClaudeDescription({
+          sourceCustody: {
+            kind: 'bundled_first_party',
+            packagedRuntime: {
+              kind: 'source_declaration',
+              packageName: '@happier-dev/plugins-agent-claude',
+            },
+          },
+        }),
+      ),
+    }),
+    false,
+  );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before,
+      after: ConnectedAccountDaemonControlResponseSchema.parse(
+        bundledClaudeDescription({
+          sourceCustody: {
+            kind: 'bundled_first_party',
+            packagedRuntime: {
+              kind: 'cli_version_root',
+              versionRootId: 'cli-1.2.4',
+            },
+          },
+        }),
+      ),
+    }),
+    false,
+  );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before,
+      after: ConnectedAccountDaemonControlResponseSchema.parse(
+        bundledClaudeDescription({
+          service: {
+            pluginId: 'happier.agent.claude',
+            localId: 'different-service',
+          },
+        }),
+      ),
+    }),
+    false,
+  );
+  const managedDescriptionBefore =
+    ConnectedAccountDaemonControlResponseSchema.parse(
+      managedServiceDescription(),
+    );
+  const managedDescriptionAfter =
+    ConnectedAccountDaemonControlResponseSchema.parse(
+      managedServiceDescription(),
+    );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before: managedDescriptionBefore,
+      after: managedDescriptionAfter,
+    }),
+    true,
+  );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before: managedDescriptionBefore,
+      after: ConnectedAccountDaemonControlResponseSchema.parse(
+        managedServiceDescription({
+          sourceCustody: {
+            kind: 'managed',
+            immutableGenerationId: 'managed-generation-2',
+            installSource: 'archive',
+          },
+        }),
+      ),
+    }),
+    false,
+  );
+
+  const managedConfigurationBefore =
+    ConnectedAccountDaemonControlResponseSchema.parse(
+      managedAccountConfiguration('configuration'),
+    );
+  const managedConfigurationAfter =
+    ConnectedAccountDaemonControlResponseSchema.parse(
+      managedAccountConfiguration('configurationCommitted', {
+        configuration: {
+          status: 'ready',
+          revision: 'configuration-revision-2',
+          values: { workspace: 'refreshed' },
+          configuredSecretFieldIds: [],
+          missingFieldIds: [],
+        },
+      }),
+    );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before: managedConfigurationBefore,
+      after: managedConfigurationAfter,
+    }),
+    true,
+  );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before: managedConfigurationBefore,
+      after: ConnectedAccountDaemonControlResponseSchema.parse(
+        managedAccountConfiguration('configurationCommitted', {
+          target: {
+            kind: 'account',
+            account: {
+              service: {
+                pluginId: 'acme.vertical-a',
+                localId: 'novel-cloud',
+              },
+              accountId: 'different-account',
+            },
+            modeId: 'manual',
+          },
+        }),
+      ),
+    }),
+    false,
+  );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before: managedConfigurationBefore,
+      after: ConnectedAccountDaemonControlResponseSchema.parse(
+        managedAccountConfiguration('configurationCommitted', {
+          occurrenceId: 'managed-occurrence-2',
+        }),
+      ),
+    }),
+    false,
+  );
+  assert.equal(
+    isPackedConnectedAccountResponseContinuous({
+      before: managedConfigurationBefore,
+      after: ConnectedAccountDaemonControlResponseSchema.parse(
+        managedAccountConfiguration('configurationCommitted', {
+          sourceCustody: {
+            kind: 'managed',
+            immutableGenerationId: 'managed-generation-2',
+            installSource: 'archive',
+          },
+        }),
+      ),
+    }),
+    false,
+  );
 });
 
 test('bundled Claude cleanup failure summary excludes credential and account material', () => {

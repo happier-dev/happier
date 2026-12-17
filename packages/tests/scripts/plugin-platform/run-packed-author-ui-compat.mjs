@@ -11,7 +11,10 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as tar from 'tar';
-import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol';
+import {
+  pluginSourceCustodyV1Equal,
+  TranscriptRawRecordV1Schema,
+} from '@happier-dev/protocol';
 import {
   computePluginUiArtifactFileSetSha256DigestV1,
   PluginUiArtifactsManifestV2Schema,
@@ -642,6 +645,50 @@ export function formatPackedQualifiedConnectedAccountHttpFailure({
     // Keep malformed request identity out of diagnostics.
   }
   return `Packed Qualified Connected Account ${method} ${pathname} failed (${status})`;
+}
+
+function packedConnectedAccountCustodyIsLoaded(custody) {
+  if (custody == null || typeof custody !== 'object') return false;
+  if (custody.kind !== 'bundled_first_party') return true;
+  return custody.packagedRuntime?.kind === 'cli_version_root'
+    || custody.packagedRuntime?.kind === 'pinned_runner_snapshot';
+}
+
+function packedConnectedAccountCustodyEqual(left, right) {
+  if (
+    !packedConnectedAccountCustodyIsLoaded(left)
+    || !packedConnectedAccountCustodyIsLoaded(right)
+  ) {
+    return false;
+  }
+  if (left.kind === 'host' || right.kind === 'host') {
+    return left.kind === right.kind;
+  }
+  return pluginSourceCustodyV1Equal(left, right);
+}
+
+export function isPackedConnectedAccountResponseContinuous({ before, after }) {
+  const sameIdentity = before?.status === 'described'
+    ? after?.status === 'described'
+      && typeof before.service?.pluginId === 'string'
+      && before.service.pluginId.length > 0
+      && typeof before.service?.localId === 'string'
+      && before.service.localId.length > 0
+      && after.service?.pluginId === before.service.pluginId
+      && after.service?.localId === before.service.localId
+    : (before?.status === 'configuration'
+        || before?.status === 'configurationCommitted')
+      && (after?.status === 'configuration'
+        || after?.status === 'configurationCommitted')
+      && JSON.stringify(after.target) === JSON.stringify(before.target);
+  return sameIdentity
+    && typeof before.occurrenceId === 'string'
+    && before.occurrenceId.length > 0
+    && after.occurrenceId === before.occurrenceId
+    && packedConnectedAccountCustodyEqual(
+      before.sourceCustody,
+      after.sourceCustody,
+    );
 }
 
 export function summarizeBundledClaudeCleanupFailure({
@@ -8587,14 +8634,11 @@ async function runVerticalAWithCapturedOutputs(candidate, options = {}) {
           === bundledCredentialAfterReconnect.credentialRevision,
       'descriptorAfterReconnect.status':
         bundledDescriptorAfterReconnect?.status === 'described',
-      'descriptorAfterReconnect.generation':
-        typeof bundledDescriptorBefore?.generation === 'string'
-        && bundledDescriptorAfterReconnect?.generation
-          === bundledDescriptorBefore.generation,
-      'descriptorAfterReconnect.immutableGenerationId':
-        typeof bundledDescriptorBefore?.immutableGenerationId === 'string'
-        && bundledDescriptorAfterReconnect?.immutableGenerationId
-          === bundledDescriptorBefore.immutableGenerationId,
+      'descriptorAfterReconnect.occurrenceAndSourceCustody':
+        isPackedConnectedAccountResponseContinuous({
+          before: bundledDescriptorBefore,
+          after: bundledDescriptorAfterReconnect,
+        }),
       'descriptorAfterReconnect.accounts.credentialRevision':
         typeof bundledCredentialAfterReconnect?.credentialRevision === 'string'
         && bundledDescriptorAccountCredentialRevision
@@ -8668,8 +8712,8 @@ async function runVerticalAWithCapturedOutputs(candidate, options = {}) {
               fieldIds: (mode?.fields ?? []).slice(0, 8)
                 .map((field) => field?.id ?? null),
             })),
-          generation: descriptor.generation ?? null,
-          immutableGenerationId: descriptor.immutableGenerationId ?? null,
+          occurrenceId: descriptor.occurrenceId ?? null,
+          sourceCustody: descriptor.sourceCustody ?? null,
           accounts: (descriptor.accounts ?? []).slice(0, 8).map((entry) => ({
             accountId: entry?.ref?.accountId ?? null,
             status: entry?.status ?? null,
@@ -8784,9 +8828,8 @@ async function runVerticalAWithCapturedOutputs(candidate, options = {}) {
       id: 'packed-builtin-multimode-connected-account',
       ok: true,
       service: bundledMultimodeAccount.descriptorBefore.service,
-      generation: bundledMultimodeAccount.descriptorBefore.generation,
-      immutableGenerationId:
-        bundledMultimodeAccount.descriptorBefore.immutableGenerationId,
+      occurrenceId: bundledMultimodeAccount.descriptorBefore.occurrenceId,
+      sourceCustody: bundledMultimodeAccount.descriptorBefore.sourceCustody,
       modes: bundledModes.map(({ id, kind }) => ({ id, kind })),
       accountId: bundledAccount.accountId,
       credentialRevision: {
@@ -9567,22 +9610,19 @@ async function runVerticalAWithCapturedOutputs(candidate, options = {}) {
       ])
       || JSON.stringify(bitbucketDescription.descriptor.capabilities)
         !== JSON.stringify(['scmHostingBasicAuth'])
-      || githubDescription.generation
-        !== refreshLifecycle?.deviceConfigurationBefore?.generation
-      || bitbucketDescription.generation
-        !== refreshLifecycle?.deviceConfigurationBefore?.generation
-      || typeof githubDescription.immutableGenerationId !== 'string'
-      || githubDescription.immutableGenerationId.length === 0
-      || typeof bitbucketDescription.immutableGenerationId !== 'string'
-      || bitbucketDescription.immutableGenerationId.length === 0
-      || githubDescription.immutableGenerationId
-        === bitbucketDescription.immutableGenerationId
-      || githubDescription.immutableGenerationId
-        === refreshLifecycle?.deviceConfigurationBefore
-          ?.immutableGenerationId
-      || bitbucketDescription.immutableGenerationId
-        === refreshLifecycle?.deviceConfigurationBefore
-          ?.immutableGenerationId
+      || typeof githubDescription.occurrenceId !== 'string'
+      || githubDescription.occurrenceId.length === 0
+      || githubDescription.sourceCustody?.kind !== 'bundled_first_party'
+      || !packedConnectedAccountCustodyIsLoaded(
+        githubDescription.sourceCustody,
+      )
+      || typeof bitbucketDescription.occurrenceId !== 'string'
+      || bitbucketDescription.occurrenceId.length === 0
+      || bitbucketDescription.sourceCustody?.kind !== 'bundled_first_party'
+      || !packedConnectedAccountCustodyIsLoaded(
+        bitbucketDescription.sourceCustody,
+      )
+      || githubDescription.occurrenceId === bitbucketDescription.occurrenceId
       || statusLifecycle?.healthMutation?.success !== true
       || statusLifecycle.healthMutation.credentialRevision
         !== statusLifecycle.accountACredentialBefore?.credentialRevision
@@ -9612,6 +9652,12 @@ async function runVerticalAWithCapturedOutputs(candidate, options = {}) {
           ?.configurationRevision
       || refreshLifecycle?.deviceConfigurationBefore?.status
         !== 'configuration'
+      || refreshLifecycle.deviceConfigurationBefore.sourceCustody?.kind
+        !== 'managed'
+      || githubDescription.occurrenceId
+        === refreshLifecycle.deviceConfigurationBefore.occurrenceId
+      || bitbucketDescription.occurrenceId
+        === refreshLifecycle.deviceConfigurationBefore.occurrenceId
       || refreshLifecycle.deviceConfigurationBefore.configuration?.values
         ?.['api-origin'] !== connectedAccountProvider.origin
       || refreshLifecycle.deviceConfigurationBefore.configuration?.values
@@ -9655,16 +9701,14 @@ async function runVerticalAWithCapturedOutputs(candidate, options = {}) {
         refreshLifecycle.deviceConfigurationAfter.configuration
           ?.configuredSecretFieldIds,
       ) !== JSON.stringify(['account-secret'])
-      || refreshLifecycle.deviceRefresh.generation
-        !== refreshLifecycle.deviceConfigurationBefore.generation
-      || refreshLifecycle.deviceRefresh.immutableGenerationId
-        !== refreshLifecycle.deviceConfigurationBefore
-          .immutableGenerationId
-      || refreshLifecycle.deviceConfigurationAfter.generation
-        !== refreshLifecycle.deviceConfigurationBefore.generation
-      || refreshLifecycle.deviceConfigurationAfter.immutableGenerationId
-        !== refreshLifecycle.deviceConfigurationBefore
-          .immutableGenerationId
+      || !isPackedConnectedAccountResponseContinuous({
+        before: refreshLifecycle.deviceConfigurationBefore,
+        after: refreshLifecycle.deviceRefresh,
+      })
+      || !isPackedConnectedAccountResponseContinuous({
+        before: refreshLifecycle.deviceConfigurationBefore,
+        after: refreshLifecycle.deviceConfigurationAfter,
+      })
       || refreshLifecycle.deviceCredentialBefore.content?.t !== 'encrypted'
       || refreshLifecycle.deviceCredentialAfter.content?.t !== 'encrypted'
       || quotaLifecycle?.quotaRefreshRequested?.success !== true
@@ -9813,16 +9857,14 @@ async function runVerticalAWithCapturedOutputs(candidate, options = {}) {
       },
       bundledServices: {
         github: {
-          generation: githubDescription.generation,
-          immutableGenerationId:
-            githubDescription.immutableGenerationId,
+          occurrenceId: githubDescription.occurrenceId,
+          sourceCustody: githubDescription.sourceCustody,
           defaultModeId:
             githubDescription.descriptor.authentication.defaultModeId,
         },
         bitbucket: {
-          generation: bitbucketDescription.generation,
-          immutableGenerationId:
-            bitbucketDescription.immutableGenerationId,
+          occurrenceId: bitbucketDescription.occurrenceId,
+          sourceCustody: bitbucketDescription.sourceCustody,
           defaultModeId:
             bitbucketDescription.descriptor.authentication.defaultModeId,
         },
