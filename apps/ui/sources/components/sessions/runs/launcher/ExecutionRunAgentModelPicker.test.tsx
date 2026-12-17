@@ -93,7 +93,7 @@ it('authors a native runner account through the same controlled account picker a
     };
     const picker = await renderScreen(renderPickerContent());
     const readOptions = (content = picker) => {
-        const { rootStep }: SelectionListProps = content.findByType(SelectionList).props;
+        const rootStep: SelectionListProps['rootStep'] = content.findByType(SelectionList).props.rootStep;
         return rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
     };
     const isNative = (option: SelectionListOption) => option.label === t('connectedServices.authModal.nativeAuthTitle');
@@ -101,8 +101,9 @@ it('authors a native runner account through the same controlled account picker a
         const nativeId = `route-source:native:${encodeURIComponent(choice.targetKey)}`;
         expect(readOptions().filter(isNative)).toEqual([expect.objectContaining({ id: nativeId, selected: true })]);
         const work = readOptions().find(option => option.id.endsWith(':profile:work'));
-        if (!work?.onSelect) throw new Error('Expected the enrolled Work account');
-        await act(async () => { await work.onSelect(); });
+        const selectWork = work?.onSelect;
+        if (!selectWork) throw new Error('Expected the enrolled Work account');
+        await act(async () => { await selectWork(); });
         expect(current.connectedServices).toMatchObject({ v: 2, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
         } });
@@ -111,9 +112,9 @@ it('authors a native runner account through the same controlled account picker a
         await picker.update(renderPickerContent());
         const nativeOptions = readOptions().filter(isNative);
         expect(nativeOptions).toEqual([expect.objectContaining({ selected: false })]);
-        const ownSignIn = nativeOptions[0];
-        if (!ownSignIn?.onSelect) throw new Error('Expected native sign-in to be selectable');
-        await act(async () => { await ownSignIn.onSelect(); });
+        const selectOwnSignIn = nativeOptions[0]?.onSelect;
+        if (!selectOwnSignIn) throw new Error('Expected native sign-in to be selectable');
+        await act(async () => { await selectOwnSignIn(); });
         expect(current.connectedServices).toMatchObject({ v: 2, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'native' },
         } });
