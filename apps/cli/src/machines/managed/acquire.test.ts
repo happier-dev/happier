@@ -1,3 +1,6 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { logger } from '@/ui/logger';
@@ -59,9 +62,9 @@ import { projectSettledApprovalExecution } from '@happier-dev/protocol/actions/e
 import { PluginConnectedAccountAuthenticationV2Schema, type JsonValue } from '@happier-dev/protocol';
 import type { PluginServices, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { ManagedBootstrapCredentialCreateV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedControllerSubmitInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedBootstrapCredentialCreateV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedControllerCredentialDeliveryReportV1Schema, ManagedControllerSubmitInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineV1Schema, ManagedMachinePublicFullV1Schema, ManagedOpaquePresetMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { MachineProvisionerNativeExecResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -96,7 +99,7 @@ import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePreset
     createManagedMachinePresetResizeOverrideV1, ManagedMachinePresetContentV1Schema,
     openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1,
-    type ManagedMachinePresetContentSealParamsV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+    type ManagedMachinePresetContentV1, type ManagedMachinePresetContentSealParamsV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -150,6 +153,12 @@ vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof import('node:child_process')>();
     return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
 });
+
+function parseFullControllerReport(value: unknown) {
+    const report = ManagedControllerReportV1Schema.parse(value);
+    if ('presetContent' in report) throw new Error('Expected full controller report');
+    return report;
+}
 
 const controller = { machineId: 'controller', installationId: 'installation' };
 function isJsonObject(value: JsonValue | undefined): value is Readonly<Record<string, JsonValue>> {
@@ -238,7 +247,7 @@ function plainOpaqueSetupReplayFixture(projectFiles?: { kind: 'sync'; mode: 'kee
         enrollmentIdentity: input.enrollmentIdentity,
     });
     if (!presetContentOverride) throw new Error('Could not create plain retained preset override');
-    const structural = ManagedMachineV1Schema.parse({
+    const structural = ManagedOpaquePresetMachineV1Schema.parse({
         id: 'managed', homeId: 'home', custodianAccountId: 'owner',
         preset: { id: presetId, revision: 4, contentEncryptionMode: 'plain' }, controller,
         allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
@@ -246,6 +255,7 @@ function plainOpaqueSetupReplayFixture(projectFiles?: { kind: 'sync'; mode: 'kee
         enrolledMachineId: 'guest', machineSetup: { state: 'pending' },
     });
     const admission = ManagedAdmissionOutputV1Schema.parse({ machine: structural, presetContent, presetContentOverride, replayed: true });
+    if (!('presetContent' in admission)) throw new Error('Expected opaque preset admission');
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const native = nativeFixture({ credentialPurposes: [] });
     const acquisition = createManagedMachineAcquisitionDriver({ ...accountInputs, token, serverUrl: 'https://home.example', homeId: 'home',
@@ -264,7 +274,7 @@ describe('creation environment stage', () => {
         const fixture = plainOpaqueSetupReplayFixture();
         if (!('presetContent' in fixture.admission)) throw new Error('Expected an opaque retained preset');
         const { machine: opaque, presetContent } = fixture.admission;
-        const active = ManagedMachineV1Schema.parse({ ...machine, id: 'active-policy', allocation: 'bound',
+        const active = ManagedMachinePublicFullV1Schema.parse({ ...machine, id: 'active-policy', allocation: 'bound',
             resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} },
             retention: { kind: 'deadline', at: 3_600_000, effect: 'stop' } });
         let rows = [active, opaque];
@@ -325,7 +335,7 @@ describe('creation environment stage', () => {
             expect(executions.get(active.id)).toBe(incumbent);
             expect(incumbent?.aborted).toBe(false);
 
-            rows = [active, ManagedMachineV1Schema.parse({ ...opaque, retention: active.retention })];
+            rows = [active, ManagedOpaquePresetMachineV1Schema.parse({ ...opaque, retention: active.retention })];
             await runtime.notifyChanged(false, [opaque.id]);
             expect(censusKeys.at(-1)).toEqual([opaque.id]);
             expect([...executions.keys()]).toEqual([active.id, opaque.id]);
@@ -333,7 +343,7 @@ describe('creation environment stage', () => {
 
             // Queue both kinds of notification behind a census already in flight.
             const refresh = runtime.notifyChanged(true);
-            rows[0] = ManagedMachineV1Schema.parse({ ...active, retention: { kind: 'deadline', at: 7_200_000, effect: 'stop' } });
+            rows[0] = ManagedMachinePublicFullV1Schema.parse({ ...active, retention: { kind: 'deadline', at: 7_200_000, effect: 'stop' } });
             void runtime.notifyChanged(true);
             void runtime.notifyChanged(false, [opaque.id]);
             await refresh;
@@ -345,7 +355,7 @@ describe('creation environment stage', () => {
     });
 
     it('refreshes stopped native power after controller startup and reconnect without changing desired power', async () => {
-        let retained = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound',
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, allocation: 'bound',
             resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} },
             enrolledMachineId: 'guest', retention: { kind: 'until-delete' },
             observation: { observedAt: 1, availability: 'present', power: 'running' } });
@@ -361,7 +371,7 @@ describe('creation environment stage', () => {
             if (path.endsWith('/context')) contextReads += 1;
             if (path.endsWith('/report')) {
                 const report = body as { observation: unknown };
-                retained = ManagedMachineV1Schema.parse({ ...retained, observation: report.observation });
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, observation: report.observation });
             }
             return { status: 200, data: { machine: retained, requestId: 'retained-request' } };
         });
@@ -390,14 +400,14 @@ describe('creation environment stage', () => {
             expect(retained.desired).toBe('start');
             await runtime.notifyChanged();
             expect(nativeReads).toBe(1);
-            retained = ManagedMachineV1Schema.parse({ ...retained, observation: { observedAt: 1, availability: 'present', power: 'running' } });
+            retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, observation: { observedAt: 1, availability: 'present', power: 'running' } });
             onConnection!({ phase: 'online', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
                 lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
             await vi.waitFor(() => expect(retained.observation?.power).toBe('stopped'));
             expect(retained.desired).toBe('start');
             await runtime.notifyChanged();
             expect(nativeReads).toBe(2);
-            retained = ManagedMachineV1Schema.parse({ ...retained,
+            retained = ManagedMachinePublicFullV1Schema.parse({ ...retained,
                 observation: { observedAt: 1, availability: 'present', power: 'running' }, submittedNativeEffect: {
                 intentRevision: retained.intentRevision, requestId: 'in-flight-start', intent: 'start', controller,
             } });
@@ -413,7 +423,7 @@ describe('creation environment stage', () => {
     it('opens an opaque retained context once when the native Inspect is refused at connection startup', async () => {
         const { admission } = plainOpaqueSetupReplayFixture();
         if (!('presetContent' in admission)) throw new Error('Expected an opaque retained preset');
-        const retained = ManagedMachineV1Schema.parse({ ...admission.machine,
+        const retained = ManagedOpaquePresetMachineV1Schema.parse({ ...admission.machine,
             observation: { observedAt: 1, availability: 'present', power: 'stopped' } });
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const privateKey = tweetnacl.sign.keyPair().secretKey;
@@ -454,7 +464,7 @@ describe('creation environment stage', () => {
         } finally { await runtime.stop(); }
     });
     it('retries a transient Inspect report on the enrolled resource without changing isolation', async () => {
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: 'srv_retained_report', allocation: 'bound', enrolledMachineId: 'guest', bootstrapInstalled: true,
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: 'srv_retained_report', allocation: 'bound', enrolledMachineId: 'guest', bootstrapInstalled: true,
             enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'deployTarget', adminAccessAtCreation: 'preauthorized' },
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} },
             observation: { observedAt: 1, availability: 'unavailable', reason: 'bootstrap.incomplete' } });
@@ -472,10 +482,10 @@ describe('creation environment stage', () => {
             writes.push(path);
             if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
             if (path.endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
+                const report = parseFullControllerReport(body);
                 expect(report.result).toEqual({ kind: 'bound', resource });
                 if (reportFailures++ === 0) return { status: 503, data: { error: 'database_transaction_timeout' } };
-                retained = ManagedMachineV1Schema.parse({ ...retained, observation: report.observation });
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, observation: report.observation });
             }
             if (path.endsWith('/v1/actions/machines.agentIsolation.preview') || path.endsWith('/v1/actions/machines.agentIsolation.set')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -498,7 +508,7 @@ describe('creation environment stage', () => {
         if (!authorization) throw new Error('Requester authority was not established');
         const native = nativeFixture({ privateNative: true, nativeTransport: false, credentialPurposes: [],
             nativeRoleResults: { inspect: { observedAt: 1, availability: 'present', power: 'running' } },
-            onNativeRole: role => { if (role !== 'inspect') throw new Error(`Inspection must not repeat ${role}`); } });
+            onNativeRole: role => { throw new Error(`Inspection must not repeat ${role}`); } });
         const recovery = createManagedMachineAcquisitionDriver({ ...accountInputs, token: 'token', serverUrl: 'https://home.example',
             homeId: 'srv_retained_report', controller, runtimeRegistry: native.runtimeRegistry, externalActionMachineRequestPrivateKey: keys.secretKey,
             homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: 'srv_retained_report',
@@ -522,7 +532,7 @@ describe('creation environment stage', () => {
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(43) };
         const credentials = { token: 'requester-token', credentialProvenance: 'stored_session',
             encryption: { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } } satisfies StoredCredentials;
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId: 'srv_bootstrap', allocation: 'bound', enrolledMachineId: 'guest',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: 'srv_bootstrap', allocation: 'bound', enrolledMachineId: 'guest',
             enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'deployTarget',
                 adminAccessAtCreation: 'preauthorized' },
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
@@ -596,7 +606,7 @@ describe('creation environment stage', () => {
     it('preserves retained enrollment isolation when Retry refuses and Inspect recovers', async () => {
         const identity = { kind: 'dedicatedDaemonUser' as const, username: 'happier' as const, serviceMode: 'user' as const,
             role: 'deployTarget' as const, adminAccessAtCreation: 'preauthorized' as const };
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: 'srv_bootstrap_policy', enrollmentIdentity: identity, allocation: 'bound', enrolledMachineId: 'guest',
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: 'srv_bootstrap_policy', enrollmentIdentity: identity, allocation: 'bound', enrolledMachineId: 'guest',
             bootstrapInstalled: true, resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} },
             observation: { observedAt: 0, availability: 'unavailable', reason: 'bootstrap.incomplete' } });
         let isolated = false;
@@ -605,7 +615,7 @@ describe('creation environment stage', () => {
         let reports = 0;
         const native = nativeFixture({ privateNative: true, nativeTransport: false, credentialPurposes: [],
             nativeRoleResults: { inspect: { observedAt: 1, availability: 'present', power: 'running' } },
-            onNativeRole: role => { if (role !== 'inspect') throw new Error(`Recovery must not repeat ${role}`); } });
+            onNativeRole: role => { throw new Error(`Recovery must not repeat ${role}`); } });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = String(url);
             if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
@@ -630,8 +640,8 @@ describe('creation environment stage', () => {
                 reports++;
                 expect(isolated).toBe(false);
                 if (unavailable) return { status: 503, data: { error: 'database_transaction_timeout' } };
-                const report = ManagedControllerReportV1Schema.parse(body);
-                retained = ManagedMachineV1Schema.parse({ ...retained, observation: report.observation });
+                const report = parseFullControllerReport(body);
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, observation: report.observation });
             }
             if (path.endsWith('/actions/get')) return { status: 200, data: retained };
             return { status: 200, data: { machine: retained, ...(path.endsWith('/context') ? { requestId: 'creation-policy' } : {}) } };
@@ -692,7 +702,7 @@ describe('creation environment stage', () => {
         const recoveringPolicy = action === 'machines.managed.bootstrap.retry' && homeUnavailable;
         const identity = { kind: 'dedicatedDaemonUser' as const, username: 'happier' as const, serviceMode: 'user' as const,
             role: homeUnavailable ? 'server' as const : 'deployTarget' as const, adminAccessAtCreation: 'preauthorized' as const };
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId: 'srv_bootstrap_policy', enrollmentIdentity: identity, allocation: 'bound', enrolledMachineId: 'guest',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: 'srv_bootstrap_policy', enrollmentIdentity: identity, allocation: 'bound', enrolledMachineId: 'guest',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         if (homeUnavailable || action === 'machines.managed.inspect') retained.observation = { observedAt: 0, availability: 'unavailable',
             reason: homeUnavailable ? 'bootstrap.project_requester_home_unavailable' : 'bootstrap.approval_canceled' };
@@ -758,7 +768,7 @@ describe('creation environment stage', () => {
             }
             if (String(url).endsWith('/actions/get')) return { status: 200, data: retained };
             if (homeUnavailable && String(url).endsWith('/controller/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
+                const report = parseFullControllerReport(body);
                 expect(report.observation).toMatchObject({ availability: 'present', power: 'running' });
                 expect(report.observation?.reason).toBe(action === 'machines.managed.inspect' ? 'bootstrap.project_requester_home_unavailable' : undefined);
                 return { status: 200, data: { machine: { ...retained, observation: report.observation } } };
@@ -779,7 +789,6 @@ describe('creation environment stage', () => {
                 bootstrap: { kind: 'ssh', address: 'guest.example', user: 'happier',
                     credentialRef: { kind: 'shared_resource', resourceId: '00000000-0000-4000-8000-000000000001' } } },
             onNativeRole: role => {
-                if ((action === 'machines.managed.inspect' || recoveringPolicy) && role === 'inspect') return;
                 if (!freshEnrollment || role !== 'bootstrap') throw new Error(`Enrollment policy recovery must not repeat ${role}`);
             } });
         const enrolledDriver = createManagedMachineAcquisitionDriver({ ...accountInputs, token: 'token', serverUrl: 'https://home.example',
@@ -871,7 +880,7 @@ describe('creation environment stage', () => {
             privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
         const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId: reference.resourceId, mode: 'plain',
             content: { v: 1, name: 'Cloud key', kind: 'other', value: publicKeyPair.privateKey } });
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource: {
+        let retained: ManagedMachineV1 = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource: {
             contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {},
         }, ...(cloudSsh ? { bootstrapCredentialRef: reference } : {}) });
         if (opaque) {
@@ -1245,10 +1254,10 @@ esac
             agentTarget: { kind: 'agent', identity: { pluginId: 'fixture.agent', localId: 'agent' } },
         } } : {}) }, { requestId: 'create', signal: new AbortController().signal,
             context: { surface: 'cli', operationAcceptance: { operationId: 'creation', accept() {} },
-                ...(kind === 'workflow' ? { originalActionEnvelope: { v: 1 as const, requestId: 'workflow-root',
+                ...(kind === 'workflow' ? { originalActionEnvelope: ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId: 'workflow-root',
                     target: { kind: 'machine' as const, machineId: controller.machineId },
                     input: WorkflowRunStartRequestV1Schema.parse({ runId: '0f2cf13d-4ad7-4f4b-b5e0-cc3b7dce7f11',
-                        source: { kind: 'saved', definitionId: 'definition-1', revision: { headerVersion: 1, bodyVersion: 1 } } }) } } : {}) },
+                        source: { kind: 'saved', definitionId: 'definition-1', revision: { headerVersion: 1, bodyVersion: 1 } } }) }) } : {}) },
             // Genuine external Account socket boundary; the notification grants no row authority.
             subscribeEnvironmentSetupChanges: async callbacks => { wake = callbacks.onChange; return { dispose() { disposed = true; } }; },
             runEnvironmentSetup: async () => { setup++; retained = { ...retained, machineSetup: { ...retained.machineSetup!, state: 'failed' } };
@@ -1360,8 +1369,8 @@ it('exposes the remote workspace acquire receipt and SSH trust question before a
     const provider = REMOTE_HOST_SSH_PROVISIONER;
     const launch = { provider, name: 'Existing host', schemaVersion: 1, choices: { remoteHostId: 'saved-host' } };
     const acquisition = { ...input, selection: { ...input.selection, homeId, launch, attachWorkspace: true } };
-    const originalActionEnvelope = { v: 1 as const, requestId,
-        target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition };
+    const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId,
+        target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition });
     const wire = originAuthorization(homeId, requestId);
     const { sessionActionOrigin: _origin, sessionActionSource: _source, ...binding } = wire.binding;
     const keys = tweetnacl.sign.keyPair();
@@ -1470,7 +1479,7 @@ it('reads a managed Machine using portable Home authority rather than the HTTP p
     const homeId = 'srv_managed_read';
     const wire = originAuthorization(homeId);
     const keys = tweetnacl.sign.keyPair();
-    const retained = ManagedMachineV1Schema.parse({ ...machine, homeId });
+    const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId });
     let current = true;
     const reads: unknown[] = [];
     // Home HTTP is the boundary; projection, signing and currentness stay real.
@@ -1505,7 +1514,7 @@ it('returns the observed native resize through the controller Action output cont
     } });
     const provisioner = native.runtimeRegistry.contributes.machineProvisioners?.[0]?.definition;
     if (!provisioner) throw new Error('Native fixture must publish its provisioner');
-    const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound',
+    const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound',
         resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} } });
     const reports: unknown[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -1550,7 +1559,7 @@ it('reports an admitted resize with its signed root after requester source custo
     const wire = ExternalActionExecutionAuthorizationV1Schema.parse({ ...original,
         binding: { ...original.binding, actionId: 'machines.managed.resize' } });
     const keys = tweetnacl.sign.keyPair();
-    const retained = ManagedMachineV1Schema.parse({ ...machine, homeId });
+    const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId });
     let current = true;
     let currentReads = 0;
     const http = vi.spyOn(axios, 'post').mockImplementation(async (_url, _body, options) => {
@@ -1668,7 +1677,7 @@ async function createTeamMemberE2eePresetCarrier(input: Readonly<{
         controller, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false,
         presetContentOverride,
     };
-    const machine = ManagedMachineV1Schema.parse({
+    const machine = ManagedOpaquePresetMachineV1Schema.parse({
         id: input.machineId, homeId: input.homeId, custodianAccountId,
         preset: { id: presetId, revision: 3, contentEncryptionMode: 'e2ee' }, controller,
         allocation: input.allocation,
@@ -1679,6 +1688,7 @@ async function createTeamMemberE2eePresetCarrier(input: Readonly<{
     });
     const admission = ManagedAdmissionOutputV1Schema.parse({ machine, presetContent: stored, presetContentOverride,
         replayed: input.replayed ?? false });
+    if (!('presetContent' in admission)) throw new Error('Expected opaque preset admission');
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
     return { admission, acquisition, memberKey, memberPublicKey, custodianKey, custodianPublicKey, custodianAccountId, token };
 }
@@ -1687,8 +1697,10 @@ async function createTeamMemberE2eePresetCarrier(input: Readonly<{
 async function sealedOpaqueEnrollmentFixture(withOverride: boolean) {
     const base = plainOpaqueSetupReplayFixture();
     if (!('presetContent' in base.admission)) throw new Error('Expected opaque source fixture admission');
-    const plain = base.admission.presetContent.content;
-    if (plain.t !== 'plain' || !plain.v.launch || !plain.v.reviewedFacts || !plain.v.nativeResult) {
+    const envelope = base.admission.presetContent.content;
+    if (envelope.t !== 'plain') throw new Error('Expected plain source fixture content');
+    const plain = { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse(envelope.v) };
+    if (!plain.v.launch || !plain.v.reviewedFacts || !plain.v.nativeResult) {
         throw new Error('Expected retained plain source fixture content');
     }
     const accountKey = new Uint8Array(32).fill(26);
@@ -1791,7 +1803,7 @@ describe('opaque managed preset admission', () => {
                 expect(request.originalActionEnvelope).toEqual(envelope);
                 return { status: 200, data: carrier.admission };
             }
-            if (path.endsWith('/submit')) { retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+            if (path.endsWith('/submit')) { retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } }; }
             if (path.endsWith('/report')) return { status: 200, data: { machine: retained } };
             throw new Error(`Unexpected Workflow Home POST ${path}`);
@@ -1819,8 +1831,10 @@ describe('opaque managed preset admission', () => {
                 const preparation = request.context.workflowPreparation;
                 const executeChild = request.context.executeHostReviewedChildAction;
                 if (!preparation || !executeChild) throw new Error('Workflow did not retain its admitted child port');
-                return await invokeHostReviewedChildV1({ parent: { actionId: 'workflow.run.start', input: request.start }, context: request.context,
-                    child: { action: 'machines.managed.acquire', role: 'acquire-workflow-placement', input: preparation.acquisition },
+                const parentInput = projectNativeJsonValueForTransport(request.start);
+                if (!isJsonObject(parentInput)) throw new Error('Expected Workflow start object');
+                return await invokeHostReviewedChildV1({ parent: { actionId: 'workflow.run.start', input: parentInput }, context: request.context,
+                    child: { action: 'machines.managed.acquire', role: 'acquire-workflow-placement', input: projectNativeJsonValueForTransport(preparation.acquisition) },
                     execute: (input, context) => executeChild('machines.managed.acquire', input, context) });
             },
         });
@@ -1829,7 +1843,11 @@ describe('opaque managed preset admission', () => {
         const executor = createActionExecutor({ runActionOperation: operations.runActionOperation,
             // Admitted external executions settle Action checks first (de9ddf3cb6e); this Account has none.
             actionAutomations: createActionAutomationPortV1({ accountId: 'owner', seed: async () => ({ v: 1, rows: [] }), settle: async () => [] }),
-            workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner }),
+            workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner,
+                definitions: {
+                    list: unavailableTransport, get: unavailableTransport, create: unavailableTransport, update: unavailableTransport,
+                    edit: unavailableTransport, delete: unavailableTransport, importDocument: unavailableTransport, exportDocument: unavailableTransport,
+                } }),
             prepareHostReviewedChildren: async request => {
                 if (request.actionId !== 'workflow.run.start') return null;
                 try { return await owner.prepareStartApproval({ actionId: request.actionId,
@@ -1910,8 +1928,8 @@ describe('opaque managed preset admission', () => {
             artifact: { contributionRef: launch.provider, schemaVersion: 1, value: freshness === 'missing-launch' ? {}
                 : { launch: freshness === 'invalid-launch' ? { image: 7 } : { image: 'owned-artifact' } } },
             cliBinaryPath: '/opt/happier/cli/current/happier', bakedSetup: { items: setup.items } } };
-        let retainedContent = { t: 'plain' as const, v: content };
-        let retained = ManagedMachineV1Schema.parse({ ...carrier.admission.machine,
+        let retainedContent: { t: 'plain'; v: ManagedMachinePresetContentV1 } = { t: 'plain', v: content };
+        let retained = ManagedOpaquePresetMachineV1Schema.parse({ ...carrier.admission.machine,
             preset: { ...carrier.admission.machine.preset, contentEncryptionMode: 'plain' }, machineSetup: { state: 'pending' },
             ...(acquisitionMode === 'resource-bound' ? { acquisitionMode } : {}) });
         const roles: string[] = [], acquired: unknown[] = [], reconciled: unknown[] = [];
@@ -1919,7 +1937,7 @@ describe('opaque managed preset admission', () => {
         const resource = { contributionRef: launch.provider, schemaVersion: 1, value: {} };
         const native = nativeFixture({ credentialPurposes: [], fixtureManifest: manifest, reconciliation: true, nativeTransport: true,
             nativeRoleResults: { acquire: { kind: 'pending', nativeOperationRef }, reconcile: { kind: 'bound', resource },
-                preparationInspect: { kind: 'ready', artifact: content.prepared.artifact },
+                preparationInspect: projectNativeJsonValueForTransport({ kind: 'ready', artifact: content.prepared.artifact }),
                 options: { base: { launch: launch.choices, nativeFacts: { preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } } },
                     dimensions: { size: [], image: [], location: [], network: [], duration: [] } } },
             onNativeRole(role, body) { roles.push(role); if (role === 'acquire') acquired.push(body); if (role === 'reconcile') reconciled.push(body); },
@@ -1938,19 +1956,19 @@ describe('opaque managed preset admission', () => {
             if (path.endsWith('/admit')) return { status: 200, data: { machine: retained, presetContent: { content: retainedContent, recipients: [] }, replayed: false } };
             if (path.endsWith('/submit')) { const request = body as { presetContent?: typeof retainedContent };
                 if (request.presetContent) retainedContent = request.presetContent;
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } }; }
             if (path.endsWith('/report')) { const report = ManagedControllerReportV1Schema.parse(body);
                 if ('presetContent' in report) {
                     const parsed = ManagedMachinePresetContentV1Schema.parse(report.presetContent.t === 'plain' ? report.presetContent.v : null);
                     retainedContent = { t: 'plain', v: { ...content, ...parsed, prepared: content.prepared } };
                 }
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: report.result.kind === 'bound' ? 'bound' : 'may-exist' });
+                retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, allocation: report.result.kind === 'bound' ? 'bound' : 'may-exist' });
             }
             return { status: 200, data: path.endsWith('/context') ? { machine: retained, requestId: 'warm-create', presetContent: { content: retainedContent, recipients: [] } } : { machine: retained } };
         });
         const acquisition = { selection: carrier.acquisition.selection, controller, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
-        const originalActionEnvelope = { v: 1 as const, requestId: 'warm-create', target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition };
+        const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId: 'warm-create', target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition });
         const wire = originAuthorization(homeId, 'warm-create');
         const { sessionActionOrigin: _origin, sessionActionSource: _source, ...binding } = wire.binding;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...wire, binding: { ...binding, accountEncryptionMode: 'plain',
@@ -2052,7 +2070,7 @@ describe('opaque managed preset admission', () => {
             acquisitionMode: 'resource-bound', reuseIdle: true,
             expectedProvisioner: { pluginId: 'acme.compute', localId: kind === 'wrong-provider' ? 'another' : 'vm' },
             onLocalSessionPlacement: (placement, projectFiles) => { placements.push({ placement, projectFiles }); },
-            context: { originalActionEnvelope: { v: 1, requestId, target: { kind: 'machine', machineId: controller.machineId }, input: acquisition },
+            context: { originalActionEnvelope: ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: { kind: 'machine', machineId: controller.machineId }, input: acquisition }),
                 operationOwnerUpdate: { update: value => { if (value.progress) progress.push(value.progress); } },
                 operationAcceptance: { operationId: 'local-policy-operation', accept() {} } } })).rejects.toMatchObject({
                     code: kind === 'undeclared' ? 'provider_unavailable' : kind === 'wrong-provider' ? 'invalid_request' : 'request_conflict' });
@@ -2116,7 +2134,7 @@ describe('opaque managed preset admission', () => {
         const acquisition = { ...base, ...(fields === 'omitted' ? {} : { retention: customRetention }),
             ...(fields === 'both' ? { wakeOnAcceptedMessage: true } : {}) };
         const requestId = 'native-policy-request';
-        const originalActionEnvelope = { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition };
+        const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition });
         vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode, version: 1, settingsVersion: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: mode === 'e2ee'
                 ? computeAccountEncryptionMigrateKeyFingerprintV1(carrier.custodianPublicKey) : null, updatedAt: 1 } });
@@ -2176,9 +2194,9 @@ describe('opaque managed preset admission', () => {
             simultaneousLimit: { maximum: 3 }, ...presetContent };
         const { content: _content, recipients: _recipients, ...presetStructure } = preset;
         const requestId = 'admitted-session-preset-request';
-        const originalActionEnvelope = { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: controller.machineId },
+        const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: controller.machineId },
             input: { executionTarget: { serverId: homeId, machineId: controller.machineId }, directory: { kind: 'managed' },
-                sessionPlacement: { kind: 'preset', homeId, presetId: acquisition.selection.id } } };
+                sessionPlacement: { kind: 'preset', homeId, presetId: acquisition.selection.id } } });
         const wire = originAuthorization(homeId, requestId);
         const { sessionActionOrigin: _origin, sessionActionSource: _source, ...binding } = wire.binding;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...wire, binding: { ...binding,
@@ -2240,8 +2258,8 @@ describe('opaque managed preset admission', () => {
         const acquisition = { ...initialAcquisition, selection: { ...initialAcquisition.selection,
             revision: initialAcquisition.selection.revision + (change === 'unchanged' ? 0 : 1) } };
         const configurationRevision = change === 'reconfigured' ? 5 : 4;
-        const originalActionEnvelope = { v: 1 as const, requestId: 'replay-request',
-            target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition };
+        const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId: 'replay-request',
+            target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition });
         const native = nativeFixture({ credentialPurposes: [] });
         const keyReads = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(carrier.memberPublicKey), updatedAt: 1 } });
@@ -2550,7 +2568,7 @@ describe('opaque managed preset admission', () => {
         const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-get-credential', machineId: 'team-e2ee-get-credential-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private credential-read launch', choices: {} }, allocation: 'bound' });
-        const retained = ManagedMachineV1Schema.parse({ ...carrier.admission.machine, allocation: 'confirmed-absent' });
+        const retained = ManagedOpaquePresetMachineV1Schema.parse({ ...carrier.admission.machine, allocation: 'confirmed-absent' });
         const snapshot = retainTeamMemberReviewedSnapshot(carrier, {
             provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Private credential-read launch', choices: {} });
         const projection = projectManagedMachinePresetForRecipientV1({ content: snapshot.content,
@@ -2586,7 +2604,7 @@ describe('opaque managed preset admission', () => {
         const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-get-inspect', machineId: 'team-e2ee-get-inspect-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private inspect-read launch', choices: {} }, allocation: 'bound' });
-        const retained = ManagedMachineV1Schema.parse({ ...carrier.admission.machine, allocation: 'confirmed-absent' });
+        const retained = ManagedOpaquePresetMachineV1Schema.parse({ ...carrier.admission.machine, allocation: 'confirmed-absent' });
         const snapshot = retainTeamMemberReviewedSnapshot(carrier, {
             provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Private inspect-read launch', choices: {} });
         const projection = projectManagedMachinePresetForRecipientV1({ content: snapshot.content,
@@ -2636,7 +2654,7 @@ describe('opaque managed preset admission', () => {
             contributes: { ...CRABBOX_PLUGIN.manifest.contributes,
                 // The child is invoked by this CLI-rooted test; retain the
                 // genuine Crabbox contracts while declaring that test surface.
-                actions: CRABBOX_PLUGIN.manifest.contributes.actions.map(action =>
+                actions: (CRABBOX_PLUGIN.manifest.contributes.actions ?? []).map(action =>
                     ['acquire', 'bootstrap', 'inspect'].includes(action.id) ? { ...action, surfaces: ['cli'] } : action),
             },
         });
@@ -2659,9 +2677,9 @@ describe('opaque managed preset admission', () => {
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: { teams: { enabled: true } },
             capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
         let retained = carrier.admission.machine;
-        const bootstrapCredentials: Array<ReturnType<typeof ManagedBootstrapCredentialCreateV1Schema.parse>> = [];
+        const bootstrapCredentials: Array<ReturnType<typeof ManagedBootstrapCredentialCreateV1Schema.parse>['credential']> = [];
         const homeBodies: unknown[] = [];
-        const reportBodies: unknown[] = [];
+        const reportBodies: ReturnType<typeof ManagedControllerReportV1Schema.parse>[] = [];
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
             if (path.endsWith('/account/profile')) return { status: 200, data: { id: 'owner' } };
@@ -2697,7 +2715,7 @@ describe('opaque managed preset admission', () => {
             }
             if (path.endsWith('/admit')) return { status: 200, data: carrier.admission };
             if (path.endsWith('/submit')) {
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } };
             }
             if (path.endsWith('/report')) {
@@ -2711,7 +2729,7 @@ describe('opaque managed preset admission', () => {
                     publicKey: signing.publicKey, signature })).toBe(true);
                 const report = ManagedControllerReportV1Schema.parse(body);
                 reportBodies.push(report);
-                retained = ManagedMachineV1Schema.parse({ ...retained,
+                retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained,
                     ...(report.result.kind === 'bound' ? { allocation: 'bound' } : {}),
                     ...(report.observation ? { observation: report.observation } : {}),
                 });
@@ -2724,7 +2742,7 @@ describe('opaque managed preset admission', () => {
             if (path.endsWith('/create-bootstrap-credential')) {
                 const request = ManagedBootstrapCredentialCreateV1Schema.parse(body);
                 bootstrapCredentials.push(request.credential);
-                retained = ManagedMachineV1Schema.parse({ ...retained, bootstrapCredentialRef: {
+                retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, bootstrapCredentialRef: {
                     kind: 'shared_resource', resourceId: request.credential.resourceId,
                 } });
                 return { status: 200, data: { machine: retained } };
@@ -2887,13 +2905,14 @@ describe('opaque managed preset admission', () => {
                     caller: { kind: 'session' as const, sessionId: 'source-session', starterDepth: 0, turnDepth: 0 },
                     sourceTurnId: 'source-turn', requestId, callerPermissionMode: 'default' as const } } : {};
             const authentication = { kind: 'account' as const, tokenEpoch: 7 };
-            const identity = ingress === 'api-token' ? { accountId: requesterAccountId, principalId: requesterAccountId,
-                credentialId: '2c67deea-5ae7-4706-9ad6-b5b992df1cba', grant: API_TOKEN_FULL_GRANT_V1 }
+            const patIdentity = { accountId: requesterAccountId, principalId: requesterAccountId,
+                credentialId: '2c67deea-5ae7-4706-9ad6-b5b992df1cba', grant: API_TOKEN_FULL_GRANT_V1 };
+            const identity = ingress === 'api-token' ? patIdentity
                 : { accountId: requesterAccountId, authentication, ...origin };
             const principal = { ...identity, authority: ingress === 'account' ? 'present_user' as const : 'account_automation' as const };
             const target = { kind: 'machine' as const, machineId: controller.machineId };
             const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(31) };
-            const envelope = ingress === 'api-token' ? { v: 1 as const, requestId, target, input: parentInput }
+            const envelope = ingress === 'api-token' ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input: parentInput })
                 : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: homeId, accountId: principal.accountId,
                     authentication,
@@ -2917,7 +2936,7 @@ describe('opaque managed preset admission', () => {
             });
             let acquisitionFailure: unknown;
             let retained = carrier.admission.machine;
-            const bootstrapCredentials: Array<ReturnType<typeof ManagedBootstrapCredentialCreateV1Schema.parse>> = [];
+            const bootstrapCredentials: Array<ReturnType<typeof ManagedBootstrapCredentialCreateV1Schema.parse>['credential']> = [];
             const reports: Array<ReturnType<typeof ManagedControllerReportV1Schema.parse>> = [];
             const previousBrokerRoles = brokeredRoles.length;
             const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -2930,13 +2949,13 @@ describe('opaque managed preset admission', () => {
                 } } };
                 if (path.endsWith('/admit')) return { status: 200, data: carrier.admission };
                 if (path.endsWith('/submit')) {
-                    retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                    retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
                     return { status: 200, data: { machine: retained, submitted: true } };
                 }
                 if (path.endsWith('/create-bootstrap-credential')) {
                     const request = ManagedBootstrapCredentialCreateV1Schema.parse(body);
                     bootstrapCredentials.push(request.credential);
-                    retained = ManagedMachineV1Schema.parse({ ...retained, bootstrapCredentialRef: {
+                    retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained, bootstrapCredentialRef: {
                         kind: 'shared_resource', resourceId: request.credential.resourceId,
                     } });
                     return { status: 200, data: { machine: retained } };
@@ -2944,7 +2963,7 @@ describe('opaque managed preset admission', () => {
                 if (path.endsWith('/report')) {
                     const report = ManagedControllerReportV1Schema.parse(body);
                     reports.push(report);
-                    retained = ManagedMachineV1Schema.parse({ ...retained,
+                    retained = ManagedOpaquePresetMachineV1Schema.parse({ ...retained,
                         ...(report.result.kind === 'bound' ? { allocation: 'bound' } : {}),
                         ...(report.observation ? { observation: report.observation } : {}),
                     });
@@ -3032,7 +3051,7 @@ describe('opaque managed preset admission', () => {
                 const app = fastify();
                 registerDaemonExternalActionRoute(app, { currentMachineId, currentServerId: 'daemon-local-profile',
                     currentServerHttpBaseUrl: 'https://home.example',
-                    verifyPat: async () => ({ ok: true, ...identity, authority: 'account_automation', expiresAt: null }),
+                    verifyPat: async () => ({ ok: true, ...patIdentity, authority: 'account_automation', expiresAt: null }),
                     mintExecutionAuthorization: async () => ({ ok: true, authorization }),
                     resolveInstallationId: () => controller.installationId,
                     externalActionMachineRequestPrivateKey: signing.secretKey, verifyExecutionAuthorization: async () => homeCurrent,
@@ -3141,8 +3160,9 @@ describe('managed acquisition durable custody', () => {
                 if (path === 'get') return { status: 200, data: f.input.machine };
                 if (path === 'context') return { status: 200, data: negotiated ? { requestId: intentRequestId } : context };
                 if (path !== 'report') throw new Error(`Unexpected Home call ${path}`);
-                expect(body.requestId).toBe(intentRequestId);
-                if (body.credentialDelivery.phase === 'submitted') {
+                const report = ManagedControllerCredentialDeliveryReportV1Schema.parse(body);
+                expect(report.requestId).toBe(intentRequestId);
+                if ('phase' in report.credentialDelivery) {
                     startClaim();
                     await held;
                     if (mode === 'refused census') return { status: 409, data: { code: 'credential_unavailable' } };
@@ -3152,10 +3172,10 @@ describe('managed acquisition durable custody', () => {
                     return { status: 200, data: { machine: f.input.machine, submitted: true,
                         ...(negotiated ? { qualifiedContext: context } : {}) } };
                 }
-                expect(body.credentialDelivery.appliedPolicy).toEqual({
+                expect(report.credentialDelivery.appliedPolicy).toEqual({
                     ownedBindingKeys: [f.binding.safeFacet.bindingKey], desiredBindingKeys: [f.binding.safeFacet.bindingKey],
                 });
-                return { status: 200, data: { machine: f.input.machine, credentialDeliveryResult: body.credentialDelivery.result } };
+                return { status: 200, data: { machine: f.input.machine, credentialDeliveryResult: report.credentialDelivery.result } };
             });
             f.setVendorEffect(async () => { calls.push('vendor'); });
             const driver = createManagedMachineAcquisitionDriver({ ...f.driverInput, prepareTeamCredentialNativeSource: f.input.prepareSource });
@@ -3188,7 +3208,7 @@ describe('managed acquisition durable custody', () => {
 
     it('refuses native delivery before effects when the exact controller census lacks binding support', async () => {
         const homeId = 'srv_native_missing_census';
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         const native = nativeFixture({ nativeCredentialDelivery: true, privateNative: true, credentialPurposes: [] });
         const reads: string[] = [];
@@ -3209,7 +3229,7 @@ describe('managed acquisition durable custody', () => {
     });
     it('applies an empty native credential policy from the signed census without a context read', async () => {
         const homeId = 'srv_native_credential_composer';
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         const native = nativeFixture({ nativeCredentialDelivery: true, privateNative: true, credentialPurposes: [] });
         const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
@@ -3249,7 +3269,7 @@ describe('managed acquisition durable custody', () => {
         } };
         // CLOUD5's exact row/selection; the native replies below are synthetic
         // documented REST v1 errors, not a recovered historical vendor response.
-        let retained = ManagedMachineV1Schema.parse({ ...machine, id: 'cmvorjl0j0098mcpsjelrb062', homeId,
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, id: 'cmvorjl0j0098mcpsjelrb062', homeId,
             launch, allocation: 'unsubmitted', bootstrapCredentialRef: { kind: 'shared_resource', resourceId } });
         const nativeCause = outcome === 'invalid-fields' ? { httpStatusClass: '4xx', code: 'invalid_input', fields: ['image'] } as const
             : { httpStatusClass: '4xx', code: outcome === 'quota' ? 'resource_limit_exceeded' : 'uniqueness_error' } as const;
@@ -3313,11 +3333,11 @@ describe('managed acquisition durable custody', () => {
             if (String(url).endsWith('/current')) ManagedControllerCurrentInputV1Schema.parse(body);
             if (String(url).endsWith('/submit')) {
                 ManagedControllerSubmitInputV1Schema.parse(body);
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'may-exist' });
             }
             if (String(url).endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
-                if (report.result.kind === 'rejected') retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'confirmed-absent' });
+                const report = parseFullControllerReport(body);
+                if (report.result.kind === 'rejected') retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'confirmed-absent' });
             }
             return { status: 200, data: { machine: retained, ...(String(url).endsWith('/admit') ? { replayed: false } : {}),
                 ...(String(url).endsWith('/submit') ? { submitted: true } : {}) } };
@@ -3381,7 +3401,7 @@ describe('managed acquisition durable custody', () => {
                 publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey;
             const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
                 content: { v: 1, name: 'Lume key', kind: 'other', value: key } });
-            let retained = ManagedMachineV1Schema.parse({ ...machine, id: managedId, homeId,
+            let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, id: managedId, homeId,
                 allocation: 'unsubmitted', bootstrapCredentialRef: { kind: 'shared_resource', resourceId },
                 launch: { provider, schemaVersion: 1, name: 'Lume CUID regression', choices: launch } });
             const manifest = normalizePluginManifestV2(LUME_PLUGIN.manifest);
@@ -3498,12 +3518,12 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             });
             vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
                 if (String(url).endsWith('/current')) ManagedControllerCurrentInputV1Schema.parse(body);
-                if (String(url).endsWith('/submit')) retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                if (String(url).endsWith('/submit')) retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 if (String(url).endsWith('/report')) {
-                    const report = ManagedControllerReportV1Schema.parse(body);
-                    if (report.result.kind === 'pending') retained = ManagedMachineV1Schema.parse({ ...retained,
+                    const report = parseFullControllerReport(body);
+                    if (report.result.kind === 'pending') retained = ManagedMachinePublicFullV1Schema.parse({ ...retained,
                         nativeOperationRef: report.result.nativeOperationRef });
-                    if (report.result.kind === 'bound') retained = ManagedMachineV1Schema.parse({ ...retained,
+                    if (report.result.kind === 'bound') retained = ManagedMachinePublicFullV1Schema.parse({ ...retained,
                         allocation: 'bound', resource: report.result.resource });
                 }
                 if (String(url).endsWith('/get')) return { status: 200, data: retained };
@@ -3523,7 +3543,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 expect(activated.status).toBe('active');
                 const controllerDriver = createManagedMachineAcquisitionDriver(driverInput);
                 if (acquisition === 'delayed-success') {
-                    retained = (await client.submit(retained)).machine;
+                    retained = ManagedMachinePublicFullV1Schema.parse((await client.submit(retained)).machine);
                     const invocation = createManagedNativeInvocation({ input: driverInput, options, client, machine: retained,
                         action: 'machines.managed.acquire' }, () => retained);
                     const result = invocation.invoke('acquire', { launch, managedId });
@@ -3586,7 +3606,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const provider = { pluginId: 'happier.machine.crabbox', localId: 'crabbox' };
         const value = { backendId: 'local-container', transport: 'direct', namespace: 'local', leaseId: 'cbx_0123456789ab', nativeInstanceId: 'a'.repeat(64) };
         const resource = { contributionRef: provider, schemaVersion: 1, value };
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource,
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource,
             launch: { provider, schemaVersion: 1, name: 'Local container', choices: launch },
             bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'crabbox-retained-key' } });
         const key = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -3794,7 +3814,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it.skipIf(process.platform === 'win32')('correlates failed native boot recovery and repeated retries with the retained controller/resource while replacing its payload without purchasing or pairing again', async () => {
         const homeId = 'srv_managed_native_boot';
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', enrolledMachineId: 'ordinary-machine',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound', enrolledMachineId: 'ordinary-machine',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         let operationNumber = 0;
         const operations = createHostActionOperationRuntime({ machineId: controller.machineId, resolveAccountId: async () => 'owner',
@@ -3944,7 +3964,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         { nativeTransport: false, errorCode: 'guest_update_not_supported', expectedRoles: [] },
     ])('settles enrolled Retry with $errorCode (native transport: $nativeTransport)', async ({ nativeTransport, errorCode, expectedRoles }) => {
         const homeId = 'srv_managed_native_update';
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', enrolledMachineId: 'ordinary-machine',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound', enrolledMachineId: 'ordinary-machine',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         const writes: string[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -4009,19 +4029,19 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const native = nativeFixture({ fixtureManifest: manifest, reconciliation: true, actionHandlers });
         const homeId = 'srv_author_recovery';
         const provider = { pluginId, localId: 'guest' };
-        const producer = await createPluginTestkit({ manifest: machineProvisionerAuthorFixture.manifest, module: machineProvisionerAuthorFixture });
+        const producer = await createPluginTestkit({ manifest: machineProvisionerAuthorFixture.manifest, module: { activate: machineProvisionerAuthorFixture.activate, activateAccount: machineProvisionerAuthorFixture.activateAccount } });
         let submitted: ReturnType<typeof AcquireResultV1Schema.parse>;
         try { submitted = AcquireResultV1Schema.parse(await producer.invokeAction('acquire', { launch: { name: 'lost-response' } })); }
         finally { await producer.dispose(); }
         if (submitted.kind !== 'pending') throw new Error('Expected the author fixture to retain its submission');
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId,
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId,
             launch: { ...machine.launch, provider, choices: { name: 'lost-response' } },
             ...(!correlationOnly ? { nativeOperationRef: submitted.nativeOperationRef } : {}),
         });
         const reports: unknown[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (String(url).endsWith('/actions/get')) return { status: 200, data: retained };
-            if (String(url).endsWith('/report')) reports.push(ManagedControllerReportV1Schema.parse(body));
+            if (String(url).endsWith('/report')) reports.push(parseFullControllerReport(body));
             return { status: 200, data: String(url).endsWith('/context') ? { machine: retained, requestId: 'creation' } : { machine: retained } };
         });
         const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
@@ -4051,7 +4071,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey;
         const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId: reference.resourceId, mode: 'plain',
             content: { v: 1, name: 'Bootstrap key', kind: 'other', value: privateKey } });
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', bootstrapCredentialRef: reference,
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound', bootstrapCredentialRef: reference,
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         const hostKeyLine = '203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest';
         let releaseKey!: () => void;
@@ -4064,7 +4084,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         let guestSshArgs: readonly string[] = [];
         let guestKnownHostsText: string | undefined;
         const scanTimes: number[] = [];
-        const nativeReports: ReturnType<typeof ManagedControllerReportV1Schema.parse>[] = [];
+        const nativeReports: ReturnType<typeof parseFullControllerReport>[] = [];
         const nativeCause = { httpStatusClass: '5xx', code: 'service_error' } as const;
         let bootstrapFailure: unknown;
         const results: Partial<Record<'bootstrap' | 'inspect', JsonValue>> = {};
@@ -4189,9 +4209,9 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             });
             vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
                 if (String(url).endsWith('/report')) {
-                    const report = ManagedControllerReportV1Schema.parse(body);
+                    const report = parseFullControllerReport(body);
                     nativeReports.push(report);
-                    retained = ManagedMachineV1Schema.parse({ ...retained,
+                    retained = ManagedMachinePublicFullV1Schema.parse({ ...retained,
                         ...(report.observation ? { observation: report.observation } : {}) });
                 }
                 return { status: 200, data: { machine: retained,
@@ -4408,11 +4428,11 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 resolveCredentialConfigurationRevision: (account, signal) => established.readCredentialConfigurationRevision({ account, signal }),
             }),
         });
-        const unsubmitted = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted', launch: { ...machine.launch, credentials: [credential] } });
-        const submitted = ManagedMachineV1Schema.parse({ ...unsubmitted, allocation: 'may-exist',
+        const unsubmitted = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted', launch: { ...machine.launch, credentials: [credential] } });
+        const submitted = ManagedMachinePublicFullV1Schema.parse({ ...unsubmitted, allocation: 'may-exist',
             launch: { ...unsubmitted.launch, credentials: [{ ...credential, configurationRevision }] } });
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} };
-        const retained = ManagedMachineV1Schema.parse({ ...submitted, allocation: 'bound', resource });
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...submitted, allocation: 'bound', resource });
         const submittedBodies: unknown[] = [];
         const settledFacts: unknown[] = [];
         let serverRow = submitted;
@@ -4484,7 +4504,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         } }) : base.manifest;
         const native = realm === 'account' ? nativeFixture({ ...fixtureOptions, fixtureManifest: manifest }) : base;
         const account = realm === 'account' ? nativeFixture({ ...fixtureOptions, fixtureManifest: manifest, executionRealm: 'account' }) : null;
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound',
             launch: { ...machine.launch, credentials: [credential] }, resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} } });
         const driverInput = { token: 'token', serverUrl: 'https://home.example', homeId, controller, runtimeRegistry: native.runtimeRegistry,
             ...accountInputs, managedProviderOperationAuthority: account ? managedProviderOperationAuthority : authority,
@@ -4557,7 +4577,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 }
                 await fetch('https://provider.example/resources/managed', { method: 'DELETE' });
             } });
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound',
             launch: { ...machine.launch, credentials }, resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} } });
         const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
             canonicalServerUrl: 'https://home.example', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] }, authority: 'current_connection' });
@@ -4619,7 +4639,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it.each(['bootstrap', 'exec', 'putFile', 'power', 'destroy'] as const)('retains a contributed %s PluginError native cause in operation Details', async role => {
         const homeId = 'srv_managed_plugin_error_cause';
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         const nativeCause = { httpStatusClass: '4xx', code: 'forbidden' } as const;
         let reportedCause: JsonValue = nativeCause;
@@ -4662,7 +4682,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     it.each([301000, null])('carries the host exec budget %s to in-process native roles under current row custody', async timeoutMs => {
         const homeId = 'srv_managed_exec_budget';
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} };
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource });
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource });
         const nativeInputs: unknown[] = [];
         const native = nativeFixture({ privateNative: true, onNativeRole: (role, body) => {
             if (role === 'exec') nativeInputs.push(body);
@@ -4686,7 +4706,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const wire = { ...authorization, binding: { ...authorization.binding, actionId: 'machines.managed.rebuild' as const } };
         let originCurrent = true;
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} };
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource, desired: 'rebuild', intentRevision: 1 });
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource, desired: 'rebuild', intentRevision: 1 });
         const reports: unknown[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
@@ -4736,7 +4756,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             ...accountInputs, externalActionMachineRequestPrivateKey: keys.secretKey,
         }, { requestId: 'original-request', context: { externalActionExecutionAuthorization: state === 'withdrawn' ? projected : authorization,
             externalActionTarget: authorization.binding.target } }, 'machines.managed.acquire');
-        await expect(client.submit(ManagedMachineV1Schema.parse({ ...machine, homeId }))).rejects.toMatchObject({ code: 'admission_unavailable' });
+        await expect(client.submit(ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId }))).rejects.toMatchObject({ code: 'admission_unavailable' });
         expect(effects).toEqual([]);
     });
     it('withdraws native currentness when the originating Session retires during the row read', async () => {
@@ -4744,7 +4764,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const keys = tweetnacl.sign.keyPair();
         const authorization = originAuthorization(homeId);
         let current = true;
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId });
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId });
         vi.spyOn(axios, 'post').mockImplementation(async url => {
             if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
             current = false;
@@ -4768,7 +4788,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const keys = tweetnacl.sign.keyPair();
         const authorization = originAuthorization(homeId);
         let originCurrent = true;
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
         const nativeCalls: string[] = [];
         const native = nativeFixture({ privateNative: true, onNativeRole: role => {
             nativeCalls.push(role);
@@ -4779,10 +4799,10 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
             if (path.endsWith('/admit')) return { status: 200, data: { machine: retained, replayed: false } };
             if (path.endsWith('/submit')) {
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } };
             }
-            if (path.endsWith('/report')) retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'bound', resource: {
+            if (path.endsWith('/report')) retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'bound', resource: {
                 contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {},
             } });
             return { status: 200, data: { machine: retained } };
@@ -4841,7 +4861,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes: (length) => new Uint8Array(length).fill(13) })).toString('base64'),
             recipientContentPublicKeyFingerprint: cryptoSnapshot!.contentPublicKeyFingerprint,
         };
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'bound',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'bound',
             bootstrapCredentialRef: reference, resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         const carrier = { kind: 'ssh', address: '203.0.113.10', user: 'root', credentialRef: reference,
             hostKeyEvidence: { hostKey: 'ssh-ed25519 fixture', fingerprint: 'SHA256:fixture' } };
@@ -4930,7 +4950,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         for (const ambient of change === null ? ['absent', 'other-account'] as const : []) {
             leasePublished = false;
             restartLifetime = new AbortController();
-            if (ambient === 'other-account') setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}),
+            if (ambient === 'other-account') setActiveAccountSettingsSnapshot({ ...readAccountSettingsSecretReadCustody({ token, encryption }), source: 'network', settings: AccountSettingsSchema.parse({}),
                 settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('other-account') });
             const before = getActiveAccountSettingsSnapshot();
             const restarted = createManagedMachineAcquisitionDriver({ token, serverUrl: 'https://home.example', homeId: nativeHomeId,
@@ -4997,7 +5017,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it('acknowledges the existing operation only after durable admission and never repurchases a possibly existing allocation', async () => {
         vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
-        onTestFinished(() => vi.unstubAllEnvs());
+        onTestFinished(() => { vi.unstubAllEnvs(); });
         const events: string[] = [];
         const guestCli = { source: 'home-payload', line: '0.3', channel: 'stable', payloads: [{
             target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/runtime/guest-cli/payloads/linux/x64',
@@ -5018,7 +5038,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it('refuses a source Home without an export or controller payload before durable paid admission', async () => {
         vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
-        onTestFinished(() => vi.unstubAllEnvs());
+        onTestFinished(() => { vi.unstubAllEnvs(); });
         const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { machine, replayed: true } });
         const guestCliFetch = async () => Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' } } });
         await expect(driver({ guestCliFetch }).execute('machines.managed.acquire', input, {
@@ -5038,7 +5058,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const native = nativeFixture({ credentialPurposes: [], onNativeRole: role => { nativeRoles.push(role); } });
         const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Retained local', choices: {} };
         const homeId = 'srv_retained_local';
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, launch, acquisitionMode: 'resource-bound',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, launch, acquisitionMode: 'resource-bound',
             allocation: 'bound', resource: { contributionRef: launch.provider, schemaVersion: 1, value: { guest: 'retained-local' } } });
         const paths: string[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async url => {
@@ -5079,7 +5099,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         { status: 409, code: 'database_connection_unavailable' },
     ])('recovers only transient report delivery within the operation lifetime (HTTP $status/$code)', async ({ status, code }) => {
         const stop = new AbortController();
-        const bound = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound', resource: {
+        const bound = ManagedMachinePublicFullV1Schema.parse({ ...machine, allocation: 'bound', resource: {
             contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { id: 'retained' },
         } });
         const post = vi.spyOn(axios, 'post').mockResolvedValueOnce({ status, data: { error: code } })
@@ -5100,7 +5120,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it('stops connection-unavailable report recovery when the admitted operation is cancelled', async () => {
         const stop = new AbortController();
-        const bound = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound', resource: {
+        const bound = ManagedMachinePublicFullV1Schema.parse({ ...machine, allocation: 'bound', resource: {
             contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { id: 'retained' },
         } });
         const post = vi.spyOn(axios, 'post')
@@ -5152,7 +5172,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const client = createManagedMachineControllerClient({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
             runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry, ...accountInputs,
         }, { requestId: 'request' }, 'machines.managed.bootstrap.retry');
-        const failure = await client.readCurrent(ManagedMachineV1Schema.parse({ ...machine, homeId: 'home', allocation: 'bound',
+        const failure = await client.readCurrent(ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: 'home', allocation: 'bound',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } }))
             .then(() => undefined, (error: ManagedMachineControllerError) => error.toActionFailure('machines.managed.bootstrap.retry'));
         expect(failure).toMatchObject({ errorCode: 'action_forbidden',
@@ -5162,7 +5182,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     it.each(['permission_denied', 'server-conflict', 'server-validation', 'global-code', 'fastify-code', 'rejected-http', 'typed-transport', 'transport', 'replaced-resource', 'unsupported-endpoint'] as const)('preserves controller observation refusal codes and permits later native invocation (%s)', async refusal => {
         const homeId = 'srv_native_currentness';
         const native = nativeFixture({ credentialPurposes: [] });
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource: {
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource: {
             contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {},
         } });
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -5210,7 +5230,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     it.each(['status', 'schema', 'transport', 'oversized-headers'] as const)('persists typed controller admission failure through the real HTTP and operation owners (%s)', async category => {
         const homeId = 'srv_native_currentness_task';
         const native = nativeFixture({ credentialPurposes: [] });
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource: {
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'bound', resource: {
             contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {},
         } });
         let failedReads = 0;
@@ -5322,7 +5342,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         expect(await createManagedMachineControllerClient(connection, { requestId: 'request' }, 'machines.managed.bootstrap.retry').isCurrent(canceled)).toBe(false);
     });
     it.each(['bound', 'pending'] as const)('keeps approved canceled %s cleanup current without admitting other effects', async target => {
-        const canceled = ManagedMachineV1Schema.parse({ ...machine, creationState: 'canceled', intentRevision: 1,
+        const canceled = ManagedMachinePublicFullV1Schema.parse({ ...machine, creationState: 'canceled', intentRevision: 1,
             desired: 'delete', desiredWhen: 'now', cleanup: { disposition: 'pending', reason: 'creation_canceled' },
             ...(target === 'bound' ? { allocation: 'bound', resource: {
                 contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { id: 'paid-resource' },
@@ -5344,7 +5364,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     it('executes approved canceled cleanup through the real intent and native custody owners', async () => {
         const homeId = 'srv_canceled_cleanup';
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} };
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, creationState: 'canceled', intentRevision: 2,
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, creationState: 'canceled', intentRevision: 2,
             allocation: 'bound', resource, desired: 'delete', desiredWhen: 'now',
             cleanup: { disposition: 'pending', reason: 'creation_canceled' } });
         const destroyed: unknown[] = [];
@@ -5358,7 +5378,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             const path = new URL(String(url)).pathname;
             if (path.endsWith('/report-intent')) {
                 expect(body).toMatchObject({ result: { kind: 'confirmed' }, observation: { availability: 'absent' } });
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'confirmed-absent', cleanup: undefined,
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'confirmed-absent', cleanup: undefined,
                     observation: { observedAt: 1, availability: 'absent' } });
             }
             return { status: 200, data: { machine: retained,
@@ -5401,7 +5421,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         });
         const native = nativeFixture({ privateNative: true, nativeTransport: false, credentialPurposes: [],
             nativeRoleResults: { inspect: { observedAt: 1, availability: 'present', power: 'running' } },
-            onNativeRole: role => { if (role !== 'inspect') throw new Error(`Retained controller recovery must not repeat ${role}`); } });
+            onNativeRole: role => { throw new Error(`Retained controller recovery must not repeat ${role}`); } });
         const recovery = createManagedMachineAcquisitionDriver({ ...accountInputs, token: 'token', serverUrl: 'https://home.example', homeId,
             controller, runtimeRegistry: native.runtimeRegistry,
             homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example',
@@ -5434,7 +5454,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         // Native availability also serves retained-machine operations. The Home
         // warning must preserve that fact, while acquisition refuses before spend.
         const effectsBeforePurchase = native.effects();
-        const unsubmitted = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
+        const unsubmitted = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
         const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
             if (String(url).endsWith('/admit')) return { status: 200, data: { machine: unsubmitted, replayed: false } };
             if (String(url).endsWith('/current')) return { status: 200, data: { machine: unsubmitted } };
@@ -5454,7 +5474,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         })).rejects.toMatchObject({ code: 'home_not_guest_reachable' });
         expect(native.effects()).toBe(effectsBeforePurchase);
         // Home routing must not prevent inspecting and recovering paid resources.
-        const bound = ManagedMachineV1Schema.parse({ ...unsubmitted, allocation: 'bound',
+        const bound = ManagedMachinePublicFullV1Schema.parse({ ...unsubmitted, allocation: 'bound',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} } });
         post.mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/get') ? bound
             : String(url).endsWith('/context') ? { machine: bound, requestId: 'local-home-acquire' } : { machine: bound } }));
@@ -5657,7 +5677,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const nativeHomeId = 'srv_managed_pending';
         const nativeOperation = { requestId: 'request-1' };
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} };
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId,
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: nativeHomeId,
             ...(!rowCorrelation ? { nativeOperationRef: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: nativeOperation } } : {}),
         });
         const events: string[] = [];
@@ -5679,12 +5699,12 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
             if (path.endsWith('/actions/get')) return { status: 200, data: retained };
             if (path.endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
+                const report = parseFullControllerReport(body);
                 // This sequence measures native identity settlement; bootstrap observations are separate row facts.
                 if (!report.observation?.reason?.startsWith('bootstrap.')) events.push('report');
                 reports.push(body);
                 expect(body).toMatchObject({ requestId: 'creation', expectedIntentRevision: 0, result: { kind: 'bound', resource } });
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'bound', resource,
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'bound', resource,
                     ...(report.observation ? { observation: report.observation } : {}) });
             }
             return { status: 200, data: path.endsWith('/context') ? { machine: retained, requestId: 'creation' } : { machine: retained } };
@@ -5737,7 +5757,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         } });
     });
     it.each(['owner', 'creator'] as const)('reads a retained native guest log only for its custodian through inspect (%s)', async actor => {
-        const retained = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound', enrolledMachineId: 'guest-enrolled',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, allocation: 'bound', enrolledMachineId: 'guest-enrolled',
             resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} } });
         const diagnostic = { daemonState: { pid: 1, httpPort: 1, startedAt: 1, startedWithCliVersion: 'guest-fixture',
             machineId: retained.enrolledMachineId, hasControlToken: true, daemonLogPath: null }, daemonLogs: [],
@@ -5777,7 +5797,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         expect(JSON.stringify(result).includes('guest redacted log')).toBe(actor === 'owner');
     });
     it.each(['owner', 'creator'] as const)('keeps private retained credential selectors out of %s inspect output', async actor => {
-        const retained = ManagedMachineV1Schema.parse({ ...machine, allocation: 'confirmed-absent',
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, allocation: 'confirmed-absent',
             bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'private-bootstrap' },
             launch: { ...machine.launch, credentials: [{ purpose: { consumer: machine.launch.provider, purpose: 'upstream' },
                 account: { service: { pluginId: 'acme.accounts', localId: 'cloud' }, accountId: 'private-cloud' } }] } });
@@ -5809,7 +5829,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const homeId = 'srv_managed_acquisition_continuation';
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} };
         const nativeOperationRef = { ...resource, value: { requestId: 'request-1' } };
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId,
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId,
             ...(scenario === 'bound' ? { allocation: 'bound', resource }
                 : scenario === 'fresh' ? { allocation: 'unsubmitted' } : { nativeOperationRef }),
         });
@@ -5831,14 +5851,14 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = String(url);
             if (path.endsWith('/actions/get')) return { status: 200, data: retained };
-            if (path.endsWith('/submit')) retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+            if (path.endsWith('/submit')) retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'may-exist' });
             if (path.endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
+                const report = parseFullControllerReport(body);
                 const bootstrapDiagnostic = report.observation?.availability === 'unavailable'
                     && report.observation.reason?.startsWith('bootstrap.');
                 if (!bootstrapDiagnostic) events.push('report');
                 expect(report).toMatchObject({ result: { kind: 'bound', resource } });
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'bound', resource,
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'bound', resource,
                     ...(report.observation ? { observation: report.observation } : {}),
                     ...(scenario === 'withdrawn' ? { creationState: 'canceled', desired: 'delete', intentRevision: 1 } : {}),
                 });
@@ -5879,7 +5899,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it('keeps a pending native handle truthful when the installed provisioner has no recovery hook', async () => {
         const nativeHomeId = 'srv_managed_pending_unavailable';
-        const retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId,
+        const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: nativeHomeId,
             nativeOperationRef: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { requestId: 'request-1' } },
         });
         const nativeCalls: string[] = [];
@@ -5910,7 +5930,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} };
         const nativeOperationRef = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { requestId: 'request-1' } };
         const nativeResult: JsonValue = resultKind === 'bound' ? { kind: 'bound', resource } : { kind: 'pending', nativeOperationRef };
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'unsubmitted' });
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'unsubmitted' });
         const nativeCalls: string[] = [];
         let originCurrent = true;
         let cancellation: unknown;
@@ -5919,7 +5939,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 nativeCalls.push(role);
                 if (role === 'acquire') {
                     if (retirement === 'operation-cancel') {
-                        retained = ManagedMachineV1Schema.parse({ ...retained, creationState: 'canceled', intentRevision: 1 });
+                        retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, creationState: 'canceled', intentRevision: 1 });
                         cancellation = await operations.handlers.cancel({ operationId: 'late-resource' });
                     } else originCurrent = false;
                 }
@@ -5932,7 +5952,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             if (path.endsWith('/admit')) return { status: 200, data: { machine: retained, replayed: false } };
             if (path.endsWith('/context')) return { status: 200, data: { machine: retained, requestId: 'creation' } };
             if (path.endsWith('/submit')) {
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } };
             }
             if (path.endsWith('/report')) {
@@ -5947,9 +5967,9 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     expect(verifyExternalActionMachineRequestV1({ ...signedRequest, requestId: actionRequestId })).toBe(true);
                     expect(verifyExternalActionMachineRequestV1({ ...signedRequest, requestId: 'creation' })).toBe(false);
                 }
-                const report = ManagedControllerReportV1Schema.parse(body);
+                const report = parseFullControllerReport(body);
                 if (!report.observation?.reason?.startsWith('bootstrap.')) reports.push(body);
-                retained = ManagedMachineV1Schema.parse({ ...retained,
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained,
                     ...(report.observation ? { observation: report.observation } : {}),
                     ...(resultKind === 'bound' ? { allocation: 'bound', resource } : { allocation: 'may-exist', nativeOperationRef }),
                     ...(retirement === 'operation-cancel' ? { cleanup: { disposition: 'pending', reason: 'creation_canceled' } } : {}),
@@ -6008,13 +6028,13 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 action.id === roleActionId(role) ? { ...action, inputSchema: { type: 'object',
                     properties: { resource: { const: 'PRIVATE_SCHEMA_EXPECTED_VALUE' } }, required: ['resource'] } } : action) },
         }, onNativeRole: currentRole => { nativeCalls.push(currentRole); } });
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'bound', resource: {
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'bound', resource: {
             contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {},
         } });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (String(url).endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
-                retained = ManagedMachineV1Schema.parse({ ...retained, observation: report.observation ?? retained.observation });
+                const report = parseFullControllerReport(body);
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, observation: report.observation ?? retained.observation });
             }
             return { status: 200, data: String(url).endsWith('/admit') ? { machine: retained, replayed: false } : { machine: retained } };
         });
@@ -6059,13 +6079,13 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             // installer task emits its first observed setup step.
             if (role === 'exec' && failure === 'exception') throw new Error('Guest process unavailable');
         } });
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'bound', resource: {
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'bound', resource: {
             contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {},
         } });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (String(url).endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
-                retained = ManagedMachineV1Schema.parse({ ...retained, observation: report.observation ?? retained.observation });
+                const report = parseFullControllerReport(body);
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, observation: report.observation ?? retained.observation });
             }
             return { status: 200, data: String(url).endsWith('/admit') ? { machine: retained, replayed: false } : { machine: retained } };
         });
@@ -6124,15 +6144,15 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const homeId = 'srv_workflow_creation_continuation';
         const acquisition = { ...input, selection: { ...input.selection, homeId } };
         const runId = '0f2cf13d-4ad7-4f4b-b5e0-cc3b7dce7f11';
-        const originalActionEnvelope = { v: 1 as const, requestId: 'workflow-root',
+        const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId: 'workflow-root',
             target: { kind: 'machine' as const, machineId: controller.machineId },
             input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId: 'definition-1',
-                revision: { headerVersion: 1, bodyVersion: 1 } } }) };
+                revision: { headerVersion: 1, bodyVersion: 1 } } }) });
         const nativeCalls: string[] = [], admissions: unknown[] = [], currentReads: unknown[] = [];
         const native = nativeFixture({ privateNative: true, reconciliation: true,
             nativeRoleResults: { acquire: { kind: 'unknown', recovery: { reference: runId, reason: 'response-lost' } } },
             onNativeRole: role => { nativeCalls.push(role); } });
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = String(url);
             if (path.endsWith('/current')) currentReads.push(body);
@@ -6141,12 +6161,12 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 return { status: 200, data: { machine: retained, replayed: admissions.length > 1 } };
             }
             if (path.endsWith('/submit')) {
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } };
             }
             if (path.endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
-                retained = ManagedMachineV1Schema.parse({ ...retained,
+                const report = parseFullControllerReport(body);
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained,
                     ...(report.result.kind === 'unknown' ? { recovery: report.result.recovery } : {}),
                     ...(report.observation ? { observation: report.observation } : {}) });
             }
@@ -6187,7 +6207,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         expect(continued).toBe(0);
         // Genuine Home boundary: the uncertain native outcome has subsequently
         // confirmed this same retained resource's enrollment before Retry.
-        retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'bound',
+        retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'bound',
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} },
             enrolledMachineId: 'enrolled-workflow-guest', observation: { observedAt: 1, availability: 'present', power: 'running' } });
         currentReads.length = 0;
@@ -6216,15 +6236,15 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             onNativeRole: (role, body) => { nativeCalls.push({ role, body }); },
         });
         const runtimeRegistry = native.runtimeRegistry;
-        let retained = ManagedMachineV1Schema.parse({ ...machine, id: 'admitted-managed', homeId: nativeHomeId, allocation: 'unsubmitted' });
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, id: 'admitted-managed', homeId: nativeHomeId, allocation: 'unsubmitted' });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = String(url);
             if (path.endsWith('/admit')) return { status: 200, data: { machine: retained, replayed: false } };
             if (path.endsWith('/submit')) { retained = { ...retained, allocation: 'may-exist' }; return { status: 200, data: { machine: retained, submitted: true } }; }
             if (path.endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
+                const report = parseFullControllerReport(body);
                 const result = report.result;
-                retained = ManagedMachineV1Schema.parse({ ...retained,
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained,
                     ...(result.kind === 'unknown' ? { recovery: result.recovery } : {}),
                     ...(result.kind === 'pending' ? { nativeOperationRef: result.nativeOperationRef } : {}),
                     ...(report.observation ? { observation: report.observation } : {}),
@@ -6311,7 +6331,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const homeId = 'srv_12345678901234567890123456789012';
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', testMode: mode })).toString('base64url')}.signature`;
         const { machineKey, publicKey, encryption, census, openKey } = await durableCredentialCryptoFixture(homeId, mode);
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
         const created: SharedSavedSecretCreateInputV1[] = [];
         const events: string[] = [];
         const received: { role: string; value: string }[] = [];
@@ -6407,7 +6427,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     return;
                 }
                 if (scenario !== 'restart') {
-                    retained = ManagedMachineV1Schema.parse({ ...retained, creationState: 'canceled' });
+                    retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, creationState: 'canceled' });
                     return;
                 }
                 if (role !== 'acquire') {
@@ -6424,7 +6444,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     // owner must clean it even when setup subsequently retires.
                     // This authenticated Home boundary retires setup after the
                     // real first guest IO, without executing an installer.
-                    retained = ManagedMachineV1Schema.parse({ ...retained, creationState: 'canceled' });
+                    retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, creationState: 'canceled' });
                     const readsBeforeWithdrawal = materialReads;
                     await expect(materializeNativeBootstrapCredential(context.services, 'bytes')).rejects.toBeDefined();
                     expect(materialReads).toBe(readsBeforeWithdrawal);
@@ -6462,21 +6482,21 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 const request = ManagedBootstrapCredentialCreateV1Schema.parse(body);
                 created.push(request.credential);
                 events.push('persist');
-                retained = ManagedMachineV1Schema.parse({ ...retained, bootstrapCredentialRef: {
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, bootstrapCredentialRef: {
                     kind: 'shared_resource', resourceId: request.credential.resourceId,
                 } });
             }
             if (path.endsWith('/submit')) {
                 expect(created).toHaveLength(1);
                 events.push('submit');
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } };
             }
             if (path.endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
+                const report = parseFullControllerReport(body);
                 if (!report.observation?.reason?.startsWith('bootstrap.')) reports.push(report.result);
-                if (report.observation) retained = ManagedMachineV1Schema.parse({ ...retained, observation: report.observation });
-                if (report.result.kind === 'bound') retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'bound', resource: report.result.resource });
+                if (report.observation) retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, observation: report.observation });
+                if (report.result.kind === 'bound') retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'bound', resource: report.result.resource });
             }
             return { status: 200, data: path.endsWith('/admit') ? { machine: retained, replayed: false }
                 : path.endsWith('/context') ? { machine: retained, requestId: 'creation' } : { machine: retained } };
@@ -6524,7 +6544,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         expect(events.slice(0, 3), firstFailureDiagnostic).toEqual(['persist', 'submit', 'native:acquire']);
         expect(received.map(entry => entry.role)).toEqual(['acquire', 'bootstrap', 'exec']);
         const reference = retained.bootstrapCredentialRef;
-        retained = ManagedMachineV1Schema.parse({ ...retained, creationState: 'active' });
+        retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, creationState: 'active' });
         resetActiveAccountSettingsSnapshotForTests();
         await expect(createController().execute('machines.managed.bootstrap.retry', { homeId, managedId: retained.id, expectedIntentRevision: 0 },
             { requestId: 'restart', context })).rejects.toBeDefined();
@@ -6538,18 +6558,18 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         expect(leaseFiles[0]).not.toBe(leaseFiles[1]);
         for (const path of leaseFiles) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(ownedBytes.every(bytes => bytes.every(byte => byte === 0))).toBe(true);
-        expect(JSON.stringify(retained)).not.toContain(storedToken().value);
+        expect(JSON.stringify(retained)).not.toContain((await storedToken()).value);
         expect(nativeDiagnostics.length).toBeGreaterThan(0);
-        expect(nativeDiagnostics.join('\n')).not.toContain(storedToken().value);
+        expect(nativeDiagnostics.join('\n')).not.toContain((await storedToken()).value);
         const readsBeforeWrongAccount = materialReads;
         const effectsBeforeWrongAccount = received.length;
-        retained = ManagedMachineV1Schema.parse({ ...retained, creationState: 'active' });
+        retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, creationState: 'active' });
         const wrongToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'different-account' })).toString('base64url')}.signature`;
         await expect(createController(wrongToken).execute('machines.managed.bootstrap.retry', { homeId, managedId: retained.id, expectedIntentRevision: 0 },
             { requestId: 'wrong-account', context })).rejects.toMatchObject({ code: 'credential_unavailable' });
         expect(materialReads).toBe(readsBeforeWrongAccount);
         expect(received).toHaveLength(effectsBeforeWrongAccount);
-        retained = ManagedMachineV1Schema.parse({ ...retained, bootstrapCredentialRef: undefined });
+        retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, bootstrapCredentialRef: undefined });
         await expect(createController().execute('machines.managed.bootstrap.retry', { homeId, managedId: retained.id, expectedIntentRevision: 0 },
             { requestId: 'missing-reference', context })).rejects.toBeDefined();
         expect(materialReads).toBe(readsBeforeWrongAccount);
@@ -6638,7 +6658,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             signingKeyFingerprint: null, contentKeyFingerprint: currentMode === 'plain' ? null
                 : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey),
             updatedAt: encryptionIdentityTimestamp });
-        let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'unsubmitted' });
+        let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'unsubmitted' });
         vi.spyOn(axios, 'get').mockImplementation(async (url) => {
             const path = String(url);
             if (path.endsWith('/account/profile')) {
@@ -6717,17 +6737,17 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             if (path.endsWith('/create-bootstrap-credential')) {
                 const request = ManagedBootstrapCredentialCreateV1Schema.parse(body);
                 created.push(request.credential);
-                retained = ManagedMachineV1Schema.parse({ ...retained, bootstrapCredentialRef: {
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, bootstrapCredentialRef: {
                     kind: 'shared_resource', resourceId: request.credential.resourceId,
                 } });
             }
             if (path.endsWith('/submit')) {
-                retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'may-exist' });
+                retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'may-exist' });
                 return { status: 200, data: { machine: retained, submitted: true } };
             }
             if (path.endsWith('/report')) {
-                const report = ManagedControllerReportV1Schema.parse(body);
-                if (report.result.kind === 'bound') retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'bound', resource: report.result.resource });
+                const report = parseFullControllerReport(body);
+                if (report.result.kind === 'bound') retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'bound', resource: report.result.resource });
             }
             return { status: 200, data: path.endsWith('/admit') ? { machine: retained, replayed: false }
                 : path.endsWith('/context') ? { machine: retained, requestId: 'creation' } : { machine: retained } };
@@ -6748,7 +6768,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         // is unavailable. This fixture's native boundary stops before guest IO.
         await expect(work).rejects.toMatchObject({ code: 'plugin_action_execution_failed' });
         expect(bootstrapMaterialReads, 'fresh SSH creation retains its generated bundle').toBe(0);
-        retained = ManagedMachineV1Schema.parse({ ...retained, allocation: 'unsubmitted' });
+        retained = ManagedMachinePublicFullV1Schema.parse({ ...retained, allocation: 'unsubmitted' });
         paths.length = 0;
         expect(created.length).toBe(1);
         const credential = created[0]!;
@@ -6797,13 +6817,13 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         // Settings import is a separate owner operation. Bootstrap reads only
         // its exact retained Resource, so exercise the import before reopening it.
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
-        setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse(settingsRaw),
+        setActiveAccountSettingsSnapshot({ ...readAccountSettingsSecretReadCustody({ token, encryption }), source: 'network', settings: AccountSettingsSchema.parse(settingsRaw),
             rawSettings: settingsRaw, settingsVersion, loadedAtMs: Date.now(), scopeKey });
         const { importLegacySavedSecretsForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
         const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
         const importContext = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption },
             serverHttpBaseUrl: 'https://home.example', snapshot: getActiveAccountSettingsSnapshot(), isCurrent: async () => true });
-        await importLegacySavedSecretsForOperation({ credentials: { token, encryption }, expectedScopeKey: scopeKey,
+        await importLegacySavedSecretsForOperation({ expectedScopeKey: scopeKey,
             refreshCatalog: true, operationContext: importContext });
         bootstrapProfileReads = 0;
         let privateLeaseWork: Promise<JsonValue | null> | undefined;
@@ -6850,7 +6870,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         heldCurrentness.dispose();
         expect(nativeCalls).toEqual(['acquire']);
         const wrongToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'different-account', testMode: mode })).toString('base64url')}.signature`;
-        retained = ManagedMachineV1Schema.parse({ ...machine, id: 'managed-other', homeId: nativeHomeId, allocation: 'unsubmitted' });
+        retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, id: 'managed-other', homeId: nativeHomeId, allocation: 'unsubmitted' });
         const wrongAccountDriver = createManagedMachineAcquisitionDriver({ token: wrongToken, serverUrl: 'https://home.example', homeId: nativeHomeId,
             controller, runtimeRegistry: native.runtimeRegistry, ...accountInputs, credentials: { token: wrongToken, encryption }, homeTarget });
         let wrongAccountWork: Promise<JsonValue | null> | undefined;
@@ -6861,7 +6881,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         } });
         await expect(wrongAccountWork).rejects.toMatchObject({ code: 'credential_unavailable' });
         currentMode = mode === 'plain' ? 'e2ee' : 'plain';
-        retained = ManagedMachineV1Schema.parse({ ...machine, id: 'managed-mode-changed', homeId: nativeHomeId, allocation: 'unsubmitted' });
+        retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, id: 'managed-mode-changed', homeId: nativeHomeId, allocation: 'unsubmitted' });
         await expect(keyDriver.execute('machines.managed.acquire', nativeInput, { requestId: 'mode-changed',
             context: { operationAcceptance: { operationId: 'mode-changed', accept() {} }, operationOwnerUpdate: { update() {} } },
         })).rejects.toMatchObject({ code: 'credential_unavailable' });
