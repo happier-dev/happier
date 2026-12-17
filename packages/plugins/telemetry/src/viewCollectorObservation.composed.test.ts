@@ -8,7 +8,7 @@ import { createPluginTestkit, createTestResourceInvocationContext } from '@happi
 import { localCaptureBackground } from './background.js';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID } from '../../analytics-views/src/actionIds.js';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_OPEN_ACTION_ID } from '../../analytics-views/src/actionIds.js';
 import { plugin } from '../../analytics-views/src/manifest.js';
 
 const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
@@ -79,7 +79,11 @@ async function collectorViewFixture(query: (typeof queries)[number]) {
                 expect(input).toEqual({ artifactId });
                 return { artifact };
             }
-            expect(options?.machineId).toBe(machineId);
+            // The daemon executor refuses exact Machine routing. This boundary serves the already selected Collector.
+            if (target === 'daemon' && (options?.machineId !== undefined || hostMachineId !== machineId)) {
+                throw new PluginError({ code: 'plugin_action_execution_placement_unavailable' });
+            }
+            if (target === 'account') expect(options?.machineId).toBe(machineId);
             nativeRead();
             return capture.invokeAction(localId(action), input, nativeInvocation(options?.signal));
         };
@@ -159,7 +163,7 @@ it.each(queries)('refreshes a mounted Collector $operation View only after commi
         });
         const watching = await detail.observe(onChanged, demand);
         try {
-            expect(await readDetail()).toMatchObject(expectedChart(1));
+            await expect(readDetail()).resolves.toMatchObject(expectedChart(1));
             const previousArtifactReads = artifactAccess.mock.calls.length;
             await store.ingest('environment:neighbor', [{ id: 'neighbor', at: 2, name: 'visit', device: 'mobile' }]);
             expect(onChanged).not.toHaveBeenCalled();
@@ -175,7 +179,7 @@ it.each(queries)('refreshes a mounted Collector $operation View only after commi
             expect(onChanged).toHaveBeenCalledTimes(1);
             expect(artifactAccess).toHaveBeenCalledTimes(previousArtifactReads);
             expect(nativeRead).toHaveBeenCalledTimes(1);
-            expect(await readDetail()).toMatchObject(expectedChart(2));
+            await expect(readDetail()).resolves.toMatchObject(expectedChart(2));
             await expect(detail.observe(refusedRefresh, bindResource('other-account')))
                 .rejects.toMatchObject({ code: 'source_access_denied' });
             expect(refusedRefresh).not.toHaveBeenCalled();
@@ -188,6 +192,22 @@ it.each(queries)('refreshes a mounted Collector $operation View only after commi
     } finally {
         await dispose();
     }
+});
+
+it('renders a cold Board View from the Collector on its mounted Machine', async () => {
+    const { resource, bindResource, dispose } = await collectorViewFixture(queries[0]);
+    try {
+        const board = resource(ANALYTICS_VIEW_DOCUMENT_ID);
+        const demand = bindResource(requesterAccountId, machineId, ANALYTICS_VIEW_DOCUMENT_ID);
+        const children = async () => JSON.parse(String(await board.read(demand))).root.children;
+        await expect(children()).resolves.toEqual(expect.arrayContaining([
+            { kind: 'text', text: 'Source: Product Analytics' },
+            expect.objectContaining({ kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID }),
+            expect.objectContaining({ kind: 'chart', data: { kind: 'value', value: { rows: [
+                { key: new Date(0).toISOString(), value: 1, partial: false },
+            ] } } }),
+        ]));
+    } finally { await dispose(); }
 });
 
 it('shows why a mounted Board View on another Machine is unavailable without opening a remote watch', async () => {

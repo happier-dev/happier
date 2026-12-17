@@ -68,7 +68,8 @@ export async function readProductAnalyticsChart(
     const { measure } = view.presentation;
     if (measure === 'conversionFromStart') throw new PluginError({ code: 'analytics_view_invalid' });
     const output = placement.kind === 'collector'
-        ? await context.services.actions.execute(placement.action, placement.input, { signal, machineId: placement.machineId })
+        // A mounted Resource already runs on the Collector admitted above. Only an external reader routes by Machine.
+        ? await context.services.actions.execute(placement.action, placement.input, mounted ? { signal } : { signal, machineId: placement.machineId })
         : await executeHostedAnalytics(query, context);
     if (isPluginActionApprovalRequestCreated(output)) return output;
     // Collector Actions validate the specific operation result. The hosted Action validates a union of results.
