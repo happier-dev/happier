@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol/machines/pools/v1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema } from '@happier-dev/protocol/teams';
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -861,7 +861,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
         await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
         expect(modalConfirm).toHaveBeenCalledOnce();
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
-        expect(harness.requestsFor(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH)).toHaveLength(legacy ? 1 : 0);
+        expect(harness.requestsFor(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH)).toHaveLength(legacy ? 1 : 0);
         const input = lastCredentialUpdateInput();
         expect(input.replacement).toMatchObject({
             custodian: { source: resource.source, deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
