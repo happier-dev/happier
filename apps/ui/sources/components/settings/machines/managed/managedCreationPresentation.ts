@@ -63,13 +63,23 @@ export function describeManagedInstallationFailure(
 }
 
 /** Setup is observed on the admitted row; Join alone cannot complete this stage. */
-export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1) {
+export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1, operation?: ActionOperationProjection | null) {
     const setup = machine.machineSetup;
     if (!setup || !machine.enrolledMachineId) return null;
-    const canRecover = setup.state === 'failed' && machine.creationState === 'active'
-        && machine.allocation === 'bound' && Boolean(machine.resource) && !machine.cleanup;
-    const recoveryActions: readonly ('retrySetup' | 'continueWithoutSetup' | 'delete')[] = canRecover
-        ? ['retrySetup', 'continueWithoutSetup', 'delete'] : [];
+    const canRecover = machine.creationState === 'active' && machine.allocation === 'bound'
+        && Boolean(machine.resource) && !machine.cleanup && machine.archivedAt === undefined && machine.desired !== 'delete';
+    const controllerOperation = operation?.snapshot;
+    const activeCreation = controllerOperation
+        && (controllerOperation.actionId === 'machines.managed.acquire' || controllerOperation.actionId === 'machines.managed.bootstrap.retry')
+        && (controllerOperation.state === 'accepted' || controllerOperation.state === 'running')
+        && !operation?.isUnavailableProjection
+        && !(controllerOperation.progress?.kind === 'phase' && controllerOperation.progress.phase === 'machineSetup');
+    // Machine details can finish interrupted creation through the guest's own Setup action, which plans,
+    // reviews and signs on the current installation; the Controller's own continuation stays refused after a replacement.
+    // The guest's existing Setup report admits the operation on the retained row before its effects.
+    const retryPending = operation !== undefined && setup.state === 'pending' && !setup.operation && !activeCreation;
+    const recoveryActions: readonly ('retrySetup' | 'continueWithoutSetup' | 'delete')[] = !canRecover ? []
+        : setup.state === 'failed' ? ['retrySetup', 'continueWithoutSetup', 'delete'] : retryPending ? ['retrySetup'] : [];
     return { ...setup, recoveryActions };
 }
 

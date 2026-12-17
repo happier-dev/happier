@@ -4961,12 +4961,14 @@ describe('managed Machine detail', () => {
         const checking = await renderScreen(<ManagedCreationProgress machine={stopped} handlers={{ checkNow: () => {} }} checking />);
         expect(check(checking)?.props.loading).toBe(true);
     });
-    it.each(['approval', 'retired', 'plan-failed', 'effects-changed'] as const)('prepares a retained setup retry from exact preset revision and current source references before Apply (%s)', async outcome => {
+    it.each(['approval', 'retired', 'plan-failed', 'effects-changed', 'interrupted', 'lost-controller-history', 'still-running', 'installation-replaced'] as const)('prepares a retained setup retry from exact preset revision and current source references before Apply (%s)', async outcome => {
         const target = await upsertAndActivateServer({ serverUrl: `https://retained-setup-${outcome}.test`, scope: 'tab' });
         const homeId = `srv_retained_setup_${outcome}`;
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
         const controller = { machineId: 'controller', installationId: 'controller-installation' };
+        const controllerCase = outcome === 'interrupted' || outcome === 'lost-controller-history' || outcome === 'still-running' || outcome === 'installation-replaced';
+        const expectsRetry = outcome !== 'still-running';
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: controller.machineId,
             installationId: controller.installationId, updatedAt: Date.now(),
@@ -4978,7 +4980,7 @@ describe('managed Machine detail', () => {
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build guest', choices: {} },
             enrolledMachineId: 'joined-machine', allocation: 'bound', creationState: 'active',
             resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { resourceId: 'existing' } },
-            preset: { id: 'admitted-preset', revision: 2, contentEncryptionMode: 'plain' }, machineSetup: { state: 'failed', errorCode: 'setup_failed',
+            preset: { id: 'admitted-preset', revision: 2, contentEncryptionMode: 'plain' }, machineSetup: { ...(controllerCase ? { state: 'pending' } : { state: 'failed', errorCode: 'setup_failed' }),
                 setup: { toolchain: { adapterId: 'mise', config: '[tools]\nnode = "22"' }, scripts: [{ body: 'echo retained snapshot', affects: 'none' }] } },
             desired: 'start', desiredWhen: 'now', intentRevision: 3, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         const current = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 9, exclusions: [], support: [], sources: [
@@ -5002,6 +5004,17 @@ describe('managed Machine detail', () => {
         });
         const releasePlan = createDeferred<void>();
         const plans: unknown[] = [];
+        const unexpectedCreationActions: string[] = [];
+        const operation: ActionOperationSnapshotV1 = {
+            version: 1, revision: 3, operationId: 'initial-controller-acquire', actionId: 'machines.managed.acquire',
+            scope: { accountId: 'owner', machineId: controller.machineId }, title: 'Create managed Machine',
+            createdAt: 1, startedAt: 2, cancellation: 'supported',
+            domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller },
+            ...(outcome === 'still-running' ? { state: 'running' as const } : { state: 'failed' as const, settledAt: 3,
+                error: { errorCode: outcome === 'installation-replaced' ? 'installation_key_mismatch' : 'installation_key_unbound',
+                    error: 'Controller Setup could not use the installation from approval', effectAttempted: false } }),
+        };
+        if (controllerCase && outcome !== 'lost-controller-history') operationRpcBoundary.answer = { items: [operation], nextCursor: null };
         const applies: unknown[] = [];
         const savedPresetReads: string[] = [];
         setRuntimeFetch(async (input, init) => {
@@ -5034,6 +5047,8 @@ describe('managed Machine detail', () => {
             if (url.pathname.startsWith('/v1/actions/')) {
                 const actionId = url.pathname.slice('/v1/actions/'.length);
                 const request = readNativeControllerRequest(init);
+                if (actionId === 'machines.managed.acquire' || actionId === 'machines.managed.bootstrap.retry'
+                    || actionId === 'machines.managed.bootstrap.respond') unexpectedCreationActions.push(actionId);
                 if (actionId === 'machines.setup.plan') {
                     plans.push(request.input);
                     await releasePlan.promise;
@@ -5065,8 +5080,21 @@ describe('managed Machine detail', () => {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(savedPresetReads).toEqual(['/v1/machines/presets/get']);
-                expect(screen.findByTestId('managed-machine.setup-retry')).not.toBeNull();
+                if (controllerCase && outcome !== 'lost-controller-history') {
+                    expect([...actionOperationStore.getSnapshot().operationsByKey.values()]
+                        .some(value => value.snapshot.operationId === operation.operationId)).toBe(true);
+                }
+                if (expectsRetry) expect(screen.findByTestId('managed-machine.setup-retry')).not.toBeNull();
+                else expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.setup-retry')).toHaveLength(0);
             });
+            if (!expectsRetry) {
+                expect(plans).toEqual([]);
+                expect(applies).toEqual([]);
+                return;
+            }
+            if (controllerCase) {
+                expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.setup-skip')).toHaveLength(0);
+            }
             const retry = screen.tree.findAll(node => node.props?.testID === 'managed-machine.setup-retry' && typeof node.props.onPress === 'function')[0]!.props.onPress;
             await act(async () => { retry(); retry(); });
             await waitForHomeGovernance(async () => {
@@ -5078,7 +5106,7 @@ describe('managed Machine detail', () => {
             if (outcome === 'retired') { await screen.unmount(); unmounted = true; }
             releasePlan.resolve();
             await flushHookEffects({ cycles: 30 });
-            if (outcome === 'approval') {
+            if (outcome === 'approval' || outcome === 'interrupted' || outcome === 'lost-controller-history' || outcome === 'installation-replaced') {
                 await waitForHomeGovernance(async () => {
                     await flushHookEffects();
                     expect(applies).toEqual([expected]);
@@ -5106,6 +5134,7 @@ describe('managed Machine detail', () => {
                 }
             }
             expect(savedPresetReads).toEqual(['/v1/machines/presets/get']);
+            expect(unexpectedCreationActions).toEqual([]);
         } finally {
             releasePlan.resolve();
             if (!unmounted) await screen.unmount();

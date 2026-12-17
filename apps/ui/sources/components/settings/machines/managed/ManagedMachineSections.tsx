@@ -77,7 +77,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
-import { buildManagedInstallationRetryInput, canPresentManagedMachineControl, managedCreationState, currentManagedCreationOperation, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedCreationSetup, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
+import { buildManagedInstallationRetryInput, canPresentManagedMachineControl, managedCreationState, currentManagedCreationOperation, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { publishActionOperationObservation, reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -810,15 +810,14 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         onCancel: () => { submittedPolicyRef.current = null; setProposedPolicy(null); },
         onReset: resetPolicy };
     const keepChannel = useLiveValueChannel(keep);
-    const setup = managedCreationSetup(machine);
-    const setupRecovery = canMutate && setup && machine.enrolledMachineId ? {
-        ...(setup.recoveryActions.includes('retrySetup') && machine.preset ? { retry: () => fireAndForget(run('machines.setup.apply', {
+    const installationOperation = currentManagedCreationOperation(machine, operation);
+    const setupRecovery = canRecoverCreation && machine.enrolledMachineId ? {
+        ...(machine.preset ? { retry: () => fireAndForget(run('machines.setup.apply', {
             homeId: machine.homeId, machineId: machine.enrolledMachineId!,
         }), { tag: 'ManagedMachineSections.retrySetup' }) } : {}),
-        ...(setup.recoveryActions.includes('continueWithoutSetup') ? { skip: () => fireAndForget(run('machines.managed.setup.skip',
+        ...(canMutate ? { skip: () => fireAndForget(run('machines.managed.setup.skip',
             { ...target, expectedIntentRevision: machine.intentRevision }), { tag: 'ManagedMachineSections.skipSetup' }) } : {}),
     } : undefined;
-    const installationOperation = currentManagedCreationOperation(machine, operation);
     const installationPrompt = readManagedInstallationPrompt(installationOperation);
     // The creator observer answers enrollment on its own; while that answer is pending, `pending` hides this control,
     // and if it was refused, the question stays open here for the member to answer.

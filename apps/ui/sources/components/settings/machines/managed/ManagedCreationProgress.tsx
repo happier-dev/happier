@@ -38,7 +38,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     controller?: Readonly<{ name: string; online: boolean }>;
     enrolledMachine?: ManagedCreationContext['enrolledMachine'];
     operation?: ActionOperationProjection | null;
-    /** D53: a failed Set up recovers on this same machine, or is skipped; never re-acquired. */
+    /** D53: Setup recovers on this same enrolled machine. */
     setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void }>;
     /** Answers the installer task's current trust, sign-in or service-replacement question. */
     answerPrompt?: (approved: boolean) => void;
@@ -93,7 +93,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const progress = operation?.snapshot.progress;
     // A held Ask is the user's step, not a stage to wait on: say so and open it (QB76 projection).
     const heldAsk = operation?.snapshot.state === 'running' && progress?.kind === 'phase' ? progress.approval ?? null : null;
-    const setup = managedCreationSetup(machine);
+    const setup = managedCreationSetup(machine, operation);
+    const retrySetup = setup?.recoveryActions.includes('retrySetup') ? props.setupRecovery?.retry : undefined;
+    const skipSetup = setup?.recoveryActions.includes('continueWithoutSetup') ? props.setupRecovery?.skip : undefined;
     // A local machine runs on its controller and never bills; "may bill" would contradict its receipt.
     const mayBill = resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: props.provider ?? null }).kind !== 'local';
     // Native identity is for finding a resource Happier may have lost; a healthy one is already named by its size and image.
@@ -175,15 +177,16 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
         ? [{ key: 'managed-machine.installation-review', title: t('approvals.review'), invoke: reviewHeldApproval }]
         : []);
     return <>
-        {setup?.state === 'failed' ? <ItemGroup>
-            <Item title={t('managedMachines.creation.setupFailed', { name: machine.launch.name })} titleLines={0}
+        {setup?.state === 'failed' || retrySetup ? <ItemGroup>
+            <Item title={setup?.state === 'failed' ? t('managedMachines.creation.setupFailed', { name: machine.launch.name })
+                : t('managedMachines.creation.interruptedTitle')} titleLines={0}
                 mode="info" showChevron={false}
                 testID="managed-machine.setup" accessoryLayout="adaptive"
-                rightElement={props.setupRecovery?.retry || props.setupRecovery?.skip ? <View style={setupActions}>
-                    {props.setupRecovery.skip ? <RoundButton title={t('managedMachines.creation.skipSetup')} display="inverted" size="small"
-                        testID="managed-machine.setup-skip" onPress={props.setupRecovery.skip} /> : null}
-                    {props.setupRecovery.retry ? <RoundButton title={t('managedMachines.creation.retrySetup')} display="secondary" size="small"
-                        testID="managed-machine.setup-retry" onPress={props.setupRecovery.retry} /> : null}
+                rightElement={retrySetup || skipSetup ? <View style={setupActions}>
+                    {skipSetup ? <RoundButton title={t('managedMachines.creation.skipSetup')} display="inverted" size="small"
+                        testID="managed-machine.setup-skip" onPress={skipSetup} /> : null}
+                    {retrySetup ? <RoundButton title={t('managedMachines.creation.retrySetup')} display="secondary" size="small"
+                        testID="managed-machine.setup-retry" onPress={retrySetup} /> : null}
                 </View> : undefined} />
         </ItemGroup> : null}
         {operationCard ? <ItemGroup>
