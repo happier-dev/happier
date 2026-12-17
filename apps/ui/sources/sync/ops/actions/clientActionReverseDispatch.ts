@@ -3,7 +3,7 @@ import {
     parseClientActionDispatchResult,
     withoutClientActionInput,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { getActionSpec, requiresRequesterAppReview } from '@happier-dev/protocol/actions/actionSpecs';
+import { canRouteRequesterAppReview, getActionSpec, matchesRequesterAppReview } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectKnownAccountAuthorityRetirementReceipt } from '@happier-dev/protocol/actions/accountAuthorityRetirement';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -44,11 +44,10 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
                 expectedAccountId: binding.accountId,
                 signal: context.signal,
             };
-            const requesterAppReview = requiresRequesterAppReview(spec, input, admitted.actionCaller, admitted.surface);
-            const execution = requesterAppReview || spec.approvalPolicy?.requesterAppReview === true
+            const execution = matchesRequesterAppReview(spec, input, admitted.actionCaller)
                 ? await (async () => {
                     const personAtCli = admitted.surface === 'cli' && isPresentUserHostInvocation(admitted);
-                    if (!requesterAppReview
+                    if (!canRouteRequesterAppReview(spec, admitted.surface)
                         || (admitted.authority !== 'account_automation' && !personAtCli) || admitted.externalActionCredential) {
                         return failure('admission_unavailable').execution;
                     }

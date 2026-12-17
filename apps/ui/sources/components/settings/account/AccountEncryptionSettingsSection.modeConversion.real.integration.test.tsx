@@ -595,13 +595,10 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
     const { accountScopedWriteV2At } = await fetchAccountEncryptionCurrentness(credentials, { request });
     const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At ?? null });
     expect(writePolicy.writeRule).toBe('current');
-    // The ordinary birth route accepts the classic Session DEK envelope without
-    // a launch Machine. Its recipient is separate from the Account owner metadata key.
-    const predecessorKey = credentials.legacyContentKey ? decodeBase64(credentials.legacyContentKey, 'base64url') : undefined;
-    const sessionCredentials = predecessorKey ? { token: credentials.token, encryption: {
-        type: 'dataKey' as const, publicKey: nacl.box.keyPair.fromSecretKey(predecessorKey).publicKey, machineKey: predecessorKey,
-    } } : writerCredentials;
-    const key = await createResourceDataKey({ credentials: sessionCredentials, mode: 'e2ee', suite: 'legacy', purpose: 'session' });
+    // After rotation, an owner-only Session birth uses the current Account root.
+    const key = await createResourceDataKey({
+        credentials: writerCredentials, mode: 'e2ee', suite: recoveryLocator ? 'self' : 'legacy', purpose: 'session',
+    });
     if (key.mode !== 'e2ee') throw new Error('Expected the Session data key');
     try {
         const fields = buildSessionMetadataEnvelopeCreateFields({
@@ -623,7 +620,6 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
     } finally {
         key.dataKey.fill(0);
         secret.fill(0);
-        predecessorKey?.fill(0);
     }
 }
 
@@ -806,6 +802,91 @@ it.each([
             expect(migrations).toEqual([]);
         });
     }, 'rotated');
+});
+
+it.each([
+    ['ui', 'account_automation'], ['voice', 'account_automation'], ['rpc', 'account_automation'],
+    ['ui', 'present_user'], ['voice', 'present_user'], ['rpc', 'present_user'],
+    ['agent', 'present_user'], ['mcp', 'present_user'], ['cli', 'present_user'],
+] as const)('enforces App review at the receiver for %s / %s', async (surface, authority) => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async toggle => {
+            const personAtCli = surface === 'cli';
+            if (!personAtCli) await toggle(false);
+            const expectedMigrations = personAtCli ? [] : [200];
+            expect(migrations).toEqual(expectedMigrations);
+            const { scope } = fixture;
+            const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+            if (!credentials) throw new Error('Conversion did not retain the device credential');
+            const readCurrentness = () => fetchAccountEncryptionCurrentness(credentials, { request: fixture.request });
+            const before = await readCurrentness();
+            expect(before.mode).toBe(personAtCli ? 'e2ee' : 'plain');
+            const requestOffset = homeRequests.length;
+
+            const signal = new AbortController().signal;
+            const receive = createUiClientActionReverseHandler({ ...scope, isCurrent: () => !signal.aborted });
+            const dispatch = createClientActionReverseDispatcher(() => ({
+                hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+                callConnectedClientRpc: async (_method, payload, options) => {
+                    expect(options.principalAccountId).toBe(scope.accountId);
+                    options.onIssued();
+                    return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)), { signal }) };
+                },
+            }));
+            const review = holdNativeConfirmation();
+            review.settle(false);
+            // The refusal cases select the current mode. The normal CLI control declines the real change.
+            const outcome = await dispatch({
+                actionId: 'settings.invoke',
+                input: { anchor: 'account.encryptionMode', input: { kind: 'account_encryption_mode_convert', toMode: 'plain' } },
+                context: { surface, authority, actionCaller: { kind: 'host' }, serverId: scope.serverId,
+                    runtimeAccountId: scope.accountId, actionRequestId: randomUUID(), signal },
+            });
+            expect(migrations).toEqual(expectedMigrations);
+            expect(homeRequests.slice(requestOffset).filter(row => row.startsWith('POST /v1/account/encryption/migrate ')
+                || row.startsWith('PATCH /v1/account/encryption '))).toEqual([]);
+            await expect(readCurrentness()).resolves.toEqual(before);
+            expect(outcome).toMatchObject({ ok: false, errorCode: personAtCli ? 'approval_canceled' : 'admission_unavailable' });
+            expect(review.presented).toEqual(personAtCli ? ['review'] : []);
+        });
+    });
+});
+
+it('settles an RPC proposal with one decision in the signed-in app', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async () => {
+            const { scope } = fixture;
+            const app = createDefaultActionExecutor();
+            const proposal = await app.execute('approval.request.create', {
+                actionId: 'settings.invoke',
+                actionArgs: { anchor: 'account.encryptionMode', input: { kind: 'account_encryption_mode_convert', toMode: 'plain' } },
+                summary: 'Review Account encryption mode',
+                createdBy: { surface: 'system' },
+            }, {
+                surface: 'rpc', authority: 'account_automation', serverId: scope.serverId, actionRequestId: randomUUID(),
+            });
+            expect(proposal).toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
+            const result = proposal.ok ? proposal.result : null;
+            const artifactId = result && typeof result === 'object' && 'artifactId' in result ? result.artifactId : undefined;
+            if (typeof artifactId !== 'string') throw new Error('The RPC proposal did not open a review');
+            const inApp = { surface: 'ui', serverId: scope.serverId } as const;
+            await expect(app.execute('approval.request.get', { artifactId }, inApp)).resolves.toMatchObject({
+                ok: true, result: { request: { status: 'open', actionId: 'settings.invoke', requestedSurface: 'rpc' } },
+            });
+            expect(migrations).toEqual([]);
+
+            const secondPrompt = holdNativeConfirmation();
+            secondPrompt.settle(false);
+            await expect(app.execute('approval.request.decide', { artifactId, decision: 'approve' }, inApp))
+                .resolves.toMatchObject({ ok: true });
+            expect(secondPrompt.presented).toEqual([]);
+            expect(migrations).toEqual([200]);
+            const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+            if (!credentials) throw new Error('Conversion did not retain the device credential');
+            await expect(fetchAccountEncryptionCurrentness(credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'plain' });
+        });
+    });
 });
 
 // Spoken answers are the product default: Voice confirms after its own read-back, without waiting for an answer.

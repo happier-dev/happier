@@ -202,15 +202,29 @@ export function resolveActionExecutionPlacementForInput(
   return spec.executionPlacementForInput?.(input, caller, surface) ?? spec.executionPlacement;
 }
 
+export function matchesRequesterAppReview(
+  spec: Pick<ActionSpec, 'approvalPolicy'>,
+  input: unknown,
+  caller: Readonly<{ kind: string }> | undefined,
+): boolean {
+  const review = spec.approvalPolicy?.requesterAppReview;
+  return review === true || review?.(input, caller) === true;
+}
+
+export function canRouteRequesterAppReview(
+  spec: Pick<ActionSpec, 'cli'>,
+  surface: keyof ActionSurfaces | null | undefined,
+): boolean {
+  return surface === 'agent' || surface === 'mcp' || (surface === 'cli' && Boolean(spec.cli));
+}
+
 export function requiresRequesterAppReview(
   spec: Pick<ActionSpec, 'approvalPolicy' | 'cli'>,
   input: unknown,
   caller: Readonly<{ kind: string }> | undefined,
   surface: keyof ActionSurfaces | null | undefined,
 ): boolean {
-  if (surface !== 'agent' && surface !== 'mcp' && !(surface === 'cli' && spec.cli)) return false;
-  const review = spec.approvalPolicy?.requesterAppReview;
-  return review === true || review?.(input, caller) === true;
+  return canRouteRequesterAppReview(spec, surface) && matchesRequesterAppReview(spec, input, caller);
 }
 
 export function isSignedRootActionSpec<TSpec extends Pick<NormalizedActionSpec, 'id' | 'outputSchema'>>(
