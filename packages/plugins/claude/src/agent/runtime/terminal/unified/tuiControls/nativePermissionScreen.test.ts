@@ -24,12 +24,16 @@ const SCREEN = [
 describe('native Claude permission presentation', () => {
     it('separates Claude’s permission explanation from a clipped command block without dropping its visible identity', () => {
         const explanation = "A variable in this command can't be checked before it runs\n Permission rule Bash(cat *) requires confirmation for this command.\n /permissions to update rules\n\n Do you want to proceed?";
-        const screen = ` │ synthetic command tail\n╌╌╌╌╌╌╌\n ${explanation}\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend`;
+        // Claude Code 2.1.328 puts the overflow indicator below the last choice.
+        const screen = ` │ synthetic command tail\n╌╌╌╌╌╌╌\n ${explanation}\n ❯ 1. Yes\n   2. No\n ↑ 76 more lines\n Esc to cancel · Tab to amend`;
         expect(parseClaudeNativePermissionScreen(screen)).toMatchObject({
             context: expect.stringContaining('synthetic command tail'), explanation,
             options: [{ label: 'Yes', focused: true }, { label: 'No', focused: false }],
             amended: false,
         });
+        expect(parseClaudeNativePermissionScreen(screen.replace('↑ 76 more lines', 'Unknown control'))).toBeNull();
+        expect(parseClaudeNativePermissionScreen(screen.replace('   2. No\n ↑ 76 more lines', ' ↑ 76 more lines\n   2. No'))).toBeNull();
+        expect(parseClaudeNativePermissionScreen(screen.replace('   2. No\n ↑ 76 more lines', '      ↑ 76 more lines\n   2. No'))).toBeNull();
     });
     it.each([
         ['claude-2.1.310-read-outside.txt', 0],
@@ -145,16 +149,33 @@ describe('native Claude permission presentation', () => {
         expect(parseClaudeNativePermissionScreen(SCREEN.replace('1. Yes\n', '1. Yes, probe clarification only\n'))?.amended).toBe(true);
     });
 
-    it('preserves wrapped native file-permission choices', () => {
+    it.each([
+        ['Esc to cancel · Tab to amend', 0],
+        // Claude Code 2.1.336 at 80 columns, on the one-time and session-wide approval rows.
+        ['Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt', 0],
+        ['Esc to cancel · ctrl+x r to report unwanted prompt', 1],
+        // Claude Code 2.1.339 at 136 and 52 columns, as focus changes.
+        ['Tab to amend · ctrl+x r to report unwanted prompt · Esc to cancel', 0],
+        ['ctrl+x r to report unwanted prompt · Esc to cancel', 1],
+        ['Tab to amend · Esc to cancel', 2],
+    ] as const)('preserves wrapped native file-permission choices with footer %s', (footer, focusedIndex) => {
         const write = [
-            '──────────────────', ' Create file', ' native-write-probe.txt',
-            '  1 native write probe', ' Do you want to create native-write-probe.txt?',
-            ' ❯ 1. Yes',
-            '   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session',
-            '      (shift+tab)', '   3. No', '', ' Esc to cancel · Tab to amend',
+            '  39 +35. Placeholder line thirty-five.', '╌╌╌╌╌╌╌╌╌╌╌╌',
+            ' Do you want to overwrite probe.md?',
+            focusedIndex === 0 ? ' ❯ 1. Yes' : '   1. Yes',
+            `${focusedIndex === 1 ? ' ❯' : '  '} 2. Yes, and always allow access to`,
+            '      /tmp/write-approval-probe/outside for this session',
+            '      (shift+tab)', focusedIndex === 2 ? ' ❯ 3. No' : '   3. No',
+            ' ↑ 66 more lines', ` ${footer}`,
         ].join('\n');
-        expect(parseClaudeNativePermissionScreen(write)?.options[1]?.label).toBe(
-            'Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)',
-        );
+        expect(parseClaudeNativePermissionScreen(write)).toMatchObject({
+            kind: 'tool',
+            amended: false,
+            options: [
+                { label: 'Yes', focused: focusedIndex === 0 },
+                { label: 'Yes, and always allow access to /tmp/write-approval-probe/outside for this session (shift+tab)', focused: focusedIndex === 1 },
+                { label: 'No', focused: focusedIndex === 2 },
+            ],
+        });
     });
 });

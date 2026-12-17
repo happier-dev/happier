@@ -1,4 +1,4 @@
-import { readClaudeNativeDialogScreenLines } from './nativeScreenCapture.js';
+import { isClaudeNativeDialogScrollIndicator, readClaudeNativeDialogScreenLines } from './nativeScreenCapture.js';
 
 export type ClaudeNativePermissionPresentation = Readonly<{
     kind: 'tool' | 'plan';
@@ -18,6 +18,8 @@ function lastLineIndex(lines: readonly string[], pattern: RegExp): number {
 }
 
 const PLAN_QUESTION = 'Claude has written up a plan and is ready to execute. Would you like to proceed?';
+// Claude Code 2.1.339 can put cancellation last. Pane width and focus can hide either hint.
+const TOOL_PERMISSION_FOOTER = /^\s*(?:Esc to cancel(?: \u00B7 Tab to amend)?(?: \u00B7 ctrl\+x r to report unwanted prompt)?|(?:Tab to amend \u00B7 )?(?:ctrl\+x r to report unwanted prompt \u00B7 )?Esc to cancel)\s*$/u;
 const READ_OUTSIDE_CHOICES = [
     'Yes, and keep allowing any reads outside the working directories',
     'No, and block reads outside the working directories from now on',
@@ -71,13 +73,15 @@ export function parseClaudeNativePermissionScreen(text: string): ClaudeNativePer
             feedback: { optionIndex: options.length - 1, placeholder, text: feedbackText },
         };
     }
-    const footer = lastLineIndex(lines, /^\s*Esc to cancel(?: \u00B7 Tab to amend)?\s*$/u);
+    const footer = lastLineIndex(lines, TOOL_PERMISSION_FOOTER);
     if (footer < 0 || lines.slice(footer + 1).some((line) => line.trim())) return null;
     const question = lastLineIndex(lines.slice(0, footer), /^\s*(?:Do you want to .+|Allow .+)\?\s*$/u);
     if (question < 0) return null;
+    const optionsEnd = isClaudeNativeDialogScrollIndicator(lines[footer - 1]) ? footer - 1 : footer;
     const options: { label: string; focused: boolean }[] = [];
-    for (const line of lines.slice(question + 1, footer)) {
+    for (const line of lines.slice(question + 1, optionsEnd)) {
         if (!line.trim()) continue;
+        if (isClaudeNativeDialogScrollIndicator(line)) return null;
         const row = /^\s*([>\u203A\u276F])?\s*(\d+)\.\s+(.+)$/u.exec(line);
         if (row) {
             if (Number(row[2]) !== options.length + 1) return null;
