@@ -1279,7 +1279,9 @@ describe('mounted Usage page scope commands', () => {
         expect(artifact?.writes ?? []).toEqual([]);
     });
 
-    async function mountMetricLayout(visit: boolean, options: Readonly<{ busyRhythm?: boolean; untouchedPreset?: boolean }> = {}) {
+    async function mountMetricLayout(visit: boolean, options: Readonly<{
+        busyRhythm?: boolean; untouchedPreset?: boolean; readAccounting?: () => UsageAnalyticsQueryResponse;
+    }> = {}) {
         const layoutId = 'overview';
         const plugin = { pluginId: 'example.usage', localId: 'summary' };
         const projection = widgetProjectionOf([{
@@ -1295,7 +1297,14 @@ describe('mounted Usage page scope commands', () => {
             route: request => {
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
-                if (request.path === '/v2/usage/query') return Response.json(accounting);
+                if (request.path === '/v2/usage/query') return Response.json(options.readAccounting?.() ?? accounting);
+                if (options.readAccounting && request.path === USAGE_SESSION_EVIDENCE_PATH) {
+                    const input = UsageSessionEvidenceRequestSchema.parse(request.body);
+                    const evidence: UsageSessionEvidenceResponse = {
+                        requests: input.requests.map(({ query }) => ({ query, sessionIds: [] })), results: [],
+                    };
+                    return Response.json(evidence);
+                }
                 if (request.path.startsWith('/v1/artifacts') && artifact) return artifact.request(request.url, {
                     method: request.method, body: request.body === undefined ? undefined : JSON.stringify(request.body),
                 });
@@ -1344,6 +1353,47 @@ describe('mounted Usage page scope commands', () => {
         </InjectedAuthProvider>);
         return { screen, artifact };
     }
+
+    it('refreshes the mounted stock Usage widget through the answering client and retains its layout', async () => {
+        let inputTokens = totals.tokens.input;
+        const { screen, artifact } = await mountMetricLayout(false, { busyRhythm: true, readAccounting: () => ({
+            ...accounting, totals: { ...totals, tokens: { ...totals.tokens, input: inputTokens, total: inputTokens + totals.tokens.output } },
+        }) });
+        const summary = () => screen.findAllByType(UsagePeriodSummaryBody)[0]?.props.hero?.value;
+        await waitForHomeGovernance(() => expect(summary()).toBe(15));
+        const placement = screen.findAllByType(WidgetSurface).find(widget => widget.props.instance.id === 'usage-summary')!;
+        const ref = { surface: placement.props.scope, instanceId: placement.props.instance.id };
+        const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+        const receive = createUiClientActionReverseHandler({ ...ref.surface, isCurrent: () => true });
+        const refresh = async (target = ref) => (await receive({ v: 1, actionId: 'widgets.item.refresh', input: { ref: target },
+            context: { surface: 'mcp', authority: 'account_automation' },
+        }, { signal: new AbortController().signal })).execution;
+        const sibling = () => screen.findAllByType(WidgetSurface).find(widget => widget.props.instance.id === 'usage-sky')?.props.instance;
+        const admittedSibling = sibling();
+        expect(admittedSibling).toBeDefined();
+        const saved = artifact?.layout();
+        const reads = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query' || request.path === '/v2/usage/query-batch').length;
+        const beforeForeign = reads();
+        await expect(refresh({ ...ref, surface: { ...ref.surface, accountId: 'account-b' } })).resolves.toMatchObject({ ok: false });
+        expect(reads()).toBe(beforeForeign);
+        for (const later of [72, 131]) {
+            inputTokens = later;
+            const firstRead = home!.httpRequests.length;
+            let result: Awaited<ReturnType<typeof refresh>> | undefined;
+            await act(async () => { result = await refresh(); });
+            const paths = home!.httpRequests.slice(firstRead).map(({ path }) => path);
+            expect(result, `Refresh requests: ${paths.join(', ')}`).toEqual({ ok: true, result: { status: 'refreshed', ref } });
+            expect(paths).toContain('/v2/usage/query-batch');
+            await waitForHomeGovernance(() => expect(summary()).toBe(later + totals.tokens.output));
+            expect(sibling()).toEqual(admittedSibling);
+            expect(artifact?.layout()).toEqual(saved);
+        }
+        expect(artifact?.writes).toHaveLength(0);
+        await screen.unmount();
+        const beforeUnmounted = reads();
+        await expect(refresh()).resolves.toMatchObject({ ok: false, errorCode: 'widget_area_layout_owner_unavailable' });
+        expect(reads()).toBe(beforeUnmounted);
+    });
 
     // Review 77B V4: How you work's Sky reads busy time beside a Tokens card; the lens showed Tokens | Cost with neither
     // selected. A widget on a measure outside the lens leaves the lens on the measure its own widgets read.

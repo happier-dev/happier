@@ -5,7 +5,9 @@ import { useUsageModelPricesAction } from './UsageModelPrices';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
+import type { UsageBuiltinWidgetIdV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { registerMountedUsageWidgetRefresh } from '@/sync/domains/usage/mountedUsageWidgetRefresh';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
 import { t } from '@/text';
@@ -108,6 +110,9 @@ export type UsageWidgetBodyInput = Readonly<{
   input: Readonly<Record<string, JsonValue>>;
   serverId: string;
   testID: string;
+  widgetSurface?: WidgetSurfaceRefV1;
+  widgetInstanceId?: string;
+  isWidgetCurrent?: () => boolean;
   /** The host supplies the facts; the body reads no Usage query Resource of its own. */
   facts?: UsageWidgetSuppliedFacts;
   coveragePresentation?: UsageBodyProps['coveragePresentation'];
@@ -171,7 +176,15 @@ const UsageAdmittedQueryWidgetBody = React.memo(function UsageAdmittedQueryWidge
 });
 
 const UsageQueryWidgetPresentation = React.memo(function UsageQueryWidgetPresentation(props: UsageQueryWidgetBodyInput & ReturnType<typeof useUsageWidgetModel>) {
-  const { model, query, acquireExactHistory } = props;
+  const { model, query, acquireExactHistory, widgetSurface, widgetInstanceId, isWidgetCurrent } = props;
+  const presentation = useLayoutPresentationSignal();
+  const { refresh, requestedQuery } = model;
+  const viewer = requestedQuery?.authority;
+  React.useLayoutEffect(() => {
+    if (!widgetSurface || !widgetInstanceId || !viewer) return;
+    return registerMountedUsageWidgetRefresh({ ref: { surface: widgetSurface, instanceId: widgetInstanceId }, id: props.id, viewer,
+      isCurrent: () => presentation.get() && isWidgetCurrent?.() !== false, refresh });
+  }, [widgetSurface, widgetInstanceId, props.id, viewer, presentation, isWidgetCurrent, refresh]);
   return <UsageExactHistoryDemandContext.Provider value={acquireExactHistory}>
     <UsageQueryWidgetActions {...props} query={model.slice?.shownQuery ?? query} slice={model.slice} />
     <UsageQueryWidgetContent {...props} model={model} query={query} />

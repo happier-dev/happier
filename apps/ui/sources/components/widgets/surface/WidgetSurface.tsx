@@ -82,7 +82,8 @@ function StaticAppBuiltinInstanceBody(props: WidgetSurfaceProps & Readonly<{ des
         if (props.reference !== undefined) return <>{props.reference}</>;
         const descriptor = readBuiltinWidgetDescriptorV1(definition);
         if (descriptor) return <BuiltinWidgetBody id={descriptor.definition.id} target={resolution.target}
-            input={resolution.input} serverId={props.scope.serverId} testID={props.testID} />;
+            input={resolution.input} serverId={props.scope.serverId} testID={props.testID}
+            widgetSurface={props.scope} widgetInstanceId={props.instance.id} isWidgetCurrent={props.isCurrent} />;
     }
     return <UnavailableInstalledWidget unresolved={{ state: 'unavailable', reasonCode: 'widget_type_unavailable' }} testID={props.testID} />;
 }
@@ -96,7 +97,8 @@ function InstalledInstanceBody(props: WidgetSurfaceProps & Readonly<{ descriptor
         if (props.reference !== undefined) return <>{props.reference}</>;
         const descriptor = readBuiltinWidgetDescriptorV1(definition);
         if (descriptor) return <BuiltinWidgetBody id={descriptor.definition.id} target={resolution.target}
-            input={resolution.input} serverId={props.scope.serverId} testID={props.testID} />;
+            input={resolution.input} serverId={props.scope.serverId} testID={props.testID}
+            widgetSurface={props.scope} widgetInstanceId={props.instance.id} isWidgetCurrent={props.isCurrent} />;
     }
     if (definition.kind !== 'installed') {
         return <UnavailableInstalledWidget unresolved={{ state: 'unavailable', reasonCode: 'widget_type_unavailable' }} testID={props.testID} />;
@@ -134,7 +136,8 @@ function AuthoredReadyBody(props: WidgetSurfaceProps & Readonly<{ descriptor: Wi
     if (definition.body.kind !== 'installed' && props.reference !== undefined) return <>{props.reference}</>;
     switch (definition.body.kind) {
         case 'builtin': return isCurrent() ? <BuiltinWidgetBody id={definition.body.id} target={resolution.target}
-            input={resolution.input} serverId={props.scope.serverId} testID={props.testID} /> : <UnavailableInstalledWidget
+            input={resolution.input} serverId={props.scope.serverId} testID={props.testID}
+            widgetSurface={props.scope} widgetInstanceId={props.instance.id} isWidgetCurrent={isCurrent} /> : <UnavailableInstalledWidget
             unresolved={{ state: 'unavailable', reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
         case 'declarative': return <>
             {resolution.target.kind !== 'session' && props.enabled !== false && isCurrent()

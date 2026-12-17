@@ -6,6 +6,8 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, readWidgetDefinitionResourcesV1, WidgetSurfaceReadV1Schema, type WidgetSurfaceReadV1 } from '@happier-dev/protocol/widgets';
 import { readInputPath } from '@happier-dev/protocol/inputs';
+import { isUsageBuiltinWidgetId } from '@/components/settings/usage/widgets/usageBuiltinWidgetId';
+import { readMountedUsageWidgetRefresh } from '@/sync/domains/usage/mountedUsageWidgetRefresh';
 import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { selectWidgetPlacementsBySurface } from '@/sync/domains/plugins/ui/widgetContract';
@@ -23,26 +25,28 @@ import { resolveCallerHostedHtmlResourceBindingV1 } from '@/components/ui/surfac
 
 const unavailable = (errorCode = 'widget_refresh_unavailable'): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
-/** Cancellation releases this await, not another mount's shared Resource read. */
-async function refreshEntry(entry: PluginUiResourceEntry, signal?: AbortSignal): Promise<PluginUiResourceSnapshot> {
-    signal?.throwIfAborted();
-    // Start the requested observation before retaining demand, so the static
-    // subscriber reuses that read rather than initiating a second baseline.
-    const refresh = entry.refresh({ supersede: true });
-    const release = entry.subscribe(() => {}, false);
-    try {
-        if (!signal) return await refresh;
-        return await new Promise((resolve, reject) => {
-            const abort = () => { cleanup(); reject(Object.assign(new Error('Resource operation was aborted'), { code: 'plugin_resource_aborted' })); };
-            const cleanup = () => signal.removeEventListener('abort', abort);
-            signal.addEventListener('abort', abort, { once: true });
-            if (signal.aborted) { abort(); return; }
-            refresh.then(snapshot => { cleanup(); resolve(snapshot); }, error => { cleanup(); reject(error); });
-        });
-    } finally { release(); }
+/** Cancellation releases the Action's await without cancelling the mounted Resource. */
+function awaitWidgetRefresh<T>(refresh: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return refresh;
+    return new Promise((resolve, reject) => {
+        const abort = () => { cleanup(); reject(Object.assign(new Error('Resource operation was aborted'), { code: 'plugin_resource_aborted' })); };
+        const cleanup = () => signal.removeEventListener('abort', abort);
+        signal.addEventListener('abort', abort, { once: true });
+        refresh.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
+        if (signal.aborted) abort();
+    });
 }
 
-/** Qualified instance, execution admission and declared Resources precede any refresh work. */
+async function refreshEntry(entry: PluginUiResourceEntry, signal?: AbortSignal): Promise<PluginUiResourceSnapshot> {
+    signal?.throwIfAborted();
+    // Retaining the entry after starting Refresh avoids a second baseline read.
+    const refresh = entry.refresh({ supersede: true });
+    const release = entry.subscribe(() => {}, false);
+    try { return await awaitWidgetRefresh(refresh, signal); }
+    finally { release(); }
+}
+
+/** Admit the qualified instance before reaching its native owner or declared plugin Resources. */
 export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContext | null | undefined, deps: ActionExecutorDeps): Pick<ActionExecutorDeps, 'widgetRefresh'> {
     if (!account) return {};
     return { widgetRefresh: async ({ ref, context, signal }) => {
@@ -81,9 +85,22 @@ export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContex
         const authored = definition.kind === 'inline' ? definition.definition
             : definition.kind === 'artifact' ? await deps.widgetDefinitionArtifacts?.get(definition.artifactId, signal) : null;
         account.assertCurrent();
-        // Native bodies refresh through their own domains; this Action admits
-        // declared plugin Resources only, including for saved native copies.
-        if (definition.kind === 'builtin' || authored?.body.kind === 'builtin') return unavailable();
+        const builtin = definition.kind === 'builtin' ? definition : authored?.body.kind === 'builtin' ? authored.body : null;
+        if (builtin) {
+            if (!isUsageBuiltinWidgetId(builtin.id)) return unavailable();
+            if (signal?.aborted) return unavailable('cancelled');
+            if (!isAreaCurrent()) return unavailable('widget_area_scope_retired');
+            const usage = readMountedUsageWidgetRefresh(ref, builtin.id, account.accountLifetime.scope);
+            if (!usage) return unavailable();
+            const refreshed = await awaitWidgetRefresh(usage.refresh(context), signal).catch(error => {
+                if (signal?.aborted) return unavailable('cancelled');
+                throw error;
+            });
+            account.assertCurrent();
+            if (refreshed?.ok === false) return refreshed;
+            return refreshed && sameStrictJsonValue(refreshed.result, { status: 'refreshed' }) && isAreaCurrent() && usage.isCurrent()
+                ? { ok: true, result: { ref, status: 'refreshed' } } : unavailable();
+        }
         if (definition.kind !== 'installed' && !authored) return unavailable();
         const installedDefinition = definition.kind === 'installed' ? definition : authored?.body.kind === 'installed' ? authored.body : null;
         // Currentness owns the phase: while a trusted installation's Machine

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isProjectSurfaceBuiltinWidgetIdV1, type BuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
+import { isProjectSurfaceBuiltinWidgetIdV1, type BuiltinWidgetIdV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ConfiguredWidgetTargetResolution } from '@/sync/domains/widgets/widgetBinding';
 import { UnavailableInstalledWidget } from '@/components/widgets/InstalledWidgetSurface';
@@ -30,14 +30,17 @@ const LazyBuiltinSessionWidgetBody = retryableLazy(async () => ({
 /** Native bodies and actions, below the generic binder's exact readable Session. */
 export function BuiltinWidgetBody(props: Readonly<{ id: BuiltinWidgetIdV1;
     target: Extract<ConfiguredWidgetTargetResolution, { status: 'ready' }>['target'];
-    input: Readonly<Record<string, JsonValue>>; serverId: string; testID: string }>) {
+    input: Readonly<Record<string, JsonValue>>; serverId: string; testID: string;
+    widgetSurface?: WidgetSurfaceRefV1; widgetInstanceId?: string; isWidgetCurrent?: () => boolean;
+}>) {
     // The active Home's machines and sessions: an App read with no inputs.
     if (props.target.kind === 'app' && props.id === 'your_home') return <YourHomeWidgetBody testID={props.testID} />;
     // App reads: Usage definitions resolve no Session/Workspace target; their admitted input is the query.
     if (props.target.kind === 'app' && isUsageBuiltinWidgetId(props.id)) {
         return (
             <React.Suspense fallback={null}>
-                <LazyUsageWidgetBody id={props.id} input={props.input} serverId={props.serverId} testID={props.testID} />
+                <LazyUsageWidgetBody id={props.id} input={props.input} serverId={props.serverId} testID={props.testID}
+                    widgetSurface={props.widgetSurface} widgetInstanceId={props.widgetInstanceId} isWidgetCurrent={props.isWidgetCurrent} />
             </React.Suspense>
         );
     }
