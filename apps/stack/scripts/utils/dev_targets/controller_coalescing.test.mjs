@@ -271,6 +271,24 @@ process.send({ code: result.code, releases }, () => process.disconnect());
   await controller.close();
 });
 
+async function readWireRecords(path) {
+  // A read can end inside the next append. Only a newline commits a record.
+  const lines = (await readFile(path, 'utf8')).split('\n');
+  lines.pop();
+  return lines.map(line => JSON.parse(line));
+}
+
+test('a live worker trace exposes only complete records and rejects malformed lines', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'exact-wire-' });
+  const path = fixture.path('wire.jsonl');
+  await writeFile(path, '{"kind":"offer"}\n{"kind":"gra');
+  assert.deepEqual(await readWireRecords(path), [{ kind: 'offer' }]);
+  appendFileSync(path, 'nt"}\n');
+  assert.deepEqual(await readWireRecords(path), [{ kind: 'offer' }, { kind: 'grant' }]);
+  appendFileSync(path, '{"kind":\n');
+  await assert.rejects(readWireRecords(path), SyntaxError);
+});
+
 async function exerciseExactWorkerPool(t, { outputOnly = false } = {}) {
   const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
     await import('../../testkit/core/native_admission_fixture.mjs');
@@ -804,7 +822,7 @@ exit 97
     await Promise.all(group.map(({ closed }) => closed));
   }
   t.after(() => closeClients(clients));
-  const readWire = async () => (await readFile(wireTrace, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const readWire = () => readWireRecords(wireTrace);
   const workCounts = rows => ({
     offers: rows.filter(row => row.kind === 'offer').length,
     brokerAcquires: rows.filter(row => row.kind === 'broker-acquire').length,
