@@ -10,6 +10,7 @@ import {
     deriveHomeQrRendezvousVerifierV2,
     verifyHomeQrBindingProofV2,
 } from "@happier-dev/protocol";
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
@@ -31,12 +32,9 @@ function createTestApp() {
     return trackApp(typed);
 }
 
-function createPhoneEphemeralKeypair() {
-    const keypair = tweetnacl.box.keyPair();
-    return {
-        publicKeyRaw: new Uint8Array(keypair.publicKey),
-        publicKeyBase64: privacyKit.encodeBase64(new Uint8Array(keypair.publicKey)),
-    };
+async function createPairingRequester() {
+    const { publicKey } = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes);
+    return { publicKeyRaw: publicKey, publicKeyBase64: privacyKit.encodeBase64(publicKey) };
 }
 
 function randomBase64Url32Bytes(): string {
@@ -54,8 +52,9 @@ function createQrPairingMaterial() {
 
 let localHomeServerIdentityId = "";
 
-function createPresentUserToken(accountId: string): Promise<string> {
-    return auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+async function createPresentUserToken(accountId: string): Promise<string> {
+    const signIn = await db.accountSignIn.create({ data: { accountId, kind: "account" }, select: { id: true } });
+    return await auth.createToken(accountId, undefined, { signIn: { existing: signIn.id }, kind: "account", authority: "present_user" });
 }
 
 function createV2RequestPayload(input: {
@@ -315,7 +314,7 @@ describe("authRoutes (pairing auth) (integration)", () => {
         expect(startRes.statusCode).toBe(200);
         const pairId = String(startRes.json().pairId);
         const expiresAtMs = Date.parse(String(startRes.json().expiresAt));
-        const requester = createPhoneEphemeralKeypair();
+        const requester = await createPairingRequester();
         const validPayload = createV2RequestPayload({
             pairId,
             qrSecret: material.qrSecret,
@@ -359,7 +358,7 @@ describe("authRoutes (pairing auth) (integration)", () => {
         expect(changedProof.statusCode).toBe(409);
         expect(changedProof.json()).toEqual({ error: "already_requested" });
 
-        const otherRequester = createPhoneEphemeralKeypair();
+        const otherRequester = await createPairingRequester();
         const changedKey = await app.inject({
             method: "POST",
             url: "/v1/auth/pairing/request",
@@ -414,7 +413,7 @@ describe("authRoutes (pairing auth) (integration)", () => {
         });
         const pairId = String(startRes.json().pairId);
         const expiresAtMs = Date.parse(String(startRes.json().expiresAt));
-        const requester = createPhoneEphemeralKeypair();
+        const requester = await createPairingRequester();
         const baseInput = {
             pairId,
             qrSecret: material.qrSecret,
@@ -450,7 +449,7 @@ describe("authRoutes (pairing auth) (integration)", () => {
         const expiredRow = await db.authPairingSession.create({
             data: { accountId: account.id, secretHash: expiredMaterial.rendezvousVerifier, expiresAt: new Date(Date.now() - 1_000), flow: "direct_qr" },
         });
-        const expiredRequester = createPhoneEphemeralKeypair();
+        const expiredRequester = await createPairingRequester();
         const expiredRequest = await app.inject({
             method: "POST",
             url: "/v1/auth/pairing/request",
@@ -532,9 +531,9 @@ describe("authRoutes (pairing auth) (integration)", () => {
         });
         const pairId = String(startRes.json().pairId);
         const expiresAtMs = Date.parse(String(startRes.json().expiresAt));
-        const keyA = createPhoneEphemeralKeypair();
-        const keyB = createPhoneEphemeralKeypair();
-        const payloadFor = (key: ReturnType<typeof createPhoneEphemeralKeypair>) => createV2RequestPayload({
+        const keyA = await createPairingRequester();
+        const keyB = await createPairingRequester();
+        const payloadFor = (key: Awaited<ReturnType<typeof createPairingRequester>>) => createV2RequestPayload({
             pairId,
             qrSecret: material.qrSecret,
             rendezvousSecret: material.rendezvousSecret,
@@ -674,10 +673,7 @@ describe("authRoutes (pairing auth) (integration)", () => {
             select: { id: true },
         });
         const token = await createPresentUserToken(account.id);
-        const requester = createPhoneEphemeralKeypair();
-        await db.accountAuthRequest.create({
-            data: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
-        });
+        const requester = await createPairingRequester();
         const row = await db.authPairingSession.create({
             data: {
                 accountId: account.id,
@@ -760,10 +756,7 @@ describe("authRoutes (pairing auth) (integration)", () => {
         });
         const token = await createPresentUserToken(account.id);
         const material = createQrPairingMaterial();
-        const requester = createPhoneEphemeralKeypair();
-        await db.accountAuthRequest.create({
-            data: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
-        });
+        const requester = await createPairingRequester();
         const app = createTestApp();
         authRoutes(app as any);
         await app.ready();
@@ -828,7 +821,8 @@ describe("authRoutes (pairing auth) (integration)", () => {
         authRoutes(app as any);
         await app.ready();
 
-        const reverse = createHomeQrReverseInviteV2({
+        const reverse = await createHomeQrReverseInviteV2({
+            recipientProfile: getHomeEnrollmentTokenRecipientProfile(),
             home: {
                 v: 1,
                 homeServerIdentityId: localHomeServerIdentityId,
@@ -873,7 +867,8 @@ describe("authRoutes (pairing auth) (integration)", () => {
         authRoutes(app as any);
         await app.ready();
 
-        const reverse = createHomeQrReverseInviteV2({
+        const reverse = await createHomeQrReverseInviteV2({
+            recipientProfile: getHomeEnrollmentTokenRecipientProfile(),
             home: {
                 v: 1,
                 homeServerIdentityId: localHomeServerIdentityId,
@@ -1027,7 +1022,8 @@ describe("authRoutes (pairing auth) (integration)", () => {
         authRoutes(app as any);
         await app.ready();
 
-        const reverse = createHomeQrReverseInviteV2({
+        const reverse = await createHomeQrReverseInviteV2({
+            recipientProfile: getHomeEnrollmentTokenRecipientProfile(),
             home: {
                 v: 1,
                 homeServerIdentityId: localHomeServerIdentityId,
