@@ -52,17 +52,49 @@ function rateLimitDelay(error, stderr) {
   return 60_000;
 }
 
-export async function readHostedRun(run, { repository, command }) {
-  const response = await command(['api', `repos/${repository}/actions/runs/${run.id}`, '--include']);
+export async function readHostedRun(run, { repository, command, attempt }) {
+  const route = `repos/${repository}/actions/runs/${run.id}`;
+  const response = await command(['api', attempt ? `${route}/attempts/${attempt}` : route, '--include']);
   return JSON.parse(response.replace(httpResponseHead, ''));
 }
 
-export async function awaitHostedRun(run, { repository, env, command, resolveCommand } = {}) {
+function isCiSummaryReportingLaneFailure(job) {
+  return job.name === 'CI result summary (all lanes)' && job.conclusion === 'failure'
+    && job.runner_id > 0
+    && job.steps?.some(({ name, conclusion }) => name === 'Collect every lane conclusion' && conclusion === 'failure')
+    && job.steps?.some(({ name, conclusion }) => name === 'Upload machine-readable CI summary' && conclusion === 'success')
+    && job.steps.filter(({ conclusion }) => conclusion === 'failure').length === 1;
+}
+
+async function rerunUnacquiredJob(run, { repository, request, readChecks, resolveRerunCommand, ciSummary }) {
+  const route = `repos/${repository}`;
+  const pages = JSON.parse(await request(['api', '--paginate', '--slurp', `${route}/actions/runs/${run.id}/attempts/1/jobs?per_page=100`]));
+  const failed = pages.flatMap(({ jobs }) => jobs).filter(({ conclusion }) => conclusion !== 'success' && conclusion !== 'skipped');
+  // The collector is re-run by GitHub as a dependent of the failed CI job.
+  const work = ciSummary ? failed.filter((job) => !isCiSummaryReportingLaneFailure(job)) : failed;
+  const [job] = work;
+  if (work.length !== 1 || job.run_id !== run.id || job.status !== 'completed' || job.conclusion !== 'cancelled'
+    || job.runner_id !== 0 || !Array.isArray(job.steps) || job.steps.length !== 0
+    || !Number.isSafeInteger(job.id) || job.id <= 0) return false;
+  const checkId = job.check_run_url?.match(/\/check-runs\/([1-9]\d*)$/u)?.[1];
+  if (!checkId) return false;
+  const annotations = JSON.parse(await readChecks(['api', '--paginate', '--slurp', `${route}/check-runs/${checkId}/annotations?per_page=100`])).flat();
+  if (!annotations.some(({ message }) => message === 'The job was not acquired by Runner of type hosted even after multiple attempts')) return false;
+  const rerun = resolveRerunCommand ? await resolveRerunCommand() : request;
+  await rerun(['api', '--method', 'POST', `${route}/actions/jobs/${job.id}/rerun`]);
+  console.log(`[release] Requeued job ${job.id} in ${run.url} after hosted runner acquisition failed`);
+  return true;
+}
+
+export async function awaitHostedRun(run, { repository, env, command, resolveCommand, runnerRetry } = {}) {
   const request = command ?? createGitHubCommand(env);
+  let requeuedAttempt;
   for (;;) {
+    let activeCommand;
     let current;
     try {
-      current = await readHostedRun(run, { repository, command: resolveCommand ? await resolveCommand() : request });
+      activeCommand = resolveCommand ? await resolveCommand() : request;
+      current = await readHostedRun(run, { repository, command: activeCommand, attempt: requeuedAttempt });
     } catch (error) {
       // GitHub can return 404 immediately after dispatch or 5xx mid-run.
       const stderr = String(error.stderr ?? '');
@@ -76,11 +108,22 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
       continue;
     }
     if (current.status === 'completed') {
-      if (current.conclusion !== 'success') throw new HostedRunFailedError(run, current.conclusion);
-      return { ...run, conclusion: current.conclusion };
+      if (current.conclusion === 'success') return { ...run, conclusion: current.conclusion };
+      if (!requeuedAttempt && current.run_attempt === 1 && runnerRetry) {
+        try {
+          if (await rerunUnacquiredJob(run, { repository, request: activeCommand, ...runnerRetry })) {
+            requeuedAttempt = current.run_attempt + 1;
+            continue;
+          }
+        } catch {
+          console.warn(`[release] Could not verify or requeue a hosted runner acquisition failure for ${run.url}`);
+        }
+      }
+      throw new HostedRunFailedError(run, current.conclusion);
     }
-    // A long-running gh watch process cannot swap an installation token in its environment.
-    if (resolveCommand) {
+    // Keep an explicit attempt pinned after a rerun. gh watch follows the latest attempt,
+    // and a long-running gh watch process also cannot swap its installation token.
+    if (requeuedAttempt || resolveCommand) {
       await timers.setTimeout(10_000);
       continue;
     }

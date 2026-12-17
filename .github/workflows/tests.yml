@@ -1648,9 +1648,7 @@ jobs:
     if: ${{ !cancelled() && ((inputs.select_jobs_explicitly && inputs.run_installers_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true')) && (needs.build-cli.result == 'success' || needs.build-cli.result == 'skipped') }}
     needs: [ci_plan, build-cli]
     name: Installer Smoke (macOS)
-    # Match the ARM64 image that runs packaged CLI source validation. This smoke
-    # needs the installer runtime and does not compile an iOS app.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     env:
       INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
@@ -3555,7 +3553,7 @@ jobs:
           const candidates = [
             ...lanes.filter(({ result }) => result !== 'success' && result !== 'skipped').map((lane) => (
               lane.result === 'abandoned'
-                ? { ...lane, reason: 'GitHub abandoned this job before it could report a result. Check the job annotations and rerun failed jobs for this commit.' }
+                ? { ...lane, reason: 'GitHub abandoned this job before it could report a result. Check the job annotations and rerun this job for this commit.' }
                 : lane
             )),
             ...requestedSkips,

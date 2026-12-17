@@ -44,8 +44,13 @@ lanes from direct inheritance. Dev release admission verifies the ancestor's
 evidence and the complete Git range. If evidence is unavailable, re-run **all
 jobs** on the exact-SHA push run for full ordinary coverage.
 
-An abandoned selected job leaves the attestation incomplete. Check the job
-annotations and rerun failed jobs on the same push run after capacity recovers.
+An abandoned selected job leaves the attestation incomplete. The release
+coordinator awaiting a release node or pending exact-source CI can rerun one
+job on the first attempt when GitHub confirms that no hosted runner was
+acquired and no steps ran. For CI, the summary runs again as a dependent
+of that job and the coordinator verifies the resulting attestation. When
+there is no waiting coordinator, check the job annotations and rerun the
+affected job on the same push run after capacity recovers.
 
 Ordinary dev pushes run selected packaged CLI checks on Linux and Windows.
 The release graph executes the signed Darwin archives before publication,

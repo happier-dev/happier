@@ -416,6 +416,7 @@ export async function runReleaseOperation(input, {
     () => mode === 'local' ? localSecrets(input.environment).env : process.env, mode);
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
+  const hostedRunnerRetry = { readChecks: createGitHubCommand(process.env) };
   const dispatchSourceValidation = async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
     const inputs = {
       source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,
@@ -477,7 +478,7 @@ export async function runReleaseOperation(input, {
   };
   const dispatchNodes = (group, { admitted: request, out, onRun, detach }) =>
     dispatchAndAwaitRun('release.yml', projectHostedReleaseNodeInputs(group, request, out),
-      { repository: request.repository, ref: input.workflowRef ?? 'dev', resolveCommand, onRun, detach });
+      { repository: request.repository, ref: input.workflowRef ?? 'dev', resolveCommand, onRun, detach, runnerRetry: hostedRunnerRetry });
   const readNodeResults = async (run, group, context) => {
     const results = await readResults(run, group, context);
     if (!results['server:promote']?.retryFreshRunner) return results;
@@ -495,7 +496,10 @@ export async function runReleaseOperation(input, {
         sourceSha: input.sourceSha || resume?.sourceSha,
         // A local release always runs the checked-out control, so a resume can carry its correction.
         controlSha: input.controlSha || (mode === 'hosted' && resume?.controlSha) || git(repoRoot, 'rev-parse', 'HEAD'),
-      }, { dispatchSourceValidation, deferSourceEvidence: true, devPlanningRefs });
+      }, {
+        dispatchSourceValidation, deferSourceEvidence: true, devPlanningRefs,
+        canonicalCiRunnerRetry: { ...hostedRunnerRetry, resolveRerunCommand: resolveCommand, ciSummary: true },
+      });
       if (mode === 'hosted') {
         const identity = hostedRunIdentity(input, process.env);
         // Manual and nightly checkpoints use a synthetic operation ID, which
@@ -580,7 +584,10 @@ export async function runReleaseOperation(input, {
     inspectHostedRun: async (run, { repository }) => readHostedRun(run, { repository, command: await resolveCommand() }),
     reattach: async (run, group, context) => {
       if (group[0].workflow === 'release-verify.yml') return awaitValidation(run, group, context);
-      const settled = await awaitHostedRun(run, { repository: context.admitted.repository, resolveCommand });
+      const settled = await awaitHostedRun(run, {
+        repository: context.admitted.repository, resolveCommand,
+        runnerRetry: group[0].workflow ? undefined : hostedRunnerRetry,
+      });
       if (group[0].workflow) {
         return { [group[0].id]: { sourceSha: context.admitted.sourceSha, hostedRun: settled } };
       }

@@ -112,7 +112,7 @@ function assertNoHostedCoordinator(repository, environment) {
 }
 
 async function admitExactRelease(input, {
-  dispatchSourceValidation, deferSourceEvidence = false, unsignedBuildOnly = false, devPlanningRefs,
+  dispatchSourceValidation, deferSourceEvidence = false, unsignedBuildOnly = false, devPlanningRefs, canonicalCiRunnerRetry,
 } = {}) {
   const { entry, repository, environment, sourceSha, repoRoot, controlSha } = input;
   const ciRunId = String(input.ciRunId ?? '');
@@ -314,7 +314,7 @@ async function admitExactRelease(input, {
     const run = { id: Number(ciRunId), url: `https://github.com/${repository}/actions/runs/${ciRunId}` };
     return { ...request, verifySource: async () => {
       console.log(`[release] Canonical CI ${run.url}`);
-      await awaitHostedRun(run, { repository });
+      await awaitHostedRun(run, { repository, runnerRetry: canonicalCiRunnerRetry });
       // Re-read the completed run and its artifact through the strict verifier.
       const evidence = await startSourceValidation(await verifyCanonicalCiEvidence(ciExpected));
       return evidence.verifySource ? evidence.verifySource() : evidence;

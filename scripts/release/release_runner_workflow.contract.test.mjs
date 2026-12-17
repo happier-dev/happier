@@ -49,7 +49,7 @@ test('F2 hosted placements dispatch independently and rolling readback stays in 
   assert.equal(group('server:build'), group('server:build'));
   const coordinatorNodes = RELEASE_NODES.filter((node) => node.placement === 'coordinator');
   assert.deepEqual(coordinatorNodes.map(({ id, trusted }) => [id, trusted]), [['terminal:verify', false]]);
-  assert.deepEqual(release.jobs.coordinator.permissions, { contents: 'read', actions: 'read' });
+  assert.deepEqual(release.jobs.coordinator.permissions, { contents: 'read', actions: 'read', checks: 'read' });
   assert.equal(release.jobs.coordinator.steps.find(({ id }) => id === 'run').env.GH_TOKEN, '${{ github.token }}');
   assert.ok(!release.jobs.coordinator.steps.some(({ name }) => name?.includes('Restore Yarn')));
   for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow && node.placement !== 'coordinator').map((node) => node.placement))) {
