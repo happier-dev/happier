@@ -1115,7 +1115,10 @@ on its own Git tree, even if later source-only commits have landed. When several
 test-changing commits accumulate, the worker checks the changed tests that still
 exist at the newest HEAD. The verdict records the checked tree. A coalesced
 failure is routed to a test author only if it also fails on that author's exact
-test-changing commit. Worker refusals and configuration, collection, and
+test-changing commit. If HEAD moves, the follower finishes any comparison
+already in progress and checks the newer revision next. Failures without
+a completed comparison stay RED on the checked revision without an author
+assignment. Worker refusals and configuration, collection, and
 suite setup failures are reported as INCOMPLETE with the worker identified.
 A batch can report both RED test outcomes and INCOMPLETE worker checks. The
 worker checks each Vitest file through its owning config and project.

@@ -3005,6 +3005,51 @@ console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({ tree, rows }));
   assert.doesNotMatch(fault, /FIXTURE-OWNER|realFailure/u);
 });
 
+test('rolling changed tests finish admitted attribution then check newer HEAD before more history', { skip: process.platform !== 'linux' }, async t => {
+  const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  await writeFile(join(state, 'rolling-head-changed-tests'), git('rev-parse', 'HEAD'));
+  const files = ['first', 'second', 'third', 'newest'].map(name => `scripts/workspaces/${name}.test.mjs`);
+  const trees = [];
+  for (const [index, file] of files.entries()) {
+    await write(file, 'export {};');
+    git('add', '--', file);
+    if (index === 3) break;
+    git('commit', '-qm', `Add test\n\nLane: FIXTURE-${index}`);
+    trees.push(git('rev-parse', 'HEAD^{tree}'));
+  }
+  await write(BOARD_PATH, '# Fixture board\n');
+  // The admitted worker is the process boundary. A real commit arrives during the first historical probe.
+  const log = join(repo, 'checked-trees');
+  const output = 'moving-worker.mjs';
+  await write(output, `
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
+const { tree, selectionFile } = JSON.parse(readFileSync(process.env.HAPPIER_ROLLING_TEST_REQUEST_FILE, 'utf8'));
+const files = JSON.parse(readFileSync(selectionFile, 'utf8'));
+appendFileSync(${JSON.stringify(log)}, tree + '\\n');
+if (tree === ${JSON.stringify(trees[0])}) {
+  execFileSync('git', ['commit', '-qm', 'Newest test'], { cwd: ${JSON.stringify(repo)} });
+}
+const rows = files.map(file => ({ file, status: file.endsWith('newest.test.mjs') ? 'pass' : 'fail' }));
+console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({ tree, rows }));
+`);
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+    FIXTURE_CHANGED_TEST_WORKER_RESULT: join(repo, output) };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, [entry, '--rolling-changed-tests'], { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const newest = git('rev-parse', 'HEAD^{tree}');
+  assert.notEqual(newest, trees[2]);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [trees[2], trees[0], newest]);
+  assert.equal(readFileSync(join(state, 'rolling-head-changed-tests'), 'utf8'), git('rev-parse', 'HEAD'));
+  const board = readFileSync(join(repo, BOARD_PATH), 'utf8');
+  assert.match(board, /FIXTURE-0/u);
+  assert.match(board, /FIXTURE-2/u);
+  assert.match(board, /second\.test\.mjs/u);
+  assert.doesNotMatch(board, /FIXTURE-1/u);
+});
+
 test('rolling changed tests publish one INFO for each historical worker refusal and never call it RED', { skip: process.platform === 'win32' }, async t => {
   const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
   const file = 'scripts/workspaces/affected.test.mjs';

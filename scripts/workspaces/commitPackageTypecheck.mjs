@@ -4091,7 +4091,7 @@ function notifyChangedTests({ repo, git, head, attribution, status, rows, contex
   });
 }
 
-async function attributeChangedTests({ repo, git, dispatch, checked, touched, rows }) {
+async function attributeChangedTests({ repo, git, dispatch, head, checked, touched, rows }) {
   const groups = new Map();
   for (const row of rows) {
     const commit = touched.find(candidate => candidate.files.includes(row.file))?.commit;
@@ -4099,7 +4099,14 @@ async function attributeChangedTests({ repo, git, dispatch, checked, touched, ro
     group.push(row);
     groups.set(commit, group);
   }
+  const unattributed = [];
   for (const [commit, group] of groups) {
+    // Historical probes share the current worker and checkpoint. Finish any
+    // admitted probe, but don't start another while a newer revision waits.
+    if (commit && commit !== checked && (unattributed.length || head() !== checked)) {
+      unattributed.push(...group);
+      continue;
+    }
     let confirmed = [];
     if (commit) {
       try {
@@ -4124,6 +4131,8 @@ async function attributeChangedTests({ repo, git, dispatch, checked, touched, ro
       status: 'RED',
       context: `Checked coalesced HEAD ${inlineCode(checked)}. ${commit ? `A failure on test change ${inlineCode(commit)} could not be confirmed.` : 'No exact author attribution is available.'}` });
   }
+  if (unattributed.length) notifyChangedTests({ repo, git, head: checked, rows: unattributed, status: 'RED',
+    context: 'A newer revision is waiting. Historical comparisons were not run for these failures.' });
 }
 
 async function rollingChangedTests(repo, env = process.env) {
@@ -4167,7 +4176,7 @@ async function rollingChangedTests(repo, env = process.env) {
           if (failed.length) {
             if (exact) notifyChangedTests({ repo, git, head: checked, attribution: checked, status: 'RED', rows: failed,
               context: `Commit ${inlineCode(checked)} added or changed these tests. The worker checked its exact tree.` });
-            else await attributeChangedTests({ repo, git, dispatch, checked, touched, rows: failed });
+            else await attributeChangedTests({ repo, git, dispatch, head, checked, touched, rows: failed });
           }
         }
       }
