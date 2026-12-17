@@ -4072,6 +4072,17 @@ async function runHostedSessionRuntime(
           const publisher = runtimeModesPublisher;
           await traceStartupAuthority('modes_publication', claimedSession, () => publisher.flush());
         }
+      } else if (publishOwnerRuntimeFacts && initialActiveTarget.sessionBindingMetadata
+        && modelTransitionCoordinator!.readActiveTarget() === initialActiveTarget
+        && latestExactActiveSelectionFact === null) {
+        // The protected runner's daemon owns this write. A saved binding
+        // attests admission, while the current model requires runtime readback.
+        const activeSelection = hookRuntime.models?.read().currentModelId === initialActiveTarget.selection.modelId
+          ? createActiveSelectionFact(initialActiveTarget, 'runtime_readback')
+          : null;
+        await traceStartupAuthority('active_model_facts', claimedSession, () =>
+          writeActiveModelFacts(initialActiveTarget, activeSelection));
+        latestExactActiveSelectionFact = activeSelection;
       }
       return publisherAuthority;
     } finally {

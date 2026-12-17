@@ -10810,6 +10810,38 @@ describe('runHostSessionRuntime', () => {
     expect(publishOwnerRuntimeFacts).toHaveBeenCalled();
   });
 
+  it('hands a protected Session startup model and admitted binding to its daemon', async () => {
+    const harness = createHarness('protected-startup-model');
+    const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
+    const selection = { agentTargetKey, providerConnectionId: 'pc_gateway', modelId: 'opened-model' };
+    const handoff = lateExternalProviderBindingHandoff({ ...selection, connectionId: selection.providerConnectionId });
+    harness.config.policyAgentId = 'codex';
+    harness.config.providerBindingAdmission = 'runtime';
+    harness.opts.backendTarget = backendTarget;
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: selection };
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    const snapshot = { currentModelId: selection.modelId, models: [handoff.sessionBindingMetadata.model] };
+    harness.runtime.models = {
+      read: () => snapshot,
+      subscribe: listener => {
+        listener(snapshot);
+        return { dispose() {} };
+      },
+    };
+    const publishOwnerRuntimeFacts = vi.fn<PublishSessionOwnerRuntimeFacts>(async () => {});
+    harness.config.createSessionRuntime = () => ({ operations: harness.runtime, nativeRuntime: harness.runtime,
+      admittedProviderBindingHandoff: handoff, publishOwnerRuntimeFacts });
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+
+    expect(publishOwnerRuntimeFacts).toHaveBeenCalledWith({ activeModel: {
+      modelId: selection.modelId,
+      sessionBindingMetadata: handoff.sessionBindingMetadata,
+      activeSelectionV1: expect.objectContaining({ selection }),
+    } });
+  });
+
   it('applies a protected Session model choice after the owner compare-and-set accepts it', async () => {
     const harness = createHarness('protected-model-intent');
     const opened = { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'opened-model' } as const;
