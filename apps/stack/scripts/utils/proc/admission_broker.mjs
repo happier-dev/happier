@@ -1169,13 +1169,17 @@ export function createAdmissionBroker({ root,
     return serial;
   }
   const provisionalNoWaitOffer = slot => slot.noWait && !slot.admitted && !slot.recovered;
+  const capacityOfferKey = id => `offer:${id}`;
   function capacityWatchBound(item, blockingOfferSlotId) {
     const refusal = item.waitReason;
     if (!refusal) return undefined;
+    const { capacityOfferId } = item;
+    const offerKey = capacityOfferId && capacityOfferKey(capacityOfferId);
     if (refusal.check === 'disk') {
       const disk = { ...diskSlotRequest(item), requiredAdditionalBytes: item.requiredAdditionalBytes };
       const diskKey = JSON.stringify(disk);
-      return { capacityReason: 'disk', key: JSON.stringify([diskKey, blockingOfferSlotId]), diskKey, disk, blockingOfferSlotId };
+      return { capacityReason: 'disk', key: offerKey ?? JSON.stringify([diskKey, blockingOfferSlotId]),
+        diskKey, disk, capacityOfferId, blockingOfferSlotId };
     }
     const capacityReason = refusal.check === 'cpu' || refusal.check === 'protected-turn' ? 'slot' : 'memory';
     // Keep only the actual admission inputs. This is observation of a declined
@@ -1187,12 +1191,16 @@ export function createAdmissionBroker({ root,
       queueOrder, queueFirst, headPriority, ownPriority, preparesClass, autoHostMemoryFloorKiB, floorKiB, floorOptions,
       workerCeiling, durationClass, p99DurationMs, identityDuration, requiredAdditionalBytes, cacheBaseDir: Boolean(cacheBaseDir) };
     const arrival = queueOrder ?? arrivalOrder;
-    return { capacityReason, key: JSON.stringify([capacityReason, arrival, inputs]),
+    return { capacityReason, key: offerKey ?? JSON.stringify([capacityReason, arrival, inputs]),
       offer: { ...inputs, arrivalOrder, writeDevices: item.writeDevices },
-      blockingOfferSlotId };
+      capacityOfferId, blockingOfferSlotId };
   }
   function dropCapacityHead(watch, id) {
-    const head = watch?.heads.get(id);
+    if (typeof id !== 'string' || !watch) return false;
+    // The existing watch withdrawal also accepts the observed attempt ID.
+    // Removing only an observation cannot change the active service order.
+    watch.bounds.delete(capacityOfferKey(id));
+    const head = watch.heads.get(id);
     if (!head) return false;
     watch.heads.delete(id);
     if (head.capacityHeadBound) watch.bounds.delete(head.capacityHeadBound.key);
@@ -1221,26 +1229,37 @@ export function createAdmissionBroker({ root,
     return { capacityWatchArmed: true, capacityReason: bound.capacityReason, capacityWatchSequence: watch.sequence,
       ...(holdsHead ? { capacityHeadHeld: true } : {}) };
   }
-  function capacityEdge(watch, capacityReason, extra) {
-    // A named edge covers the consumer's whole pass for that reason. Its
-    // new refusals rearm the watch. A targeted slot edge covers one offer.
-    if (!extra?.retiredOfferSlotId) {
+  function capacityEdge(watch, capacityReason, { retiredOfferSlotId, capacityOfferIds } = {}) {
+    if (capacityOfferIds) {
+      for (const id of capacityOfferIds) watch.bounds.delete(capacityOfferKey(id));
+    } else if (!retiredOfferSlotId) {
       for (const [key, bound] of watch.bounds) {
         if (bound.capacityReason === capacityReason) watch.bounds.delete(key);
       }
     }
     send(watch.socket, { kind: 'sample', capacityChanged: true, capacityReason,
-      capacityWatchId: watch.id, capacityWatchSequence: ++watch.sequence, ...extra }, {});
+      capacityWatchId: watch.id, capacityWatchSequence: ++watch.sequence,
+      ...(retiredOfferSlotId ? { retiredOfferSlotId } : {}),
+      ...(capacityOfferIds ? { capacityOfferIds: [...capacityOfferIds] } : {}) }, {});
+  }
+  function capacityHeadEdge(item) {
+    const { capacityHeadWatch, capacityHeadReason, capacityOfferId } = item;
+    capacityEdge(capacityHeadWatch, capacityHeadReason, capacityOfferId === undefined
+      ? undefined : { capacityOfferIds: new Set([capacityOfferId]) });
   }
   function publishCapacityOfferWatches(fitsOffer) {
     for (const watch of capacityWatches.values()) {
       if (watch.socket.destroyed) continue;
-      const reasons = new Set();
+      const byReason = new Map();
       for (const bound of watch.bounds.values()) {
-        if (!bound.offer || reasons.has(bound.capacityReason) || !fitsOffer(bound.offer)) continue;
-        reasons.add(bound.capacityReason);
+        const { capacityReason, capacityOfferId } = bound;
+        const offerIds = byReason.get(capacityReason);
+        if (!bound.offer || offerIds === null || !fitsOffer(bound.offer)) continue;
+        if (capacityOfferId === undefined) byReason.set(capacityReason, null);
+        else if (offerIds) offerIds.add(capacityOfferId);
+        else byReason.set(capacityReason, new Set([capacityOfferId]));
       }
-      for (const reason of reasons) capacityEdge(watch, reason);
+      for (const [reason, capacityOfferIds] of byReason) capacityEdge(watch, reason, { capacityOfferIds });
     }
   }
   async function publishCapacityWatches() {
@@ -1362,7 +1381,7 @@ export function createAdmissionBroker({ root,
   function refuse(item, reason, cause, waitingFor) {
     if (item.capacityHeadWatch) {
       dropCapacityHead(item.capacityHeadWatch, item.capacityHeadId);
-      capacityEdge(item.capacityHeadWatch, item.capacityHeadReason);
+      capacityHeadEdge(item);
       return;
     }
     const preGrant = item.noWait && !item.settled && !item.slot?.admitted;
@@ -2192,7 +2211,7 @@ export function createAdmissionBroker({ root,
         item.waitHold = 'awaiting-reacquire';
         if (!item.capacityHeadReady) {
           item.capacityHeadReady = true;
-          capacityEdge(item.capacityHeadWatch, item.capacityHeadReason);
+          capacityHeadEdge(item);
         }
         continue;
       }
@@ -2724,6 +2743,10 @@ export function createAdmissionBroker({ root,
       }
       if (request.capacityHeadId !== undefined && (request.capacityWatchId === undefined
         || typeof request.capacityHeadId !== 'string' || !request.capacityHeadId)) {
+        send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }); socket.end(); return;
+      }
+      if (request.capacityOfferId !== undefined && (request.capacityWatchId === undefined
+        || typeof request.capacityOfferId !== 'string' || !request.capacityOfferId)) {
         send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }); socket.end(); return;
       }
       dropCapacityHead(capacityWatches.get(request.capacityWatchId), request.capacityHeadId);

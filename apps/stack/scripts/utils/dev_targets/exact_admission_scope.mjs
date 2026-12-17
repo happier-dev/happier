@@ -26,7 +26,7 @@ async function observeCapacity(signal, watch) {
     for await (const sample of watchAdmissionSamples(root, { signal, capacity: true,
       onCapacityHeadDrop: drop => { watch.dropCapacityHead = drop; },
     })) {
-      const { capacityWatchId, capacityWatchSequence, capacityReason, retiredOfferSlotId } = sample;
+      const { capacityWatchId, capacityWatchSequence, capacityReason, retiredOfferSlotId, capacityOfferIds } = sample;
       if (sample.kind === 'watch-disconnected') {
         watch.id = undefined;
         send({ kind: 'unknown', code: 'worker-admission-broker-disconnected' });
@@ -51,7 +51,7 @@ async function observeCapacity(signal, watch) {
         if (typeof retiredOfferSlotId === 'string' && retiredOfferSlotId) {
           sendCapacity({ kind: 'offer-retired', capacityWatchId, capacityWatchSequence, retiredOfferSlotId });
         } else if (typeof capacityReason === 'string' && capacityReason) {
-          sendCapacity({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason });
+          sendCapacity({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason, capacityOfferIds });
         }
       }
     }
@@ -81,23 +81,26 @@ async function forwardAttemptOutput(readable, observe, isPayload, forward) {
   if (pending.length) await forward(pending);
 }
 
-function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId,
+function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
   hostMemoryFloorKiB, hostDiskFloorBytes }, cliHomeDir, worker) {
   const execution = randomUUID();
+  // The launcher's Go-only check resolves the executable with command -v.
+  // Other requirements may hand scratch to external readiness probes.
+  const canReserveEmptyScratch = !admission.requiredTools || admission.requiredTools === 'go';
   const env = { ...process.env, HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1',
     HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1',
-    // External readiness probes may hand scratch to another process before admission.
-    HAPPIER_REMOTE_EXEC_EXACT_LAUNCH: admission.requiredTools ? '0' : '1' };
+    HAPPIER_REMOTE_EXEC_EXACT_LAUNCH: canReserveEmptyScratch ? '1' : '0' };
   if (hostMemoryFloorKiB !== undefined) env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB = String(hostMemoryFloorKiB);
   if (hostDiskFloorBytes !== undefined) env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = String(hostDiskFloorBytes);
   if (env.TMPDIR === env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete env.TMPDIR;
   delete env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+  const exactAdmission = { ...admission, capacityOfferId: capacityOfferId === attemptId ? attemptId : undefined };
   const child = spawn('bash', [custody, 'run', join(cliHomeDir, 'remote-exec', `${execution}.pid`), execution,
     launcher, '--heavyweight-admission', `--class=${admission.className}`, `--machine=${worker}`,
     '--no-wait', `--failure-id=${attemptId}`, `--arrived-at=${arrivedAt}`,
     ...(queueFirst ? ['--queue-first'] : []),
     ...(admission.requiredTools ? [`--required-tools=${admission.requiredTools}`] : []),
-    `--exact-admission=${JSON.stringify(admission)}`, `--capacity-watch-id=${capacityWatchId}`,
+    `--exact-admission=${JSON.stringify(exactAdmission)}`, `--capacity-watch-id=${capacityWatchId}`,
     ...(capacityHeadId ? [`--capacity-head-id=${capacityHeadId}`] : []),
     '--', process.execPath, entry, '--admitted', attemptId,
   ], { env, stdio: ['pipe', 'pipe', 'pipe'] });

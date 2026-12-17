@@ -555,7 +555,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     // has succeeded. The new broker uses resourceClass for the gate footprint.
     const diskClass = resourceClass === 'gate-entry-loads' ? 'validation' : resolveAdmissionDiskClass(className);
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
-      ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}) } : {}),
+      ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
+        ...(exactAdmission.capacityOfferId ? { capacityOfferId: exactAdmission.capacityOfferId } : {}) } : {}),
       ...(measurementKiB ? { compilerMemoryMeasurement: true } : compilerScopeBudget ? {
         compilerBudget: { reserveKiB: hostFloorKiB, scopeLimitKiB: compilerScopeBudget.scopeLimitKiB },
       } : {}),
@@ -1044,14 +1045,15 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
     finiteDirectVitest: isFiniteDirectVitestCommand(command) };
 }
 
-function readExactAdmission(encoded, { className, requiredTools }) {
+function readExactAdmission(encoded, { className, requiredTools, failureId, capacityWatchId }) {
   const facts = JSON.parse(encoded);
   const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
-    exactPreparationScope } = facts ?? {};
+    exactPreparationScope, capacityOfferId } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
     || typeof component !== 'string' || !component || isAbsolute(component) || component.split('/').includes('..')
     || typeof entry !== 'string' || (entry && !entry.split(' ').every(isSafeIdentityToken))
     || (exactPreparationScope !== undefined && exactPreparationScope !== 'host-native')
+    || (capacityOfferId !== undefined && (!capacityWatchId || capacityOfferId !== failureId))
     || !Array.isArray(projects) || projects.length !== 1 || projects[0] !== '.'
     || !Number.isSafeInteger(cpuCost) || cpuCost < 1
     || !Array.isArray(judgment?.treeIds) || judgment.treeIds.length !== 1 || !GIT_TREE_ID.test(judgment.treeIds[0] ?? '')
@@ -1060,6 +1062,7 @@ function readExactAdmission(encoded, { className, requiredTools }) {
     throw new Error('Invalid exact admission envelope');
   }
   return { component, entry, projects, cpuCost, measureCompilerMemory, explicitVitestArg, finiteDirectVitest, exactPreparationScope,
+    ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
     judgment: { treeIds: judgment.treeIds, commandDigest: judgment.commandDigest } };
 }
 
@@ -1352,7 +1355,8 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
       || value('judged-trees') !== undefined || measureFullCoherenceMemory || measureCompilerMemory) {
       throw new Error('Invalid exact admission invocation');
     }
-    exactAdmission = readExactAdmission(exactEnvelope, { className: value('class'), requiredTools: value('required-tools') });
+    exactAdmission = readExactAdmission(exactEnvelope, { className: value('class'), requiredTools: value('required-tools'),
+      failureId, capacityWatchId });
   }
   process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation,
     exactAdmission, capacityWatchId, capacityHeadId, exactPreparationScope,

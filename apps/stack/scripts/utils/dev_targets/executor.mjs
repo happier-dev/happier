@@ -221,8 +221,13 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     if (capacityWatchId && frame?.capacityWatchId === capacityWatchId
       && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence > 0) {
       if (frame.kind === 'edge' && typeof frame.capacityReason === 'string' && frame.capacityReason) {
+        const { capacityOfferIds } = frame;
+        const offerIds = Array.isArray(capacityOfferIds) && capacityOfferIds.length > 0
+          && capacityOfferIds.every(id => typeof id === 'string' && id)
+          ? new Set(capacityOfferIds) : undefined;
         observeIo(frame);
-        onCapacity?.({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason: frame.capacityReason });
+        onCapacity?.({ kind: 'edge', capacityWatchId, capacityWatchSequence, capacityReason: frame.capacityReason,
+          ...(offerIds ? { offerIds } : {}) });
         return;
       }
       if (frame.kind === 'offer-retired' && typeof frame.retiredOfferSlotId === 'string' && frame.retiredOfferSlotId) {
@@ -320,7 +325,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
         send({ kind: 'drop-capacity-head', capacityWatchId, capacityHeadId });
       }
     },
-    async attempt({ attemptId, admission, arrivedAt, queueFirst, capacityHeadId, signal: attemptSignal,
+    async attempt({ attemptId, admission, arrivedAt, queueFirst, capacityHeadId, capacityOfferId, signal: attemptSignal,
       floors = { hostMemoryFloorKiB, hostDiskFloorBytes }, onGrant, preparePayload, onOutput }) {
       const offeredWatchId = capacityWatchId;
       const cancelled = Promise.withResolvers();
@@ -345,7 +350,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       };
       attempts.set(attemptId, attempt);
       try {
-        send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId,
+        send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
           hostMemoryFloorKiB: floors.hostMemoryFloorKiB, hostDiskFloorBytes: floors.hostDiskFloorBytes });
         attemptSignal?.addEventListener('abort', attempt.cancel, { once: true });
         if (attemptSignal?.aborted) attempt.cancel();

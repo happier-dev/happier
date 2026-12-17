@@ -80,10 +80,20 @@ function createExactPendingQueue(onIdle) {
     head.session.dropCapacityHead({ watchId: head.watchId, capacityHeadId: head.id });
   }
 
+  function dropParkedOffers(call) {
+    const head = call.capacityHead;
+    for (const [worker, { result, wait }] of call.declines) {
+      if (!wait?.offerId || (head?.worker === worker && head.watchId === wait.watchId && result.capacityHeadHeld)) continue;
+      worker.session?.dropCapacityHead({ watchId: wait.watchId, capacityHeadId: wait.offerId });
+    }
+    call.declines.clear();
+  }
+
   function detach(call) {
     if (call.closed) return;
     call.closed = true;
     calls.delete(call.id);
+    dropParkedOffers(call);
     // An in-flight nominee may still retain the head. Settle its custody before dropping.
     if (call.attempt?.capacityHead !== call.capacityHead) dropCapacityHead(call);
     if (call.attempt) {
@@ -131,10 +141,14 @@ function createExactPendingQueue(onIdle) {
     if (event.kind === 'offer-retired') return `offer:${event.retiredOfferSlotId}`;
   }
 
+  function coversCapacityOffer(edge, offerId) {
+    return !edge.offerIds || edge.offerIds.has(offerId);
+  }
+
   function matchesCapacityEdge(wait, edge) {
     if (!wait || wait.watchId !== edge.capacityWatchId || !(edge.capacityWatchSequence > wait.sequence)) return false;
     return edge.kind === 'offer-retired' ? edge.retiredOfferSlotId === wait.blockingOfferSlotId
-      : edge.capacityReason === wait.capacityReason;
+      : edge.capacityReason === wait.capacityReason && coversCapacityOffer(edge, wait.offerId);
   }
 
   function observeCapacity(worker, event) {
@@ -156,7 +170,8 @@ function createExactPendingQueue(onIdle) {
     if (!key) return;
     // The broker arms the bound when it refuses, before the exact child and its
     // custody settle. Retain the edge through retirement of this exact offer.
-    worker.selecting?.capacityEvents?.set(key, event);
+    const selecting = worker.selecting;
+    if (selecting?.capacityEvents && coversCapacityOffer(event, selecting.id)) selecting.capacityEvents.set(key, event);
     let affected = false;
     for (const call of worker.calls) {
       if (!matchesCapacityEdge(call.declines.get(worker)?.wait, event)) continue;
@@ -236,11 +251,12 @@ function createExactPendingQueue(onIdle) {
 
   async function runAttempt(worker, call, attempt) {
     const session = worker.session;
+    const watchId = worker.watchId;
+    let offered = false;
     const publish = event => {
       if (!call.closed) send(call.socket, { ...event, attemptId: attempt.id });
     };
     try {
-      const watchId = worker.watchId;
       publish({ state: 'offer', worker: worker.endpoint.name });
       if (!await attempt.accepted.promise || call.closed) return;
       attempt.capacityEvents = new Map();
@@ -257,10 +273,12 @@ function createExactPendingQueue(onIdle) {
         if (!existing || (existing.session === session && existing.watchId === watchId)) {
           attempt.capacityHead = call.capacityHead ??= { worker, session, watchId, id: `${call.id}:${call.phase}` };
         }
-        result = await session.attempt({ attemptId: attempt.id, admission: call.admission,
+        offered = true;
+        result = await session.attempt({ attemptId: attempt.id, capacityOfferId: attempt.id, admission: call.admission,
           arrivedAt: call.arrivedAt, queueFirst: call.queueFirst, signal: attempt.stop.signal,
           capacityHeadId: attempt.capacityHead?.id, floors: call.workers.get(worker),
           onGrant(facts) {
+            dropParkedOffers(call);
             if (attempt.capacityHead === call.capacityHead) call.capacityHead = undefined;
             else dropCapacityHead(call);
             attempt.granted = true;
@@ -289,6 +307,7 @@ function createExactPendingQueue(onIdle) {
         const wait = armed || staleWatch || detachedBeforeOffer ? {
           watchId, sequence: result.capacityWatchSequence,
           capacityReason: result.capacityReason, blockingOfferSlotId: result.blockingOfferSlotId,
+          offerId: armed ? attempt.id : undefined,
         } : undefined;
         const passedWhileRetiring = armed && [...attempt.capacityEvents.values()].some(edge => matchesCapacityEdge(wait, edge));
         if (wait && (watchId !== worker.watchId || passedWhileRetiring)) call.declines.delete(worker);
@@ -307,6 +326,11 @@ function createExactPendingQueue(onIdle) {
       } });
     } finally {
       if (call.closed && call.capacityHead === attempt.capacityHead) dropCapacityHead(call);
+      // The scope settles after the native child exits. Its refusal can still
+      // arm the broker after the caller cancelled.
+      if (call.closed && offered && !attempt.granted) {
+        session.dropCapacityHead({ watchId, capacityHeadId: attempt.id });
+      }
       releaseSelection(worker, attempt);
     }
   }

@@ -6356,6 +6356,56 @@ test('one memory edge retires the old pass before another first-fit pass rearms'
   assert.equal((await watch.next()).capacityChanged, undefined, 'covered refusals cannot outlive their delivered pass');
 });
 
+test('a mixed capacity wake retains live offers and cancels one even when arrivals are identical', { ...linux, timeout: 5000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  let availableMemoryKiB = 20;
+  const { root, broker } = await fixture(t, { cpuCores: 1,
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }) });
+  const scoped = await request(root, { kind: 'watch', capacity: true });
+  const legacy = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => { scoped.socket.destroy(); legacy.socket.destroy(); });
+  const { capacityWatchId } = await scoped.next();
+  const legacyId = (await legacy.next()).capacityWatchId;
+  const arrivedAt = Date.now();
+  const attempt = async (floor, id, capacityOfferId) => (await acquire(root, floor, t, {
+    noWait: true, capacityWatchId: id, arrivedAt, capacityOfferId,
+  })).next();
+
+  for (const [floor, id] of [[30, 'small-a'], [30, 'small-b'], [65, 'cancelled'], [65, 'large']]) {
+    const refusal = await attempt(floor, capacityWatchId, id);
+    assert.equal(refusal.capacityReason, 'memory');
+    assert.equal(refusal.capacityWatchSequence, 0);
+  }
+  assert.equal((await attempt(30, legacyId)).capacityReason, 'memory');
+
+  availableMemoryKiB = 50;
+  await clock.tick();
+  const first = await scoped.next();
+  assert.deepEqual(first.capacityOfferIds, ['small-a', 'small-b']);
+  assert.equal(first.capacityWatchSequence, 1);
+  const old = await legacy.next();
+  assert.equal(old.capacityReason, 'memory');
+  assert.equal(old.capacityOfferIds, undefined);
+  assert.equal(old.capacityWatchSequence, 1);
+
+  const holder = await (await acquire(root, 1, t, { cpuCost: 1 })).admit();
+  const barrier = await (await acquire(root, 30, t, { cpuCost: 1, noWait: true, queueFirst: true, capacityWatchId,
+    capacityHeadId: 'protected-barrier' })).next();
+  assert.equal(barrier.reason, 'HSTACK_CPU_BUSY');
+  assert.equal(barrier.capacityHeadHeld, true);
+  assert.equal(broker.status().waitingCount, 1);
+  const drop = capacityHeadId => JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId }) + '\n';
+  scoped.socket.write(drop('cancelled') + drop('protected-barrier'));
+  // Both withdrawals share a socket. The protected head disappearing proves
+  // the earlier observation withdrawal was processed before free memory rises.
+  while (broker.status().waitingCount !== 0) await new Promise(resolve => setImmediate(resolve));
+  availableMemoryKiB = 100;
+  await holder.release();
+  const second = await scoped.next();
+  assert.deepEqual(second.capacityOfferIds, ['large'], 'the remaining same-arrival offer wakes without being resubmitted');
+  assert.equal(second.capacityWatchSequence, 2);
+});
+
 test('a typecheck declaring its own class cannot reserve more than half of host memory', linux, async t => {
   const gib = 1024 * 1024;
   const { root } = await fixture(t, {
