@@ -20,7 +20,9 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { Modal } from '@/modal';
 import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfirmExperimentalProviderModel';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
-import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
+import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 
@@ -29,6 +31,9 @@ type ProjectionGroups = NonNullable<
 >['groups'];
 
 const EMPTY_GROUPS: ProjectionGroups = [];
+const selectModelVisibility = (snapshot: ProviderCatalogSnapshot | null) =>
+  snapshot?.data?.modelVisibilityByRef ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1.modelVisibilityByRef;
+
 
 type TeamModelChoiceProps = Pick<SessionModelPickerProps, 'teamCredentialResources' | 'teamCredentialDisplayNames' | 'teamNameById' | 'homeNameByTeamId'
   | 'teamCredentialResourceStatusByKey' | 'selectedTeamCredentialModel' | 'onSelectTeamCredentialModel' | 'experimentalConfirmation' | 'probe'>;
@@ -172,7 +177,9 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
     capabilityServerId: params.serverId ?? '',
     enabled: demanded && enabled && params.agentId !== null && backendTarget !== null && params.machineId !== null,
   });
-  const providerSettings = useProviderSettingsForServer(params.serverId);
+  const modelVisibilityByRef = useProviderCatalogForServer(params.serverId, selectModelVisibility, {
+    enabled: demanded && enabled && providersEnabled,
+  });
   const projection = useProviderModelProjection({
     enabled: providersEnabled && enabled,
     open: demanded,
@@ -196,10 +203,10 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
   [params.clearOptionDescription, params.clearOptionLabel]);
   const hiddenNativeModelKeys = React.useMemo(
     () =>
-      hiddenModelVisibilityKeys(providerSettings, {
+      hiddenModelVisibilityKeys({ modelVisibilityByRef }, {
         providersFeatureEnabled: providersEnabled,
       }),
-    [providersEnabled, providerSettings],
+    [providersEnabled, modelVisibilityByRef],
   );
   const providerGroups = providersEnabled
     ? (projection.data?.groups ?? EMPTY_GROUPS)

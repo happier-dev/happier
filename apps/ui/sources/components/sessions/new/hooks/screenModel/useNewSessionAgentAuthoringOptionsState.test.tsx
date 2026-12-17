@@ -143,11 +143,13 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         try {
             expect(hook.getCurrent().teamCredentialModel).toEqual(selection);
             expect(hook.getCurrent().teamCredentialModelRequirement.visibilityConsent).toEqual({ resource, selection });
+            const selectedModel = hook.getCurrent().teamCredentialModel;
             await hook.rerender({ ...input, teamCredentialAccess: { primaryTeamId: 'team-a', access: { grants: [{
                 subject: { kind: 'team', teamId: 'team-a' }, accessLevel: 'view', canApprovePermissions: false,
             }] } } });
             expect(hook.getCurrent().teamCredentialModelRequirement.visibilityConsent).toBeUndefined();
             expect(hook.getCurrent().modelSelectionForPersistence).toBeUndefined();
+            expect(hook.getCurrent().teamCredentialModel).toBe(selectedModel);
         } finally { await hook.unmount(); }
     });
 

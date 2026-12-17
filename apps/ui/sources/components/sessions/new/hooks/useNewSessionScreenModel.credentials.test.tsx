@@ -22,6 +22,7 @@ import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } fro
 import { type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { storage } from '@/sync/domains/state/storage';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
+import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -925,6 +926,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         actionDefault?: NewSessionDraft['actionDefault'];
         actionsSettings?: import('@happier-dev/protocol/actions/actionSettings').ActionsSettingsV1;
         credentials?: import('@/auth/storage/tokenStorage').AuthCredentials;
+        mutableSettings?: boolean;
+        providersEnabled?: boolean;
         externalActionRequest?: (request: URL, init?: RequestInit) => Promise<Response | null>;
     }>) {
         await prepareSessionDraftPersistenceStorage();
@@ -978,7 +981,20 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             rows: input.profile ? [{ id: profileId, revision: 1, content: { t: 'plain', v: profileRecord } }] : [],
             complete: true, nextCursor: null, referenceGuardRevision: 1, transferControl: transfer, diagnostics: [],
         });
-        const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
+        const features = buildServerFeaturesResponse();
+        if (input.providersEnabled) features.features.providers.enabled = true;
+        const serverUrl = `https://${accountId}.test`;
+        const settingsSnapshot = { version: 1, content: { t: 'plain' as const, v: {
+            useProfiles: input.profilesPresentationEnabled ?? Boolean(input.profile || input.rememberedProfile),
+            useEnhancedSessionWizard: false,
+            lastUsedAgent: 'claude',
+            lastUsedBackendTarget: input.target,
+            ...(input.actionsSettings ? { actionsSettingsV1: input.actionsSettings } : {}),
+        } } };
+        const settingsHttp = input.mutableSettings ? createAccountSettingsHttpBoundary({
+            serverUrl, initialAccounts: [{ accountId, snapshot: settingsSnapshot }],
+        }) : undefined;
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId,
             credentials: input.credentials,
             serverIdentityId: input.serverIdentityId,
             prepareHome: input.prepareHome,
@@ -991,11 +1007,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 if (path === '/v2/account/settings' && init?.method === 'POST') accountSettingsWrites += 1;
                 const machineRead = createPlainMachineReadHttpResponseFixture(path, init, accountId, machine);
                 if (machineRead) return machineRead;
-                if (path === '/v1/features') return Response.json(buildServerFeaturesResponse());
-                if (path === '/v2/account/settings') return Response.json({ version: 1,
-                    content: { t: 'plain', v: { useProfiles: input.profilesPresentationEnabled ?? Boolean(input.profile || input.rememberedProfile), useEnhancedSessionWizard: false,
-                        lastUsedAgent: 'claude', lastUsedBackendTarget: input.target,
-                        ...(input.actionsSettings ? { actionsSettingsV1: input.actionsSettings } : {}) } } });
+                if (path === '/v1/features' || (input.providersEnabled && path === '/v1/features/authenticated')) return Response.json(features);
+                if (path === '/v2/account/settings') return settingsHttp?.handle(request, init) ?? Response.json(settingsSnapshot);
                 if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
                     if (acpPhase === 'loading') await acpRead.promise;
                     if (acpPhase === 'unavailable') return Response.json({ error: 'unavailable' }, { status: 503 });
@@ -1106,6 +1119,50 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             },
         };
     }
+
+    it('keeps projected Agent options across unrelated launcher renders and updates favorite actions', async () => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'picker-reprojection', target: bundledTarget, includeCodex: true, mutableSettings: true, providersEnabled: true });
+        const builds = vi.spyOn(await import('./screenModel/buildNewSessionAgentPickerOptions'), 'buildNewSessionAgentPickerOptions');
+        let launcherRenders = 0;
+        const hook = await renderHook(() => {
+            launcherRenders++;
+            return useNewSessionScreenModel({ draftId: fixture.draftId });
+        });
+        const options = () => {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple' || !model.simpleProps.agentPickerOptions?.length) throw new Error('Expected mounted Agent options');
+            return model.simpleProps.agentPickerOptions;
+        };
+        try {
+            await vi.waitFor(() => expect(options().some(option => option.railAction?.selected === false)).toBe(true));
+            await flushHookEffects();
+            const before = options();
+            const rendersBefore = launcherRenders;
+            const buildsBefore = builds.mock.calls.length;
+            const baseline = builds.mock.calls[buildsBefore - 1]?.[0];
+            expect(baseline?.providerProjection?.status).toBe('pending');
+            for (let render = 0; render < 3; render++) await hook.rerender();
+            const newBuilds = builds.mock.calls.slice(buildsBefore);
+            const unrelatedBuilds = newBuilds.length;
+            const afterUnrelated = options();
+            const projectionChanges = newBuilds.filter(([next]) => next.providerProjection !== baseline?.providerProjection).length;
+            console.info(`[launcher picker] builds=${unrelatedBuilds} across ${launcherRenders - rendersBefore} rerenders, projectionChanges=${projectionChanges}`);
+            expect(launcherRenders - rendersBefore).toBeGreaterThanOrEqual(3);
+            expect(unrelatedBuilds).toBe(0);
+            expect(afterUnrelated).toBe(before);
+            const candidate = afterUnrelated.find(option => option.railAction?.selected === false);
+            if (!candidate) throw new Error('Expected an unfavorited Agent');
+            const favoriteAction = () => {
+                const action = options().find(option => option.id === candidate.id)?.railAction;
+                if (!action) throw new Error('Expected a favorite action');
+                return action;
+            };
+            await act(async () => { favoriteAction().onPress(); });
+            await vi.waitFor(() => expect(favoriteAction().selected).toBe(true));
+            await act(async () => { favoriteAction().onPress(); });
+            await vi.waitFor(() => expect(favoriteAction().selected).toBe(false));
+        } finally { await hook.unmount(); builds.mockRestore(); }
+    });
 
     it('projects pushed Team model defaults into New Session while explicit choices stay local', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'managed-defaults', target: bundledTarget, seedDraft: false });

@@ -15,7 +15,7 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import { sessionModelSelectionKey, type SessionModelPickerOptionValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { modelProjectionScopeKey } from './modelProjectionScopeKey';
 import { useProviderModelQueryRetention } from './useProviderModelQueryRetention';
-import { beginProviderModelProjectionRead, getProviderCatalogSnapshot, getProviderModelProjectionSnapshot, subscribeProviderModelProjectionSnapshot, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { beginProviderModelProjectionRead, getProviderCatalogSnapshot, getProviderModelProjectionSnapshot, readProviderCatalogSourceProjectionInput, subscribeProviderModelProjectionSnapshot, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -90,7 +90,11 @@ export function useProviderModelProjection(input: Readonly<{
     const generation = React.useRef(0);
     const pendingRead = React.useRef<AbortController | null>(null);
     const active = input.active !== false && input.open !== false;
-    const catalogContent = useProviderCatalogSelection(selectCatalogContent, binding?.scope ?? null, {
+    const sourceConnectionId = input.sourceConnectionId;
+    const selectCatalogContentForQuery = React.useCallback((snapshot: ProviderCatalogSnapshot | null) =>
+        sourceConnectionId ? readProviderCatalogSourceProjectionInput(snapshot?.scope, sourceConnectionId)
+            : selectCatalogContent(snapshot), [sourceConnectionId]);
+    const catalogContent = useProviderCatalogSelection(selectCatalogContentForQuery, binding?.scope ?? null, {
         enabled: scopeEnabled && active && ready,
     });
     const readKey = React.useMemo(() => ({ catalogContent, upstream: input.readOnOpenKey }), [catalogContent, input.readOnOpenKey]);
@@ -255,9 +259,9 @@ export function useProviderModelProjection(input: Readonly<{
     const refreshWithResult = React.useCallback((forceRefresh: boolean = true) => {
         const result = startRead(forceRefresh);
         latestRead.current = { scopeKey, result, upstream: readKeyRef.current.upstream,
-            content: selectCatalogContent(getProviderCatalogSnapshot(binding?.scope ?? null)) };
+            content: selectCatalogContentForQuery(getProviderCatalogSnapshot(binding?.scope ?? null)) };
         return result;
-    }, [binding, scopeKey, startRead]);
+    }, [binding, scopeKey, selectCatalogContentForQuery, startRead]);
 
     const refresh = React.useCallback(async (): Promise<void> => {
         await refreshWithResult();
@@ -289,10 +293,10 @@ export function useProviderModelProjection(input: Readonly<{
         }, () => { if (!pendingRead.current) void refreshWithResult(false); });
     }, [binding, error?.code, active, input.machineId, refreshWithResult, scopeEnabled]);
 
-    return {
+    return React.useMemo(() => ({
         data, error,
         refreshFailures: data?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
         loading, status, refresh, refreshWithResult,
         pendingApproval,
-    };
+    }), [data, error, loading, status, refresh, refreshWithResult, pendingApproval]);
 }

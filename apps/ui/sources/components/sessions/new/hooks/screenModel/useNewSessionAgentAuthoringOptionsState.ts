@@ -6,7 +6,7 @@ import { coerceNewSessionModelMode } from '@/components/sessions/new/hooks/newSe
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import { buildAcpConfigOptionOverridesV1, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { SessionCapabilitySelectionV1Schema, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { projectSessionModelRefToExecutionModelSelection, SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -302,7 +302,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     ]);
     const [currentModelState, setModelState, modelAuthored] = useTargetScopedAuthoringState(currentBackendTargetKey, resolvedModelState);
     const explicitTeam = params.explicitTeamCredentialModel;
-    const explicitTeamSelection: SessionModelSelectionV2 | undefined = explicitTeam
+    const explicitTeamSelection = React.useMemo<SessionModelSelectionV2 | undefined>(() => explicitTeam
         && explicitTeam.agentTargetKey === effectiveModelTargetKey
         && (!modelAuthored || (currentModelState.modelSelection && (currentModelState.modelSelection.v === 2 ? currentModelState.modelSelection.ref.source === 'native' : currentModelState.modelSelection.ref.providerConnectionId === null)
             && currentModelState.modelMode === explicitTeam.modelId))
@@ -311,7 +311,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
             expectedResourceRevision: explicitTeam.expectedResourceRevision, deliveryMode: explicitTeam.deliveryMode,
             agentTargetKey: effectiveModelTargetKey, modelId: explicitTeam.modelId,
             ...(explicitTeam.nativeDelivery ? { nativeDelivery: explicitTeam.nativeDelivery } : {}),
-        } } : undefined;
+        } } : undefined, [explicitTeam, effectiveModelTargetKey, modelAuthored, currentModelState.modelSelection, currentModelState.modelMode]);
     const hasExplicitModel = modelAuthored || explicitTeamSelection !== undefined
         || targetScopedTempAuthoringDraft?.modelSelection !== undefined
         || typeof targetScopedTempAuthoringDraft?.modelId === 'string'
@@ -343,12 +343,9 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
             : currentModelState.modelSelection;
     const modelMode = managedModel?.ref.modelId ?? currentModelState.modelMode;
     const teamRef = modelSelectionV2?.ref.source === 'team_resource' ? modelSelectionV2.ref : null;
-    const teamCredentialModel: TeamCredentialProviderModelSelectionV1 | null = teamRef ? {
-        kind: 'team_credential_provider_model', teamId: teamRef.teamId, resourceId: teamRef.resourceId,
-        expectedResourceRevision: teamRef.expectedResourceRevision, deliveryMode: teamRef.deliveryMode,
-        agentTargetKey: teamRef.agentTargetKey, modelId: teamRef.modelId,
-        ...(teamRef.nativeDelivery ? { nativeDelivery: teamRef.nativeDelivery } : {}),
-    } : null;
+    const teamCredentialModel = React.useMemo(() => teamRef
+        ? projectSessionModelRefToExecutionModelSelection(teamRef).teamCredentialModel ?? null
+        : null, [teamRef]);
     const teamCredentialModelRequirement = resolveNewSessionTeamModelRequirement({
         selection: teamCredentialModel,
         catalog: params.teamCredentialCatalog,

@@ -79,6 +79,46 @@ beforeEach(async () => {
 });
 
 describe('useProviderModelProjection', () => {
+    it('does not reproject an open exact source after a different connection changes', async () => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const source = ProviderConnectionIdSchema.parse('pc_a');
+        const other = ProviderConnectionIdSchema.parse('pc_b');
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Acme',
+            baseUrl: 'https://models.example/v1', requiresApiKey: false });
+        const connections = [source, other].map(id => ({
+            v: 1 as const, id, source: { kind: 'custom' as const, template }, role: 'named' as const,
+            displayName: id, displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1,
+        }));
+        let edited = other;
+        let revision = 1;
+        const scope = await account.restore({ waivedActions: ['providers.models.refresh'], httpAnswers: {
+            [PROVIDER_CONNECTIONS_ROWS_ROUTE_V1]: { select: () => ({ body: { status: 'present', revision,
+                content: { t: 'plain', v: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: connections.map(connection =>
+                    ((revision > 1 && connection.id === other) || (revision > 2 && edited === connection.id)) ? { ...connection, displayName: 'Renamed', revision: 2 } : connection) } },
+            } }) },
+        } });
+        describeProviderModels.mockImplementation(async () => projection([source]));
+        const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a',
+            serverId: scope.serverId, agentTargetKey, sourceConnectionId: source }));
+        await vi.waitFor(() => {
+            expect(getProviderCatalogSnapshot(scope)?.revision).toBe(1);
+            expect(hook.getCurrent().data?.groups[0]?.connectionId).toBe(source);
+        });
+        const initialReadCount = projectionRequests.length;
+        const publishEdit = async () => {
+            revision++;
+            const rowId = PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1;
+            await act(async () => publishHomeAccountChange(scope.serverId, [rowId], { entityRevisions: { [rowId]: revision } }));
+            await vi.waitFor(() => expect(getProviderCatalogSnapshot(scope)?.revision).toBe(revision));
+            await flushHookEffects();
+        };
+        await publishEdit();
+        expect(projectionRequests).toHaveLength(initialReadCount);
+        edited = source;
+        await publishEdit();
+        await vi.waitFor(() => expect(projectionRequests).toHaveLength(initialReadCount + 1));
+    });
+
     it('withdraws a manual-only model after the bound Home publishes the catalog removal', async () => {
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const connectionId = ProviderConnectionIdSchema.parse('pc_a');
@@ -691,10 +731,16 @@ describe('useProviderModelProjection', () => {
             agentTargetKey: 'agent:happier.agent.codex/codex',
         }), { initialProps: { active: false } });
         await flushHookEffects();
+        const closed = rendered.getCurrent();
+        await rendered.rerender({ active: false });
+        expect(rendered.getCurrent()).toBe(closed);
         expect(describeProviderModels).toHaveBeenCalledTimes(0);
         await rendered.rerender({ active: true });
         await flushHookEffects();
         expect(describeProviderModels).toHaveBeenCalledTimes(1);
+        const opened = rendered.getCurrent();
+        await rendered.rerender({ active: true });
+        expect(rendered.getCurrent()).toBe(opened);
         const data = rendered.getCurrent().data;
         expect(data?.groups[0]?.connectionId).toBe('pc_a');
         const refresh = rendered.getCurrent().refresh;

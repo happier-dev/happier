@@ -99,6 +99,10 @@ export function readProviderCatalogConnection(scope: ServerAccountScope | null |
     connectionId: string): ReturnType<ProviderCatalogReferences['connection']> {
     return scope ? references.connection(serverAccountScopeKeySuffix(scope), connectionId) : null;
 }
+export function readProviderCatalogSourceProjectionInput(scope: ServerAccountScope | null | undefined,
+    connectionId: string): ReturnType<ProviderCatalogReferences['sourceProjectionInput']> {
+    return scope ? references.sourceProjectionInput(serverAccountScopeKeySuffix(scope), connectionId) : null;
+}
 export function readProviderCatalogModel(scope: ServerAccountScope | null | undefined,
     connectionId: string, modelId: string): ReturnType<ProviderCatalogReferences['model']> {
     return scope ? references.model(serverAccountScopeKeySuffix(scope), connectionId, modelId) : null;

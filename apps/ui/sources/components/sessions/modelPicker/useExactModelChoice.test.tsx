@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -45,6 +45,30 @@ const projection = DaemonProviderModelProjectionResponseV1Schema.parse({ status:
         }] })], currentSelectionRecovery: null });
 
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
+
+it('leaves the Provider catalog idle until the exact picker is presented', async () => {
+    rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
+    installBundledProviderDeclarationsRpcBoundary(rpc);
+    const { serverId } = await account.restore({ catalog, waivedActions: ['providers.models.refresh'] });
+    rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, () => projection);
+    const catalogReads = () => account.home.requests.filter(request => request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+    const beforeMount = catalogReads();
+    let open!: () => void;
+    function Host() {
+        const choice = useExactModelChoice({ agentTargetKey, agentId: null, machineId, serverId,
+            selected: null, title: 'Model', fallbackLabel: 'Choose' });
+        open = () => choice.open(() => {});
+        return null;
+    }
+    const screen = await renderScreen(<ModalProvider><Host /></ModalProvider>);
+    await flushHookEffects();
+    expect(catalogReads() - beforeMount).toBe(0);
+    await act(async () => { open(); });
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(optionTestId)).not.toBeNull();
+        expect(catalogReads() - beforeMount).toBe(1);
+    });
+});
 
 it.each([
     { surface: 'dialog', native: false }, { surface: 'inline', native: false },
