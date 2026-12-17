@@ -1207,7 +1207,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             });
 
             // E2EE online/offline and cross-person placement use the real dispatcher
-            // in registerRemoteMcpRoutes.integration.spec.ts, rather than this stub.
+            // in registerRemoteMcpRoutes.composed.integration.spec.ts.
 
             // 4. HTTP API: POST /v1/actions/:actionId for workflow.run.start, artifact.folders.list, ui.side_chat.list, actions.policy.get
             for (const [actionId, input] of [
