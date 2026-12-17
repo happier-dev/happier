@@ -43,6 +43,7 @@ import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } 
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS, isTypeScriptCompilationClass } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { resolveReleasedSpawn } from '../../apps/stack/scripts/utils/proc/released_spawn.mjs';
 import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock,
@@ -3673,15 +3674,20 @@ function activeHeadFollower(state, mode) {
 function spawnRollingModes(repo, env, state, modes) {
   const ready = modes.filter(mode => !activeHeadFollower(state, mode));
   if (!ready.length) return;
+  const start = resolveReleasedSpawn();
   mkdirSync(join(state, 'runs'), { recursive: true });
   const descriptor = openSync(join(state, 'runs', 'rolling.log'), 'a');
   try {
     for (const mode of ready) {
       const args = [fileURLToPath(import.meta.url), mode];
       if (mode === '--rolling') args.push('--follow');
-      spawn(process.execPath, args, {
-        cwd: repo, env, detached: true, stdio: ['ignore', descriptor, descriptor],
-      }).unref();
+      // A transient publisher can exit before systemd moves the child to its
+      // own scope. Keep only the startup channel open until Node is running.
+      const stdio = ['ignore', descriptor, descriptor];
+      if (start !== spawn) stdio.push('ipc');
+      const child = start(process.execPath, args, { cwd: repo, env, detached: true, stdio });
+      child.channel?.ref();
+      child.unref();
     }
   } finally {
     closeSync(descriptor);
@@ -5062,6 +5068,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  if (process.connected && process.argv[2]?.startsWith('--rolling')) process.disconnect();
   try {
     process.exitCode = await commitPackageTypecheckMain(process.argv.slice(2));
   } catch (error) {

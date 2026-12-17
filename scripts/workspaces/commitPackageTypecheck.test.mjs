@@ -4086,6 +4086,68 @@ test('identical broad findings share evidence while each exact HEAD keeps its ve
   assert.deepEqual(JSON.parse(readFileSync(join(state, 'broad-checks', evidence[0]), 'utf8')), [['Export scan', [exportKey]]]);
 });
 
+test('a transient publisher can exit before the rolling generated checkpoint advances', {
+  skip: process.platform !== 'linux' || process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1', timeout: 15_000,
+}, async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'rolling-service-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-qb', 'v0.3');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'base');
+  await mkdir(join(repo, 'scripts/workspaces'), { recursive: true });
+  const gate = 'scripts/workspaces/commitGate.mjs';
+  await writeFile(join(repo, gate), 'export const supportsRollingGeneratedOutputs = true;');
+  git('add', '--', gate);
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+  const state = join(repo, '.git/state');
+  await mkdir(state);
+  const events = watch(state, { signal: t.signal });
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const submit = spawn('systemd-run', ['--user', '--wait', '--pipe', '--quiet', '--collect', '--expand-environment=no',
+    '--property=KillMode=control-group', '--working-directory=' + repo, '--setenv=HAPPIER_COMMIT_TYPECHECK_DIR=' + state,
+    '--', process.execPath, entry, '--kick'], { stdio: 'inherit', signal: t.signal });
+  assert.deepEqual(await once(submit, 'close'), [0, null]);
+  const checkpoints = ['generated-outputs', 'changed-tests'].map(lane => join(state, 'rolling-head-' + lane));
+  try {
+    while (!checkpoints.every(path => existsSync(path))) await events.next();
+    for (const path of checkpoints) assert.equal(await readFile(path, 'utf8'), git('rev-parse', 'HEAD'));
+  } finally {
+    await events.return();
+  }
+});
+
+test('kick releases the generated writer from a publishing service that reaps its child processes', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { repo, commit } = await workspace(t);
+  const head = await commit('scripts/workspaces/commitGate.mjs', 'export const supportsRollingGeneratedOutputs = true;');
+  execFileSync('git', ['update-ref', 'refs/heads/v0.3', head], { cwd: repo });
+  execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/v0.3'], { cwd: repo });
+  const previous = process.env.INVOCATION_ID;
+  process.env.INVOCATION_ID = 'fixture';
+  const read = fs.readFileSync;
+  const exec = childProcess.execFileSync;
+  const cgroup = t.mock.method(fs, 'readFileSync', (file, ...args) => file === '/proc/self/cgroup'
+    ? '0::/user.slice/user-1000.slice/user@1000.service/app.slice/publish.service\n' : read(file, ...args));
+  const manager = t.mock.method(childProcess, 'execFileSync', (command, ...args) => command === 'systemctl'
+    ? 'Transient=yes\nExitType=main\nKillMode=control-group\n' : exec(command, ...args));
+  const released = [];
+  const start = t.mock.method(childProcess, 'spawn', (command, args) => {
+    if (command === 'systemd-run' && args.includes('--user') && args.includes('--scope')) released.push(args.at(-1));
+    return { unref() {} };
+  });
+  syncBuiltinESMExports();
+  try {
+    kickRollingHeadTypecheck({ repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/state') } });
+    assert.ok(released.includes('--rolling-generated'), 'the writer would die with its submitting service');
+  } finally {
+    if (previous === undefined) delete process.env.INVOCATION_ID;
+    else process.env.INVOCATION_ID = previous;
+    for (const mock of [start, manager, cgroup]) mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test('kick leaves a busy HEAD follower in charge and wakes it again after release', async t => {
   const { repo } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');
