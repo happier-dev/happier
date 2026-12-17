@@ -31,7 +31,8 @@ describe('project worker memory admission through the vitals sampler', () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  async function setup() {
+  async function setup(runAtMost: number | null = null) {
+    let policyReads = 0;
     // The OS reader is the system boundary; sampler, memory source and admission are real.
     const readers: MachineVitalsReader = { read: async (input) => {
       reads += 1;
@@ -52,10 +53,13 @@ describe('project worker memory admission through the vitals sampler', () => {
     let notifyMonitoring = () => {};
     const sampler = createMachineVitalsSampler({ readers, historyStore, monotonicMs: () => Date.now() - initialTime,
       readPolicy: () => policy, subscribeMonitoring: listener => { notifyMonitoring = listener; return () => {}; },
-      onTick: () => { void admission?.notifyChanged(); } });
+      onTick: () => { void admission?.notifyChanged('memory'); } });
     const source = createProjectWorkerMemorySource(() => sampler);
     admission = createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
-      readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: null }, metadataVersion: 1, source: 'stored' }),
+      readPolicy: async () => {
+        policyReads += 1;
+        return { status: 'ready', policy: { accepting: true, runAtMost }, metadataVersion: 1, source: 'stored' };
+      },
       ...source });
     await sampler.start();
     const advance = async (ms: number) => {
@@ -79,7 +83,8 @@ describe('project worker memory admission through the vitals sampler', () => {
         } };
       return admission!.execute(request);
     };
-    return { sampler, advance, started, finishers, queueWorker,
+    return { sampler, advance, started, finishers, queueWorker, policyReads: () => policyReads,
+      updateSlots: (slots: number) => { runAtMost = slots; return admission!.notifyChanged(); },
       turnMonitoringOff: () => { policy = { ...policy, monitoring: { ...policy.monitoring, mode: 'off' } }; notifyMonitoring(); },
     };
   }
@@ -131,6 +136,41 @@ describe('project worker memory admission through the vitals sampler', () => {
     } finally {
       controller.abort();
       finishers.forEach(finish => finish());
+      await sampler.stop();
+    }
+  });
+
+  it('does not reread policy on stable vitals ticks behind a held finite slot', async () => {
+    const { sampler, advance, started, finishers, queueWorker, policyReads, updateSlots } = await setup(1);
+    const cancel = new AbortController();
+    try {
+      const holder = queueWorker('holder', new AbortController().signal, 0);
+      await advance(0);
+      const next = queueWorker('next', new AbortController().signal);
+      const cancelled = queueWorker('cancelled', cancel.signal);
+      const afterRelease = queueWorker('after-release', new AbortController().signal);
+      await advance(0);
+      expect(started).toEqual(['holder']);
+      const beforeTicks = policyReads();
+      const beforeSamples = reads;
+      await advance(6_000);
+      expect(reads).toBeGreaterThan(beforeSamples);
+      expect(policyReads() - beforeTicks).toBe(0);
+      expect(started).toEqual(['holder']);
+
+      await updateSlots(2);
+      expect(started).toEqual(['holder', 'next']);
+      cancel.abort();
+      await expect(cancelled).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      finishers.shift()!();
+      await holder;
+      await advance(0);
+      expect(started).toEqual(['holder', 'next', 'after-release']);
+      finishers.splice(0).forEach(finish => finish());
+      await Promise.all([next, afterRelease]);
+    } finally {
+      cancel.abort();
+      finishers.splice(0).forEach(finish => finish());
       await sampler.stop();
     }
   });

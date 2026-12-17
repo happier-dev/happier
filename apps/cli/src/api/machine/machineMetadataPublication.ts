@@ -8,9 +8,10 @@ import type { MachineContentCodec } from './machineStoredContent';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { MachineUpdateMetadataResponseSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import { parseMachinePublishedMetadataV1, StoredMachinePublishedMetadataV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { MachineFinitePolicyFieldV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
 import { MachineServiceWatchesFieldV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
 
-export type MachineMetadataChange = Readonly<{ serviceWatchesChanged: boolean }>;
+export type MachineMetadataChange = Readonly<{ serviceWatchesChanged: boolean; finitePolicyChanged: boolean }>;
 
 /** Ingress has already admitted both values. Publish the changed field fact
  * once here, retaining unchanged watch identity across unrelated envelopes. */
@@ -20,9 +21,12 @@ export function projectMachineMetadataChange(previous: Machine['metadata'], next
   const serviceWatchesChanged = previous === null || next === null ? previous !== next
     : !MachineServiceWatchesFieldV1.equal(previous.serviceWatchesV1 ?? MachineServiceWatchesFieldV1.defaultValue(),
       next.serviceWatchesV1 ?? MachineServiceWatchesFieldV1.defaultValue());
+  const finitePolicyChanged = previous === null || next === null ? previous !== next
+    : !MachineFinitePolicyFieldV1.equal(previous.finitePolicyV1 ?? MachineFinitePolicyFieldV1.defaultValue(),
+      next.finitePolicyV1 ?? MachineFinitePolicyFieldV1.defaultValue());
   return { metadata: !serviceWatchesChanged && previous?.serviceWatchesV1 !== undefined && next?.serviceWatchesV1 !== undefined
     ? { ...next, serviceWatchesV1: previous.serviceWatchesV1 } : next,
-    change: { serviceWatchesChanged } satisfies MachineMetadataChange };
+    change: { serviceWatchesChanged, finitePolicyChanged } satisfies MachineMetadataChange };
 }
 
 export type MachineMetadataPublicationContext = Readonly<{

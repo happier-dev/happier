@@ -220,7 +220,6 @@ import { createDaemonWorkspaceSyncRuntimeCustody } from './startup/daemonWorkspa
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createProjectWorkerMemorySource } from '@/workspaces/execution/projectWorkerMemorySource';
 import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerAction';
-import { createAccountServerMachineFinitePolicyClient } from '@/api/machine/accountServerMachineFinitePolicyClient';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { readProjectFiniteIngressRefusal } from '@/workspaces/projectSetup/projectFiniteAction';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -960,7 +959,7 @@ export async function startDaemon(
         return snapshot?.status === 'ready' ? snapshot.policy : null;
       },
       subscribeMonitoring: listener => machineResourcesPolicy?.subscribeKey('monitoring', listener) ?? (() => {}),
-      onTick: () => { machineResourceSummary?.refresh(); daemonGuard?.refreshOnTick(); projectWorkerAdmission?.notifyChanged(); },
+      onTick: () => { machineResourceSummary?.refresh(); daemonGuard?.refreshOnTick(); void projectWorkerAdmission?.notifyChanged('memory'); },
     });
     const storageVitals = createDaemonStorageVitalsBindings(machineVitalsReader, machineVitals);
     homeTransportCancellation.signal.addEventListener('abort', storageVitals.close, { once: true });
@@ -4673,12 +4672,9 @@ export async function startDaemon(
               if (configuration.activeServerId !== finiteServerId) return refuse('installed_home_changed');
               return true;
             };
-            const policyClient = await createAccountServerMachineFinitePolicyClient({
-              machineId: registeredMachineId, credentials, get serverHttpBaseUrl() { return readDaemonHomeServerHttpBaseUrl(); },
-              isCredentialCurrent: async () => !admissionDrain.isFinalShutdown(),
-            });
-            const admission = createProjectWorkerAdmission({ machineId: registeredMachineId,
-              readPolicy: policyClient.get, admissionDrain,
+            const admission = createProjectWorkerAdmission({ machineId: registeredMachineId, admissionDrain,
+              readPolicy: async () => await isCurrent() && apiMachine
+                ? apiMachine.readProjectFinitePolicy(registeredMachineId) : { status: 'unavailable' },
               ...createProjectWorkerMemorySource(() => machineVitals),
             });
             projectWorkerAdmission = admission;
@@ -4811,9 +4807,9 @@ export async function startDaemon(
             return { ...runtime, createProjectFiniteRuntime, readProjectFiniteLoad };
           });
         },
-        onMachineMetadataChanged: () => {
+        onMachineMetadataChanged: change => {
           agentIsolationReadiness.notifyChanged();
-          projectWorkerAdmission?.notifyChanged();
+          if (change.finitePolicyChanged) void projectWorkerAdmission?.notifyChanged();
           void machineResourcesPolicy?.reload().catch(error => logger.debug('[DAEMON RUN] Resources policy refresh failed', error));
           void machineRoles?.reload().catch(error => logger.debug('[DAEMON RUN] Machine roles refresh failed', error));
         },
@@ -5180,6 +5176,7 @@ export async function startDaemon(
           await managedMachinePolicyRuntime?.stop();
           managedMachinePolicyRuntime = null;
           apiMachine = attemptedApiMachine;
+          void projectWorkerAdmission?.notifyChanged();
           attemptedApiMachine?.onConnectionStateChange(state => {
             if (state.phase !== 'online' || homeTransportCancellation.signal.aborted) return;
             void runtimeBootstrap.quotaAutomationStatus.then(async status => {

@@ -2547,6 +2547,10 @@ captures the SOURCE declaration and exact target, reserves before clean Workspac
 Sync preparation, then reviews copied TARGET definitions, setup and environment
 before final PTY admission. Queue acceptance is not execution or setup completion;
 copying, setup and running are observations of the same retained Action operation.
+Queued work uses the authenticated Machine socket's opened finite policy.
+A vitals sample rechecks a memory-blocked head when its observed capacity
+changes. Slot release, cancellation and finite policy changes wake the FIFO
+through their existing owners.
 Cancellation while queued can prove no launch. After preparation/process custody
 begins, uncertain cleanup retains that operation, output and reservation until the
 canonical owner proves settlement. Inspect and explicit Stop observe/control the

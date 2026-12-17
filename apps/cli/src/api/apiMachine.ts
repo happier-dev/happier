@@ -52,6 +52,7 @@ import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseR
 import { createMachineDaemonStatePublication, projectMachineDaemonRunningState } from './machine/machineDaemonStatePublication';
 import { projectMachineSetupAppliedObservation, projectMachineSetupUpdatesObservation } from './machine/machineSetupObservation';
 import { projectMachineMetadataChange, publishMachineMetadataOnce, publishMachineMetadataUpdate, readOpenedMachineMetadataSnapshot, type MachineMetadataChange } from './machine/machineMetadataPublication';
+import { getMachineFinitePolicyV1, type MachineFinitePolicyGetResultV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
 import { createApiMachineServicesBinding } from './machine/machineServicesBinding';
 import { machineServiceAdmissionFailure } from '@/daemon/local/services/launch/machineServiceFailure';
 import type { MachineServiceActionDirectTargetInvocation } from '@/session/actions/createCliActionDeps';
@@ -636,7 +637,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     /** The authenticated ApiClient owns published-key resolution and decoding. */
     loadMachine?: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<Machine | null>;
     /** Invalidate demanded consumers after opened metadata changes or its context retires. */
-    onMachineMetadataChanged?: () => void;
+    onMachineMetadataChanged?: (change: MachineMetadataChange) => void;
     /** Authorized finite-operation inspection reevaluates the incumbent admission queue. */
     onProjectOperationInspection?: Parameters<typeof createHostActionOperationRuntime>[0]['onInspection'];
     liveStreamCaptureRegistry?: import('@/daemon/peer/mediation/stream/captureRegistry').MachineLiveStreamCaptureRegistry;
@@ -6353,6 +6354,12 @@ export class ApiMachineClient {
         return readOpenedMachineMetadataSnapshot(this.machine, this.machineContentReady);
     }
 
+    readProjectFinitePolicy(machineId: string): Promise<MachineFinitePolicyGetResultV1> {
+        return machineId === this.machine.id
+            ? getMachineFinitePolicyV1(this.captureMachineMetadataFieldPort())
+            : Promise.resolve({ status: 'unavailable' });
+    }
+
     getMachineReachabilitySnapshot(): import('@happier-dev/protocol').MachineReachabilityObservationV1 | undefined {
         return this.machine.daemonState?.reachability;
     }
@@ -7280,7 +7287,7 @@ export class ApiMachineClient {
                     const metadata = projectMachinePublishedMetadataFromRowV1(this.machine.metadata, update.devcontainerChild);
                     if (metadata !== this.machine.metadata) {
                         this.machine.metadata = metadata;
-                        this.notifyMachineMetadataChanged({ serviceWatchesChanged: false });
+                        this.notifyMachineMetadataChanged({ serviceWatchesChanged: false, finitePolicyChanged: false });
                     }
                 }
 
@@ -7625,7 +7632,7 @@ export class ApiMachineClient {
     private notifyMachineMetadataChanged(change: MachineMetadataChange): void {
         this.machineServicesBinding?.notifyMetadataChanged(change);
         try {
-            this.lifecycleDependencies.onMachineMetadataChanged?.();
+            this.lifecycleDependencies.onMachineMetadataChanged?.(change);
         } catch {
             logger.warn('[API MACHINE] Machine metadata listener threw (ignored)');
         }
@@ -7649,12 +7656,12 @@ export class ApiMachineClient {
     }
 
     private retireMachineContent(refusal?: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED): void {
-        const serviceWatchesChanged = this.machineContentReady;
+        const contentWasReady = this.machineContentReady;
         this.heldOwnMachineChangeCursor = undefined;
         this.machineContentContext = { codec: this.machineContentCodec, ready: false };
         this.rpcHandlerManager.retireEncryptionContext(refusal);
         if (refusal) this.publishEnrollmentRecovery(refusal);
-        this.notifyMachineMetadataChanged({ serviceWatchesChanged });
+        this.notifyMachineMetadataChanged({ serviceWatchesChanged: contentWasReady, finitePolicyChanged: contentWasReady });
     }
 
     private readOwnerEnvelopeForWrite(): string | null {
@@ -7700,7 +7707,10 @@ export class ApiMachineClient {
                 || next.operationProtocolCapabilities?.enrollmentRecovery === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
                 this.publishEnrollmentRecovery(null);
             }
-            this.notifyMachineMetadataChanged({ serviceWatchesChanged: !previousContext.ready || publication.change.serviceWatchesChanged });
+            this.notifyMachineMetadataChanged({
+                serviceWatchesChanged: !previousContext.ready || publication.change.serviceWatchesChanged,
+                finitePolicyChanged: !previousContext.ready || publication.change.finitePolicyChanged,
+            });
             return undefined;
         } catch (error) {
             // Transient reads provide no contrary key/owner evidence. Preserve

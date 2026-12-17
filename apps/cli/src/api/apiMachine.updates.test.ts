@@ -21,6 +21,8 @@ import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from './
 
 import { bindApiSessionSocketMock, bindApiSessionSocketSequenceMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { MachineUpdateMetadataRequestSchema, MachineUpdateStateRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import type { MachineAgentInventoryObservation } from '@/capabilities/snapshots/machineAgentInventory';
@@ -1213,6 +1215,135 @@ describe('ApiMachineClient updates', () => {
       ]);
     } finally { await client.shutdown(); }
   });
+
+  it.each(['policy push', 'policy push during admission', 'context recovery', 'admission closes during policy read'] as const)(
+    'applies Machine policy to the waiting Project worker after %s', async (wake) => {
+      vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'fixture-home' } },
+      })));
+      const accountKey = new Uint8Array(32).fill(11);
+      const oldKey = new Uint8Array(32).fill(19);
+      const rotatesKey = wake === 'context recovery';
+      const accepting = wake !== 'admission closes during policy read';
+      const currentKey = rotatesKey ? new Uint8Array(32).fill(29) : oldKey;
+      const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
+      const envelope = (key: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: publicKey, randomBytes: getRandomBytes,
+      }));
+      const machineId = 'machine-1';
+      const metadata = { host: 'worker', platform: 'linux', homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier',
+        happyCliVersion: 'test', finitePolicyV1: { accepting: true, runAtMost: 1 } };
+      const initialRow = { id: machineId, storageMode: 'e2ee', dataEncryptionKey: envelope(oldKey),
+        metadata: encodeBase64(encrypt(oldKey, 'dataKey', metadata)), metadataVersion: 1, daemonState: null, daemonStateVersion: 0 };
+      const nextRow = { ...initialRow, metadataVersion: 2,
+        dataEncryptionKey: rotatesKey ? envelope(currentKey) : initialRow.dataEncryptionKey,
+        metadata: encodeBase64(encrypt(currentKey, 'dataKey', {
+          ...metadata, finitePolicyV1: { accepting, runAtMost: 2 },
+        })),
+      };
+      const refresh = createDeferred<void>();
+      let refreshing = false;
+      vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+        if (url.endsWith('/v1/machines/machine-1')) {
+          if (refreshing) await refresh.promise;
+          return { status: 200, data: { machine: refreshing ? nextRow : initialRow } };
+        }
+        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'fixture-owner' } };
+        if (url.endsWith('/v1/auth/ping')) return { status: 200, data: {} };
+        return { status: 404, data: {} };
+      });
+      const socket = createApiSessionSocketStub();
+      bindApiSessionSocketMock(ioMock, socket);
+      const { ApiClient } = await import('./api');
+      const api = await ApiClient.create({ token: 'token', encryption: { type: 'dataKey', machineKey: accountKey, publicKey } });
+      const machine = await api.getMachine(machineId);
+      if (!machine) throw new Error('Expected admitted Machine');
+      const client = await api.machineSyncClient(machine, undefined, {
+        onMachineMetadataChanged: change => { if (change.finitePolicyChanged) void admission.notifyChanged(); },
+      });
+      const capturedPolicy = createDeferred<void>();
+      const finishPolicyRead = createDeferred<void>();
+      let holdArrivalRead = false;
+      const admission = createProjectWorkerAdmission({
+        machineId, admissionDrain: createDaemonAdmissionDrain(),
+        readPolicy: async () => {
+          const hold = holdArrivalRead;
+          holdArrivalRead = false;
+          const policy = await client.readProjectFinitePolicy(machineId);
+          if (hold) {
+            capturedPolicy.resolve();
+            await finishPolicyRead.promise;
+          }
+          return policy;
+        },
+      });
+      const cancel = new AbortController();
+      const release = createDeferred<void>();
+      const started: string[] = [];
+      const accepted: string[] = [];
+      let queued = false;
+      const enqueue = (operationId: string) => admission.execute({
+        operationId, workspaceRefId: 'worker-copy', signal: cancel.signal, accept: () => { accepted.push(operationId); },
+        onQueue: () => { if (operationId === 'waiting') queued = true; },
+        run: async () => {
+          started.push(operationId);
+          if (operationId === 'holder') await release.promise;
+          return { kind: 'process_settled', result: { ok: true, result: {} } };
+        },
+      });
+      client.connect();
+      try {
+        await vi.waitFor(() => expect(socket.connected).toBe(true));
+        const holder = enqueue('holder');
+        await vi.waitFor(() => expect(started).toEqual(['holder']));
+        const pushDuringAdmission = wake === 'policy push during admission' || !accepting;
+        holdArrivalRead = pushDuringAdmission;
+        const waiting = enqueue('waiting');
+        if (pushDuringAdmission) await capturedPolicy.promise;
+        else await vi.waitFor(() => expect(queued).toBe(true));
+        expect(started).toEqual(['holder']);
+
+        refreshing = rotatesKey;
+        socket.trigger('update', { id: 'worker-policy', seq: 2, createdAt: 2, body: {
+          t: 'update-machine', machineId,
+          ...(refreshing ? { dataEncryptionKey: nextRow.dataEncryptionKey } : {}),
+          metadata: { value: nextRow.metadata, version: 2 },
+        } });
+        if (refreshing) {
+          await expect(client.readProjectFinitePolicy(machineId)).resolves.toEqual({ status: 'locked' });
+          release.resolve();
+          await holder;
+          expect(started).toEqual(['holder']);
+          refresh.resolve();
+        } else {
+          await expect(client.readProjectFinitePolicy(machineId)).resolves.toMatchObject({
+            status: 'ready', policy: { accepting, runAtMost: 2 },
+          });
+          finishPolicyRead.resolve();
+        }
+        if (accepting) {
+          await expect(waiting).resolves.toMatchObject({ ok: true });
+          expect(started).toEqual(['holder', 'waiting']);
+        } else {
+          await expect(waiting).resolves.toMatchObject({
+            ok: true, result: { kind: 'not_accepted', reason: 'not_accepting' },
+          });
+          expect(accepted).toEqual(['holder']);
+          expect(started).toEqual(['holder']);
+        }
+        release.resolve();
+        await holder;
+      } finally {
+        cancel.abort();
+        release.resolve();
+        refresh.resolve();
+        finishPolicyRead.resolve();
+        await client.shutdown();
+      }
+    },
+  );
 
   it('does not overwrite a newer same-key update with a delayed publication acknowledgement', async () => {
     const socket = createApiSessionSocketStub();

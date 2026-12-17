@@ -81,6 +81,8 @@ export function createProjectWorkerAdmission(options: Readonly<{
   let pumping: Promise<void> | null = null;
   let changedWhilePumping = false;
   let headWaitsOnPolicy = false;
+  let policyChangedDuringArrival = false;
+  let waitingOnMemory: ProjectWorkerMemoryObservation | null | undefined;
   let memoryHold: ReturnType<NonNullable<typeof options.holdMemoryDemand>> | null = null;
 
   function syncMemoryHold() {
@@ -157,10 +159,11 @@ export function createProjectWorkerAdmission(options: Readonly<{
   async function pump(initial?: { entry: Entry; policy: MachineFinitePolicyGetResultV1 }) {
     do {
       changedWhilePumping = false;
+      waitingOnMemory = undefined;
       while (queue.length) {
         const entry = queue[0];
         // An empty queue's first arrival already read policy for this head.
-        const policy = await (initial && initial.entry === entry ? initial.policy : readPolicy());
+        const policy = initial?.entry === entry ? initial.policy : await readPolicy();
         initial = undefined;
         if (queue[0] !== entry) continue;
         headWaitsOnPolicy = policy.status !== 'ready';
@@ -171,12 +174,16 @@ export function createProjectWorkerAdmission(options: Readonly<{
         if (entry.bytes > 0) {
           const observation = memory(memoryHold ? memoryHold.readFresh : readMemory);
           // Execution-owner notifications/operation inspection can recover telemetry. Accepted custody stays put.
-          if (!observation) { entry.waitedInQueue = true; break; }
+          if (!observation) { waitingOnMemory = null; entry.waitedInQueue = true; break; }
           if (entry.bytes > observation.totalBytes) {
             finish(entry, { ok: false, errorCode: 'memory_insufficient', error: 'memory_insufficient' });
             continue;
           }
-          if (!fitsWorkerMemory(entry.bytes, observation, active)) { entry.waitedInQueue = true; break; }
+          if (!fitsWorkerMemory(entry.bytes, observation, active)) {
+            waitingOnMemory = observation;
+            entry.waitedInQueue = true;
+            break;
+          }
         }
         queue.shift();
         syncMemoryHold();
@@ -224,7 +231,12 @@ export function createProjectWorkerAdmission(options: Readonly<{
       admissionTail = admissionTail.then(async () => {
         if (request.signal.aborted) { resolve(cancelled()); return; }
         if (options.admissionDrain.isQuiescing()) { resolve(refused('draining')); return; }
-        const assessment = await assessAdmission(request.memoryDemand);
+        let assessment;
+        do {
+          policyChangedDuringArrival = false;
+          assessment = await assessAdmission(request.memoryDemand);
+          // A push can invalidate this read before the arrival joins the queue.
+        } while (policyChangedDuringArrival && !request.signal.aborted);
         if (request.signal.aborted) { resolve(cancelled()); return; }
         if (assessment.reason === 'policy_unavailable') {
           resolve({ ok: false, errorCode: 'project_worker_policy_unavailable', error: 'project_worker_policy_unavailable' });
@@ -258,7 +270,18 @@ export function createProjectWorkerAdmission(options: Readonly<{
       });
       return result;
     },
-    notifyChanged: () => pumpQueue(),
+    notifyChanged(reason: 'state' | 'memory' = 'state'): Promise<void> {
+      if (reason === 'memory') {
+        // Only a head blocked on memory can make progress because of a sample.
+        if (waitingOnMemory === undefined) return pumping ?? Promise.resolve();
+        const current = memory(memoryHold ? memoryHold.readFresh : readMemory);
+        if (current?.availableBytes === waitingOnMemory?.availableBytes
+          && current?.totalBytes === waitingOnMemory?.totalBytes) return pumping ?? Promise.resolve();
+      } else {
+        policyChangedDuringArrival = true;
+      }
+      return pumpQueue();
+    },
     async observeFiniteEligibility(memoryDemand?: ProjectMemoryDemandV1): Promise<ProjectWorkerFiniteEligibility> {
       const { policy, reason, observedMemory } = await assessAdmission(memoryDemand);
       // Advisory inspection never pumps accepted work or acquires a reservation.

@@ -37,17 +37,17 @@ export type MachineFinitePolicyMutationResultV1 = z.infer<typeof MachineFinitePo
 export type MachineFinitePolicyMetadataReadV1 = MachineMetadataFieldReadV1;
 export type MachineFinitePolicyMetadataPortV1 = MachineMetadataFieldPortV1;
 
-const definition = {
+export const MachineFinitePolicyFieldV1 = {
   field: 'finitePolicyV1', storedSchema: MachineFinitePolicyV1StoredSchema,
   defaultValue: (): MachineFinitePolicyV1 => ({ accepting: true, runAtMost: null }),
   equal: (left: MachineFinitePolicyV1, right: MachineFinitePolicyV1) =>
     left.accepting === right.accepting && left.runAtMost === right.runAtMost,
 };
 export function readMachineFinitePolicyV1(openedMetadata: unknown) {
-  return readMachineMetadataFieldV1(openedMetadata, definition);
+  return readMachineMetadataFieldV1(openedMetadata, MachineFinitePolicyFieldV1);
 }
 export async function getMachineFinitePolicyV1(port: MachineFinitePolicyMetadataPortV1): Promise<MachineFinitePolicyGetResultV1> {
-  return getMachineMetadataFieldV1(port, definition);
+  return getMachineMetadataFieldV1(port, MachineFinitePolicyFieldV1);
 }
 /** Compare only policy semantics; unrelated metadata contention rebases through the incumbent CAS. */
 export async function mutateMachineFinitePolicyV1(
@@ -57,5 +57,5 @@ export async function mutateMachineFinitePolicyV1(
 ): Promise<MachineFinitePolicyMutationResultV1> {
   const parsed = MachineFinitePolicyMutationV1Schema.safeParse(input);
   if (!parsed.success) return { status: 'invalid' };
-  return mutateMachineMetadataFieldV1({ ...parsed.data, comparison: 'field' }, port, definition, options);
+  return mutateMachineMetadataFieldV1({ ...parsed.data, comparison: 'field' }, port, MachineFinitePolicyFieldV1, options);
 }
