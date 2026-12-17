@@ -8,6 +8,8 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { PluginUiArtifactsManifestEntryV2Schema, computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { PluginClientApi } from '@happier-dev/plugin-sdk';
+import { activate as activateHealthSetup } from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
 
 import { AppShellPluginUiProjectionProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { unloadAppShellProjectedClientExecutables } from '@/components/appShell/plugins/appShellClientExecutableActivation';
@@ -15,6 +17,7 @@ import { derivePluginReactNativeBundleCacheKey } from '@/components/plugins/reac
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { ModalProvider } from '@/modal';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
@@ -27,12 +30,15 @@ import { useMachineServiceActions } from './useMachineServiceActions';
 
 const boundary = vi.hoisted(() => ({ homeId: 'srv_watched_health', accountId: 'watched-health-account',
     machineId: 'watched-health-machine', projection: null as unknown, artifact: null as unknown }));
-const fixtureGlobal = globalThis as typeof globalThis & { watchedHealthInputs?: unknown[] };
+const fixtureGlobal = globalThis as typeof globalThis & { activateWatchedHealthSetup?: (api: PluginClientApi) => void };
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
     .createSocketIoClientBoundary(original));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/' }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    pathname: '/', router: { push: navigation.push },
+}).module);
 // The daemon transport serves the declaration and file. AppShell resolves, verifies,
 // evaluates and dispatches the executable through the production path.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
@@ -56,10 +62,11 @@ afterEach(async () => {
     await standardCleanup();
     await unloadAppShellProjectedClientExecutables();
     await connection?.dispose();
-    delete fixtureGlobal.watchedHealthInputs;
+    navigation.push.mockClear();
+    delete fixtureGlobal.activateWatchedHealthSetup;
 });
 
-it.each([true, false])('opens Health setup without choosing its observer (watched: %s)', async (watched) => {
+it.each([true, false])('opens the Health setup sheet from the Service without starting a Workflow (watched: %s)', async (watched) => {
     const { homeId: serverIdentityId, accountId, machineId } = boundary;
     const { pluginId, localId: actionId } = HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1;
     const occurrenceId = 'health-install';
@@ -67,12 +74,11 @@ it.each([true, false])('opens Health setup without choosing its observer (watche
     const platform = resolvePluginUiClientExecutablePlatform();
     const entry = { artifactId, exportName: 'activate' };
     const relativePath = 'react-native/health-setup/entry.cjs.bundle';
-    fixtureGlobal.watchedHealthInputs = [];
+    // The test transport serves a small entrypoint that runs the real Health
+    // activation with the live AppShell API instead of a stub Action handler.
+    fixtureGlobal.activateWatchedHealthSetup = activateHealthSetup;
     const bytes = new TextEncoder().encode(`exports.activate = function(api) {
-        api.actions.register('${actionId}', async function(input) {
-            globalThis.watchedHealthInputs.push(input);
-            return { status: 'opened' };
-        });
+        globalThis.activateWatchedHealthSetup(api);
     };`);
     const file = { relativePath, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength };
     const artifactDigest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes }]);
@@ -146,11 +152,10 @@ it.each([true, false])('opens Health setup without choosing its observer (watche
             service, offline: false, active: true });
         return null;
     }
-    await renderScreen(<AppShellPluginUiProjectionProvider><WatchedService /></AppShellPluginUiProjectionProvider>);
+    const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ModalProvider><WatchedService /></ModalProvider></AppShellPluginUiProjectionProvider>);
     await vi.waitFor(() => expect(actions?.addCheck).toBeTypeOf('function'));
     await act(async () => { await actions?.addCheck?.(); });
-    expect({ received: fixtureGlobal.watchedHealthInputs, failure: actions?.outcome }).toEqual({
-        received: [{ subject: { kind: 'machineService', machineId, serviceId: service.serviceId } }],
-        failure: null,
-    });
+    expect(actions?.outcome).toBeNull();
+    expect(navigation.push).not.toHaveBeenCalled();
+    expect(screen.findByTestId('health-check-setup')).not.toBeNull();
 });

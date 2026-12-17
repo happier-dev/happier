@@ -3,7 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { createMachineServiceHealthSetupSeedV1, HEALTH_SETUP_OPEN_ACTION_ID,
     MachineServiceHealthSetupOpenInputV1Schema } from '../../healthSetup.js';
 
-/** Authoring intent only: the mounted editor owns Configure, Save and materialization. */
+/** Opening intent only: the mounted editor owns Configure, Save and materialization. */
 export async function openMachineServiceHealthSetupV1(input: unknown, context: Readonly<{
     signal: AbortSignal;
     ui: Pick<PluginUiHostApi, 'openAutomationEvent'>;

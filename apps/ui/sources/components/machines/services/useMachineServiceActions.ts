@@ -103,6 +103,8 @@ export function useMachineServiceActions(input: Readonly<{
       action: HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1,
       input: {
         subject: { kind: 'machineService', machineId: input.machineId, serviceId: service.serviceId },
+        monitoringMachineId: input.machineId,
+        newSourceSetup: true,
       },
     }, { externalActionTarget: { kind: 'machine', machineId: input.machineId } });
     if (outcome && !outcome.ok && currentKey.current === key && execution.isCurrent()) {

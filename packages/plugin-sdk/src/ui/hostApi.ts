@@ -631,7 +631,7 @@ export interface PluginUiHostApi {
         request: TRequest,
         options?: PluginCancellationOptions,
     ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaResultV1<TRequest['op']>>;
-    /** Open Event authoring with omitted account/Machine left unselected; never configure or enroll on open. */
+    /** Open Event authoring or the requested source setup form. The person still submits any change. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */
     settleEphemeralInput(

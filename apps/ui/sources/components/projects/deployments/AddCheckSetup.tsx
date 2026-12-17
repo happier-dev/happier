@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { isActionOutcomeUnknownErrorCodeV1, UNEXPECTED_ACTION_FAILURE_CODES_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
-import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import type { WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -26,6 +25,7 @@ import { sync } from '@/sync/sync';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { Modal } from '@/modal';
 
 type Settlement = Parameters<
   NonNullable<
@@ -33,6 +33,29 @@ type Settlement = Parameters<
   >['onSettled']
 >[0];
 type Configured = Extract<Settlement, { kind: 'configured' }>;
+
+function MountedHealthCheckSetup(props: Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  seed: PluginUiOpenAutomationEventRequestV1;
+  onClose: () => void;
+}>) {
+  const { lifetime, onClose } = props;
+  React.useEffect(() => {
+    const retirement = lifetime.onRetire(onClose);
+    return () => retirement.dispose();
+  }, [lifetime, onClose]);
+  return <AddCheckSetup {...props} testID="health-check-setup" />;
+}
+
+/** Present the same editor used inside Deployment settings from an existing Action surface. */
+export function showHealthCheckSetup(lifetime: ServerAccountScopeLifetime, seed: PluginUiOpenAutomationEventRequestV1): string {
+  return Modal.show({
+    component: MountedHealthCheckSetup,
+    props: { lifetime, seed },
+    closeOnBackdrop: false,
+    chrome: { kind: 'card', title: t('projects.deployments.settingsSections.addCheck'), phonePresentation: 'sheet' },
+  });
+}
 
 type SavedSource = Pick<WorkflowTriggerHealthSourceV1, 'automationId' | 'triggerId'> & { templateVersion: number };
 type SavedSourceRead =
@@ -75,25 +98,23 @@ function presentAddCheckWriteFailure(failure: PluginUiActionFailureV1) {
 export function AddCheckSetup(
   props: Readonly<{
     lifetime: ServerAccountScopeLifetime;
-    deploymentEnvironment: DeploymentEnvironmentRefV1;
+    deploymentEnvironment?: DeploymentEnvironmentRefV1;
     seed: PluginUiOpenAutomationEventRequestV1 | undefined;
     collectorPlacement?: boolean;
     onClose: () => void;
     testID: string;
   }>,
 ) {
-  const { environmentId } = props.deploymentEnvironment;
   const { lifetime } = props;
   const router = useRouter();
-  const hasSeed = Boolean(props.seed);
+  const sourceInstanceId = props.seed?.sourceInstanceId;
   const [sourceRead, setSourceRead] = React.useState<SavedSourceRead>({ kind: 'loading' });
   const [sourceReadAttempt, retrySourceRead] = React.useReducer(value => value + 1, 0);
   React.useEffect(() => {
-    if (!hasSeed) return;
+    if (!sourceInstanceId) return;
     const controller = new AbortController();
     const { signal } = controller;
     setSourceRead({ kind: 'loading' });
-    const sourceInstanceId = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId });
     void listWorkflowTriggerPage({ healthSource: { sourceInstanceIds: [sourceInstanceId] } },
       { accountLifetime: lifetime, signal }).then(({ healthSources }) => {
       if (signal.aborted || !lifetime.isCurrent()) return;
@@ -109,7 +130,7 @@ export function AddCheckSetup(
       if (!signal.aborted && lifetime.isCurrent()) setSourceRead({ kind: 'failed', failure: workflowActionFailure(error) });
     });
     return () => controller.abort();
-  }, [environmentId, hasSeed, lifetime, sourceReadAttempt]);
+  }, [sourceInstanceId, lifetime, sourceReadAttempt]);
 
   // Only a write that may have landed leaves the form: it cannot be corrected and saved again.
   const [unsettledWrite, setUnsettledWrite] = React.useState<PluginUiActionFailureV1 | null>(null);
@@ -127,7 +148,8 @@ export function AddCheckSetup(
       } else {
         await addWorkflowTrigger(
           { trigger: settlement.trigger,
-            observationOnly: { ...settlement.observationOnly, deploymentEnvironment: props.deploymentEnvironment } },
+            observationOnly: { ...settlement.observationOnly,
+              ...(props.deploymentEnvironment ? { deploymentEnvironment: props.deploymentEnvironment } : {}) } },
           { accountLifetime: lifetime },
         );
       }
@@ -176,9 +198,10 @@ export function AddCheckSetup(
   const waitingForCollector = needsFallback
     && (inventoryStatus === 'loading' || (inventoryStatus === 'idle' && awaitingOwnedPresence));
   const collectorRefused = needsFallback && inventoryStatus === 'idle' && !awaitingOwnedPresence;
-  const seed = React.useMemo(() => props.seed && fallbackMachineId
-    ? { ...props.seed, monitoringMachineId: fallbackMachineId }
-    : props.seed, [props.seed, fallbackMachineId]);
+  const seed = React.useMemo(() => {
+    if (!sourceInstanceId || !props.seed) return undefined;
+    return fallbackMachineId ? { ...props.seed, monitoringMachineId: fallbackMachineId } : props.seed;
+  }, [props.seed, fallbackMachineId, sourceInstanceId]);
   const writeFailure = unsettledWrite && presentAddCheckWriteFailure(unsettledWrite);
   return (
     <View testID={props.testID}>
@@ -194,7 +217,7 @@ export function AddCheckSetup(
             .filter(line => line.key !== 'code').map(line => `${line.label} ${line.value}`).join('\n')}
           action={{ label: t('common.close'), onPress: props.onClose }}
         />
-      ) : hasSeed && sourceRead.kind === 'failed' ? (
+      ) : seed && sourceRead.kind === 'failed' ? (
         <SurfaceStateCard
           testID={`${props.testID}.unavailable`}
           size="line"
@@ -215,7 +238,7 @@ export function AddCheckSetup(
           accessibilitySemantics="alert"
           action={{ label: t('common.close'), onPress: props.onClose }}
         />
-      ) : waitingForCollector || (hasSeed && sourceRead.kind === 'loading') ? (
+      ) : waitingForCollector || (seed && sourceRead.kind === 'loading') ? (
         <SurfaceStateCard
           size="line"
           kind="loading"

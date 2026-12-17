@@ -1518,10 +1518,10 @@ it.each(['configured', 'refused', 'webhooks-off'] as const)('settles native Add 
 
 // The alternate Machine can finish its first origin read after the native form opens.
 // R17-D3 (refusedInDraft): the open form keeps its draft until the write settles, and a refused write comes back to it.
-it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check writes once on Save and nothing on Cancel (%s)', async (outcome) => {
+it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check writes once on Save and nothing on Cancel (%s)', async (outcome) => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
-    const { Modal } = await import('@/modal');
+    const { Modal, ModalProvider } = await import('@/modal');
     const { subjectStarterEventSeed } = await import('@/components/workflows/triggers/subjectTriggerStarters');
     const { storage } = await import('@/sync/domains/state/storage');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -1533,6 +1533,7 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
     const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
     const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
     const disposeLoader = await installRealActionExecutorModuleLoader();
+    const machineService = outcome === 'machineService';
     const telemetry = outcome === 'telemetryWatcherEstablishing';
     const watcherOwnershipChanged = outcome === 'watcherOwnershipChanged';
     const watcherRefreshedDuringWrite = outcome === 'watcherRefreshedDuringWrite';
@@ -1545,6 +1546,7 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
     const workflows = createWorkflowAutomationHttpBoundary();
     const peerMachineId = 'eadc2422-b42b-478d-97b1-af9b530d5f09';
     let exactIntentRead: unknown;
+    let signedSavedSourceReads = 0;
     let savedWithoutReceipt = false;
     let refusedByHome = 0;
     let refreshWatcherProjection = () => {};
@@ -1571,6 +1573,13 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
                 return Response.json({ error: 'event_watcher_not_current' }, { status: 400 });
             }
             const response = await workflows.handle(new URL(String(input)), init);
+            if (machineService && path === '/v3/automations/query' && init?.method === 'POST' && response?.ok) {
+                const query: unknown = JSON.parse(String(init.body));
+                if (query && typeof query === 'object' && 'healthCheckSources' in query) {
+                    expect(new Headers(init.headers).has('authorization')).toBe(true);
+                    signedSavedSourceReads++;
+                }
+            }
             if (outcome === 'replyLostAndCompensated' && path === '/v3/automations' && init?.method === 'POST' && response?.ok) {
                 throw new TypeError('Connection lost after the Home saved the Automation');
             }
@@ -1608,8 +1617,9 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
         availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId, response: intentRead }],
     } });
     const subject = { kind: 'environment' as const, environmentId: telemetry ? 'cmwvm7d9q007u9gew94nd3zk5' : 'production' };
-    const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
-    const setupInput = HealthCheckSetupInputV1ProtocolSchema.parse({ v: 1, subject,
+    const setupSubject = machineService ? { kind: 'machineService' as const, machineId, serviceId: 'systemd:health' } : subject;
+    const sourceInstanceId = createHealthCheckSourceInstanceIdV1(setupSubject);
+    const setupInput = HealthCheckSetupInputV1ProtocolSchema.parse({ v: 1, subject: setupSubject,
         checks: [{ checkId: 'http', kind: { pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
             config: { endpoint: 'https://production.example.test/health', expectStatus: 200 },
             periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] });
@@ -1662,7 +1672,10 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
                 displayLabel: 'Production Health', observationOnly: { kind: 'observationOnly' } } }));
         return undefined;
     };
+    const show = Modal.show;
     const modal = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        // The App presents the outer sheet. The testkit renders the projected plugin form at the native renderer boundary.
+        if (machineService && !('launchInput' in Object(config.props))) return show(config);
         expect(config.component).not.toBe(ActionInputFormModal);
         return 'native-add-check';
     });
@@ -1686,8 +1699,21 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
         if (!seed) throw new Error('Expected the Environment Add check seed');
         const onClose = vi.fn();
         const deploymentEnvironment = { serverId: serverIdentityId, projectSourceId: 'production-source', environmentId: subject.environmentId };
-        screen = await renderScreen(<AddCheckSetup testID="add-check" lifetime={lifetime} seed={seed} collectorPlacement={telemetry || watcherOwnershipChanged}
-            deploymentEnvironment={deploymentEnvironment} onClose={onClose} />);
+        if (machineService) {
+            const { createMachineServiceHealthSetupSeedV1 } = await import('../../../../../../packages/plugins/machine-services/src/healthSetup');
+            const { createPluginOpenAutomationEventHandler } = await import('@/components/plugins/surfaces/pluginOpenAutomationEventHostApi');
+            const navigate = vi.fn();
+            const open = createPluginOpenAutomationEventHandler({ accountLifetime: lifetime, isCurrent: lifetime.isCurrent, navigate });
+            screen = await renderScreen(<ModalProvider />);
+            await act(async () => {
+                expect(await open({ ...createMachineServiceHealthSetupSeedV1({ subject: setupSubject, monitoringMachineId: machineId }),
+                    newSourceSetup: true })).toBeNull();
+            });
+            expect(navigate).not.toHaveBeenCalled();
+        } else {
+            screen = await renderScreen(<AddCheckSetup testID="add-check" lifetime={lifetime} seed={seed} collectorPlacement={telemetry || watcherOwnershipChanged}
+                deploymentEnvironment={deploymentEnvironment} onClose={onClose} />);
+        }
         const scope = { machineId, serverId: connection.serverId };
         const projectionEntry = () => readObservedDaemonMergedProjectionCacheEntry({
             ...scope, accountLifetime: lifetime, sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
@@ -1741,12 +1767,15 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
                 projectionListeners.forEach(listener => listener());
             });
         }
+        const nativeCall = machineService ? 1 : 0;
         await waitForHomeGovernance(() => {
-            const unavailable = screen!.findByTestId('add-check.unavailable');
-            expect(modal.mock.calls, unavailable?.props.diagnosticCode ?? screen!.getTextContent()).toHaveLength(1);
+            const unavailable = screen!.findByTestId(machineService ? 'health-check-setup.unavailable' : 'add-check.unavailable');
+            expect(modal.mock.calls, unavailable?.props.diagnosticCode ?? screen!.getTextContent()).toHaveLength(nativeCall + 1);
         });
         expect(rpc.hostActions).toEqual([]);
-        expect(modal.mock.calls[0]?.[0].props).toMatchObject({ launchInput: { observerMachineId: machineId, initialInput: { subject } } });
+        expect(modal.mock.calls[nativeCall]?.[0].props).toMatchObject({
+            launchInput: { observerMachineId: machineId, initialInput: { subject: setupSubject } },
+        });
         if (telemetry) {
             expect(modal.mock.calls[0]?.[0].props).toMatchObject({ launchInput: { initialInput: seed.setupInput } });
             return;
@@ -1758,7 +1787,7 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
         const { PluginError } = await import('@happier-dev/plugin-sdk');
         const previews: string[] = [];
         const preview = HealthCheckSetupPreviewResultV1ProtocolSchema.parse({ mode: 'preview',
-            sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } },
+            sourceConfig: { v: 1, subject: setupSubject, alerts: { channels: [], phases: ['open', 'recovered'] } },
             destinationSelectionContext: { serverId: connection.serverId, machineId },
         });
         let captureDraft: (() => unknown) | undefined;
@@ -1814,6 +1843,22 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
             const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
             if (!(field instanceof HTMLInputElement) || !setter) throw new Error(`Expected ${label} field`);
             await act(async () => { setter.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })); });
+        }
+        if (machineService) {
+            expect(signedSavedSourceReads).toBe(1);
+            const form = await mountNative(nativeCall, machineId);
+            const endpoint = 'https://service.example.test/ready';
+            await typeField('Endpoint', endpoint);
+            const add = await form.getByRole('button', { name: 'Add check' });
+            expect(add.state?.disabled ?? false).toBe(false);
+            await act(async () => { await form.press(add); });
+            await waitForHomeGovernance(() => expect(workflows.creates).toHaveLength(1));
+            const { listWorkflowTriggerPage } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const saved = await listWorkflowTriggerPage({ healthSource: { sourceInstanceIds: [sourceInstanceId] } }, { accountLifetime: lifetime });
+            expect(saved.healthSources).toEqual([expect.objectContaining({ sourceInstanceId, enabled: true,
+                source: expect.objectContaining({ subject: setupSubject, checks: [expect.objectContaining({ config: expect.objectContaining({ endpoint }) })] }),
+            })]);
+            return;
         }
         if (peer) {
             const props = modal.mock.calls[0]?.[0].props;

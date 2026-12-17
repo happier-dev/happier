@@ -117,7 +117,7 @@ import { AutomationEventFilterV1Schema } from '../../automations/automationEvent
 export { PluginUiNewSessionSeedOriginV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema,
   type PluginUiNewSessionSeedOriginV1 } from './newSessionSeedOrigin.js';
 
-/** Authoring intent only. Source setup and trigger writes still require explicit submission. */
+/** Event intent. A direct setup request opens the existing native form without submitting it. */
 export const PluginUiOpenAutomationEventRequestV1Schema = lazyZodSchema(() => z.strictObject({
   eventRef: asProtocolZod(PluginContributionIdentityV1Schema),
   sourceInstanceId: z.optional(AutomationEventSourceInstanceIdV1Schema),
@@ -125,6 +125,7 @@ export const PluginUiOpenAutomationEventRequestV1Schema = lazyZodSchema(() => z.
   connectedAccount: z.optional(asProtocolZod(QualifiedConnectedAccountRefSchema)),
   setupInput: z.record(z.string(), PluginUiJsonValueV1Schema),
   initialFilter: z.optional(AutomationEventFilterV1Schema),
+  newSourceSetup: z.optional(z.literal(true)),
 }));
 export type PluginUiOpenAutomationEventRequestV1 = z.infer<typeof PluginUiOpenAutomationEventRequestV1Schema>;
 
