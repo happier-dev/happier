@@ -179,14 +179,11 @@ describe('OfferSheet', () => {
         try {
             const checkout = repeat.root.find(node => node.props.testID === 'supporter-checkout-cta' && typeof node.props.onPress === 'function');
             await act(async () => checkout.props.onPress());
-            await vi.waitFor(() => expect(repeat.findByTestId('supporter-check-again')).toBeTruthy());
-            expect(opened).toHaveLength(2);
-            const check = repeat.root.find(node => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function');
-            await act(async () => check.props.action());
-            expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(4);
-            expect(repeat.findByTestId('supporter-check-again')).toBeTruthy();
+            await vi.waitFor(() => expect(opened).toHaveLength(2));
+            expect(close).toHaveBeenCalledOnce();
+            expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(3);
+            expect(repeat.findByTestId('supporter-check-again')).toBeFalsy();
             expect(repeat.findByTestId('supporter-thanks')).toBeFalsy();
-            expect(close).not.toHaveBeenCalled();
         } finally {
             await repeat.unmount();
         }
@@ -270,6 +267,32 @@ describe('OfferSheet', () => {
             await vi.waitFor(() => expect(opened).toEqual(['https://buy.example.test/account-checkout']));
         });
         expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:monthly', amountCents: 1000 })]);
+    });
+
+    it('shows a signed Account checkout refusal without opening the configured detached link', async () => {
+        const offered = { ...offer, accountCheckoutAvailable: { monthly: true, once: true } };
+        const { serverId } = await openCheckoutFixture(offered);
+        homes.answer(serverId, 'POST /v1/billing/checkout', { status: 503, body: { error: 'provider_unavailable' } });
+        const accountOffer = getAccountPlanEntry().data?.offers?.supporter;
+        expect(accountOffer?.checkoutUrls?.once).toBe(offer.checkoutUrls.once);
+        if (!accountOffer) throw new Error('Missing signed Supporter offer');
+        const screen = await renderScreen(<ModalChromeHost>{setChrome => (
+            <OfferSheet setChrome={setChrome} offer={accountOffer} accountId="acct-1" initialInterval="once" onClose={() => {}}
+                allowCodePaste={false} prefilledCode={null} />
+        )}</ModalChromeHost>);
+        try {
+            const checkout = screen.root.find(node => node.props.testID === 'supporter-checkout-cta' && typeof node.props.onPress === 'function');
+            await act(async () => checkout.props.onPress());
+            const errorText = () => screen.root.findAll(node => node.props.testID === 'supporter-offer-error'
+                && node.props.children === t('planSurface.checkoutUnavailable'));
+            await vi.waitFor(() => expect(opened.length > 0 || errorText().length > 0).toBe(true));
+            expect(homes.requestsFor('/v1/billing/checkout')).toHaveLength(1);
+            expect(opened).toEqual([]);
+            expect(errorText().length).toBeGreaterThan(0);
+            expect(screen.findByTestId('supporter-check-again')).toBeFalsy();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('opens the Account checkout for an available one-time offer without a public link', async () => {

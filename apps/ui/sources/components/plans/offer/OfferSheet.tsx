@@ -61,7 +61,7 @@ const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.support
 const selectNextSupporterNumber = (entry: AccountPlanEntry) => entry.data?.nextSupporterNumber ?? null;
 
 function hasHostedCheckout(offer: SupporterOfferV1, interval: Interval): boolean {
-    return offer.accountCheckoutAvailable?.[interval] === true || Boolean(offer.checkoutUrls?.[interval]);
+    return offer.accountCheckoutAvailable?.[interval] ?? Boolean(offer.checkoutUrls?.[interval]);
 }
 
 function initialChoice(offer: SupporterOfferV1, interval: Interval, amountMinor?: number): AmountChoice {
@@ -164,7 +164,10 @@ export function OfferSheet(props: OfferSheetProps) {
                 return;
             }
             if (result.result.storePurchaseCompleted) setConfirmedFirstSupport(!joinedAtStart);
-            else pendingCheckout.current = {
+            else if (joinedAtStart && result.result.checkoutId === undefined) {
+                onClose();
+                return;
+            } else pendingCheckout.current = {
                 checkoutId: result.result.checkoutId,
                 acceptsSupporterCode: result.result.checkoutId === undefined && !joinedAtStart,
                 joinedAtStart,
@@ -176,7 +179,7 @@ export function OfferSheet(props: OfferSheetProps) {
         } finally {
             setBusy(false);
         }
-    }, [actions, amountMinor, belowMinimum, checkoutAvailable, hosted, interval, joined, props.accountId]);
+    }, [actions, amountMinor, belowMinimum, checkoutAvailable, hosted, interval, joined, onClose, props.accountId]);
 
     const checkAgain = React.useCallback(async () => {
         if (step !== 'pending' || busy) return;

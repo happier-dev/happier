@@ -360,17 +360,17 @@ describe('purchaseFlow', () => {
 
         checkout = () => Response.json({ error: 'store_subscription_active', store: 'play_store' }, { status: 409 });
         browserOpen.mockClear();
-        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('store_subscription_active');
+        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toEqual({ error: 'store_subscription_active' });
         expect(browserOpen).not.toHaveBeenCalled();
 
         checkout = () => Response.json({ error: 'polar_subscription_active' }, { status: 409 });
-        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('polar_subscription_active');
+        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toEqual({ error: 'polar_subscription_active' });
         expect(browserOpen).not.toHaveBeenCalled();
 
         checkout = () => Response.json({ error: 'plan_capacity_reached' }, { status: 409 });
-        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('plan_capacity_reached');
-        checkout = () => Response.json({ error: 'unavailable' }, { status: 503 });
-        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('unavailable');
+        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toEqual({ error: 'plan_capacity_reached' });
+        checkout = () => Response.json({ error: 'provider_unavailable' }, { status: 503 });
+        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toEqual({ error: 'provider_unavailable' });
         expect(browserOpen).not.toHaveBeenCalled();
     });
 

@@ -29,7 +29,7 @@ export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'ope
 
 export function planCheckoutActionFailure(errorCode: string | undefined): Exclude<CheckoutOpenResult, 'opened'> {
     if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active' || errorCode === 'plan_capacity_reached') return errorCode;
-    return errorCode === 'checkout_unavailable' ? 'unavailable' : 'failed';
+    return errorCode === 'checkout_unavailable' || errorCode === 'provider_unavailable' ? 'unavailable' : 'failed';
 }
 
 export function formatPlanCheckoutActionError(errorCode: string | undefined): string {

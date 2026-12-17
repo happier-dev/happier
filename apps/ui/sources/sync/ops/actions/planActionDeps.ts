@@ -177,7 +177,10 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                     }
                 }
                 if (result === 'opened') return opened;
-                if (typeof result === 'object') return { ...opened, ...result };
+                if (typeof result === 'object') {
+                    if ('error' in result) return refusal(result.error);
+                    return { ...opened, ...result };
+                }
                 if (result === 'store_subscription_active' || result === 'polar_subscription_active' || result === 'plan_capacity_reached') return refusal(result);
                 return refusal(result === 'unavailable' ? 'checkout_unavailable' : 'checkout_open_failed');
             }),

@@ -112,20 +112,19 @@ export async function fetchBackupVaultCheckoutEmail(checkoutId: string, signal: 
 
 /**
  * A checkout this server makes for the account (`POST /v1/billing/checkout`): `product` is
- * `plan:<planId>:<interval>` or `supporter:monthly` / `supporter:once`. Preserve provider
- * subscription refusals so callers can show the appropriate billing guidance.
+ * `plan:<planId>:<interval>` or `supporter:monthly` / `supporter:once`. Keep the Home's
+ * refusal code so callers can show the appropriate billing guidance.
  */
 export async function postBillingCheckout(input: Readonly<{ product: string; amountCents?: number; returnUrl: string }>, request: ServerFetch = serverFetch, signal?: AbortSignal): Promise<
-    Readonly<{ url: string; checkoutId?: string }> | Readonly<{ error: 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' }> | null
+    Readonly<{ url: string; checkoutId?: string }> | Readonly<{ error: string }> | null
 > {
     const response = await request('/v1/billing/checkout', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
     });
-    if (response.status === 409) {
+    if (!response.ok) {
         const error = await readErrorCode(response);
-        if (error === 'store_subscription_active' || error === 'polar_subscription_active' || error === 'plan_capacity_reached') return { error };
+        return error ? { error } : null;
     }
-    if (!response.ok) return null;
     const body = BillingCheckoutSessionV1Schema.safeParse(await response.json());
     return body.success ? body.data : null;
 }

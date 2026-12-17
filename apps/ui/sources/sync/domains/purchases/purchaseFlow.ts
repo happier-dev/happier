@@ -40,7 +40,7 @@ import * as z from 'zod/mini';
  */
 
 export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached';
-type PurchaseOpenResult = CheckoutOpenResult | Readonly<{ checkoutId: string }> | Readonly<{ storePurchaseCompleted: true }>;
+type PurchaseOpenResult = CheckoutOpenResult | Readonly<{ checkoutId: string }> | Readonly<{ storePurchaseCompleted: true }> | Readonly<{ error: string }>;
 export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'revoked' | 'conflict' | 'in_use' | 'failed';
 
 type PurchaseTransport = Readonly<{ request: ServerFetch; signal?: AbortSignal }>;
@@ -168,7 +168,6 @@ export function resolvePlanReturnUrl(): string {
  */
 async function openCheckout(params: Readonly<{
     checkoutUrl: string | null | undefined;
-    accountId: string;
     product: string;
     returnUrl?: string;
     requiresReceipt?: true;
@@ -185,17 +184,16 @@ async function openCheckout(params: Readonly<{
             returnUrl: params.returnUrl ?? resolvePlanReturnUrl(),
         }, transport?.request, transport?.signal).catch(() => null);
         if (transport?.signal?.aborted || !currentness.isCurrent()) return 'unavailable';
-        if (made && 'error' in made) return made.error;
-        if (made) {
-            if (params.requiresReceipt && !made.checkoutId) return 'unavailable';
-            if (!await openExternalUrl(made.url).catch(() => false)) return 'failed';
-            return made.checkoutId ? { checkoutId: made.checkoutId } : 'opened';
-        }
+        if (!made) return 'unavailable';
+        if ('error' in made) return made;
+        if (params.requiresReceipt && !made.checkoutId) return 'unavailable';
+        if (!await openExternalUrl(made.url).catch(() => false)) return 'failed';
+        return made.checkoutId ? { checkoutId: made.checkoutId } : 'opened';
     }
     if (!params.checkoutUrl) return 'unavailable';
     try {
-        const ref = await resolvePurchaseRef({ accountId: params.accountId });
-        if (transport?.signal?.aborted || !currentness.isCurrent()) return 'unavailable';
+        const ref = await findOrCreateSupporterCode(currentness.isCurrent);
+        if (!ref || transport?.signal?.aborted || !currentness.isCurrent()) return 'unavailable';
         const opened = await openExternalUrl(buildCheckoutUrl({ checkoutUrl: params.checkoutUrl, ref, amountMinor: params.amountMinor }));
         return opened ? 'opened' : 'failed';
     } catch {
@@ -223,8 +221,7 @@ export async function openPlanCheckout(params: Readonly<{
     if (!canPurchasePlanHere(params.plan, params.interval)) return 'unavailable';
     if (supportsHostedCheckout()) {
         return openCheckout({
-            checkoutUrl: usesAccountBilling() ? null : price?.checkoutUrl,
-            accountId: params.accountId,
+            checkoutUrl: price?.checkoutUrl,
             product: `plan:${params.plan.id}:${params.interval}`,
         }, transport);
     }
@@ -250,7 +247,7 @@ export async function openPlanCheckout(params: Readonly<{
                     playOffer: { basePlanId: offer.basePlanId, offerId: offer.offerId } });
             }
             if (offer.kind === 'web_discount' && store === 'app_store') {
-                return openCheckout({ checkoutUrl: null, accountId: params.accountId,
+                return openCheckout({ checkoutUrl: null,
                     product: `plan:${params.plan.id}:month`, returnUrl: new URL(SETTINGS_ROUTES.plan, HAPPIER_APP_LINK_ORIGIN).href }, transport);
             }
             if (offer.kind !== 'none') return 'failed';
@@ -284,7 +281,6 @@ export async function openSupporterCheckout(params: Readonly<{
     if (params.amountMinor !== undefined && params.amountMinor < params.offer.minimumMinor) return 'unavailable';
     return openCheckout({
         checkoutUrl: params.offer.checkoutUrls?.[params.interval],
-        accountId: params.accountId,
         product: `supporter:${params.interval}`,
         amountMinor: params.amountMinor,
     }, transport);
@@ -305,7 +301,6 @@ export function openHappierVoicePackCheckout(params: Readonly<{
     if (!supportsHappierVoicePackCheckout() || !usesAccountBilling()) return Promise.resolve('unavailable');
     return openCheckout({
         checkoutUrl: null,
-        accountId: params.accountId,
         product: params.offerId,
         requiresReceipt: true,
         returnUrl: resolveHostedPlanReturnUrl(),
@@ -321,7 +316,6 @@ export function openBackupVaultCheckout(params: Readonly<{ offerId: string; acco
     if (!supportsHostedCheckout() || !usesAccountBilling()) return Promise.resolve('unavailable');
     return openCheckout({
         checkoutUrl: null,
-        accountId: params.accountId,
         product: params.offerId,
         returnUrl: resolveHostedPlanReturnUrl(),
     }, transport);
