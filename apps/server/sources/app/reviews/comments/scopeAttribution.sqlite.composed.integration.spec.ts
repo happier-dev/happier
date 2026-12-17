@@ -21,6 +21,8 @@ import { createClawpatchProcessFixture } from '../../../../../../packages/plugin
 import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createTrustedMachineInstallation } from '@/testkit/pluginInstallationPublisherTestkit';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -591,12 +593,18 @@ it('preserves the actual human dismissal and revision through native Stop and a 
     }, { authentication: 'real' });
 });
 
-it('shows authorized Hunt history counts without inheriting another Review human decision', async () => {
+it.each(['plain', 'e2ee'] as const)('shows authorized Hunt history counts without inheriting another Review human decision (%s)', async mode => {
     // The canonical mounted UI fixture owns this sandbox Account identity.
-    const account = await db.account.upsert({ where: { id: 'alice' }, update: {}, create: { id: 'alice', encryptionMode: 'plain' } });
-    const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+    const encryptedAccount = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+    const accountId = encryptedAccount?.accountId
+        ?? (await db.account.upsert({ where: { id: 'alice' }, update: {}, create: { id: 'alice', encryptionMode: 'plain' } })).id;
+    const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user',
+        ...(encryptedAccount ? { signIn: 'new' } : {}) });
+    const credentials = { token, encryption: encryptedAccount ? { type: 'dataKey' as const,
+        publicKey: encryptedAccount.retiredContent.publicKey, machineKey: encryptedAccount.retiredContent.secretKey,
+        contentRoot: encryptedAccount.rotatedRoot } : null };
     const machineId = randomUUID(), installationId = randomUUID(), keyPair = tweetnacl.sign.keyPair();
-    await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+    await createTrustedMachineInstallation({ accountId, machineId, installationId, keyPair });
     const workflowId = randomUUID();
     const repeated = { id: 'repeated', title: 'Session token reaches the log', severity: 'high' as const,
         category: 'security', summary: 'A reconnect logs the token.', filePath: 'session.ts', startLine: 8 };
@@ -604,12 +612,13 @@ it('shows authorized Hunt history counts without inheriting another Review human
     const fresh = { ...repeated, id: 'fresh', title: 'New credential fallback', summary: 'A new fallback uses another account.', startLine: 22 };
     await withAuthenticatedTestApp(app => {
         registerReviewCommentRoutes(app); registerReviewReadRoutes(app); artifactsRoutes(app); registerAccountEncryptionRoutes(app);
+        if (encryptedAccount) featuresRoutes(app);
     }, async app => {
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         await runWithServerHttpBaseUrl(origin, async () => {
-            const artifacts = createCredentialedAccountArtifactStore({ token, encryption: null });
+            const artifacts = createCredentialedAccountArtifactStore(credentials);
             const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(artifacts));
-            const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token, encryption: null },
+            const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials,
                 resolvePrincipalSigningContext: async () => ({ machineId, installationId,
                     privateKeyBase64Url: Buffer.from(keyPair.secretKey).toString('base64url') }) });
             const comments = createReviewRunCommentService({ cwd: harness.baseDir,
@@ -664,7 +673,7 @@ it('shows authorized Hunt history counts without inheriting another Review human
             const currentFinding = await read(current.reviewId, current.result.comments.find(row => row.findingId === repeated.id)!.comment.id);
             const openFinding = await read(current.reviewId, current.result.comments.find(row => row.findingId === stillOpen.id)!.comment.id);
             const freshFinding = await read(current.reviewId, current.result.comments.find(row => row.findingId === fresh.id)!.comment.id);
-            const reader = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
+            const reader = createActionExecutor(createAccountServerActionDeps({ token, credentials, serverId: origin, serverHttpBaseUrl: origin }));
             expect(await reader.execute('review.get', { reviewId: privateReview.reviewId },
                 { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true }))
                 .toMatchObject({ ok: false, errorCode: 'review_not_found' });
@@ -684,6 +693,14 @@ it('shows authorized Hunt history counts without inheriting another Review human
                 expect.objectContaining({ findingIdentity: freshFinding.findingIdentity, priorReviewCount: 0, priorRunCount: 0,
                     newSincePrevious: true, openReviewCount: 1 }),
             ]));
+            const stored = JSON.stringify(await db.reviewComment.findMany({ where: { reviewId: current.reviewId } }),
+                (_key, value) => typeof value === 'bigint' ? String(value) : value);
+            expect(stored.includes(repeated.title)).toBe(mode === 'plain');
+            expect(await read(previous.reviewId, closed.id)).toEqual(closed);
+            expect(await read(current.reviewId, currentFinding.id)).toEqual(currentFinding);
+            expect(currentFinding.reviewTriageStatus).not.toBe('reject');
+            // The mounted page fixture signs in a plain Account; the encrypted case ends at the Home Action it reads.
+            if (mode === 'e2ee') return;
             const requests: string[] = [];
             const fixture = await createSessionFilesViewFixture({ serverUrl: origin, credentials: { token },
                 serverIdentityId: await getOrCreateServerIdentityId(), machine: null, request: async (url, init) => {
@@ -698,7 +715,7 @@ it('shows authorized Hunt history counts without inheriting another Review human
             const { ReviewSummary } = await import('../../../../../ui/sources/components/reviews/summary/ReviewSummary');
             const { t } = await import('../../../../../ui/sources/text');
             const screen = await fixture.render(React.createElement(WorkflowRunReview, {
-                runId: current.runId, scope: { serverId: fixture.scope.serverId, accountId: account.id }, enabled: true,
+                runId: current.runId, scope: { serverId: fixture.scope.serverId, accountId }, enabled: true,
             }));
             try {
                 await vi.waitFor(() => {
@@ -715,7 +732,6 @@ it('shows authorized Hunt history counts without inheriting another Review human
                 ]));
                 expect(await read(previous.reviewId, closed.id)).toEqual(closed);
                 expect(await read(current.reviewId, currentFinding.id)).toEqual(currentFinding);
-                expect(currentFinding.reviewTriageStatus).not.toBe('reject');
             } finally { await screen.unmount(); standardCleanup(); await fixture.dispose(); }
         });
     }, { authentication: 'real' });
