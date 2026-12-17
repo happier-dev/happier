@@ -217,6 +217,30 @@ describe('AgentInput (permission prompt surface)', () => {
         act(() => tree.unmount());
     });
 
+    it('keeps a transcript-answered permission out of a tray another request opened', async () => {
+        // The transcript row answers the permission in full here; the tray opens only for the question and must not repeat it.
+        setPermissionPromptSurface('transcript');
+        const { AgentInput } = await import('./AgentInput');
+        let tree!: renderer.ReactTestRenderer;
+        tree = (await renderScreen(<AgentInput
+                    placeholder="x"
+                    value=""
+                    onChangeText={() => {}}
+                    onSend={() => {}}
+                    autocompleteKinds={[]}
+                    autocompleteSuggestions={async () => []}
+                    sessionId="s1"
+                    permissionRequests={[{ id: 'p1', tool: 'Bash', arguments: { command: 'ls' }, createdAt: 1 } as any]}
+                    questionRequests={[{ id: 'q1', tool: 'AskUserQuestion', kind: 'user_action', arguments: { questions: [{ header: 'Mode', question: 'Create?', options: [{ label: 'Yes', description: 'Create it' }], multiSelect: false }] }, createdAt: 2 } as any]}
+                    canApprovePermissions
+                    connectionStatus={null as any}
+                />)).tree;
+
+        expect(tree.root.findAllByProps({ testID: 'agentInput.permissionRequests.chrome' }).length).toBeGreaterThan(0);
+        expect(tree.findAllByType('PermissionPromptCard' as any)).toHaveLength(0);
+        act(() => tree.unmount());
+    });
+
     it('shows permission cards when surface is composer', async () => {
         setPermissionPromptSurface('composer');
         const { AgentInput } = await import('./AgentInput');

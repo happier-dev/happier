@@ -876,6 +876,7 @@ type AgentInputPermissionRequestsProps = React.ComponentProps<typeof AgentInputP
 
 const EMPTY_PERMISSION_LOCATIONS_BY_ID: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
 const NO_APPROVAL_REQUESTS: ReadonlyArray<OpenApprovalAttentionArtifactForSession> = [];
+const NO_COMPOSER_PERMISSION_REQUESTS: ReadonlyArray<PendingPermissionRequest> = [];
 const EMPTY_APPROVAL_LOCATIONS_BY_ARTIFACT_ID: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
 
 function createPastedTextSource(name: string, text: string, bytes: Uint8Array): Extract<AttachmentUploadSource, { kind: 'web' | 'memory' }> {
@@ -1671,12 +1672,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return [...rows.values()];
     }, [pendingApprovalRequests, resolvedPermissionPromptSurface, heldConfidentialRequests]);
     const confidentialSendInProgress = heldConfidentialRequests ? [...heldConfidentialRequests.values()].some(entry => entry.sending) : false;
+    // With prompts in the transcript its row answers them, so the tray never repeats them, even when a question or approval opens it.
     const composerPermissionRequests = React.useMemo(
-        () => pendingPermissionRequests.filter((req) => shouldShowGenericPermissionPromptForRequest({ toolName: req.tool, requestKind: req.kind })),
-        [pendingPermissionRequests],
+        () => showComposerPermissionCards
+            ? pendingPermissionRequests.filter((req) => shouldShowGenericPermissionPromptForRequest({ toolName: req.tool, requestKind: req.kind }))
+            : NO_COMPOSER_PERMISSION_REQUESTS,
+        [pendingPermissionRequests, showComposerPermissionCards],
     );
     const hasComposerAttentionRequests =
-        (showComposerPermissionCards && composerPermissionRequests.length > 0)
+        composerPermissionRequests.length > 0
         || (props.questionRequests?.length ?? 0) > 0
         || composerApprovalRequests.length > 0;
     React.useEffect(() => {
