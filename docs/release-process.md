@@ -42,6 +42,9 @@ lanes from direct inheritance. Dev release admission verifies the ancestor's
 evidence and the complete Git range. If evidence is unavailable, re-run **all
 jobs** on the exact-SHA push run for full ordinary coverage.
 
+An abandoned selected job leaves the attestation incomplete. Check the job
+annotations and rerun failed jobs on the same push run after capacity recovers.
+
 Ordinary dev pushes run selected packaged CLI checks on Linux and Windows.
 The release graph executes the signed Darwin archives before publication,
 including x64 via Rosetta. CLI-only hotfix CI also runs the x64 archive on

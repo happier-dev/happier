@@ -174,6 +174,60 @@ test('CI summary attributes skipped binary consumers to the failed build while r
   }
 });
 
+test('installer smoke reports abandoned execution separately and withholds attestation until all platforms pass', async (t) => {
+  const { jobs } = YAML.parse(await readFile(join(process.cwd(), '.github/workflows/tests.yml'), 'utf8'));
+  const collector = jobs.ci_summary.steps[0].run.match(/<<'NODE'\n([\s\S]*?)\nNODE/)[1];
+  const cwd = await mkdtemp(join(tmpdir(), 'ci-installer-smoke-summary-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const githubOutput = join(cwd, 'github-output');
+  const expected = { runId: '42', sourceSha: 'a'.repeat(40), requiredLanes: ['installers-smoke-macos'] };
+
+  for (const macosResult of ['success', 'abandoned', 'failure', 'cancelled']) {
+    const result = spawnSync(process.execPath, ['--input-type=module'], {
+      input: collector,
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GITHUB_OUTPUT: githubOutput,
+        NEEDS_JSON: JSON.stringify({
+          ci_plan: { result: 'success' },
+          trusted_ref_guard: { result: 'success' },
+          'installers-smoke-linux': { result: 'success' },
+          'installers-smoke-windows': { result: 'success' },
+          'installers-smoke-macos': { result: macosResult },
+        }),
+        SELECT_JOBS_EXPLICITLY: 'true',
+        REQUEST_RUN_INSTALLERS_SMOKE: 'true',
+        CI_RUN_ID: expected.runId,
+        CI_SOURCE_SHA: expected.sourceSha,
+      },
+    });
+    const passed = macosResult === 'success';
+    const summary = JSON.parse(await readFile(join(cwd, 'ci-summary.json'), 'utf8'));
+    const output = await readFile(githubOutput, 'utf8');
+    assert.equal(result.status, passed ? 0 : 1, result.stderr);
+    assert.equal(JSON.parse(output.trim().split('suite_results=').at(-1)).run_installers_smoke, passed);
+    if (passed) {
+      assert.deepEqual(summary.failures, []);
+      assert.doesNotThrow(() => validateCiLaneSummary(summary, expected));
+      continue;
+    }
+
+    assert.equal(summary.failures.length, 1);
+    const failure = summary.failures[0];
+    assert.equal(failure.id, 'installers-smoke-macos');
+    assert.equal(failure.result, macosResult);
+    assert.equal(failure.evidence, undefined);
+    if (macosResult === 'abandoned') {
+      assert.match(failure.reason, /rerun/i);
+    } else {
+      assert.equal(failure.reason, undefined);
+    }
+    assert.throws(() => validateCiLaneSummary(summary, expected), /reports failed lanes/);
+  }
+});
+
 test('release admission requires both selected CLI lanes in the published split summary', async (t) => {
   const workflowPath = '.github/workflows/tests.yml';
   const raw = await readFile(join(process.cwd(), workflowPath), 'utf8');
