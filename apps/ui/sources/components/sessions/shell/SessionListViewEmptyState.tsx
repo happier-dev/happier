@@ -73,7 +73,11 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
     const failed = props.presentation.kind === 'partial' || props.presentation.kind === 'error';
-    const homeUnreachable = useFailureExplainedByUnreachableHome(failed ? props.selectedHomeServerIds ?? NO_HOMES : NO_HOMES);
+    const canShowHomeRecovery = !props.source && props.presentation.kind !== 'initial_loading'
+        && (failed || props.visibleSessionCount === 0);
+    const homeUnreachable = useFailureExplainedByUnreachableHome(
+        canShowHomeRecovery ? props.selectedHomeServerIds ?? NO_HOMES : NO_HOMES,
+    );
     if (props.presentation.kind === 'initial_loading') {
         // A Home that does not answer ends the wait with "Can't reach {Home}. Retry".
         return <HomeReachabilityGate variant="line" relevantServerIds={props.selectedHomeServerIds}
@@ -81,13 +85,15 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
             {props.rowHeight === undefined ? <SessionListSidebarSkeletonRows /> : <SessionListSkeletonRows rowHeight={props.rowHeight} />}
         </HomeReachabilityGate>;
     }
-    if (homeUnreachable && !props.source) {
-        // The list's only Home is the one that does not answer: say that once, by name. Kept rows already stand
-        // under the list's own line.
-        return props.visibleSessionCount > 0 ? null
-            : <HomeReachabilityGate variant="line" relevantServerIds={props.selectedHomeServerIds}>{null}</HomeReachabilityGate>;
-    }
-    if (model.mode === 'none') return null;
+    // An empty cached result can still read as ready when its only Home stops answering.
+    // Kept rows already have the list's reachability line.
+    const reachabilityLine = homeUnreachable && props.visibleSessionCount === 0
+        ? <HomeReachabilityGate variant="line" relevantServerIds={props.selectedHomeServerIds}>{null}</HomeReachabilityGate>
+        : null;
+    if (model.mode === 'none') return reachabilityLine;
+    // The local query can still reveal cached rows while the Home is unreachable.
+    const hasLocalRecovery = model.action === 'clear_filters' || model.action === 'show_inactive' || model.action === 'browse_all_accessible';
+    if (homeUnreachable && !hasLocalRecovery) return reachabilityLine;
 
     const action = resolveAction(model.action, props);
     const label = action ? t(action.titleKey) : null;
@@ -95,7 +101,7 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
     const description = model.descriptionKey ? t(model.descriptionKey) : undefined;
     const showDescription = props.presentation.kind === 'partial';
 
-    return (
+    const queryLine = (
         <View
             accessibilityLiveRegion="polite"
             accessibilityHint={showDescription ? undefined : description}
@@ -115,6 +121,7 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
             />
         </View>
     );
+    return <>{reachabilityLine}{queryLine}</>;
 });
 
 SessionListViewEmptyState.displayName = 'SessionListViewEmptyState';

@@ -39,7 +39,6 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
 vi.mock('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry', () => ({
     PreAuthOnboardingWizardEntry: () => React.createElement('WelcomePage'),
 }));
-vi.mock('@/components/hub/HomeHub', () => ({ HomeHub: () => React.createElement('HomeHub') }));
 vi.mock('@/components/projects/ProjectsListView', () => ({ ProjectsListView: () => React.createElement('ProjectsPage') }));
 vi.mock('@/components/navigation/shell/InboxView', () => ({ InboxView: () => React.createElement('InboxPage') }));
 // The phone line's own controls and the Bots rail take no part in the arrival.
@@ -69,7 +68,9 @@ const { UniversalSearchRuntimeProvider } = await import('@/components/appShell/s
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { WelcomeHost, WelcomeRoute } = await import('@/components/onboarding/preAuth/WelcomeHost');
 const { cancelHomeArrival, finishHomeArrival, readHomeArrival } = await import('@/components/hub/homeArrival');
+const { readHomeShownUnavailable } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
 const { MainView } = await import('./MainView');
+const { HomeHub } = await import('@/components/hub/HomeHub');
 
 const serverUrl = 'http://phone-arrival.test';
 const accountId = 'phone-account';
@@ -166,13 +167,13 @@ describe('a phone sign-in on Welcome', () => {
     it('waits for Home on a new Account, through the moment nothing has been decided yet', async () => {
         const phone = await signInOnWelcome();
         // No Session, and the Machines have not answered: this can still become Home.
-        expect(phone.screen.findAllByType('HomeHub' as never)).toHaveLength(0);
+        expect(phone.screen.findAllByType(HomeHub)).toHaveLength(0);
         expect(readHomeArrival().phase).toBe('waiting');
         expect(phone.covered()).toBe(true);
 
         await act(async () => { storage.getState().applyMachines([], true, { sourceServerId: serverId }); });
         await flushHookEffects();
-        expect(phone.screen.findAllByType('HomeHub' as never)).toHaveLength(1);
+        expect(phone.screen.findAllByType(HomeHub)).toHaveLength(1);
         // Home itself reports when it is ready, with its planet.
         expect(readHomeArrival().phase).toBe('waiting');
         expect(phone.covered()).toBe(true);
@@ -182,7 +183,7 @@ describe('a phone sign-in on Welcome', () => {
         storage.getState().applyMachines([createMachineFixture({ id: 'studio-mac', activeAt: Date.now() })], true, { sourceServerId: serverId });
         const phone = await signInOnWelcome();
 
-        expect(phone.screen.findAllByType('HomeHub' as never)).toHaveLength(0);
+        expect(phone.screen.findAllByType(HomeHub)).toHaveLength(0);
         expect(phone.covered()).toBe(false);
     });
 
@@ -195,6 +196,7 @@ describe('a phone sign-in on Welcome', () => {
         expect(phone.covered()).toBe(true);
 
         await act(async () => { storage.setState({ endpointStatus: 'offline', socketStatus: 'disconnected' }); });
+        expect(readHomeShownUnavailable(serverId)).toBe(true);
         await flushHookEffects();
         expect(phone.screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
         expect(phone.covered()).toBe(false);

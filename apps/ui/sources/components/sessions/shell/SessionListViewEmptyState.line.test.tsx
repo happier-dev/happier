@@ -2,6 +2,12 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storageStore';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import {
+    publishAppliedActiveServerRuntimeAvailability,
+    publishAppliedActiveServerSnapshot,
+} from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { createSessionListViewFilterDefaults } from './search/sessionListViewFilters';
 import 'fake-indexeddb/auto';
 
@@ -79,6 +85,32 @@ describe('SessionListViewEmptyState in the rail', () => {
         await screen.pressByTestIdAsync('session-list-query-action:clear_filters');
         expect(filtered.onClearFilters).toHaveBeenCalledOnce();
         expect(filtered.onBrowseAllAccessible).not.toHaveBeenCalled();
+    });
+
+    it('lets the person clear a cached search while its Home is unreachable', async () => {
+        const previous = storage.getState();
+        const home = getActiveServerSnapshot();
+        publishAppliedActiveServerSnapshot(home);
+        publishAppliedActiveServerRuntimeAvailability(true);
+        storage.setState({ endpointStatus: 'offline', endpointReason: null, socketStatus: 'disconnected', syncError: null });
+        try {
+            const props = stateProps({
+                selectedHomeServerIds: [home.serverId],
+                filters: { ...filters, searchQuery: 'missing review' },
+            });
+            const screen = await renderScreen(<SessionListViewEmptyState {...props} />);
+            try {
+                expect(screen.findByTestId('home-unreachable-retry')).toBeTruthy();
+                expect(screen.findByTestId('session-list-query-action:clear_filters')).toBeTruthy();
+                await screen.pressByTestIdAsync('session-list-query-action:clear_filters');
+                expect(props.onClearFilters).toHaveBeenCalledOnce();
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            publishAppliedActiveServerRuntimeAvailability(false);
+            storage.setState(previous, true);
+        }
     });
 
     it('says a failed refresh in one line with Retry', async () => {
