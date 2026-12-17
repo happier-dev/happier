@@ -31,6 +31,7 @@ import {
   PaneHeaderSlotScope,
   usePublishedPaneHeaderContent,
 } from '@/components/appShell/panes/paneHeaderSlot';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 
 // Navigation is the platform boundary: the route's params are the router's, and a press is a push.
@@ -225,6 +226,7 @@ async function serve(options: Readonly<{
   /** The Home refuses the first ask for the next page with its typed cursor refusal. */
   refuseNextOnce?: boolean;
   rowsOnlyContinuation?: boolean;
+  holdContinuation?: Promise<void>;
   /** The first exact message read fails with the Discussion owner's typed refusal. */
   failFirstExactRead?: boolean;
   refuseRefreshOnce?: 'discussion' | 'account';
@@ -285,6 +287,9 @@ async function serve(options: Readonly<{
         if (second && refuseNext) {
           refuseNext = false;
           return Response.json({ error: 'invalid_storage_inventory_cursor' }, { status: 400 });
+        }
+        if (second && options.holdContinuation) {
+          return options.holdContinuation.then(() => Response.json({ page: { items: PAGE_2 } }));
         }
         if (second && options.rowsOnlyContinuation && request.headers.get('accept') === STORAGE_INVENTORY_PAGE_ACCEPT_V1) {
           return Response.json({ page: { items: PAGE_2 } });
@@ -489,6 +494,46 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         expect(textOf(account.findHostByTestId('storage:account-figure'))).toContain(storage(1_840 * MB));
       } finally {
         await account.unmount();
+      }
+    } finally {
+      await disconnect();
+    }
+  });
+
+  it('waits for the Discussion Storage page to be shown before reading names from an arriving continuation', async () => {
+    const continuation = Promise.withResolvers<void>();
+    const disconnect = await serve({ offWindowReadable: true, holdContinuation: continuation.promise });
+    try {
+      const href = buildDiscussionStorageRouteHref({ serverId: source().scope.serverId, discussionId: DISCUSSION });
+      const url = new URL(href, 'https://app.test');
+      routerMock.state = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+      const view = (presented: boolean) => (
+        <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+          <AppPaneProvider>
+            <DiscussionStorageRoute />
+          </AppPaneProvider>
+        </PluginSurfaceFocusEligibilityProvider>
+      );
+      const page = await renderScreen(view(true));
+      try {
+        await layOut(page);
+        await vi.waitFor(() => expect(textOf(page.findHostByTestId(`storage:discussion:file:${TRACE}`))).toContain('network-trace.har'));
+        expect(exactReads).toHaveLength(1);
+        await act(async () => { invokeTestInstanceHandler(page.findHostByTestId('storage:discussion:more'), 'onPress'); });
+        await vi.waitFor(() => expect(scopedReads).toHaveLength(2));
+        await page.update(view(false));
+        await act(async () => { continuation.resolve(); });
+        await vi.waitFor(() => expect(page.findHostByTestId(`storage:discussion:file:${ORPHAN}`)).not.toBeNull());
+        const whileHidden = exactReads.length - 1;
+
+        await page.update(view(true));
+        await vi.waitFor(() => expect(textOf(page.findHostByTestId(`storage:discussion:file:${ORPHAN}`))).toContain('load-test-results.csv'));
+        expect(exactReads[1]).toEqual([{ discussionId: DISCUSSION, messageId: 'message-9' }]);
+        expect({ whileHidden, onReturn: exactReads.length - 1 - whileHidden, inventoryReads: scopedReads.length })
+          .toEqual({ whileHidden: 0, onReturn: 1, inventoryReads: 2 });
+      } finally {
+        continuation.resolve();
+        await page.unmount();
       }
     } finally {
       await disconnect();

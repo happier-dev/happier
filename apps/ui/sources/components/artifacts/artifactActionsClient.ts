@@ -18,6 +18,7 @@ import { buildDiscussionRouteHref } from '@/components/discussions/discussionRou
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { seedDiscussionDraft } from '@/components/discussions/useDiscussionDraft';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 /**
  * The Artifacts surfaces reach document writes, history, restore and storage through the canonical `artifact.*`
@@ -240,13 +241,14 @@ type StorageInventorySnapshot = Readonly<{
 const NO_STORAGE_ITEMS: readonly StorageInventoryItemV1[] = Object.freeze([]);
 
 /**
- * Read the active Account's authoritative storage (`storage.inventory.read`, largest first) on mount, whenever stored
- * Artifact versions change, and on Try again, one Action read per page; `more` reads the owner's next page. Retain the
+ * Read the Account's authoritative storage (`storage.inventory.read`, largest first) when presented, after stored
+ * Artifact versions change, and on Try again. `more` reads the owner's next page. Retain the
  * last successful pages during refresh. Kind switches can reuse the same scope's settled summary while replacing its
  * pages. The server accounts for storage and revision bytes.
  */
 export function useStorageInventoryRead(selection?: StorageInventorySelection): StorageInventoryRead {
     const client = useArtifactActionsClient(selection?.home);
+    const presentation = useLayoutPresentationSignal();
     const follow = selection?.followStorageRevision !== false;
     const storageRevision = useStorage((state) => (follow ? state.artifactsStorageRevision : 0));
     const [attempt, setAttempt] = React.useState(0);
@@ -266,24 +268,41 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
     React.useEffect(() => {
         if (!client) return;
         let current = true;
-        const held = readHeldSummary();
-        void client.storageUsage(held ? { ...input, rowsOnly: true } : input).then((outcome) => {
-            if (!current) return;
-            if (!outcome.ok) {
-                setFailed({ client, key, failure: outcome.failure });
-                return;
-            }
-            // An earlier Home returns a full page and can refresh the summary as well.
-            const summary = 'totalBytes' in outcome.value ? outcome.value : held;
-            if (!summary) {
-                setFailed({ client, key, failure: { code: 'artifact_action_failed' } });
-                return;
-            }
-            setSnapshot({ client, scopeKey, key, storageRevision, attempt, summary, pages: [outcome.value], moreFailure: null });
-            setFailed(null);
-        }, () => { if (current) setFailed({ client, key, failure: { code: 'artifact_action_failed' } }); });
-        return () => { current = false; };
-    }, [client, input, key, scopeKey, storageRevision, attempt]);
+        const read = () => {
+            const held = readHeldSummary();
+            void client.storageUsage(held ? { ...input, rowsOnly: true } : input).then((outcome) => {
+                if (!current) return;
+                if (!outcome.ok) {
+                    setFailed({ client, key, failure: outcome.failure });
+                    return;
+                }
+                // An earlier Home returns a full page and can refresh the summary as well.
+                const summary = 'totalBytes' in outcome.value ? outcome.value : held;
+                if (!summary) {
+                    setFailed({ client, key, failure: { code: 'artifact_action_failed' } });
+                    return;
+                }
+                setSnapshot({ client, scopeKey, key, storageRevision, attempt, summary, pages: [outcome.value], moreFailure: null });
+                setFailed(null);
+            }, () => { if (current) setFailed({ client, key, failure: { code: 'artifact_action_failed' } }); });
+        };
+        let stopWaiting: (() => void) | undefined;
+        if (presentation.get()) {
+            read();
+        } else {
+            // A newer revision replaces this waiting effect. A read already issued can still settle.
+            stopWaiting = presentation.subscribe(() => {
+                if (!presentation.get()) return;
+                stopWaiting?.();
+                stopWaiting = undefined;
+                read();
+            });
+        }
+        return () => {
+            current = false;
+            stopWaiting?.();
+        };
+    }, [client, input, key, scopeKey, storageRevision, attempt, presentation]);
     const selected = sameScope?.key === key ? sameScope : null;
     const pages = selected?.pages ?? null;
     const loadingMore = pages !== null && loadingMorePages === pages;

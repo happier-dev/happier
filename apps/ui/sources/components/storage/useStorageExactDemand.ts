@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 export type StorageExactBatch<Value, Failure> =
@@ -30,6 +31,7 @@ export function useStorageExactDemand<Value, Failure>(
   keys: readonly string[],
   readBatch: (scope: ServerAccountScope, keys: readonly string[], signal: AbortSignal) => Promise<StorageExactBatch<Value, Failure>>,
 ) {
+  const presentation = useLayoutPresentationSignal();
   const active = React.useRef<Demand | null>(null);
   const [settled, setSettled] = React.useState<SettledReads<Value, Failure> | null>(null);
   const [retried] = React.useState(() => new WeakSet<FailedRead<Failure>>());
@@ -65,15 +67,18 @@ export function useStorageExactDemand<Value, Failure>(
 
   React.useEffect(() => {
     const demand = active.current;
-    if (!demand) return;
-    const batch: string[] = [];
-    for (const key of keys) {
-      if (demand.asked.has(key)) continue;
-      demand.asked.add(key);
-      batch.push(key);
-    }
-    if (batch.length > 0) read(demand, batch);
-  }, [keys, read, scope]);
+    if (!demand || keys.every(key => demand.asked.has(key))) return;
+    return followSignal(presentation, presented => {
+      if (!presented) return;
+      const batch: string[] = [];
+      for (const key of keys) {
+        if (demand.asked.has(key)) continue;
+        demand.asked.add(key);
+        batch.push(key);
+      }
+      if (batch.length > 0) read(demand, batch);
+    });
+  }, [keys, presentation, read, scope]);
 
   const current = settled?.demand.scope === scope ? settled : null;
   const demand = current?.demand;

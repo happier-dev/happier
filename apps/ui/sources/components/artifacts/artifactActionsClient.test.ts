@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, createElement, type PropsWithChildren } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -6,6 +6,7 @@ import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAcco
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
 import { useArtifacts } from '@/sync/store/hooks';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStorageInventoryRead } from './artifactActionsClient';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
@@ -29,6 +30,53 @@ const inventory = (bytes: number, limit: number | null) => ({ totalBytes: bytes,
     byKind: { artifacts: bytes, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 0, pluginCollections: 0 } });
 
 describe('Artifacts storage meter', () => {
+    it('coalesces revisions while the Storage meter is hidden and avoids a read on an unchanged return', async () => {
+        let bytes = 100;
+        const served = await serveActionHomes({
+            homes: [{ key: 'owner', serverUrl: 'https://artifact-meter-presentation.test', accountId: 'owner' }],
+            route: request => request.path === '/v1/artifacts/storage/usage' ? Response.json(inventory(bytes, 1000)) : undefined,
+        });
+        disposeHome = served.dispose;
+        const artifact: DecryptedArtifact = { id: 'hidden-meter-document', title: 'Notes', isDecrypted: true,
+            header: { title: 'Notes' }, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            access: 'owner', storageMode: 'plain' };
+        getStorage().getState().addArtifact(artifact);
+        let presented = true;
+        const hook = await renderHook(() => useStorageInventoryRead({ kinds: [] }), {
+            wrapper: ({ children }: PropsWithChildren) => createElement(PluginSurfaceFocusEligibilityProvider, {
+                active: false, presentationActive: presented, children,
+            }),
+        });
+        const countReads = () => served.requests.filter(request => request.path === '/v1/artifacts/storage/usage').length;
+        await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(100));
+        const countAtOpen = countReads();
+
+        presented = false;
+        await hook.rerender();
+        bytes = 200;
+        await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 2 }); });
+        await flushHookEffects();
+        bytes = 300;
+        await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 3 }); });
+        await flushHookEffects();
+        const countWhileHidden = countReads() - countAtOpen;
+
+        presented = true;
+        await hook.rerender();
+        await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(300));
+        const countOnReturn = countReads() - countAtOpen - countWhileHidden;
+
+        presented = false;
+        await hook.rerender();
+        presented = true;
+        await hook.rerender();
+        const countOnUnchangedReturn = countReads() - countAtOpen - countWhileHidden - countOnReturn;
+        await hook.unmount();
+        expect({ countAtOpen, countWhileHidden, countOnReturn, countOnUnchangedReturn }).toEqual({
+            countAtOpen: 1, countWhileHidden: 0, countOnReturn: 1, countOnUnchangedReturn: 0,
+        });
+    });
+
     it('does not re-read usage for hydration, unchanged echoes, or access-only projections', async () => {
         const served = await serveActionHomes({
             homes: [{ key: 'owner', serverUrl: 'https://artifact-meter-projection.test', accountId: 'owner' }],
