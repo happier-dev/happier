@@ -55,7 +55,7 @@ import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService'
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { ExecutionRunManagerStartParams } from '../executionRunTypes';
 import type { AgentExecutionRunOpenRequest, AgentExecutionRunConversationEventV1,
-  AgentExecutionRunConversationRuntimeV1,
+  AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from '@/daemon/workflows/workflowRunStorage.testkit';
@@ -112,7 +112,7 @@ import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvaila
 // source admission, activation, registry, Run factory and host context stay real.
 
 const nativeOpen = vi.fn<(request: AgentSessionOpenRequest) => Promise<AgentSessionRuntime>>();
-const nativeConversationOpen = vi.fn<(request: AgentExecutionRunOpenRequest) => Promise<AgentExecutionRunConversationRuntimeV1>>();
+const nativeConversationOpen = vi.fn<(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) => Promise<AgentExecutionRunConversationRuntimeV1>>();
 type AdmittedSessionRunOptions = Readonly<{
   resume?: boolean;
   fork?: boolean;
@@ -205,7 +205,7 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
             delivery: skills ? 'session_dir' : 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
           } } },
       factory: () => ({ sessions: { open: request => nativeOpen(request),
-        executionRunContextV1: { openConversation: request => nativeConversationOpen(request) } } }),
+        executionRunContextV1: { openConversation: (request, context) => nativeConversationOpen(request, context) } } }),
       sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
     },
   },
@@ -805,7 +805,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           export function configureUnitOpen(callback, conversationCallback) {
             open = callback; openConversation = conversationCallback; }
           export function createRuntime() { return { sessions: { open: request => open(request),
-            executionRunContextV1: { openConversation: request => openConversation(request) } } }; }`,
+            executionRunContextV1: { openConversation: (request, context) => openConversation(request, context) } } }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs'; let onDispose;
           export function activate(api) {
             api.agents.register('agent', leaf.createRuntime, {
@@ -823,7 +823,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         const factory = module.createActivationUnitModule;
         if (typeof factory !== 'function') throw new Error('Missing authored SDK fixture boundary');
         const instantiated: unknown = factory((request: AgentSessionOpenRequest) => nativeOpen(request),
-          (request: AgentExecutionRunOpenRequest) => nativeConversationOpen(request),
+          (request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) => nativeConversationOpen(request, context),
           () => { activationDisposals.push(plugin.manifest.id); });
         if (!instantiated || typeof instantiated !== 'object' || !('activate' in instantiated)) {
           throw new Error('Missing authored Agent activation');

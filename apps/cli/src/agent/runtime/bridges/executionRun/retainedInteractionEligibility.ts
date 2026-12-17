@@ -52,8 +52,8 @@ export function selectExecutionRunSessionAdapter(
     // live intervention after their first native turn. The host's bounded
     // loop owns completion/disposal; native turn completion must not retire
     // the Session before that loop settles. This retains no cross-run state.
-    const needsSessionTurns = normalize(input.runClass) === 'long_lived'
-        || (normalize(input.runClass) === 'bounded' && input.scope === 'session_owned');
+    const runClass = normalize(input.runClass);
+    const needsSessionTurns = runClass === 'long_lived' || runClass === 'bounded';
     const retainable = capabilities !== null
         && needsSessionTurns
         && capabilities.open.includes('create')

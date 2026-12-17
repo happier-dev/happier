@@ -54,6 +54,11 @@ describe('selectExecutionRunSessionAdapter', () => {
             'retained_agent_conversation',
         ],
         [
+            'a detached bounded run retains its conversation through host settlement',
+            input({ scope: 'detached', hasParentSessionCustody: false, runClass: 'bounded', retentionPolicy: 'ephemeral' }),
+            'retained_agent_conversation',
+        ],
+        [
             'a resumable bounded run keeps its Session until host settlement',
             input({ runClass: 'bounded' }),
             'retained_agent_session',

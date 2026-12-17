@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
-import { join } from 'node:path';
-import { writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -51,6 +51,8 @@ import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/acces
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { removeTempDir } from '@/testkit/fs/tempDir';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { registerMachineRpcHandlers, type MachineRpcHandlerDeps } from './rpcHandlers';
 
 async function startRunAdmissionServer() {
@@ -65,6 +67,103 @@ async function startRunAdmissionServer() {
   writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
     startedWithCliVersion: 'fixture', controlToken: 'fixture-control-token' });
 }
+
+it('completes one read-only detached bounded Run through the bundled Auggie ACP host', async () => {
+  onTestFinished(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+  vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+  const agentIsolation: HostAgentIsolationLaunchContext = {
+    read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+  };
+  const { f, finite, machine } = await createInstalledProjectAgentLaunchFixture({
+    prepareProject: false, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
+    agentIsolationEnabled: false, agentIsolation,
+  });
+  const directory = f.directory;
+  const observed = join(directory, 'auggie-inputs.jsonl');
+  const script = writeAcpTestAgentScript({ dir: directory, fileName: 'auggie-peer.mjs', source: `
+    import { appendFileSync } from 'node:fs';
+    import { createInterface } from 'node:readline';
+    const record = value => appendFileSync(${JSON.stringify(observed)}, JSON.stringify(value) + '\\n');
+    const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+    for await (const line of createInterface({ input: process.stdin })) {
+      const request = JSON.parse(line);
+      const ok = result => send({ id: request.id, result });
+      if (request.method === 'initialize') ok({ protocolVersion: 1, agentCapabilities: {}, authMethods: [] });
+      else if (request.method === 'session/new') {
+        record({ kind: 'open', args: process.argv.slice(2) });
+        ok({ sessionId: 'native-auggie-review' });
+      } else if (request.method === 'session/prompt') {
+        record({ kind: 'prompt', contents: request.params.prompt });
+        send({ method: 'session/update', params: { sessionId: request.params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text',
+            text: JSON.stringify({ summary: 'Auggie completed.', sections: [{ title: 'Steps', items: ['Review the change'] }] }) } } } });
+        ok({ stopReason: 'end_turn' });
+      } else if (request.id != null) ok({});
+    }
+  ` });
+  const windows = process.platform === 'win32';
+  await writeExecutableShim({ dir: directory, fileName: windows ? 'auggie.cmd' : 'auggie', contents: windows
+    ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n` });
+  vi.stubEnv('PATH', [directory, process.env.PATH ?? ''].join(delimiter));
+  const runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory, controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.auggie'] } });
+  onTestFinished(() => runtime.dispose());
+  await startRunAdmissionServer();
+
+  const readSnapshot = () => {
+    const snapshot = f.bootstrap.savedSecretOperationContext.readSnapshot();
+    if (!snapshot) throw new Error('Requester Account lifetime retired');
+    return snapshot;
+  };
+  const actionsSettingsProvider = createActionSettingsProvider({ getAccountSettings: () => readSnapshot().settings,
+    scopeKey: readSnapshot().scopeKey, allowEnvironmentOverride: false });
+  const readRunSnapshot = Reflect.get(machine, 'executionRunAccountSnapshots') as AccountSettingsSnapshotResolver | undefined;
+  if (!readRunSnapshot) throw new Error('Missing installed Machine Account snapshot owner');
+  const resolveHostHomeServerIdentityId = async () => f.bootstrap.homeServerIdentityId;
+  const filesystemEffectAdmission = createFilesystemEffectAdmission({
+    readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: resolveHostHomeServerIdentityId,
+    resolveHostIdentity: async () => ({ machineId: 'machine', installationId: f.installation.installationId,
+      custodianAccountId: 'requester' }),
+  });
+  const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
+  const registration = registerMachineRpcHandlers({ rpcHandlerManager: rpc,
+    handlers: { spawnSession: async () => { throw new Error('No Session expected'); }, stopSession: async () => true, requestShutdown() {} },
+    deps: { currentMachineId: 'machine', currentServerId: 'session-home', workingDirectory: directory,
+      executionRunRuntimeAccountId: 'requester', actionsSettingsProvider,
+      executionRunAccountSettings: { serverUrl: 'https://session-home.test',
+        resolveAccountSettings: () => readSnapshot().settings, resolveAccountSettingsSnapshot: readRunSnapshot,
+        actionsSettingsProvider },
+      actionOperations: createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester',
+        custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } }),
+      createProjectFiniteRuntime: finite, agentIsolation, filesystemEffectAdmission, resolveHostHomeServerIdentityId,
+      nativeOperationRuntime: { prepareNativeOperation: input => machine.prepareNativeOperation(input),
+        readMemberFolderOwner: path => machine.readMemberFolderOwner(path) },
+    },
+  });
+  onTestFinished(() => registration.dispose());
+  const context = { signal: f.signal, rpcContext: { callerAuthority: 'present_user' as const, requesterSessionBootstrap: f.bootstrap,
+    machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
+      installationId: f.installation.installationId, role: 'manage' as const, encryptionMode: 'plain' as const },
+    verifyMachineAdmissionCurrent: f.bootstrap.isCurrent } };
+  const started = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+    sessionId: null, cwd: directory, intent: 'plan', instructions: 'Draft a read-only plan.',
+    backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.auggie', localId: 'auggie' } },
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    modelSelection: null, connectedServices: null,
+  }, context);
+  expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
+  const { runId } = ExecutionRunStartResponseSchema.parse(started);
+  const waited = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId, timeoutSeconds: 30 }, context);
+  expect(waited, JSON.stringify(waited)).toMatchObject({ ok: true, status: 'succeeded',
+    result: { run: { runId, runClass: 'bounded', status: 'succeeded', permissionMode: 'read-only' } } });
+  const requests: unknown[] = (await readFile(observed, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  expect(requests).toEqual([
+    { kind: 'open', args: expect.arrayContaining(['--acp', '--ask', 'save-file:deny']) },
+    { kind: 'prompt', contents: expect.arrayContaining([expect.objectContaining({ type: 'text',
+      text: expect.stringContaining('Draft a read-only plan.') })]) },
+  ]);
+});
 
 it.each([
   { custodianAccountId: 'requester', role: 'manage', refusal: 'provider_model_not_found' },

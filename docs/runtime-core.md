@@ -1398,10 +1398,12 @@ does not resend the input or implicitly recover its native occurrence.
 
 Detached Session-primary Runs use the Session factory's declared
 `sessions.executionRunContextV1.openConversation(request, context)`.
-Opening never submits the initial input. For bounded work the host adapts the
-conversation through `createExecutionRunHostBackendFromConversationRuntime` and
-projects its terminal turn as a finite result. For retained work it can admit
-later turns on the same conversation until Run settlement. Both paths use the
+Opening never submits the initial input. When the Agent supports creating a
+conversation and admitting new turns, bounded and long-lived Runs keep that
+conversation through Run settlement. Bounded Runs can admit an interrupt
+replacement or an output repair turn on the same conversation. A provider
+length stop still fails the bounded Run. Agents without the required turn
+capabilities use the finite adapter. Both paths use the
 same bundled or installed Agent opener and native launch preparation. Neither open nor recovery supplies a Happier
 Session identity for a detached Run, and recovery retains canonical credential
 preparation and exact native checkpoint admission.

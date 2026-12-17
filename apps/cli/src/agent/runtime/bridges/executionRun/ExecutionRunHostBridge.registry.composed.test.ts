@@ -28,7 +28,11 @@ import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/cata
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type {
+  AgentExecutionRunConversationEventV1,
+  AgentSessionRuntimeEvent,
+  AgentSessionSendRequest,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { CLAWPATCH_PLUGIN } from '../../../../../../../packages/plugins/review-slices/src/manifest';
 
@@ -217,6 +221,133 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           await bridge.waitForTerminal(started.runId);
         }
       } });
+  });
+
+  it.each(['interrupt', 'repair', 'one-off', 'length-stop', 'unavailable-approval'] as const)('settles a detached bounded Run through the registered host (%s)', async mode => {
+    await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const bridge = fixture.bridge!;
+        const inputs: AgentSessionSendRequest['input'][] = [];
+        const dispose = vi.fn(async () => {});
+        const plan = JSON.stringify({ summary: 'Complete.', sections: [{ title: 'Steps', items: ['Review the change'] }] });
+        let endCancelledTurn: (() => void) | undefined;
+        let reportCancelAccepted: () => void = () => {};
+        const cancelAccepted = new Promise<void>(resolve => { reportCancelAccepted = resolve; });
+        fixture.nativeDetachedOpen.mockImplementation(async (_request, context) => {
+          let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+          return {
+            watch(listener) { publish = listener; return { dispose() {} }; },
+            async send(request) {
+              inputs.push(request.input);
+              const turnId = request.delivery.turnId;
+              publish?.({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+              publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+              if (mode === 'unavailable-approval') {
+                await context.services.interactions.requestApproval({
+                  kind: 'approval', title: 'Write file',
+                  subject: { kind: 'tool', name: 'Write', input: { path: 'plan.md', content: 'draft' } },
+                });
+              }
+              if (inputs.length > 1 || mode !== 'interrupt') {
+                const text = mode === 'repair' && inputs.length === 1 ? 'invalid plan' : plan;
+                publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text });
+                publish?.({ kind: 'turn-complete', turnId,
+                  ...(mode === 'length-stop' ? { lengthStop: { code: 'execution_run_output_limit_exceeded', severity: 'error' } } : {}),
+                });
+              }
+              return { status: 'admitted' };
+            },
+            async cancel(request) {
+              endCancelledTurn = () => publish?.({ kind: 'turn-cancelled', turnId: request.turnId, cause: request.reason });
+              reportCancelAccepted();
+              return { status: 'requested', turnId: request.turnId };
+            },
+            dispose,
+          };
+        });
+        const actions = createExecutionRunRpcActionExecutor({ manager: bridge,
+          context: { cwd: fixture.directory, sessionId: null, serverId: fixture.requesterWorkAttributionV1.serverId,
+            serverUrl: fixture.serverHttpBaseUrl, readPromptCredentials: () => fixture.credentials },
+          isExecutionRunsEnabled: () => true,
+          policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        });
+        const requester = fixture.requesterWorkAttributionV1;
+        const caller = { surface: 'rpc', authority: 'present_user',
+          authenticatedLocalRootCustody: { serverIdentityId: requester.serverId, accountId: requester.accountId,
+            machineId: requester.machineId, installationId: requester.installationId },
+        } as const;
+        const open = async () => {
+          if (mode === 'unavailable-approval') {
+            // A Workflow-owned Run without an interaction target must settle even
+            // when its provider proceeds after the SDK denies an unavailable prompt.
+            return await fixture.start({ sessionId: null, intent: 'agent', instructions: 'Update the file.',
+              permissionMode: 'default', workflowRunId: 'workflow-without-interaction-target',
+              requesterWorkAttributionV1: requester });
+          }
+          const started = await actions.execute('execution.run.start', {
+            sessionId: null, intent: 'plan',
+            backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Draft a plan.',
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+            runClass: 'bounded', ioMode: 'request_response', modelSelection: null, connectedServices: null,
+          }, caller);
+          if (!started.ok) throw new Error(JSON.stringify(started));
+          return ExecutionRunStartResponseSchema.parse(started.result);
+        };
+        const { runId } = await open();
+        try {
+          const update = 'Use the annotated image in the revised plan.';
+          const image = { id: 'annotated-plan', kind: 'localImage', path: join(fixture.directory, 'annotated.png') };
+          if (mode === 'interrupt') {
+            await vi.waitFor(() => {
+              expect(inputs, JSON.stringify(bridge.getPublic(runId))).toHaveLength(1);
+              expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: true });
+            });
+            expect(dispose).not.toHaveBeenCalled();
+            const sending = actions.execute('execution.run.send', {
+              sessionId: null, runId, message: update, delivery: 'interrupt',
+              structuredInput: { v: 1, imageInputs: [image] },
+            }, caller);
+            await Promise.race([cancelAccepted, sending.then(sent => {
+              throw new Error(`Send settled before the old turn ended: ${JSON.stringify(sent)}`);
+            })]);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(endCancelledTurn).toBeDefined();
+            expect(inputs).toHaveLength(1);
+            endCancelledTurn?.();
+            const sent = await sending;
+            expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+          }
+          await bridge.waitForTerminal(runId);
+          const settled = bridge.getPublic(runId);
+          expect(inputs, JSON.stringify(settled)).toHaveLength(mode === 'interrupt' || mode === 'repair' ? 2 : 1);
+          if (mode === 'interrupt') {
+            expect(inputs[1]).toMatchObject({
+              text: expect.stringContaining(update),
+              structuredInput: { v: 1, imageInputs: [image] },
+            });
+          }
+          if (mode === 'repair') expect(inputs[1]?.text).toContain('invalid plan');
+          if (mode === 'length-stop') {
+            expect(settled).toMatchObject({ runId, status: 'failed', error: { code: 'execution_run_output_limit_exceeded' } });
+          } else if (mode === 'unavailable-approval') {
+            expect(settled).toMatchObject({ runId, status: 'failed', error: { code: 'execution_run_interaction_unavailable' } });
+          } else {
+            expect(settled).toMatchObject({ runId, status: 'succeeded' });
+          }
+          expect(fixture.nativeDetachedOpen).toHaveBeenCalledTimes(1);
+          expect(fixture.nativeOpen).not.toHaveBeenCalled();
+          await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
+        } finally {
+          endCancelledTurn?.();
+          await bridge.stop(runId);
+          await bridge.waitForTerminal(runId);
+        }
+      },
+    });
   });
 
   it('persists streamed child tool provenance from its admitted runtime through the Run scope', async () => {

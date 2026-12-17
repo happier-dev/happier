@@ -1064,6 +1064,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
 }>): ExecutionRunHostRuntime {
     const directExecutionRuns = params.runtime.executionRuns;
     const { savedReviewDocument } = params;
+    const bounded = params.options.start?.runClass === 'bounded';
     // Session-derived Runs receive intent through the host profile's prepared prompt.
     // Only the explicit executionRuns facet (e.g. native review engines) consumes
     // intent metadata as its own structured payload; Session media is separate.
@@ -1476,7 +1477,9 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ? { kind: 'run-failed', diagnostic: event.diagnostic }
                     : event.kind === 'turn-cancelled'
                         ? { kind: 'run-cancelled', ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}) }
-                        : { kind: 'run-complete' });
+                        : bounded && event.lengthStop
+                            ? { kind: 'run-failed', diagnostic: event.lengthStop }
+                            : { kind: 'run-complete' });
                 const onTurnTerminal = (params.createExecutionRunContext ?? params.createSessionContext)?.onTurnTerminal;
                 if (onTurnTerminal) {
                     const settlement = cleanUpNative(() => onTurnTerminal(active.turnId)).then(settle);
@@ -1584,7 +1587,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 ? (executionRunContextLease = await params.createExecutionRunContext({
                     services: fallbackServices,
                     signal,
-                    ...(!params.retainedConversation ? { onInteractionUnavailable: () => failRuntime(
+                    ...(!params.retainedConversation || bounded ? { onInteractionUnavailable: () => failRuntime(
                         'Execution-run permission interaction target is unavailable',
                         'execution_run_interaction_unavailable',
                     ) } : {}),
