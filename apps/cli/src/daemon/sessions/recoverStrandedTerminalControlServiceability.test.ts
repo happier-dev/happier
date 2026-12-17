@@ -57,6 +57,8 @@ describe('recoverStrandedTerminalControlServiceability', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each([undefined, 'attachment-1', 'replacement'])('proves the exact borrowed runner exit with projection %s', async (projection) => {
+    // Both OS probes observe a missing runner. This PID is outside the supported allocatable range.
+    const exitedRunnerPid = 2_147_483_647;
     const attachmentId = 'attachment-1' as BorrowedTerminalAttachmentInfo['attachmentId'];
     const identity = { terminalId: 't1', sessionName: 'adopted-t1-123-456', socketPath: '/tmp/test-core.sock' };
     const terminal = { mode: 'herdr_core', herdrCore: identity } as const;
@@ -66,10 +68,9 @@ describe('recoverStrandedTerminalControlServiceability', () => {
         attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
       nativeClientProcess: { pid: 4322, processInstanceFingerprint: 'native-fingerprint' },
     };
-    vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('no such process'), { code: 'ESRCH' }); });
     await expect(proveStrandedBorrowedRunnerExit({
       credentials, currentMachineId: 'machine-current', sessionId: 'session-1', attachmentInfo,
-      fetchSession: async () => createRawSession(createMetadata({ hostPid: 4321, terminal: {
+      fetchSession: async () => createRawSession(createMetadata({ hostPid: exitedRunnerPid, terminal: {
         ...terminal,
         ...(projection ? { controlServiceabilityV1: { v: 1, attachmentId: projection, state: 'servable', observedAt: 100 } } : {}),
       } })),

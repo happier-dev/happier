@@ -1835,13 +1835,12 @@ runner's environment (a session or profile environment can name another core), s
 unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
 runner.
 
-A session command started inside an `hc` terminal adopts that terminal, as an inherited Herdr pane
-is adopted. `terminal/runtime/inheritedHerdrCoreRuntime.ts` runs at CLI dispatch after the Herdr
-check (a Herdr pane is the innermost terminal when both are present) and only when a session is
-actually started (not for `--help`/`--version`), no host mode was passed in, and the run is not
-daemon-started (a daemon started in an `hc` terminal passes its variables on to headless runners;
-`--started-by` is read with the provider's option arity, so a provider option's value is never taken
-for it). herdr-core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
+`runClaude` calls `terminal/runtime/inheritedHerdrCoreRuntime.ts` for sessions started from a
+terminal with the unified runtime enabled and both input and output attached to a TTY. CLI
+dispatch resolves classic Herdr panes, and the Core resolver preserves an existing terminal
+mode. Other agent commands use their existing startup paths. The launch-origin parser checks
+the provider's option arity before treating `--started-by` as a runner flag.
+Herdr Core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
 it did not start (a tmux server, for example) can inherit them, so adoption requires the core to
 report the terminal live, its root program to be an OS ancestor of the process, and the runner to
 hold that controlling terminal's foreground (`terminal/runtime/processAncestry.ts`, shared with native
@@ -1857,8 +1856,9 @@ private PTY's input and output in the current terminal. Claude keeps the `HC_*` 
 its own status reports. The child startup receipt identifies the native client for the borrowed
 attachment, and Stop retires that process before removing the attachment. The shell can be reused
 after Claude exits. Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`.
-`happier attach` opens a managed terminal against the recorded Core socket and names the existing
-pane for a borrowed attachment.
+`happier attach` runs `hc attach` in the invoking terminal against the recorded Core socket for a
+managed session. From inside that Core or for a borrowed attachment, it names the terminal to
+switch to in Herdr.
 
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
