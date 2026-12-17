@@ -3,13 +3,15 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { RegistryFetchResponseV1Schema, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { checkRegistryUpstreamV1, RegistryFetchResponseV1Schema, type RegistryRemoteSourceDescriptorV1,
+  type RegistrySourceV1 } from '@happier-dev/protocol/registries';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { authorizeMachineRpcRequest, type MachineRpcAdmissionBoundary } from '@/api/machine/machineRpcAuthorization';
 import { registerMachineRegistriesRpcHandlers } from '@/api/machine/rpcHandlers.registries';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { startGitSmartHttpFixture, type GitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { createRegistryGitProtocolV1 } from './gitProtocol';
+import { createCliRegistryHostV1 } from './createCliRegistryHost';
 import { db } from '../../../server/sources/storage/db';
 import { inTx } from '../../../server/sources/storage/inTx';
 import { resolveMachineAdmission, setMachineAccessGrantInTx } from '../../../server/sources/app/machines/machineAccess';
@@ -91,17 +93,22 @@ describe('registry Git on a Machine that belongs to another Account', () => {
     const rpc = new RpcHandlerManager({ scopePrefix: machine.id, encryptionMode: 'plain', logger: () => {},
       authorizeRequest: request => authorizeMachineRpcRequest(request, boundary) });
     registerMachineRegistriesRpcHandlers({ rpcHandlerManager: rpc });
-    return async (params: unknown) => RegistryFetchResponseV1Schema.parse(await rpc.handleRequest({
-      method: `${machine.id}:${RPC_METHODS.DAEMON_REGISTRIES_FETCH}`, params,
-      machineAdmission: { actorAccountId: requester === 'owner' ? owner.id : member.id, custodianAccountId: owner.id,
-        machineId: machine.id, installationId: 'installation', role: requester === 'use' ? 'use' : 'manage', encryptionMode: 'plain' },
-    }));
+    const machineAdmission = { actorAccountId: requester === 'owner' ? owner.id : member.id, custodianAccountId: owner.id,
+      machineId: machine.id, installationId: 'installation', role: requester === 'use' ? 'use' : 'manage', encryptionMode: 'plain' } as const;
+    return {
+      machineAdmission,
+      async fetchRegistry(params: unknown) {
+        return RegistryFetchResponseV1Schema.parse(await rpc.handleRequest({
+          method: `${machine.id}:${RPC_METHODS.DAEMON_REGISTRIES_FETCH}`, params, machineAdmission,
+        }));
+      },
+    };
   }
 
   /** Whether each request the forge has seen so far carried an Authorization header. */
   const signedIn = () => [...new Set(forge.requests.map(request => request.hadAuthorizationHeader))];
 
-  async function readSkill(fetchRegistry: Awaited<ReturnType<typeof openMachine>>, expected: Readonly<{ ownerSignIn: boolean }>) {
+  async function readSkill(fetchRegistry: Awaited<ReturnType<typeof openMachine>>['fetchRegistry'], expected: Readonly<{ ownerSignIn: boolean }>) {
     expect(await fetchRegistry({ op: 'detect', url })).toMatchObject({ op: 'detect', detected: { format: 'git' } });
     const linked = await fetchRegistry({ op: 'link', url });
     expect(signedIn()).toEqual([expected.ownerSignIn]);
@@ -115,14 +122,14 @@ describe('registry Git on a Machine that belongs to another Account', () => {
   }
 
   it.each(['use', 'manage'] as const)('reads a public repository for a member with %s without the owner’s Git sign-in', async role => {
-    await readSkill(await openMachine(role), { ownerSignIn: false });
+    await readSkill((await openMachine(role)).fetchRegistry, { ownerSignIn: false });
   });
 
   it('keeps the owner’s own Git sign-in for the owner', async () => {
     await forge.close();
     vi.unstubAllGlobals();
     await openForge('Basic fixture-owner');
-    await readSkill(await openMachine('owner'), { ownerSignIn: true });
+    await readSkill((await openMachine('owner')).fetchRegistry, { ownerSignIn: true });
     expect(hostHeaders).toEqual([]);
   });
 
@@ -130,9 +137,36 @@ describe('registry Git on a Machine that belongs to another Account', () => {
     await forge.close();
     vi.unstubAllGlobals();
     await openForge('Basic fixture-owner');
-    const fetchRegistry = await openMachine('use');
+    const { fetchRegistry } = await openMachine('use');
     expect(await fetchRegistry({ op: 'link', url })).toEqual({ op: 'error', status: { state: 'auth_failed' } });
     expect(signedIn()).toEqual([false]);
+  });
+
+  it('keeps sign-in and network failures distinct when checking a member’s Git registry for updates', async () => {
+    const { fetchRegistry, machineAdmission } = await openMachine('use');
+    const linked = await fetchRegistry({ op: 'link', url });
+    if (linked.op !== 'link') throw new Error('Expected to link the public fixture repository');
+    const item = linked.items.find(entry => entry.summary.title === 'review');
+    if (item?.payload.kind !== 'skill') throw new Error('Expected the linked fixture skill');
+    const source: RegistryRemoteSourceDescriptorV1 = { id: item.summary.sourceId, title: 'Member source',
+      format: 'git', url, enabled: true, kinds: ['skill'], addedAt: item.fetchedAt, origin: { kind: 'user' }, removable: true };
+    const registry = createCliRegistryHostV1({ machineAdmission, readSources: async () => [source] });
+    const ref = item.payload.skill.ref;
+    const check = () => checkRegistryUpstreamV1(registry.fetchContext, {
+      sources: [source], admitSource: registry.fetchContext.admitSource,
+      items: [{ key: 'installed-skill', provenance: { sourceId: source.id, sourceUrl: source.url,
+        format: 'git', itemId: item.summary.itemId, ref, importedAt: item.fetchedAt } }],
+    }).then(result => result.get('installed-skill'));
+    await expect(check()).resolves.toMatchObject({ state: 'current' });
+
+    await forge.close();
+    vi.unstubAllGlobals();
+    await openForge('Basic fixture-owner');
+    expect.soft(await check()).toEqual({ state: 'unchecked', reason: { state: 'auth_failed' } });
+    expect(signedIn()).toEqual([false]);
+
+    vi.stubGlobal('fetch', async () => { throw new TypeError('Fixture forge is unreachable'); });
+    await expect(check()).resolves.toEqual({ state: 'unchecked', reason: { state: 'unreachable' } });
   });
 
   it('opens one host Git relay for every read of a member’s repository', async () => {
@@ -147,7 +181,7 @@ describe('registry Git on a Machine that belongs to another Account', () => {
       if (request.args?.[0] === 'git-http-transport') relays += 1;
       return localWorkspaceSource.spawn(request);
     } };
-    const fetchRegistry = await openMachine('use');
+    const { fetchRegistry } = await openMachine('use');
     const linked = await runWithWorkspaceSource(source, () => fetchRegistry({ op: 'link', url }));
     if (linked.op !== 'link') throw new Error(`Expected linked skills, got ${JSON.stringify(linked)}`);
     const item = linked.items.find(entry => entry.summary.title === 'review');
@@ -162,7 +196,7 @@ describe('registry Git on a Machine that belongs to another Account', () => {
   });
 
   it('refuses a member’s content reference that names a folder on the Machine', async () => {
-    const fetchRegistry = await openMachine('use');
+    const { fetchRegistry } = await openMachine('use');
     const revision = (name: string) => execFileSync('git', ['rev-parse', name], { cwd: forge.bareRepositoryPath, encoding: 'utf8' }).trim();
     const commit = revision('main');
     const ref = { kind: 'gitTree', repo: forge.bareRepositoryPath, path: 'review', commit, treeSha: revision('main:review') };

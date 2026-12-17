@@ -25,6 +25,13 @@ function admitPath(path: string): string {
   }
   return path;
 }
+function registryGitOutput(result: Awaited<ReturnType<typeof runScmCommand>>): string {
+  if (!result.success) throw new RegistryFetchErrorV1({
+    state: result.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED ? 'auth_failed' : 'unreachable',
+  });
+  return result.stdout;
+}
+
 type GitProtocol = NonNullable<RegistryFetchContextV1['git']>;
 type RepositoryAccess = Readonly<{ env: Record<string, string>; header?: ReturnType<typeof registryTokenHeader> }>;
 type GitReadOptions = Pick<Parameters<typeof runScmCommand>[0], 'maxOutputBytes' | 'stdoutConsumer'>;
@@ -100,9 +107,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
         input.signal?.throwIfAborted();
         const result = await runRepositoryGit(source, access, { cwd: directory, args: ['-c', 'core.symlinks=false', ...args], ...options }, relay);
         input.signal?.throwIfAborted();
-        if (!result.success) throw new RegistryFetchErrorV1({
-          state: result.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED ? 'auth_failed' : 'unreachable' });
-        return result.stdout;
+        return registryGitOutput(result);
       }
       const repoCwd = join(cwd, 'repo');
       const run: Repository['run'] = (args, options) => command(repoCwd, args, options);
@@ -226,8 +231,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
           const pin = source.ref && /^[a-f0-9]{40}$/i.test(source.ref) ? source.ref : undefined;
           const ref = pin ? 'HEAD' : source.ref ?? 'HEAD';
           const advertised = await runRepositoryGit(source, access, { cwd: tmpdir(), args: ['ls-remote', '--', source.url, ref, ...(ref === 'HEAD' ? [] : [`${ref}^{}`])] });
-          if (!advertised.success) throw new RegistryFetchErrorV1({ state: 'unreachable' });
-          const references = new Map(advertised.stdout.trim().split(/\r?\n/).flatMap(line => {
+          const references = new Map(registryGitOutput(advertised).trim().split(/\r?\n/).flatMap(line => {
             const match = /^([a-f0-9]{40})\s+(\S+)$/.exec(line); return match ? [[match[2]!, match[1]!] as const] : [];
           }));
           const commit = pin ?? references.get(ref) ?? references.get(`refs/heads/${ref}`) ?? references.get(`refs/tags/${ref}^{}`) ?? references.get(`refs/tags/${ref}`);
