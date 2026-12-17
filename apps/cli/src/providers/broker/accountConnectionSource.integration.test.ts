@@ -16,7 +16,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import { createAccountConnectionBrokerSourceOpen } from './accountConnectionSource';
 import { projectProviderBrokerApplication } from './applicationProjection';
 
-it.each(['own gateway', 'catalog refusal'] as const)('personal source projection: %s', async scenario => {
+it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog refusal'] as const)('personal source projection: %s', async scenario => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-account-source-'));
   const fixture = createSharedGatewayRegistryTestkit({ directory,
     resolveAccountTarget: async (target, signal) => {
@@ -84,11 +84,13 @@ it.each(['own gateway', 'catalog refusal'] as const)('personal source projection
           authorization: projectionKind === 'unauthorized' ? { authorized: false,
             error: createProviderErrorV1('provider_not_enabled_on_machine', { connectionId, machineId: 'machine' }) } : { authorized: true },
           modelLoadAction: 'descriptor_absent', manualModelPolicy: 'allowed', supportsFreeformModelIds: false, suppressedConnectedServiceIds: [],
-          rows: [{ ref: { agentTargetKey: application.agentTargetKey, providerConnectionId: connectionId, modelId: 'example' },
+          ...(scenario === 'unobserved catalog' || scenario === 'observed empty catalog' ? {
+            catalogObserved: scenario === 'observed empty catalog', rows: [],
+          } : { rows: [{ ref: { agentTargetKey: application.agentTargetKey, providerConnectionId: connectionId, modelId: 'example' },
             descriptor: { id: 'example', name: 'Example' }, application, sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
             compatibility: { result: { status: 'verified', selectedProtocol: application.protocol,
               evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } }, compatibilityFingerprint: 'compatibility:v1:fixture', confirmed: false },
-            endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }] }] }); } });
+            endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }] }) }] }); } });
     const signal = new AbortController().signal;
     if (scenario === 'catalog refusal') {
       projectionKind = 'failed';
@@ -103,10 +105,14 @@ it.each(['own gateway', 'catalog refusal'] as const)('personal source projection
       return;
     }
     const positive = await open({ authority, signal });
+    if (positive) accesses.push(positive);
+    if (scenario === 'observed empty catalog') {
+      expect(positive).toBeNull();
+      return;
+    }
     expect(projectionReads, 'own source must reach the Machine model projection boundary').toBe(1);
     expect(positive).not.toBeNull();
     if (!positive) throw new Error('Expected real acquired gateway');
-    accesses.push(positive);
     expect(Number(await readFile(join(directory, 'gateway-started'), 'utf8'))).toBeGreaterThan(0);
     expect(consumerAdmissions).toBe(1);
     expect(await positive.revalidate(signal)).toBe(true);

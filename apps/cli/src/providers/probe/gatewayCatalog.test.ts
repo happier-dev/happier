@@ -62,13 +62,14 @@ vi.mock('socket.io-client', () => ({ io: socketBoundary.io }));
 vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc: transport.call }));
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); transport.call.mockReset(); });
 
-it('carries saved observed Gateway membership through the local Session authorization', () =>
+it('keeps a saved Gateway choice launchable before observation and uses current membership after refresh', () =>
   withConfiguredDaemonTestHome({ prefix: 'gateway-local-catalog-' }, async ({ homeDir }) => {
     const identity = { pluginId: 'acme.shared-registry', localId: 'gateway' };
     const purpose = { consumer: identity, purpose: 'upstream' };
     const model = { id: 'observed-only', name: 'Observed only' };
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
       physicalGateway: true, probeCatalog: true, observedAccountCatalog: true,
+      manualModelPolicy: 'allowed', supportsFreeformModelIds: true,
       catalogModels: [{ ...model, connectedAccountPurposes: [purpose] }] });
     try {
       const gateway = fixture.gateway!;
@@ -102,28 +103,39 @@ it('carries saved observed Gateway membership through the local Session authoriz
         modelSettingsMutation: async () => { throw new Error('Unexpected model-settings mutation'); },
       });
       const source = { machineId: fixture.machineId, connectionId: fixture.record.connectionId };
-      await expect(services.probe(source, 'manual_refresh')).resolves.toMatchObject({ status: 'success' });
       const projection = createAccountConnectionModelProjectionRequest({ ...source,
         expectedConnectionSecurityFingerprint: fixture.connectionSecurityFingerprint,
         agentTargetKey: fixture.agentTargetKey, refreshPolicy: 'current_only' });
-      const brokerControl = await services.projectModels(projection);
-      if (brokerControl.status !== 'success') throw new Error(JSON.stringify(brokerControl));
-      const observed = brokerControl.groups[0]?.managedSourceModelCatalogs;
-      expect(observed).toEqual([
-        { purpose, sourceRevision: expect.any(String), models: [model] },
-        { purpose: { consumer: identity, purpose: 'empty-upstream' }, sourceRevision: expect.any(String), models: [] },
-      ]);
       const ref = {
         agentTargetKey: fixture.agentTargetKey, providerConnectionId: fixture.record.connectionId, modelId: model.id,
       };
       const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref });
-      const launch = () => createRuntimeProviderSpawnAuthorizationAttempt({
-        selection, machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId,
+      const launch = (requestedSelection = selection) => createRuntimeProviderSpawnAuthorizationAttempt({
+        selection: requestedSelection, machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId,
         lease: fixture.lease, getAccountSettingsSnapshot: () => snapshot,
         resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
         readModelProjection: (request, signal) => services.projectModels(request, signal),
         materializationBaseDir: join(homeDir, 'spawn-materialization'),
       });
+      const cold = await launch();
+      if (cold.ok) cold.attempt.cleanupOnFailure();
+      expect(cold).toMatchObject({ ok: true });
+      expect(observeUpstream).not.toHaveBeenCalled();
+      await expect(services.projectModels({ ...projection, sourceCatalog: true })).resolves.toMatchObject({
+        status: 'success', groups: [{ catalogObserved: false }],
+      });
+      await expect(services.probe(source, 'manual_refresh')).resolves.toMatchObject({ status: 'success' });
+      const brokerControl = await services.projectModels(projection);
+      if (brokerControl.status !== 'success') throw new Error(JSON.stringify(brokerControl));
+      expect(brokerControl.groups[0]?.catalogObserved).toBe(true);
+      const observed = brokerControl.groups[0]?.managedSourceModelCatalogs;
+      expect(observed).toEqual([
+        { purpose, sourceRevision: expect.any(String), models: [model] },
+        { purpose: { consumer: identity, purpose: 'empty-upstream' }, sourceRevision: expect.any(String), models: [] },
+      ]);
+      const absent = await launch(SessionModelSelectionV1Schema.parse({ ...selection, ref: { ...ref, modelId: 'absent' } }));
+      if (absent.ok) absent.attempt.cleanupOnFailure();
+      expect(absent).toMatchObject({ ok: false, error: { code: 'provider_model_not_found' } });
       const admitted = await launch();
       expect(admitted).toMatchObject({ ok: true });
       if (!admitted.ok) throw new Error(JSON.stringify(admitted));

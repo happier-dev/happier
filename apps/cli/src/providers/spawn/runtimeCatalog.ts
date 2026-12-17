@@ -40,6 +40,7 @@ export type ProviderRuntimeCatalogModelObservation = Readonly<{
 
 export type ProviderRuntimeCatalogSelectionObservation = Readonly<{
   model: ProviderModelDescriptorV1 | null;
+  catalogObserved: boolean;
   loadState: ProviderModelLoadStateV1;
   additionalModels?: readonly ProviderModelDescriptorV1[];
   managedSourceModelCatalogs?: readonly ProviderManagedSourceModelCatalogV1[];
@@ -93,6 +94,7 @@ export function selectProviderRuntimeCatalogSelectionObservation(
       ? projectProviderCatalogProbeModelDescriptorV1(model)
       : null,
     loadState: modelLoadState,
+    catalogObserved: true,
     ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
     ...(additionalModelIds ? {
       additionalModels: state.snapshot.models
@@ -166,7 +168,8 @@ async function readProviderRuntimeCatalogSelectionProjection(
   const requestedIds = new Set([input.selection.ref.modelId, ...(input.additionalModelIds ?? [])]);
   const selected = group.rows.filter(row => requestedIds.has(row.ref.modelId));
   const primary = selected.find(row => row.ref.modelId === input.selection.ref.modelId);
-  if (!primary && record.deployment.kind === 'managedLocal') {
+  const catalogObserved = group.catalogObserved !== false;
+  if (!primary && catalogObserved && record.deployment.kind === 'managedLocal') {
     throw createProviderErrorV1('provider_model_not_found', { connectionId, machineId });
   }
   for (const row of selected) {
@@ -183,6 +186,7 @@ async function readProviderRuntimeCatalogSelectionProjection(
   return {
     model: primary ? ProviderModelDescriptorV1Schema.parse(primary.descriptor) : null,
     loadState: primary?.loadState ?? 'unknown',
+    catalogObserved,
     ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
     ...(input.additionalModelIds ? { additionalModels: selected.filter(row => input.additionalModelIds!.includes(row.ref.modelId))
       .map(row => ProviderModelDescriptorV1Schema.parse(row.descriptor)) } : {}),

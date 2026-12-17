@@ -192,6 +192,12 @@ export type RuntimeProviderCatalogContext =
       sourceFingerprints?: ProviderSecurityFingerprintValuesV1;
     }>;
 
+/** Probed connections publish whether the admitted catalog has ever settled an observation. */
+export function readProviderCatalogObserved(context: Extract<RuntimeProviderCatalogContext, { status: 'success' }>): boolean | undefined {
+  return 'probes' in resolveProviderSourceCatalog(context.connection)
+    ? context.catalogRuntimeRecord?.state.snapshot != null : undefined;
+}
+
 /** Reproject observations without reopening the same immutable presentation
  * admission after demand refresh has spent its containing operation budget. */
 export function projectProviderCatalogContextRuntimeState(
@@ -1735,12 +1741,12 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     ];
     const observations = readCurrentManagedSourceModelCatalogs(context.catalogRuntimeRecord);
     const modelById = observations?.length ? new Map(models.map(model => [model.id, model])) : undefined;
+    const catalogObserved = readProviderCatalogObserved(context);
     return {
       status: 'success' as const,
       connectionId: identity.connectionId,
       connectionRevision: context.connection.connection.revision,
-      ...('probes' in sourceCatalog(context.connection)
-        ? { catalogObserved: context.catalogRuntimeRecord?.state.snapshot != null } : {}),
+      ...(catalogObserved === undefined ? {} : { catalogObserved }),
       ...(context.connection.deployment.kind === 'managedLocal' ? {
         sourceCatalogs: context.connection.deployment.purposeBindingIntents.bindings.map(binding => {
           const purposeKey = qualifiedPurposeKey(binding.purpose);

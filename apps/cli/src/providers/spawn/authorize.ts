@@ -776,7 +776,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       ...(runtimeModelObservation?.additionalModels
         ? { runtimeAdditionalModelDescriptors: runtimeModelObservation.additionalModels }
         : {}),
-      ...(runtimeModelObservation !== null
+      ...(runtimeModelObservation?.catalogObserved
         ? { runtimeCatalogSnapshotExists: true }
         : {}),
     };

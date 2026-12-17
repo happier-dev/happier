@@ -30,7 +30,7 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { getProviderContribution } from '@/providers/registry/lookup';
 import { readProviderModelNameCatalog, resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
-import { composeRuntimeProviderServices, type createRuntimeProviderServices, projectProviderCatalogContextRuntimeState } from '@/providers/probe/runtimeServices';
+import { composeRuntimeProviderServices, type createRuntimeProviderServices, projectProviderCatalogContextRuntimeState, readProviderCatalogObserved } from '@/providers/probe/runtimeServices';
 import type {
   RuntimeProviderOperationScope,
   ResolveContributedProviderCatalogParsers,
@@ -1023,7 +1023,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               ? projectProviderCatalogContextRuntimeState(context, connectionRuntimeState) : context,
           }];
         });
-        const catalogs: ProviderConnectionCatalog[] = [];
+        const catalogs: (ProviderConnectionCatalog & { catalogObserved?: boolean })[] = [];
         const managedSourceCatalogsByConnectionId = new Map<string, readonly ProviderManagedSourceModelCatalogV1[]>();
         const modelLoadProjectionByConnectionId = new Map<string, Readonly<{
           action: 'available' | 'descriptor_absent' | 'feature_disabled' | 'machine_required';
@@ -1109,7 +1109,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             currentEndpointHealthByTemplateId,
             ...recoveryInput,
           });
-          catalogs.push(assembled);
+          const catalogObserved = readProviderCatalogObserved(context);
+          catalogs.push({ ...assembled, ...(catalogObserved === undefined ? {} : { catalogObserved }) });
           // A connection with no probe observation yet AND no row to show contributes
           // nothing to the picker: returning now is the silently empty list. Anything
           // that already probed — even to an empty or incompatible catalog — is warm and
@@ -1265,6 +1266,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             connectionRevision: connection.revision,
             ...(sourceAuthority ? { sourceAuthority } : {}),
             sourceRevision,
+            ...(catalog.catalogObserved === undefined ? {} : { catalogObserved: catalog.catalogObserved }),
             ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
             modelLoadAction:
               modelLoadProjectionByConnectionId.get(group.connectionId)?.action
@@ -1913,7 +1915,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             ...(runtimeCatalogSelection?.model
               ? { runtimeModelDescriptor: runtimeCatalogSelection.model }
               : {}),
-            ...(runtimeCatalogSelection !== null
+            ...(runtimeCatalogSelection?.catalogObserved
               ? { runtimeCatalogSnapshotExists: true }
               : {}),
           };

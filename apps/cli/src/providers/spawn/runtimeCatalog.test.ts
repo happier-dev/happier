@@ -139,7 +139,7 @@ describe('provider spawn runtime catalog bridge', () => {
       catalogFingerprint: 'catalog:v1:current',
       currentObservationAuthorizationFingerprints: new Set([currentAuthorization]),
       modelId: 'wrong',
-    })).toEqual({ model: null, loadState: 'unknown' });
+    })).toEqual({ model: null, loadState: 'unknown', catalogObserved: true });
     expect(selectProviderRuntimeCatalogSelectionObservation({
       runtimeState: state,
       machineId: 'machine-a',

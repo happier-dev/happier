@@ -12,7 +12,7 @@ import { readProviderModelNameCatalog } from '@/providers/registry/contributions
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { readProviderConnectionCatalogPresentation, projectProviderCatalogForPicker } from '@/providers/catalog';
 import { awaitWithinProviderOperation, type ProviderOperationLifetime } from '@/providers/operationLifetime';
-import { projectProviderCatalogContextRuntimeState, type RuntimeProviderServices, type RuntimeProviderOperationScope } from '@/providers/probe/runtimeServices';
+import { projectProviderCatalogContextRuntimeState, readProviderCatalogObserved, type RuntimeProviderServices, type RuntimeProviderOperationScope } from '@/providers/probe/runtimeServices';
 import { projectProviderBrokerApplication } from '@/providers/broker/applicationProjection';
 import { projectProviderConnectionBrokerApplication } from '@/providers/broker/providerConnectionBrokerApplication';
 import { selectProviderConnectionDirectEndpoint, supportsTeamProviderConnectionDeployment } from '@/providers/broker/providerConnectionSource';
@@ -125,6 +125,7 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
     agentTargetKey: input.request.agentTargetKey, application: input.request.application,
     includeDirectMaterialization: input.request.includeDirectMaterialization });
   const managedSourceModelCatalogs = readCurrentManagedSourceModelCatalogs(context.catalogRuntimeRecord);
+  const catalogObserved = readProviderCatalogObserved(context);
   if (input.request.application && catalogs.length === 0) {
     return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
   }
@@ -150,6 +151,7 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
           localId: record.source.definition.id }, definitionRevision: 1 } } : {}),
       },
       sourceRevision: catalog.sourceRevision, authorization: { authorized: true },
+      ...(catalogObserved === undefined ? {} : { catalogObserved }),
       ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
       rows: visible.map(row => ({ ...sourceRows.get(row.descriptor.id)!, ref: row.ref })),
     }; }), currentSelectionRecovery: null });

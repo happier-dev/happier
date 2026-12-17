@@ -125,9 +125,9 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
       && group.sourceAuthority?.connectionSecurityFingerprint === source.securityFingerprint
       && group.sourceAuthority.provider !== undefined
       && pluginJsonValuesEqual(group.sourceAuthority.provider.identity, source.identity)
-      && group.rows.some(row => row.compatibility.result.status !== 'incompatible'
+      && (group.catalogObserved === false || group.rows.some(row => row.compatibility.result.status !== 'incompatible'
         && !row.catalog.stale && row.application !== undefined
-        && pluginJsonValuesEqual(row.application, payload.application)));
+        && pluginJsonValuesEqual(row.application, payload.application))));
     if (!admittedCatalog) return null;
     const isSourceCurrent = async (currentSignal: AbortSignal): Promise<boolean> => {
       currentSignal.throwIfAborted();

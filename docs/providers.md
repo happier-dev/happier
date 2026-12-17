@@ -2417,6 +2417,9 @@ stays empty; only an absent dynamic observation uses the purpose's static models
 
 Saved Gateway model reads consume the Gateway probe's persisted catalog.
 Their top-level `catalogObserved` records that aggregate observation.
+A saved model can launch on a newly selected hub before that hub has observed
+inventory, subject to the existing source and binding admission. A successful
+observation, including an empty one, supplies the membership evidence.
 Each `sourceCatalogs` entry distinguishes a qualified purpose's exact upstream
 observation (including an empty list) from Gateway rows shown as fallback.
 The Gateway wrapper and the broker consume the same admitted upstream membership.
