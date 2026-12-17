@@ -248,6 +248,7 @@ export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeo
 }
 export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
 export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;
+export const SESSION_PENDING_EDIT_ACTION_ID_V1 = 'session.pending.edit' as const;
 export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
 export const SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1 = 'session.pending.resetStart.cancel' as const;
 export const SESSION_PENDING_WITHDRAW_ACTION_ID_V1 = 'session.pending.withdraw' as const;
@@ -855,7 +856,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.update.post',
   ],
   session_control: [
-    'session.pending.edit',
+    SESSION_PENDING_EDIT_ACTION_ID_V1,
     'session.pending.retry',
     SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
     'session.pending.requeue',
