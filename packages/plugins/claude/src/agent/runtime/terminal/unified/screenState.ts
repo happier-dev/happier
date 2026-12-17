@@ -229,8 +229,8 @@ const HORIZONTAL_COMPOSER_RULE = /[\u2500\u2501]+(?:[^\S\n]+\S[^\n]*?[^\S\n]+[\u
 // The complete upward-overflow label distinguishes a scrolled composer from other
 // labelled rules. Leave the next row's delimiter available for composer ordering.
 const SCROLLED_COMPOSER = new RegExp(
-  String.raw`(?:^|\n)(?=[^\n]*[\u2500\u2501][^\S\n]+\u2191[^\S\n]+[1-9]\d*[^\S\n]+more[^\S\n]+[\u2500\u2501])${HORIZONTAL_COMPOSER_RULE.source}\n((?:(?:[^\S\n][^\n]*)?\n)+)${HORIZONTAL_COMPOSER_RULE.source}(?=\n|$)`,
-  'gu',
+  String.raw`(?:^|\n)(?=[^\n]*[\u2500\u2501][^\S\n]+\u2191[^\S\n]+[1-9]\d*[^\S\n]+more[^\S\n]+[\u2500\u2501])${HORIZONTAL_COMPOSER_RULE.source}\n(?<draft>(?:(?:[^\S\n][^\n]*)?\n)+)${HORIZONTAL_COMPOSER_RULE.source}(?=\n|$)`,
+  'dgu',
 );
 const SLASH_SUGGESTION_LINE = /(?:^|\n)[^\S\n]*\/[a-z][a-z0-9-]*\b/i;
 // Agents/selection panel (remote-dev live capture 2026-06-12): the selector header renders
@@ -322,23 +322,42 @@ function hasComposerLeadingBorder(text: string, match: RegExpExecArray): boolean
 
 type ComposerMatch = Readonly<{ line: RegExpExecArray; framedContinuation: ComposerContinuation | null }>;
 
-function findLastComposerMatch(text: string): ComposerMatch | null {
-  let last: ComposerMatch | null = null;
+type ComposerDraftRange = readonly [start: number, end: number];
+
+function readComposerFrames(text: string): { latest: ComposerMatch | null; draftRanges: ComposerDraftRange[] } {
+  let latest: ComposerMatch | null = null;
+  const draftRanges: ComposerDraftRange[] = [];
   for (const line of text.matchAll(new RegExp(COMPOSER_LINE.source, 'gm'))) {
     // A verified composer frame owns its indented rows, even if a draft quotes a prompt or option.
-    if ((last?.framedContinuation?.closingRuleIndex ?? 0) > line.index) continue;
+    if ((latest?.framedContinuation?.closingRuleIndex ?? 0) > line.index) continue;
 
     const isMessageComposer = line[1] !== '!';
     const framedContinuation = isMessageComposer && hasComposerLeadingBorder(text, line)
       ? readComposerContinuation(text, line.index + line[0].length)
       : null;
-    if (isMessageComposer && NUMBERED_COMPOSER_CONTENT.test(line[2] ?? '')) {
-      const closingRuleIndex = framedContinuation?.closingRuleIndex;
-      if (closingRuleIndex == null || NUMBERED_SELECTION_OPTION.test(text.slice(closingRuleIndex))) continue;
+    const closingRuleIndex = framedContinuation?.closingRuleIndex;
+    const isNumberedDraft = isMessageComposer && NUMBERED_COMPOSER_CONTENT.test(line[2] ?? '');
+    if (closingRuleIndex != null && (isNumberedDraft || framedContinuation?.lines.length)) {
+      draftRanges.push([line.index, closingRuleIndex]);
     }
-    last = { line, framedContinuation };
+    if (isNumberedDraft && (closingRuleIndex == null || NUMBERED_SELECTION_OPTION.test(text.slice(closingRuleIndex)))) {
+      continue;
+    }
+    latest = { line, framedContinuation };
   }
-  return last;
+  return { latest, draftRanges };
+}
+
+function blankDraftRows(text: string, ranges: ComposerDraftRange[]): string {
+  let selectionText = '';
+  let previousEnd = 0;
+  for (const [start, end] of ranges.sort(([left], [right]) => left - right)) {
+    if (end <= previousEnd) continue;
+    selectionText += text.slice(previousEnd, start);
+    selectionText += text.slice(Math.max(previousEnd, start), end).replace(/[^\n]+/g, '');
+    previousEnd = end;
+  }
+  return selectionText + text.slice(previousEnd);
 }
 
 /**
@@ -543,7 +562,7 @@ function readScrolledComposerState(
   match: RegExpExecArray,
   context?: ClaudeScreenParseContext | undefined,
 ): ReturnType<typeof readComposerState> {
-  const rows = (match[1] ?? '').split('\n');
+  const rows = (match.groups?.draft ?? '').split('\n');
   const content = rows.map((line) => line.trim()).join('\n').trim();
   const headerLine = lineIndexAt(text, match.index + (match[0].startsWith('\n') ? 1 : 0));
   const footerLine = headerLine + rows.length;
@@ -824,14 +843,20 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const text = normalizeClaudeCapturedScreen(rawText);
   const visibleTail = tailLines(text, 30);
   const securityNotesContinuation = resolveSecurityNotesContinuation(visibleTail);
-  const composer = findLastComposerMatch(text);
+  const { latest: composer, draftRanges } = readComposerFrames(text);
   const lastComposerMatch = composer?.line ?? null;
-  const closingRuleIndex = composer?.framedContinuation?.closingRuleIndex ?? null;
-  // Remove draft rows from selection parsing while preserving their screen positions.
-  const selectionText = composer && closingRuleIndex !== null
-    && (composer.framedContinuation?.lines.length || NUMBERED_COMPOSER_CONTENT.test(composer.line[2] ?? ''))
-    ? text.slice(0, composer.line.index) + text.slice(composer.line.index, closingRuleIndex).replace(/[^\n]+/g, '') + text.slice(closingRuleIndex)
-    : text;
+  let scrolledMatch: RegExpExecArray | null = null;
+  for (const match of text.matchAll(SCROLLED_COMPOSER)) {
+    scrolledMatch = match;
+    const draftRange = match.indices?.groups?.draft;
+    if (draftRange) draftRanges.push(draftRange);
+  }
+  const activeScrolledMatch = scrolledMatch
+    && (!lastComposerMatch || lastComposerMatch.index < scrolledMatch.index + scrolledMatch[0].length)
+    ? scrolledMatch
+    : null;
+  // Keep earlier draft rows out of chooser parsing too, while preserving screen line positions.
+  const selectionText = blankDraftRows(text, draftRanges);
   const selectionTail = selectionText === text ? visibleTail : tailLines(selectionText, 30);
   const clippedWorkspaceTrustExit = CLIPPED_WORKSPACE_TRUST_EXIT_CONFIRMATION.test(selectionTail);
   const numberedDialogCandidate = resolveGenericNumberedDialog(selectionTail, 1);
@@ -854,11 +879,6 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     ? resolveDialogSelectionPresentation(selectionTail, null)
     : selectionCandidate;
   const rewindSelectionVisible = REWIND_SELECTION.test(visibleTail);
-  const scrolledMatch = lastMatch(SCROLLED_COMPOSER, text);
-  const activeScrolledMatch = scrolledMatch
-    && (!lastComposerMatch || lastComposerMatch.index < scrolledMatch.index + scrolledMatch[0].length)
-    ? scrolledMatch
-    : null;
   // A notice above the current composer belongs to transcript history, not the active footer.
   const currentFooter = activeScrolledMatch
     ? text.slice(activeScrolledMatch.index + activeScrolledMatch[0].length)
