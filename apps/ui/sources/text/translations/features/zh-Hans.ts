@@ -959,6 +959,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "角色",
     previewsDataRoleBody: "预览连接时使用的数据库角色",
     previewsDataOwnUnavailable: "独立数据库由代理设置",
+    previewsDataParentGone: "已找不到创建预览分支所用的源数据库",
     previewsDataBranchUnavailable: "分支需要支持它的已关联数据库",
     previewsForks: '来自分叉的拉取请求没有预览',
     previewsProductionTarget: '预览与生产环境共用部署目标',

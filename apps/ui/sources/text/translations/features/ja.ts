@@ -966,6 +966,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "ロール",
     previewsDataRoleBody: "プレビューが接続に使うデータベースロール",
     previewsDataOwnUnavailable: "専用のデータベースはエージェントが設定します",
+    previewsDataParentGone: "プレビューの分岐元のデータベースがなくなりました",
     previewsDataBranchUnavailable: "ブランチには、それに対応するリンク済みデータベースが必要です",
     previewsForks: 'フォークからのプルリクエストにはプレビューがありません',
     previewsProductionTarget: 'プレビューは本番のデプロイ先を共有します',

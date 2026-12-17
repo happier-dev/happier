@@ -974,6 +974,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "Função",
     previewsDataRoleBody: "A função da base de dados com que as pré-visualizações se ligam",
     previewsDataOwnUnavailable: "A base de dados própria é configurada por um agente",
+    previewsDataParentGone: "A base de dados de origem dos ramos de pré-visualização já não existe",
     previewsDataBranchUnavailable: "Ramos precisam de uma base de dados vinculada que os suporte",
     previewsForks: 'Pull requests de forks não têm pré-visualização',
     previewsProductionTarget: 'As pré-visualizações partilham o destino de produção',

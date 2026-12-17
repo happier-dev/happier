@@ -966,6 +966,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "Rola",
     previewsDataRoleBody: "Rola bazy danych, której używają podglądy",
     previewsDataOwnUnavailable: "Własną bazę danych konfiguruje agent",
+    previewsDataParentGone: "Baza danych, z której tworzone są gałęzie podglądu, już nie istnieje",
     previewsDataBranchUnavailable: "Gałęzie wymagają połączonej bazy danych, która je obsługuje",
     previewsForks: 'Pull requesty z forków nie dostają podglądów',
     previewsProductionTarget: 'Podglądy współdzielą cel produkcyjny',

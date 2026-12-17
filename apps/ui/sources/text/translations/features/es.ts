@@ -971,6 +971,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "Rol",
     previewsDataRoleBody: "El rol de base de datos con el que se conectan las vistas previas",
     previewsDataOwnUnavailable: "Un agente configura su propia base de datos",
+    previewsDataParentGone: "La base de datos de la que parten las ramas de vista previa ya no existe",
     previewsDataBranchUnavailable: "Las ramas necesitan una base de datos vinculada que las admita",
     previewsForks: 'Las pull requests de forks no tienen vista previa',
     previewsProductionTarget: 'Las vistas previas comparten el destino de producción',

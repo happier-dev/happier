@@ -976,6 +976,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "Роль",
     previewsDataRoleBody: "Роль базы данных, с которой подключаются предпросмотры",
     previewsDataOwnUnavailable: "Собственную базу данных настраивает агент",
+    previewsDataParentGone: "База данных, из которой создаются ветки предпросмотра, больше не существует",
     previewsDataBranchUnavailable: "Для веток нужна подключённая база данных, которая их поддерживает",
     previewsForks: 'Pull request из форков не получают превью',
     previewsProductionTarget: 'Превью используют ту же цель развёртывания, что и рабочая среда',

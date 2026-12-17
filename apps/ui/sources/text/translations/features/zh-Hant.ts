@@ -980,6 +980,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "角色",
     previewsDataRoleBody: "預覽連接時使用的資料庫角色",
     previewsDataOwnUnavailable: "獨立資料庫由代理設定",
+    previewsDataParentGone: "已找不到建立預覽分支所用的來源資料庫",
     previewsDataBranchUnavailable: "分支需要支援它的已連結資料庫",
     previewsForks: '來自分叉的拉取請求沒有預覽',
     previewsProductionTarget: '預覽與正式環境共用部署目標',

@@ -993,6 +993,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "Rôle",
     previewsDataRoleBody: "Le rôle de base de données utilisé par les aperçus",
     previewsDataOwnUnavailable: "Sa propre base de données est configurée par un agent",
+    previewsDataParentGone: "La base de données à partir de laquelle les branches de prévisualisation sont créées n’existe plus",
     previewsDataBranchUnavailable: "Les branches nécessitent une base de données liée qui les prend en charge",
     previewsForks: 'Les pull requests de forks n’ont pas d’aperçu',
     previewsProductionTarget: 'Les aperçus partagent la cible de production',

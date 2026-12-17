@@ -969,6 +969,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "Rolle",
     previewsDataRoleBody: "Die Datenbankrolle, mit der sich Vorschauen verbinden",
     previewsDataOwnUnavailable: "Eine eigene Datenbank richtet ein Agent ein",
+    previewsDataParentGone: "Die Datenbank, von der Vorschau-Branches abzweigen, ist nicht mehr verfügbar",
     previewsDataBranchUnavailable: "Branches brauchen eine verknüpfte Datenbank, die sie unterstützt",
     previewsForks: 'Pull Requests aus Forks bekommen keine Vorschau',
     previewsProductionTarget: 'Vorschauen teilen das Produktionsziel',

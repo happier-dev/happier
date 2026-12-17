@@ -971,6 +971,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "Ruolo",
     previewsDataRoleBody: "Il ruolo del database con cui si collegano le anteprime",
     previewsDataOwnUnavailable: "Il suo database lo configura un agente",
+    previewsDataParentGone: "Il database da cui partono i rami di anteprima non esiste più",
     previewsDataBranchUnavailable: "I rami richiedono un database collegato che li supporti",
     previewsForks: 'Le pull request dai fork non hanno anteprime',
     previewsProductionTarget: 'Le anteprime condividono la destinazione di produzione',

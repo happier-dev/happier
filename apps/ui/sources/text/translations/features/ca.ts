@@ -973,6 +973,7 @@ const deploymentSettingsTranslations = {
     previewsDataRole: "Rol",
     previewsDataRoleBody: "El rol de base de dades amb què es connecten les previsualitzacions",
     previewsDataOwnUnavailable: "Un agent configura la seva pròpia base de dades",
+    previewsDataParentGone: "La base de dades de la qual es creen les branques de previsualització ja no existeix",
     previewsDataBranchUnavailable: "Les branques necessiten una base de dades enllaçada que les admeti",
     previewsForks: 'Les pull requests de forks no tenen previsualització',
     previewsProductionTarget: 'Les previsualitzacions comparteixen la destinació de producció',
