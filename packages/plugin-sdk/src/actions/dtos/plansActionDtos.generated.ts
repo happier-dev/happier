@@ -177,8 +177,6 @@ export type PlansActionInputById = {
     };
     readonly "supporter.ask.close": {
         ask: 'star' | 'supporter_prompt';
-    } & {
-        clientId?: string | undefined;
     };
     readonly "github.star.status": {
         machineId: string;
