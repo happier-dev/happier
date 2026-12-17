@@ -245,6 +245,31 @@ describe('PhoneDestinationsMenu', () => {
         expect(tabMenu()?.props.items.map((item: { id: string }) => item.id)).toEqual(['pinned', 'overflow', 'customize']);
     });
 
+    it('releases the tab placement menu’s Bot clock subscription when the menu closes', async () => {
+        vi.stubGlobal('window', { location: { pathname: '/', search: '', hash: '' }, addEventListener: () => {}, removeEventListener: () => {} });
+        onTestFinished(() => vi.unstubAllGlobals());
+        const { sessionListRuntimeClock: clock } = await import('@/hooks/session/sessionListRuntimeClock');
+        const subscribe = clock.subscribeWake;
+        const activeTokens = new Set<object>();
+        const subscriptions = vi.spyOn(clock, 'subscribeWake').mockImplementation((token, listener) => {
+            const stop = subscribe(token, listener);
+            activeTokens.add(token);
+            return () => { activeTokens.delete(token); stop(); };
+        });
+        onTestFinished(() => subscriptions.mockRestore());
+
+        const screen = await renderMenu();
+        const settledTokens = new Set(activeTokens);
+        await act(async () => { screen.findHostByTestId('tabbar-tab-sessions')!.props.onLongPress(); });
+        const tabMenu = () => screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'phone-launcher-tab-menu');
+        expect(tabMenu()?.props.open).toBe(true);
+        const menuTokens = [...activeTokens].filter(token => !settledTokens.has(token));
+        expect(menuTokens).toHaveLength(1);
+        await act(async () => { tabMenu()!.props.onOpenChange(false); });
+        expect(tabMenu()?.props.open ?? false).toBe(false);
+        expect(activeTokens.has(menuTokens[0]!)).toBe(false);
+    });
+
     it("honours the launcher's own placements, never the desktop rail's", async () => {
         surfaceState.platformOS = 'web';
         setCatalog({

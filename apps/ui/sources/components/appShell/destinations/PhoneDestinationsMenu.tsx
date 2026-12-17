@@ -134,7 +134,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
     // The Bots' projection is read only while a Bot is placed or a menu that lists them is open.
     const botPlaced = React.useMemo(() => Object.entries(placement.preferences.placements)
         .some(([id, place]) => isPhoneBotPlacementId(id) && place !== 'hidden'), [placement.preferences]);
-    const bots = useOrderedBots(open || tabMenu !== null || botPlaced);
+    const bots = useOrderedBots(open || tabMenu?.open === true || botPlaced);
     const botNames = useOrderedBotNames(bots);
     const navigateToSession = useNavigateToSession();
     const entries = React.useMemo((): readonly LauncherEntry[] => {
