@@ -9553,6 +9553,7 @@ const enNewSession = {
   recipeComposerSubmit: "Use this setup",
   recipeComposerMachine: "Machine",
   recipeComposerMachineNotReady: "Offline or not set up for sessions right now. The recipe keeps this Machine.",
+  recipeComposerNoEligibleAgents: "No eligible agents can run on this Machine.",
   recipeComposerFolderRetained: "Kept as saved. This folder can't be loaded here right now.",
   recipeComposerDirectory: "Working directory",
   profileUnavailableTurnedOff: "Profiles are off. Turn them on in Settings → Features to choose one.",

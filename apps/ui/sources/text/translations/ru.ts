@@ -8736,6 +8736,7 @@ export const ru: TranslationStructure = {
     recipeComposerSubmit: "Использовать эту настройку",
     recipeComposerMachine: "Машина",
     recipeComposerMachineNotReady: "Сейчас офлайн или не настроена для сессий. Рецепт сохраняет эту машину.",
+    recipeComposerNoEligibleAgents: "На этой машине нет подходящих агентов.",
     recipeComposerFolderRetained: "Сохранено как было. Эту папку сейчас нельзя загрузить здесь.",
     recipeComposerDirectory: "Рабочая директория",
     profileUnavailableTurnedOff: "Профили выключены. Включите их в Настройки → Функции, чтобы выбрать профиль.",

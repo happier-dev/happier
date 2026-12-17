@@ -9,7 +9,7 @@ import { stripBackendTargetSourceKind } from '@/agents/backendCatalog/backendTar
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { useDaemonMergedProjectionInputs, type DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { resolveAgentScopedPluginSettingPresentation } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
@@ -35,6 +35,13 @@ import type {
     SessionAuthoringControlFacts,
     SessionAuthoringMcpContext,
 } from './sessionAuthoringFieldControls';
+
+type SessionAuthoringCatalogFacts = SessionAuthoringControlFacts & Readonly<{
+    agentCatalog: Readonly<{
+        phase: DaemonMergedProjectionInputsState['phase'];
+        failureReason?: DaemonMergedProjectionInputsState['failureReason'] | 'unreachable';
+    }>;
+}>;
 
 /**
  * The host-owned facts the controlled Session-authoring controls consume, for a
@@ -62,13 +69,14 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     requireWorkspaceWriteDenial?: boolean;
     catalogDemanded?: boolean;
     profilesDemanded?: boolean;
-}>): SessionAuthoringControlFacts {
+}>): SessionAuthoringCatalogFacts {
     const { machineId, requireWorkspaceWriteDenial, catalogDemanded = true, profilesDemanded = true } = params;
     const serverId = params.serverId ?? null;
     const directory = params.directory?.trim() ?? '';
     const selectedMachine = useServerScopedMachine(serverId, machineId);
     const preferredLanguage = getPreferredLanguage();
-    const { snapshot: acpCatalog, refresh: refreshAcpCatalog } = useAcpCatalogForServer(params.serverId, undefined, { enabled: catalogDemanded });
+    const { snapshot: acpCatalog, catalog: acpCatalogStatus, refresh: refreshAcpCatalog } =
+        useAcpCatalogForServer(params.serverId, undefined, { enabled: catalogDemanded });
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
     const useProfiles = useSetting('useProfiles') === true && profilesDemanded;
@@ -89,7 +97,14 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     });
     const projectionInputs = daemonProjection.phase === 'ready' ? daemonProjection.inputs : null;
     const projectionFailed = daemonProjection.phase === 'error';
-    const acpReadFailed = acpCatalog?.catalog.status === 'unavailable' && acpCatalog.catalog.reason === 'unreachable';
+    const acpReadFailed = acpCatalogStatus.status === 'unavailable' && acpCatalogStatus.reason === 'unreachable';
+    // Both reads contribute choices. A ready Machine projection cannot establish an empty catalog by itself.
+    const catalogPhase = daemonProjection.phase === 'ready' && catalogDemanded
+        ? acpReadFailed ? 'error' : acpCatalogStatus.status === 'loading' ? 'loading' : 'ready'
+        : daemonProjection.phase;
+    const catalogFailureReason = daemonProjection.phase === 'ready' && acpReadFailed
+        ? acpCatalogStatus.reason
+        : daemonProjection.failureReason;
     const retryAgentCatalog = React.useCallback(() => {
         if (acpReadFailed) void refreshAcpCatalog();
         if (projectionFailed) setProjectionRefreshKey(key => key + 1);
@@ -308,8 +323,9 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         [serverId, machineId],
     );
 
-    return React.useMemo<SessionAuthoringControlFacts>(() => ({
+    return React.useMemo<SessionAuthoringCatalogFacts>(() => ({
         agentTargets,
+        agentCatalog: { phase: catalogPhase, failureReason: catalogFailureReason },
         ...(retainedAgentTargets.length > 0 ? { retainedAgentTargets } : {}),
         ...(projectionFailed || acpReadFailed ? { retryAgentCatalog } : {}),
         agentPickerContext: { machineId, serverId, directory },
@@ -323,5 +339,5 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         windowsTerminalAvailable,
         connectedServices,
         ...(mcp === undefined ? {} : { mcp }),
-    }), [acpReadFailed, agentTargets, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, useProfiles, windowsTerminalAvailable]);
+    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, useProfiles, windowsTerminalAvailable]);
 }

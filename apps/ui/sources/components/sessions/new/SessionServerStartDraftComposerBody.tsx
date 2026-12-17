@@ -7,12 +7,14 @@ import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { Text } from '@/components/ui/text/Text';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Typography } from '@/constants/Typography';
 import { SESSION_FOLDER_SELECTION_ROOT_ID, buildSessionFolderSelectionListOption, groupSessionFolderSelectionTargets, resolveSessionFolderSelectionLabel } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import type { SessionServerStartDraftSeed } from './serverStartDraftComposer';
@@ -45,8 +47,12 @@ export function SessionServerStartDraftComposerBody(props: Readonly<{
     presentation?: 'fields' | 'chips';
     onMoveMachine?: (machineId: string, directory: string) => void;
 }>) {
-    if (props.presentation === 'chips') return <ComposerChips model={props.model} onMoveMachine={props.onMoveMachine} />;
-    return <ComposerFields seed={props.seed} model={props.model} />;
+    const machineCatalogReason = resolveRecipeCatalogMachineReason(props.model.facts.agentCatalog.failureReason);
+    const showPlacementWarning = !props.model.machineReady && !machineCatalogReason;
+    if (props.presentation === 'chips') return <ComposerChips model={props.model} onMoveMachine={props.onMoveMachine}
+        machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
+    return <ComposerFields seed={props.seed} model={props.model}
+        machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
 }
 
 /** The recipe's folder through the shared folder chip: a typed or picked path, no folder, or a saved project. */
@@ -69,13 +75,66 @@ function useRecipeFolderChoice(model: SessionServerStartDraftRecipe) {
     return { changeDirectory, clearDirectory, placementCandidates };
 }
 
+function RecipeAgentChoiceState({ model, loadingRows, machineCatalogReason }: Readonly<{
+    model: SessionServerStartDraftRecipe;
+    loadingRows: 1 | 2;
+    machineCatalogReason: string | null;
+}>) {
+    const { phase, failureReason } = model.facts.agentCatalog;
+    const testID = 'server-start-draft-agents-status';
+
+    if (phase === 'idle' || phase === 'loading') {
+        return <ItemLoadStateRows state={{ kind: 'loading' }} rows={loadingRows} lines={1} accessibilityLabel={t('common.loading')} />;
+    }
+    if (phase === 'ready') {
+        return <SurfaceStateCard kind="empty" size="line" testID={testID} title={t('newSession.recipeComposerNoEligibleAgents')} />;
+    }
+    if (phase === 'unsupported') {
+        return <SurfaceStateCard kind="unavailable" size="line" testID={testID}
+            title={t('newSession.actionMethodUnavailable')} diagnosticCode="unsupported" />;
+    }
+
+    const retry = model.facts.retryAgentCatalog;
+    return <SurfaceStateCard kind="error" size="line" testID={testID}
+        title={machineCatalogReason ?? resolveRecipeProjectionFailureTitle(failureReason)} diagnosticCode={failureReason}
+        action={retry ? { label: t('common.retry'), testID: 'server-start-draft-agents-retry', onPress: retry } : undefined} />;
+}
+
+type RecipeCatalogFailure = SessionServerStartDraftRecipe['facts']['agentCatalog']['failureReason'];
+
+function resolveRecipeCatalogMachineReason(reason: RecipeCatalogFailure): string | null {
+    if (reason === 'transport-unavailable' || reason === 'timeout') return t('newSession.daemonRpcUnavailableBody');
+    return resolveMachineAvailabilityReasonCopy(reason);
+}
+
+function resolveRecipeProjectionFailureTitle(reason: RecipeCatalogFailure): string {
+    switch (reason) {
+        case 'access-denied':
+            return t('errors.permissionDenied');
+        case 'authentication-required':
+        case 'authentication-unavailable':
+            return t('errors.authenticationFailed');
+        case 'update-required':
+        case 'not-supported':
+            return t('newSession.actionMethodUnavailable');
+        case 'encryption-unavailable':
+        case 'invalid-response':
+            return t('errors.unreadableReply');
+        default:
+            return t('settings.acpCatalogUnavailable');
+    }
+}
+
 function ComposerChips(props: Readonly<{
     model: SessionServerStartDraftRecipe;
+    machineCatalogReason: string | null;
+    showPlacementWarning: boolean;
     onMoveMachine?: (machineId: string, directory: string) => void;
 }>) {
-    const { selectedTarget, machineReady, machine, directory, error, facts,
-        agentTargets, selection, changeFields, changeField, daemonMergedProjection } = props.model;
-    const agentsReady = daemonMergedProjection.phase === 'ready' && agentTargets.length > 0;
+    const { selectedTarget, machine, directory, error, facts,
+        agentTargets, selection, changeFields, changeField } = props.model;
+    const agentsReady = facts.agentCatalog.phase === 'ready' && agentTargets.length > 0;
+    const { showPlacementWarning } = props;
     const { onMoveMachine } = props;
     // Another Machine restarts the recipe there (it belongs to a Machine), keeping its folder.
     const moveMachine = React.useCallback((next: Machine) => {
@@ -98,13 +157,7 @@ function ComposerChips(props: Readonly<{
                         testIDPrefix="server-start-draft-control"
                     />
                 </View>
-            ) : daemonMergedProjection.phase === 'idle' || daemonMergedProjection.phase === 'loading'
-                || (daemonMergedProjection.phase === 'ready' && facts.agentTargets === undefined) ? (
-                <ItemLoadStateRows state={{ kind: 'loading' }} rows={1} lines={1} accessibilityLabel={t('common.loading')} />
-            ) : (
-                <Text style={styles.note}>{daemonMergedProjection.phase === 'unsupported'
-                    ? t('newSession.actionMethodUnavailable') : t('errors.daemonUnavailableBody')}</Text>
-            )}
+            ) : <RecipeAgentChoiceState model={props.model} machineCatalogReason={props.machineCatalogReason} loadingRows={1} />}
             {/* Machine and folder are New Session's two chips and pickers (owner 2026-11-12). */}
             <SessionPlacementChips
                 serverId={selectedTarget.serverId}
@@ -115,9 +168,9 @@ function ComposerChips(props: Readonly<{
                 onSelectNoFolder={clearDirectory}
                 {...(placementCandidates ? { placementCandidates } : {})}
             />
-            {machineReady ? null : (
+            {showPlacementWarning ? (
                 <Text testID="server-start-draft-machine-not-ready" style={styles.note}>{t('newSession.recipeComposerMachineNotReady')}</Text>
-            )}
+            ) : null}
             {error ? (
                 <Text accessibilityLiveRegion="polite" style={styles.chipError}>
                     {t('newSession.failedToStart')}
@@ -130,12 +183,15 @@ function ComposerChips(props: Readonly<{
 function ComposerFields(props: Readonly<{
     seed: SessionServerStartDraftSeed;
     model: SessionServerStartDraftRecipe;
+    machineCatalogReason: string | null;
+    showPlacementWarning: boolean;
 }>) {
     const folderAnchorRef = React.useRef<View>(null);
-    const { selectedTarget, machineReady, machine, directory, facts, agentTargets, error,
+    const { selectedTarget, machine, directory, facts, agentTargets, error,
         selection, changeFields, changeField, organization, folderMenuOpen, setFolderMenuOpen, folderOptions,
-        retainedFolderId, folderResolved, folderChoosable, showFolder, daemonMergedProjection } = props.model;
-    const agentsReady = daemonMergedProjection.phase === 'ready' && agentTargets.length > 0;
+        retainedFolderId, folderResolved, folderChoosable, showFolder } = props.model;
+    const agentsReady = facts.agentCatalog.phase === 'ready' && agentTargets.length > 0;
+    const { showPlacementWarning } = props;
     const [toolsOpen, setToolsOpen] = React.useState(false);
     const { changeDirectory, clearDirectory, placementCandidates } = useRecipeFolderChoice(props.model);
     return (
@@ -156,24 +212,7 @@ function ComposerFields(props: Readonly<{
                         onChangeField={changeField}
                         testIDPrefix="server-start-draft-control"
                     />
-                ) : daemonMergedProjection.phase === 'idle' || daemonMergedProjection.phase === 'loading'
-                    || (daemonMergedProjection.phase === 'ready' && facts.agentTargets === undefined) ? (
-                    <ItemLoadStateRows state={{ kind: 'loading' }} rows={2} lines={1} accessibilityLabel={t('common.loading')} />
-                ) : daemonMergedProjection.phase !== 'ready' ? (
-                    // The machine answered that it cannot list its agents (`unsupported`), or it did not answer.
-                    <ItemLoadStateRows state={{
-                        kind: 'failed',
-                        reason: daemonMergedProjection.phase === 'unsupported'
-                            ? t('newSession.actionMethodUnavailable')
-                            : t('errors.daemonUnavailableBody'),
-                    }} />
-                ) : (
-                    <Item
-                        title={t('newSession.failedToStart')}
-                        mode="info"
-                        showChevron={false}
-                    />
-                )}
+                ) : <RecipeAgentChoiceState model={props.model} machineCatalogReason={props.machineCatalogReason} loadingRows={2} />}
             </ItemGroup>
             {/* Where the recipe runs: a form row of New Session's Machine and folder fields, as Agent and model
                 is one (owner rulings 2026-11-13); a saved project may move the Machine. */}
@@ -181,7 +220,7 @@ function ComposerFields(props: Readonly<{
                 <SessionPlacementChips
                     presentation="fields"
                     title={t('workflows.page.sections.whereTitle')}
-                    {...(machineReady ? {} : { subtitle: t('newSession.recipeComposerMachineNotReady') })}
+                    {...(showPlacementWarning ? { subtitle: t('newSession.recipeComposerMachineNotReady') } : {})}
                     rowTestID="server-start-draft-placement"
                     serverId={selectedTarget.serverId}
                     machine={machine}

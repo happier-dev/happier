@@ -10,7 +10,6 @@ import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/p
 
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { useSessionPlacementCandidateRows } from './useSessionPlacementCandidateRows';
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { findSessionAuthoringAgentTargetOption, type SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { useNewSessionOrganizationPlacement } from '@/components/sessions/new/organization/useNewSessionOrganizationPlacement';
@@ -86,12 +85,6 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         selectedMachineId: selectedTarget.machineId,
         scope: selectActiveServerAccountScopeForServer(accountScope, selectedTarget.serverId),
     }).status === 'ready';
-    const daemonMergedProjection = useDaemonMergedProjectionInputs({
-        // The recipe needs the projection's readiness, without extra catalogue sections.
-        sections: [],
-        machineId: selectedTarget.machineId,
-        serverId: selectedTarget.serverId,
-    });
     const [directory, setDirectory] = React.useState(() => (
         seededDirectory ?? selectedPlacementCandidate?.rootPath ?? machine?.metadata?.homeDir ?? ''
     ));
@@ -160,7 +153,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     }, [directory, machine?.metadata?.homeDir, props.seed.directory]);
 
     const canSubmit = machineReady
-        && daemonMergedProjection.phase === 'ready'
+        && facts.agentCatalog.phase === 'ready'
         && selection.agentTarget != null
         && (!props.requireWorkspaceWriteDenial || findSessionAuthoringAgentTargetOption(agentTargets, selection.agentTarget) !== null)
         // This surface only authors a recipe. Keeping an unchanged placement does
@@ -243,7 +236,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     return { canSubmit, resolveDraft, selectedTarget, machineReady, machine, directory, noFolderSelected, setDirectory,
         setDirectoryEdited, directoryCandidateIndex, setSelectedCandidateIndex, error, setError, facts, agentTargets,
         selection, changeFields, changeField, organization, folderMenuOpen, setFolderMenuOpen, folderOptions,
-        retainedFolderId, folderResolved, folderChoosable, showFolder, daemonMergedProjection,
+        retainedFolderId, folderResolved, folderChoosable, showFolder,
         placementRows };
 }
 

@@ -8699,6 +8699,7 @@ export const zhHans: TranslationStructure = {
     recipeComposerSubmit: "使用此设置",
     recipeComposerMachine: "机器",
     recipeComposerMachineNotReady: "当前离线或尚未设置用于会话。配方会保留这台机器。",
+    recipeComposerNoEligibleAgents: "没有符合条件的代理可在这台机器上运行。",
     recipeComposerFolderRetained: "按已保存的内容保留。此文件夹当前无法在这里加载。",
     recipeComposerDirectory: "工作目录",
     profileUnavailableTurnedOff: "配置文件已关闭。在 设置 → 功能 中开启后即可选择。",

@@ -9297,6 +9297,7 @@ localTailscale: {
     recipeComposerSubmit: "この設定を使用",
     recipeComposerMachine: "マシン",
     recipeComposerMachineNotReady: "現在オフラインか、セッション用に設定されていません。レシピはこのマシンを保持します。",
+    recipeComposerNoEligibleAgents: "このマシンで実行できるエージェントはありません。",
     recipeComposerFolderRetained: "保存されたまま保持されます。このフォルダーは現在ここで読み込めません。",
     recipeComposerDirectory: "作業ディレクトリ",
     profileUnavailableTurnedOff: "プロフィールはオフです。選ぶには 設定 → 機能 でオンにしてください。",

@@ -5,11 +5,12 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginProjectionV2Schema, buildDeferredDaemonProjectionSections } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { SessionServerStartSpawnDraftV1Schema, type SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -65,6 +66,11 @@ const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { SessionServerStartDraftComposerModal } = await import('./SessionServerStartDraftComposerModal');
+const { SessionServerStartDraftRecipeEditor } = await import('./SessionServerStartDraftRecipeEditor');
+const { SessionServerStartDraftComposerBody } = await import('./SessionServerStartDraftComposerBody');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+const { ItemLoadStateRows } = await import('@/components/ui/lists/ItemLoadStateRows');
+const { useDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/useDaemonMergedProjectionInputs');
 const { useNewSessionOrganizationPlacement } = await import('./organization/useNewSessionOrganizationPlacement');
 const { SessionAuthoringControls } = await import('@/components/sessions/authoring/controls/SessionAuthoringControls');
 const { NewSessionPathSelectionContent } = await import('./components/NewSessionPathSelectionContent');
@@ -121,13 +127,16 @@ describe('mounted Session server-start recipe composer', () => {
     let otherServerId: string;
     let foldersEnabled = true;
     let homeSequence = 0;
+    let readAcpCatalog: (() => Promise<Response>) | undefined;
     beforeEach(async () => {
         foldersEnabled = true;
+        readAcpCatalog = undefined;
         network.resetRequests();
         storage.setState(storage.getInitialState(), true);
         const profilesByOrigin = new Map<string, ReturnType<typeof AccountProfileSchema.parse>>();
         network.setHttpResponder(async (input, init) => {
             const url = new URL(String(input));
+            if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 && readAcpCatalog) return readAcpCatalog();
             if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
                 features: { sessions: { folders: { enabled: foldersEnabled } } },
             }));
@@ -186,6 +195,153 @@ describe('mounted Session server-start recipe composer', () => {
             displayState: { status: 'available', value: { name: 'Intake' } },
         });
         clearDaemonMergedProjectionCacheForTests();
+    });
+
+    it('shows an empty agent choice for a reachable Machine with no eligible review agents', async () => {
+        const onResolve = vi.fn();
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+            seed={{ directory: '/repo' }}
+            target={{ serverId, machineId: 'machine-1' }}
+            requireWorkspaceWriteDenial
+            onResolve={onResolve}
+        />);
+        await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.machineReady).toBe(true));
+
+        const add = screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save');
+        expect(add?.props.disabled).toBe(true);
+        expect(screen.findAllByProps({ children: 'errors.daemonUnavailableBody' })).toHaveLength(0);
+        await waitForHomeGovernance(() => {
+            const status = screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'server-start-draft-agents-status');
+            expect(status?.props.kind).toBe('empty');
+        });
+        expect(onResolve).not.toHaveBeenCalled();
+    });
+
+    it('waits for the Home ACP catalog and lets the person retry an unreachable read before showing empty', async () => {
+        const firstRead = createDeferred<Response>();
+        const retryRead = createDeferred<Response>();
+        const read = vi.fn<() => Promise<Response>>()
+            .mockReturnValueOnce(firstRead.promise).mockReturnValue(retryRead.promise);
+        readAcpCatalog = read;
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }}
+            requireWorkspaceWriteDenial onResolve={vi.fn()}
+        />);
+        const status = () => screen.findAllByType(SurfaceStateCard)
+            .find(card => card.props.testID === 'server-start-draft-agents-status');
+        try {
+            await waitForHomeGovernance(() => {
+                expect(read).toHaveBeenCalledTimes(1);
+                const model = screen.findByType(SessionServerStartDraftComposerBody).props.model;
+                expect(model.machineReady).toBe(true);
+                expect(model.facts.agentTargets).toEqual([]);
+            });
+            const loadingBeforeFailure = screen.findAllByType(ItemLoadStateRows)
+                .some(row => row.props.state.kind === 'loading') && !status();
+            await act(async () => firstRead.resolve(Response.json({ error: 'unavailable' }, { status: 503 })));
+            await waitForHomeGovernance(() => {
+                expect(status()?.props).toMatchObject({
+                    kind: 'error', title: 'settings.acpCatalogUnavailable', diagnosticCode: 'unreachable',
+                });
+            });
+            expect(loadingBeforeFailure).toBe(true);
+            await screen.pressByTestIdAsync('server-start-draft-agents-retry');
+            await waitForHomeGovernance(() => expect(read).toHaveBeenCalledTimes(2));
+            await act(async () => retryRead.resolve(Response.json({ status: 'deleted', revision: 1 })));
+            await waitForHomeGovernance(() => expect(status()?.props.kind).toBe('empty'));
+            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save')?.props.disabled).toBe(true);
+        } finally {
+            await act(async () => {
+                firstRead.resolve(Response.json({ status: 'deleted', revision: 1 }));
+                retryRead.resolve(Response.json({ status: 'deleted', revision: 1 }));
+            });
+        }
+    });
+
+    it('shows the projection access refusal without claiming the Machine is disconnected', async () => {
+        network.setRpcAckResponder(async request => ({
+            ok: false,
+            error: 'Not available in fixture',
+            errorCode: request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+                ? RPC_ERROR_CODES.FORBIDDEN
+                : RPC_ERROR_CODES.METHOD_NOT_FOUND,
+        }));
+        const onResolve = vi.fn();
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }} onResolve={onResolve}
+        />);
+        await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.machineReady).toBe(true));
+
+        expect(screen.findAllByProps({ children: 'errors.daemonUnavailableBody' })).toHaveLength(0);
+        await waitForHomeGovernance(() => {
+            const status = screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'server-start-draft-agents-status');
+            expect(status?.props).toMatchObject({ kind: 'error', diagnosticCode: 'access-denied' });
+        });
+        expect(onResolve).not.toHaveBeenCalled();
+    });
+
+    it('keeps the agent choice loading after the Machine summary settles while Agent sections are pending', async () => {
+        const sections = createDeferred<void>();
+        const sectionRequested = vi.fn();
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
+            'acme.recipe/agent': { id: 'acme.recipe/agent', identity: { pluginId: 'acme.recipe', localId: 'agent' },
+                title: 'Recipe Agent', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+        } });
+        const snapshot = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection });
+        const agentSection = snapshot.manifest.sections.agentsById;
+        if (!agentSection) throw new Error('Fixture must contain the Agent section');
+        network.setRpcAckResponder(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { ok: false, error: 'Unavailable in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+            const read = (request.payload as Readonly<{ sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>).sectionRead;
+            if (!read) return { ok: true, result: snapshot.manifest };
+            if (read.digest === agentSection || read.includeDigests?.includes(agentSection)) {
+                sectionRequested();
+                await sections.promise;
+            }
+            return { ok: true, result: snapshot.read(read.digest, read.offset, read.includeDigests) };
+        });
+        const summary = await renderHook(() => useDaemonMergedProjectionInputs({ sections: [], machineId: 'machine-1', serverId }));
+        try {
+            await waitForHomeGovernance(() => expect(summary.getCurrent().phase).toBe('ready'));
+            const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+                seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }}
+                requireWorkspaceWriteDenial onResolve={vi.fn()}
+            />);
+            await waitForHomeGovernance(() => expect(sectionRequested).toHaveBeenCalled());
+            expect(screen.findAllByType(ItemLoadStateRows).some(row => row.props.state.kind === 'loading')).toBe(true);
+            expect(screen.findAllByType(SurfaceStateCard).filter(card => card.props.testID === 'server-start-draft-agents-status')).toHaveLength(0);
+            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'participant-recipe-save')?.props.disabled).toBe(true);
+        } finally {
+            await act(async () => sections.resolve());
+        }
+    });
+
+    it.each([
+        ['MACHINE_RPC_TIMEOUT', 'timeout', 'newSession.daemonRpcUnavailableBody'],
+        ['plugin_projection_section_stale', 'projection-stale', 'settings.acpCatalogUnavailable'],
+        ['target_unavailable', 'machine_stopped', 'errors.machineStopped'],
+    ])('shows the typed %s failure with working catalog Retry', async (errorCode, diagnosticCode, title) => {
+        let failure = true;
+        network.setRpcAckResponder(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { ok: false, error: 'Unavailable in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+            if (!failure) return { ok: true, result: { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 2 }) } };
+            return { ok: false, error: 'Projection read failed', errorCode,
+                ...(errorCode === 'target_unavailable' ? {
+                    machineAvailabilityDiagnostic: { reason: 'machine_stopped', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+                } : {}) };
+        });
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }} onResolve={vi.fn()}
+        />);
+        const readStatus = () => screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'server-start-draft-agents-status');
+        await waitForHomeGovernance(() => expect(readStatus()?.props).toMatchObject({ kind: 'error', diagnosticCode, title }));
+        failure = false;
+        await screen.pressByTestIdAsync('server-start-draft-agents-retry');
+        await waitForHomeGovernance(() => expect(readStatus()?.props.kind).toBe('empty'));
     });
 
     function recipe(configuration = false): SessionServerStartSpawnDraftV1 {
