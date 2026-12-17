@@ -172,6 +172,16 @@ describe('workflowProblemPresentation', () => {
             code: 'invalid_token', message: 'errors.authenticationFailed',
         });
     });
+    it.each([
+        ['access_denied', 'workflows.problem.accessDenied'],
+        ['machine_reach_denied', 'workflows.problem.policyDeniedField'],
+        ['approval_stale', 'workflows.run.approvalWantedBody'],
+        ['workflow_requester_confirmation_required', 'workflows.run.approvalWantedBody'],
+    ] as const)('presents %s as a refusal without a retry control', (code, message) => {
+        expect(resolveWorkflowProblemPresentation(actionError(code))).toMatchObject({
+            code, message, repair: 'none', repairLabel: null, accessibilitySemantics: 'alert',
+        });
+    });
     it('presents renewed approval as review rather than a storage retry', () => {
         const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(
             Object.assign(new Error('private approval context'), { code: 'approval_required' }),
