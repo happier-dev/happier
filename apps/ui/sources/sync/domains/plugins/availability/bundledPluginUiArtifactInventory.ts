@@ -1,5 +1,4 @@
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
-import type { Asset } from 'expo-asset';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginDeclaredUiEntriesV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -58,7 +57,8 @@ export type PluginHostBundledUiDeclaration = Readonly<{
  */
 export type BundledPluginUiAppArtifactFile = Readonly<{
     relativePath: string;
-    asset: Parameters<typeof Asset.fromModule>[0];
+    /** Bundler module ID or asset URL. */
+    asset: number | string;
 }>;
 
 export type BundledPluginUiAppArtifact = Readonly<{

@@ -6,6 +6,7 @@ import type { AccountEncryptionModeResponse } from '@happier-dev/protocol/accoun
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { DaemonLocalServiceLauncherSnapshotResponseV1, DaemonLocalServiceLauncherStartRequestV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BundledPluginUiAppArtifactInventory, PluginHostBundledUiDeclaration } from '../../sync/domains/plugins/availability/bundledPluginUiArtifactInventory.js';
@@ -218,6 +219,8 @@ type UiDaemonVoiceAgent = Readonly<{
     stop(params: UiVoiceAgentAddress): Promise<Readonly<{ ok: true }>>;
 }>;
 
+type PortableActionExecutor = ReturnType<typeof createActionExecutor>;
+
 export function connectUiActionClient(params: Readonly<{
     serverUrl: string;
     addressAnchorUrl?: string;
@@ -228,7 +231,10 @@ export function connectUiActionClient(params: Readonly<{
     serverId: string;
     execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
     executeConfirmed(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
-    executePresented(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
+    executePresented: PortableActionExecutor['execute'] & Pick<PortableActionExecutor, 'prepare'> & Readonly<{
+        confirmed: PortableActionExecutor['execute'];
+        usesDefaultExecutor?: true;
+    }>;
     submitSessionMessage(sessionId: string, text: string): Promise<Readonly<{ type: string; errorCode?: string; errorMessage?: string }>>;
     readDeploymentReceipt(environmentId: string, deploymentId: string): Promise<
         import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentReceiptDetailV1>>;
@@ -326,7 +332,9 @@ export function createMachineClientEnrollmentOutputFixture(options: Readonly<{
 
 /** The mounted Project setup journey's visible UI and browser state boundary. */
 export { createDeferred } from './hooks/createDeferred.js';
-export { router as projectSetupRouter } from 'expo-router';
+export const projectSetupRouter: Readonly<{
+    setParams(params: { source?: string; target?: string }): void;
+}>;
 export { act } from 'react-test-renderer';
 type ProjectSetupLinkSelection = Readonly<{ sourceId: string; homeTarget: string }>;
 export function buildProjectSourceSetupUrl(input: ProjectSetupLinkSelection & Readonly<{applicationOrigin: string}>): string;
