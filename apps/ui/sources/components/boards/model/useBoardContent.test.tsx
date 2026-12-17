@@ -2,6 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { applyWorkBoardIntentV1, buildWorkBoardItemKeyV1, createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
 import { encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -372,7 +373,7 @@ describe('Board shared Run filter membership', () => {
         // Drive the source observations below without a bootstrap HTTP miss settling them concurrently.
         const inventoryRead = createDeferred<void>();
         onTestFinished(() => inventoryRead.resolve());
-        harness.home.answer(serverId, '/v1/machines?includeRevoked=true', { body: [], respondAfter: inventoryRead.promise });
+        harness.home.answer(serverId, 'GET /v1/machines', { body: [], respondAfter: inventoryRead.promise });
         const ref = { kind: 'machine' as const, qualifiedId: { serverId, id: 'removed-machine' } };
         const membership = { members: [{ key: buildWorkBoardItemKeyV1(ref), ref, picked: true, sourced: false, available: true }], complete: true };
         storage.setState({ machineListByServerId: { [serverId]: null }, machineListStatusByServerId: { [serverId]: 'loading' } });
@@ -844,18 +845,23 @@ describe('Board shared Run filter membership', () => {
                 ? [request.path.slice('/v1/artifacts/'.length)] : []);
         expect({ catalogSize: count, inventoryPages: reads.filter(request => request.path === ARTIFACT_LIST_PATH).length,
             requestedBodies: bodyIds.length, requests: reads.length }).toEqual({ catalogSize: count,
-            inventoryPages: 0, requestedBodies: picked.length, requests: picked.length });
+            inventoryPages: 0, requestedBodies: picked.length, requests: 1 });
         expect(bodyIds.slice().sort()).toEqual(picked.map(artifact => artifact.id).sort());
     });
 
     it.each(['11111111-1111-4111-8111-111111111111', 'retained-saved-definition'])('shares exact Workflow demand and refreshes only picked %s after its push', async (definitionId) => {
         const unrelatedId = '22222222-2222-4222-8222-222222222222';
-        let definition = boardDefinitionArtifact(definitionId, 'Before');
+        const serverId = homes.activeServerId!;
+        const artifacts = harness.home.artifacts(serverId);
+        artifacts.replaceStoredRow(boardDefinitionArtifact(definitionId, 'Before'));
         const pending = createDeferred<void>();
         onTestFinished(() => pending.resolve());
-        harness.home.answer(homes.activeServerId!, `GET /v1/artifacts/${definitionId}`, { select: () => ({
-            body: definition, respondAfter: pending.promise,
-        }) });
+        harness.home.answer(serverId, 'POST /v1/artifacts/read', { select: async (input, { init }) => {
+            const response = await artifacts.handle('/v1/artifacts/read', init);
+            if (!response) throw new Error('Artifact Store did not handle a batch read');
+            return { status: response.status, body: await response.json(),
+                ...('projection' in ArtifactReadBatchHttpInputV1Schema.parse(input) ? {} : { respondAfter: pending.promise }) };
+        } });
         runAnswer.mockReturnValue({ body: { summaries: [{ sourceArtifactId: definitionId,
             lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } });
         const ref = { kind: 'workflow', qualifiedId: { serverId: homes.activeServerId!, id: definitionId } } as const;
@@ -863,8 +869,9 @@ describe('Board shared Run filter membership', () => {
         const requestStart = harness.home.requests.length;
         const first = await renderHook(() => useBoardCards(membership, homes));
         const second = await renderHook(() => useBoardCards(membership, homes));
-        const exactReads = () => harness.home.requests.slice(requestStart).filter(request => request.path === `/v1/artifacts/${definitionId}`);
-        expect(exactReads()).toHaveLength(1);
+        const exactReads = () => harness.home.requests.slice(requestStart).filter(request => request.method === 'POST'
+            && request.path === '/v1/artifacts/read' && (request.input as { projection?: string }).projection !== 'headers');
+        await waitForHomeGovernance(() => expect(exactReads().map(request => request.input)).toEqual([{ artifactIds: [definitionId] }]));
         await act(async () => { pending.resolve(); await pending.promise; });
         await waitForHomeGovernance(() => expect(second.getCurrent()[0]?.title).toBe('Before'));
         // The real Home bootstrap may queue its recovery wake behind that held
@@ -874,13 +881,13 @@ describe('Board shared Run filter membership', () => {
         await act(async () => { publishHomeAccountChange(homes.activeServerId!, [unrelatedId], { changeKinds: ['artifact'], feedPageConsumed: true }); });
         expect(exactReads()).toHaveLength(initialReadCount);
         const changed = boardDefinitionArtifact(definitionId, 'After');
-        definition = { ...changed, headerVersion: 2,
+        artifacts.replaceStoredRow({ ...changed, headerVersion: 2,
             header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId,
-                revision: { headerVersion: 2, bodyVersion: 1 }, metadata: { title: 'After' } }) };
+                revision: { headerVersion: 2, bodyVersion: 1 }, metadata: { title: 'After' } }) });
         await act(async () => { publishHomeAccountChange(homes.activeServerId!, [definitionId], { changeKinds: ['artifact'], feedPageConsumed: true }); });
         await waitForHomeGovernance(() => expect(first.getCurrent()[0]?.title).toBe('After'));
         expect(second.getCurrent()[0]?.title).toBe('After');
-        expect(exactReads()).toHaveLength(initialReadCount + 1);
+        expect(exactReads().slice(initialReadCount).map(request => request.input)).toEqual([{ artifactIds: [definitionId] }]);
         expect(harness.home.requestsFor(ARTIFACT_LIST_PATH)).toHaveLength(0);
     });
 

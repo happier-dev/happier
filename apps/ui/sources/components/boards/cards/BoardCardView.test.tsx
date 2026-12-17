@@ -208,14 +208,17 @@ describe('Board body facts', () => {
         // Terminal outcomes keep their precise word even in a genuine attention window.
         expect(screen.getTextContent().split(uncertain.status.word)).toHaveLength(2);
         expect(screen.getTextContent()).not.toContain('boards.card.run.waitingForYou');
-        await screen.update(<BoardCardView card={runCard('waiting_for_review')} />);
-        // The hold is named once, by the card's state word; the body does not restate it in other words.
-        expect(screen.getTextContent().split('workStatus.buckets.needs_you')).toHaveLength(2);
+        const held = runCard('waiting_for_review');
+        const holdWord = 'workflows.runState.waiting_for_review';
+        await screen.update(<BoardCardView card={held} />);
+        expect(screen.findByTestId(`board-card:${held.key}:word`)?.children).toEqual([holdWord]);
+        expect(screen.getTextContent().split(holdWord)).toHaveLength(2);
         expect(screen.getTextContent()).not.toContain('workflows.review.waitTitle');
         expect(screen.getTextContent()).not.toContain('boards.card.run.waitingForYou');
         // In a status group the title row drops the word, so the hold moves to its own line.
-        await screen.update(<BoardCardView card={runCard('waiting_for_review')} showStatusWord={false} />);
-        expect(screen.getTextContent().split('workStatus.buckets.needs_you')).toHaveLength(2);
+        await screen.update(<BoardCardView card={held} showStatusWord={false} />);
+        expect(screen.findByTestId(`board-card:${held.key}:needs`)?.children).toEqual([holdWord]);
+        expect(screen.getTextContent().split(holdWord)).toHaveLength(2);
     });
 
     it('refreshes workflow countdown and Run age with unchanged cards while unrelated cards stay stable', async () => {
