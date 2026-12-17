@@ -1,6 +1,6 @@
 # Happier
 
-> Happier is an open-source, end-to-end encrypted client for AI coding agents. It runs agents such as Claude Code, Codex, OpenCode and Cursor from one app across phone, web, desktop and terminal, with the developer’s own subscriptions and API keys. MIT-licensed and self-hostable.
+> Happier is an open-source, end-to-end encrypted client for AI coding agents. It runs agents such as Claude Code, Codex, OpenCode and Cursor from one app across phone, web, desktop and terminal, with the developer’s own subscriptions and API keys. Self-hostable.
 
 Happier is a *client*, not a model and not an agent. It attaches to agent
 sessions running on a developer's own machine (or on a runtime they host) and
@@ -48,8 +48,8 @@ data, not exclusive access.
 
 ## Source and community
 
-- [GitHub repository](https://github.com/happier-dev/happier): MIT-licensed source for the CLI, daemon, relay, mobile, desktop and web clients.
-- [MIT licence](https://github.com/happier-dev/happier/blob/main/LICENCE): note the British spelling of the filename.
+- [GitHub repository](https://github.com/happier-dev/happier): source for the CLI, daemon and apps (MIT) and the server (FSL-1.1-MIT, source-available).
+- [Licensing](https://github.com/happier-dev/happier/blob/main/legal/LICENSING.md): which licence covers which part.
 - [Discord](https://discord.gg/W6Pb8KuHfg): support, questions and release news.
 - [Security reporting](https://github.com/happier-dev/happier/security/advisories/new): private vulnerability disclosure. See also %HAPPIER_SITE_ORIGIN%/.well-known/security.txt
 - [Release signing key](https://happier.dev/happier-release.pub): minisign public key 91AE28177BF6E43C, used by the install scripts to verify artifacts.

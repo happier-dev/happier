@@ -10,7 +10,7 @@
 
   Claude Code, Codex, OpenCode, Pi and more, working together and in parallel on your own machines. Sessions can spawn subagents across agents: e.g. Claude asking Codex for a review, or Codex delegating to Claude subagents. Switch agents mid-session. Approve, steer, review and commit from wherever you are.
 
-  **Open source · Self-hostable · End-to-end encrypted**
+  **Open-source app · Self-hostable · End-to-end encrypted**
 
   <p>
     <a href="#get-started">Get started</a> ·
@@ -21,7 +21,7 @@
   </p>
 
   <p>
-    <a href="LICENCE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue" /></a>
+    <a href="legal/LICENSING.md"><img alt="License: MIT, server FSL" src="https://img.shields.io/badge/license-MIT%20%C2%B7%20FSL%20(server)-blue" /></a>
     <a href="https://happier.dev/download"><img alt="Downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.happier.dev%2Fdownloads-badge.json" /></a>
     <a href="https://discord.gg/W6Pb8KuHfg"><img alt="Discord" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.happier.dev%2Fdiscord-badge.json" /></a>
     <a href="https://docs.happier.dev/releases"><img alt="Latest stable release" src="https://img.shields.io/npm/v/%40happier-dev%2Fcli?label=stable&color=2ea043" /></a>
@@ -29,7 +29,7 @@
 
   <a href="https://github.com/happier-dev/happier/discussions/226"><strong>Latest Happier project update</strong></a>
 
-  <p>Happier is free and open source.<br />
+  <p>Happier is a free, open-source app.<br />
     Your agents keep using the subscriptions and API keys you already have:<br />
     Claude Pro/Max, ChatGPT/Codex, API keys, or local models.</p>
 
@@ -358,7 +358,7 @@ Happier is about exploring a faster-moving, more collaborative direction, while 
 
 <div align="center">
 <hr />
-Built in Switzerland. MIT licensed.
+Built in Switzerland. Apps, CLI and daemon: MIT. Server: FSL, source public and free to self-host. See [licensing](legal/LICENSING.md).
 
 Not affiliated with or endorsed by Anthropic, OpenAI, or Google.
 </div>

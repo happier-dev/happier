@@ -1,0 +1,47 @@
+# Licensing
+
+Happier's source is public. Most of it is open source under the MIT License.
+The server is source-available under the Functional Source License.
+
+## How it works
+
+The root [`LICENCE`](../LICENCE) is the MIT License. It covers everything in
+this repository unless a folder has its own `LICENSE` file. A folder with its
+own `LICENSE` file is licensed under that file instead. Third-party material
+keeps its original licence.
+
+| Path | Licence | What it is |
+| --- | --- | --- |
+| everything not listed below | MIT | Apps (iOS, Android, web, desktop), CLI, daemon, protocol, SDKs, plugins, website, docs |
+| [`apps/server`](../apps/server/LICENSE) | FSL-1.1-MIT | The Happier server |
+| [`packages/relay-server`](../packages/relay-server/LICENSE) | FSL-1.1-MIT | The server runner and its packaged server |
+
+## What the Functional Source License means
+
+[FSL-1.1-MIT](https://fsl.software) lets you read, run, change and share the
+server for any purpose except a Competing Use: offering it to others as a
+commercial product or service that substitutes for Happier. Two years after a
+version is published, that version becomes MIT.
+
+Self-hosting stays free for any person, team or company, with no limits. See
+[`COMMERCIAL.md`](../COMMERCIAL.md) for plain examples.
+
+The FSL is not an open source licence as the Open Source Initiative defines
+the term. We call the server "source-available" or "Fair Source".
+
+## When this started
+
+The server folders are under the FSL from the commit that added this file
+(17 December 2026). Everything published before that commit was published
+under the MIT License and stays available under it.
+
+## Contributions
+
+A contribution is licensed under the licence of the folder it changes: MIT
+everywhere, FSL-1.1-MIT in the two server folders. See
+[`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
+## Names and logos
+
+The licences cover code, not the Happier name or logo. See
+[`TRADEMARK.md`](../TRADEMARK.md).

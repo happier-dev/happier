@@ -4,7 +4,7 @@
   "description": "Happier server runner (downloads and verifies the correct server binary for your platform).",
   "repository": "https://github.com/happier-dev/happier.git",
   "author": "Leeroy Brun <leeroy.brun@gmail.com>",
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "type": "module",
   "bin": {
     "relay-server": "bin/happier-server.mjs",

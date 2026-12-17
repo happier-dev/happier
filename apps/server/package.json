@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "repository": "https://github.com/happier-dev/happier.git",
   "author": "Leeroy Brun <leeroy.brun@gmail.com>",
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "private": true,
   "type": "module",
   "scripts": {

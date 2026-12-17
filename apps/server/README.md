@@ -16,7 +16,7 @@ recipient projection, and TLS.
   intentionally server-readable
 - 🎯 **Minimal Surface** - Only essential features for secure sync, nothing more
 - 🕵️ **Privacy First** - No analytics, no tracking, no data mining
-- 📖 **Open Source** - Transparent implementation you can audit and self-host
+- 📖 **Source available** - Public code you can audit and self-host for free (FSL-1.1-MIT, each version becomes MIT after two years)
 - 🔑 **Multiple auth methods** - Device-key challenge plus configured OAuth/OIDC,
   GitHub, or mTLS methods
 - ⚡ **Real-time Sync** - WebSocket-based synchronization across all your devices

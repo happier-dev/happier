@@ -215,3 +215,9 @@ lands, `format:check` is advisory and is deliberately absent from CI.
 The pinned Oxc packages ship native bindings for Linux x64/arm64 (GNU and musl),
 macOS x64/arm64, and Windows x64/arm64. Keep optional dependencies enabled when
 installing: those packages select the native binary for the current host.
+
+## Licence of contributions
+
+By contributing, you agree that your contribution is licensed under the licence
+of the folder it changes: MIT everywhere, and FSL-1.1-MIT in `apps/server` and
+`packages/relay-server`. See [legal/LICENSING.md](legal/LICENSING.md).

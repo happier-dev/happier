@@ -1,6 +1,6 @@
 # %HAPPIER_SITE_ORIGIN%/robots.txt
 #
-# Happier is an open-source client for AI coding agents. Source: MIT, public.
+# Happier is an open-source client for AI coding agents. Source: public.
 # There is nothing on this site worth withholding from a crawler.
 #
 # ------------------------------------------------------------------------
@@ -13,7 +13,7 @@
 #      in Claude Code or ChatGPT. "What's a good client for Claude Code?" is a
 #      question an assistant answers from its index. Blocking the assistant
 #      crawlers is opting out of the highest-intent channel this product has.
-#   2. There is no moat to protect. The product is MIT-licensed and the source
+#   2. There is nothing to hide. The source
 #      is public on GitHub — a crawler learns nothing here it could not clone.
 #   3. Bytespider stays allowed on purpose. Device-locale data puts Chinese
 #      locales (zh-Hans-CN, zh-CN, zh-Hans, zh-Hans-US, zh-Hans-HK) at ~1,766

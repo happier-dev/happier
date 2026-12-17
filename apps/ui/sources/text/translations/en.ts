@@ -19551,7 +19551,7 @@ const enReleaseNotes = {
       privacy: {
         title: 'Open-source. Private by design.',
         wideTitle: 'Open-source.\nEnd-to-end encrypted.',
-        body: 'Choose an end-to-end encrypted account when you want the relay to store only encrypted session data. Happier is open-source and self-hostable.',
+        body: 'Choose an end-to-end encrypted account when you want the relay to store only encrypted session data. Happier is an open-source app and self-hostable.',
         alt: 'Abstract placeholder image for privacy and self-hosting.',
       },
       worktrees: {
@@ -26319,7 +26319,7 @@ const enSupporterAsk = {
         starTitle: "Enjoying Happier?",
         starBody: "A star on GitHub helps other developers find it.",
         supportTitle: "Support Happier's development",
-        supportBody: "Happier is open source and built independently. If it's useful to you, becoming a Supporter helps keep it going.",
+        supportBody: "Happier is an open-source app, built independently. If it's useful to you, becoming a Supporter helps keep it going.",
         supportAction: "Support Happier",
         notNow: "Not now",
         star: "Star",
@@ -26378,7 +26378,7 @@ const enPlanSurface = {
         voiceOwnKey: "own key",
         voiceMinutesPerMonth: ({ count }: { count: number }) => `${count} min/mo`,
         philosophyShort: "Happier does not sell permission to use software. We charge only when we operate infrastructure or continuous services for you.",
-        philosophyFull: "Every software capability in Happier is MIT-licensed and free to run on your own infrastructure. Happier Cloud remains useful for free. Paid plans cover only the storage, bandwidth, model or compute usage, dedicated isolation, and continuous operations Happier runs for you.",
+        philosophyFull: "Every software capability in Happier is free to run on your own infrastructure. Happier Cloud remains useful for free. Paid plans cover only the storage, bandwidth, model or compute usage, dedicated isolation, and continuous operations Happier runs for you.",
         trustLine: "Developed in Switzerland · Hosted in the EU · End-to-end encrypted by default · Hard spend caps — zero surprise bills · Export or self-host anytime",
         youreOn: ({ plan }: { plan: string }) => `You’re on ${plan}`,
         manageBilling: "Manage billing",
@@ -26731,7 +26731,7 @@ const enPlanSurface = {
         },
         funding: {
             title: 'How Happier is funded',
-            description: 'Happier is open source under the MIT license. This is every way it earns money.',
+            description: 'Happier is a free, open-source app. This is every way it earns money.',
             rowSubtitle: 'What Happier charges for, referral links and offers',
             chargesTitle: 'What Happier charges for',
             chargesDescription: 'Only for things Happier runs for you. Every feature stays free on your own server.',
