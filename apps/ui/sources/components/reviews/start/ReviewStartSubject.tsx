@@ -131,7 +131,8 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
         value={chosen?.title ?? t('agentStart.chips.scope')}
         prompt={chosen === undefined}
         leading={chosen?.icon}
-        fact={captured ? captured.detail ?? null : props.value === 'branch' ? branchHead : props.value === 'commit' ? null
+        fact={captured ? captured.detail ?? null : props.value === 'branch' ? branchHead
+          : props.value === 'commit' || props.value === 'captured' ? null
           : formatChanges(changes?.[props.value])}
         disabled={props.disabled}
         readOnly={captured !== null}
