@@ -4554,16 +4554,6 @@ export type ActionDtoShape_1215b7286e8c311b = [
 export type ActionDtoShape_121ab56f1dfa802d = [
     null | ActionDtoShape_aabc441c8413a0a8 | ActionDtoShape_6a707e443e3e3d1a | ActionDtoShape_a6d95e7f1171bea8
 ][0];
-export type ActionDtoShape_121d27dbdca7bbdf = [
-    {
-        eventRef: ActionDtoShape_ced0351403049665;
-        setupInput: Record<string, JsonValue>;
-        sourceInstanceId?: string | undefined;
-        monitoringMachineId?: string | undefined;
-        connectedAccount?: ActionDtoShape_11db0916ecf0554e;
-        initialFilter?: ActionDtoShape_fed82f7a8bbc0d94;
-    }
-][0];
 export type ActionDtoShape_12219b2650041325 = [
     {
         v: 1;
@@ -12787,6 +12777,17 @@ export type ActionDtoShape_34e15c3e712ffafe = [
         contentBase64: string;
         kind: 'designSystem';
         state: 'published';
+    }
+][0];
+export type ActionDtoShape_34e639795f21afde = [
+    {
+        eventRef: ActionDtoShape_ced0351403049665;
+        setupInput: Record<string, JsonValue>;
+        sourceInstanceId?: string | undefined;
+        monitoringMachineId?: string | undefined;
+        connectedAccount?: ActionDtoShape_11db0916ecf0554e;
+        initialFilter?: ActionDtoShape_fed82f7a8bbc0d94;
+        newSourceSetup?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_34ef0e3e303cc0a3 = [
@@ -46571,6 +46572,9 @@ export type ActionDtoShape_c5cd455ce0f65a96 = [
 export type ActionDtoShape_c5cf428217ca529d = [
     undefined | ActionDtoShape_7e20f854664dc5a7[]
 ][0];
+export type ActionDtoShape_c5d2958fc47b97ec = [
+    undefined | ActionDtoShape_34e639795f21afde
+][0];
 export type ActionDtoShape_c5db79805c4ec827 = [
     {
         environmentId: string;
@@ -54303,9 +54307,6 @@ export type ActionDtoShape_e7e30a26884268b7 = [
         sinceRevision?: number | undefined;
         refresh?: boolean | undefined;
     }
-][0];
-export type ActionDtoShape_e7ee87f907d9adb1 = [
-    undefined | ActionDtoShape_121d27dbdca7bbdf
 ][0];
 export type ActionDtoShape_e7f191372cae831c = [
     ActionDtoShape_28660547b44cf443 | ActionDtoShape_f0ff9c25ed4d6dc8
