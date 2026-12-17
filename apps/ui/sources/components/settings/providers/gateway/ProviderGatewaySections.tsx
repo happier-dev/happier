@@ -203,7 +203,7 @@ export const ProviderGatewaySections = React.memo(
     );
     const familyFacts = props.familyFacts ?? NO_FAMILY_FACTS;
     const usableConnected = props.onPreselectSlot && !providerGatewayHasSource(props.declarations, props.slots)
-      ? props.declarations.filter((declaration) => declaration.status !== 'unavailable'
+      ? props.declarations.filter((declaration: GatewayFamilyKey) => declaration.status !== 'unavailable'
         && connectedServiceKeys.has(buildQualifiedPluginContributionKey(declaration.service)))
       : [];
     const preselectPurpose = usableConnected.length === 1 ? usableConnected[0]!.purpose : null;
