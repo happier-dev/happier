@@ -352,6 +352,39 @@ describe('AppScopeRightSidebar', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('gives its slot up while the census is pending when every App tab it already knows rests in More', async () => {
+        const { AppScopeRightSidebarActionRail, AppScopeRightSidebarProvider } = await import('./AppScopeRightSidebar');
+        const { PaneActionRailContext } = await import('@/components/appShell/panes/PaneActionRailContext');
+        const onVacantChange = vi.fn();
+        const screen = await renderScreen(
+            <AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection: projectionWith(appSidebarPlacement),
+                pluginBrowserProjection: null,
+                phase: 'establishing',
+                hasEstablishingMembers: true,
+                accountCensusPending: true,
+                interactionEnabled: false,
+                machineId: 'machine-a',
+                serverId: runtime.serverId,
+                platform: 'web',
+                accountLifetime: accountLifetimeState.lifetime,
+                clientExecutableActivation: { status: 'ready' },
+                reloadClientExecutables() {},
+                reloadConnectedAccountProjection() {},
+            }}>
+                <PaneActionRailContext.Provider value={{ visible: true, contentWidthPx: 1000, onVacantChange }}>
+                    <AppScopeRightSidebarProvider scopeId={APP_PANE_SCOPE_ID}>
+                        <AppScopeRightSidebarActionRail scopeId={APP_PANE_SCOPE_ID} />
+                    </AppScopeRightSidebarProvider>
+                </PaneActionRailContext.Provider>
+            </AppShellPluginUiProjectionValueProvider>,
+        );
+        try {
+            // Waiting for the census held the slot for about a second on every cold Board, then closed it.
+            expect(onVacantChange.mock.lastCall?.[0]).toBe(true);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the shell destination owners idle while file state changes inside the active pane', async () => {
         let renders = 0;
         function NavigationProbe() {

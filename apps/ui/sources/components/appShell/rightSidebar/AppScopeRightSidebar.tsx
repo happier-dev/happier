@@ -151,7 +151,6 @@ function useAppScopeRightSidebarModel(props: AppScopeRightSidebarProps) {
         pluginUiProjection: value.pluginUiProjection,
         phase: value.phase,
         hasEstablishingMembers: value.hasEstablishingMembers,
-        accountCensusPending: value.accountCensusPending === true,
         machineId: value.machineId,
         serverId: value.serverId,
         platform: value.platform,
@@ -193,11 +192,10 @@ function useAppScopeRightSidebarModel(props: AppScopeRightSidebarProps) {
         ...(activeInstanceKey === undefined ? {} : { instanceKey: activeInstanceKey }),
     });
     const selectTab = useAppRightSidebarTabChooser(rawPane.selectRightDestination, rawPane.openRight, tabs);
-    const accountCensusPending = runtime.accountCensusPending;
-    return React.useMemo(() => ({ scopeId: props.scopeId, pane, projection, projectionPhase, hasEstablishingMembers, accountCensusPending,
+    return React.useMemo(() => ({ scopeId: props.scopeId, pane, projection, projectionPhase, hasEstablishingMembers,
         machineId, serverId, platform, interactionEnabled, accountLifetime, tabs, selection, selectedTabId,
         activeInstanceKey, activePaneLaunch, selectTab, openedFrom }), [props.scopeId, pane, projection, projectionPhase,
-        hasEstablishingMembers, accountCensusPending, machineId, serverId, platform, interactionEnabled, accountLifetime, tabs, selection,
+        hasEstablishingMembers, machineId, serverId, platform, interactionEnabled, accountLifetime, tabs, selection,
         selectedTabId, activeInstanceKey, activePaneLaunch, selectTab, openedFrom]);
 }
 
@@ -458,5 +456,5 @@ function AppScopeWorkspaceRail(): React.ReactElement {
         selectTab,
         tabs,
     ]);
-    return <RightSidebarActionRail surfaceId="workspaceRail" testID="app-scope-right-sidebar-action-rail" testIDPrefix="app-scope-right-sidebar-rail" actionsPending={model.accountCensusPending} actions={railActions} />;
+    return <RightSidebarActionRail surfaceId="workspaceRail" testID="app-scope-right-sidebar-action-rail" testIDPrefix="app-scope-right-sidebar-rail" actions={railActions} />;
 }
