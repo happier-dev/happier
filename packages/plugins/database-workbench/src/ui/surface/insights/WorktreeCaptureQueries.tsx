@@ -233,10 +233,10 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
   const selectedKey = openKey !== null && groupsByKey.has(openKey) ? openKey : null;
   if (openKey !== selectedKey) setOpenKey(selectedKey);
   const model = useHappierCollection({ items: groups, keyOf: groupKey, openKey: selectedKey, onOpenChange: setOpenKey });
-  const label = t('plugins.telemetry.capture.queries', 'Queries');
+  const label = t('plugins.database.capture.queries', 'Queries');
   const anatomy = React.useMemo<CollectionAnatomy<QueryGroup>>(() => {
     const title = (group: QueryGroup) => group.shape === null
-      ? t('plugins.telemetry.capture.unnamedQuery', 'Statement')
+      ? t('plugins.database.capture.statement', 'Statement')
       : displayDatabaseStatementShape(group.shape);
     const where = (group: QueryGroup) => requestRoute(group.exampleRequest) ?? group.callsite;
     const calls = (group: QueryGroup) => formatHappierDataValue(group.calls, locale);
@@ -267,7 +267,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
       bylineLead: tag,
       accessibilityLabel: group => [title(group), ...facts(group), group.likelyNPlusOne ? likely : null, where(group)]
         .filter(Boolean).join(', '),
-      columnTitles: { title: t('plugins.telemetry.capture.statement', 'Statement') },
+      columnTitles: { title: t('plugins.database.capture.statement', 'Statement') },
       fields: [
         { key: 'calls', title: t('plugins.database.capture.calls', 'Calls'), minWidth: 64, priority: 3, align: 'end',
           render: group => <Text value={calls(group)} /> },
