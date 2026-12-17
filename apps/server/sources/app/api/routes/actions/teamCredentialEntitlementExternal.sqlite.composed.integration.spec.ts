@@ -5,14 +5,19 @@ import type { Server } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { type Fastify as AppFastify } from '@/app/api/types';
+import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { auth } from '@/app/auth/auth';
 import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/registerTeamCredentialResourceRoutes';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
@@ -20,6 +25,8 @@ import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 const actionId = 'teams.credentials.entitled.list';
 const toolName = 'teams_credentials_entitled_list';
+const savedSecretId = 'metadata-list-saved-secret';
+const savedSecretValue = 'fixture-value-for-material-refusal';
 
 describe('External Team credential entitlement read', () => {
     let harness: LightSqliteHarness;
@@ -30,6 +37,8 @@ describe('External Team credential entitlement read', () => {
     let outsiderPat: string;
     let memberToken: string;
     let machineScopedPat: string;
+    let ownerMetadataPat: string;
+    let outsiderMetadataPat: string;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -60,6 +69,12 @@ describe('External Team credential entitlement read', () => {
             sessionUsePolicy: 'personal_allowed', allMembersDeliveryMode: 'brokered',
         } });
         resourceId = resource.id;
+        const saved = await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId: savedSecretId, displayName: 'Metadata-only Saved Secret',
+            kind: 'token', encryptionMode: 'plain',
+            storedContent: { t: 'plain', v: { v: 1, name: 'Metadata-only Saved Secret', kind: 'token', value: savedSecretValue } },
+        }));
+        expect(saved).toMatchObject({ ok: true });
         const issuePat = async (accountId: string, targets: typeof API_TOKEN_FULL_GRANT_V1.targets = null) => (await auth.createApiToken({
             accountId, tokenId: randomUUID(),
             label: await preparePlainAccountApiTokenLabel(accountId, 'Entitlement read'),
@@ -68,6 +83,13 @@ describe('External Team credential entitlement read', () => {
         memberPat = await issuePat(member.id);
         outsiderPat = await issuePat(outsider.id);
         machineScopedPat = await issuePat(member.id, { machines: [randomUUID()], sessions: [] });
+        const issueMetadataPat = async (accountId: string) => (await auth.createApiToken({
+            accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, 'Metadata read'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['secrets.shared.list', 'teams.credentials.list'] },
+                approve: false, targets: null },
+        })).token;
+        ownerMetadataPat = await issueMetadataPat(owner.id);
+        outsiderMetadataPat = await issueMetadataPat(outsider.id);
         memberToken = await auth.createToken(member.id, undefined, {
             signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
         });
@@ -80,6 +102,7 @@ describe('External Team credential entitlement read', () => {
         registerExternalActionRoutes(app, { dispatch });
         registerRemoteMcpRoutes(app, { dispatch });
         registerTeamCredentialResourceRoutes(app);
+        registerSavedSecretResourceRoutes(app);
     }, 120_000);
 
     afterAll(async () => {
@@ -88,6 +111,40 @@ describe('External Team credential entitlement read', () => {
     });
 
     const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+    const readMetadata = (token: string, id: 'secrets.shared.list' | 'teams.credentials.list', input: object) => app.inject({
+        method: 'POST', url: `/v1/actions/${id}`, headers: bearer(token),
+        payload: { v: 1, requestId: randomUUID(), input },
+    });
+
+    it('serves Saved Secret metadata from an untargeted Action envelope under the admitted token', async () => {
+        const owned = await readMetadata(ownerMetadataPat, 'secrets.shared.list', {});
+        expect(owned.statusCode, owned.body).toBe(200);
+        expect(owned.json()).toMatchObject({ execution: { ok: true, result: { resources: [
+            { ref: formatSharedSavedSecretRefV1(savedSecretId) },
+        ] } } });
+        expect(owned.body).not.toContain(savedSecretValue);
+        const outsider = await readMetadata(outsiderMetadataPat, 'secrets.shared.list', {});
+        expect(outsider.json()).toMatchObject({ execution: { ok: true, result: { resources: [] } } });
+        const materials = await app.inject({ method: 'GET', headers: bearer(ownerMetadataPat),
+            url: `/v1/account/saved-secrets/resources/materials?resourceId=${savedSecretId}` });
+        expect(materials.statusCode, materials.body).toBe(403);
+        expect(materials.body).not.toContain(savedSecretValue);
+    });
+
+    it('preserves Team credential visibility from an untargeted Action envelope without granting native HTTP access', async () => {
+        const owned = await readMetadata(ownerMetadataPat, 'teams.credentials.list', { teamId });
+        expect(owned.statusCode, owned.body).toBe(200);
+        expect(owned.json()).toMatchObject({ execution: { ok: true, result: { resources: [{ id: resourceId }] } } });
+        const outsider = await readMetadata(outsiderMetadataPat, 'teams.credentials.list', { teamId });
+        expect(outsider.json()).toMatchObject({ execution: { ok: false, errorCode: 'not_found_or_not_visible' } });
+        expect(outsider.body).not.toContain(resourceId);
+        const native = bindHomeDomainActionHttpRequestV1('teams.credentials.list', { teamId });
+        const direct = await app.inject({ method: 'POST', url: native.path, payload: native.body, headers: bearer(ownerMetadataPat) });
+        expect(direct.statusCode, direct.body).toBe(403);
+        const denied = await readMetadata(memberPat, 'teams.credentials.list', { teamId });
+        expect(denied.statusCode, denied.body).toBe(403);
+        expect(denied.json()).toMatchObject({ error: 'credential_scope_denied' });
+    });
 
     it('serves a scoped PAT on the generic HTTP read without a Machine and preserves non-member refusal', async () => {
         const request = bindHomeDomainActionHttpRequestV1(actionId, { teamId, resourceId });
@@ -123,10 +180,10 @@ describe('External Team credential entitlement read', () => {
     });
 
     it('publishes the Account read as a named MCP tool and uses the caller’s entitlement', async () => {
-        const mcp = (token: string, method: string, params: object) => app.inject({
+        const mcp = (token: string, method: string, params: Record<string, unknown>) => app.inject(remoteMcpTestRequest({
             method: 'POST', url: '/mcp', headers: bearer(token),
             payload: { jsonrpc: '2.0', id: 1, method, params },
-        });
+        }));
         const catalog = await mcp(memberPat, 'tools/list', {});
         expect(catalog.statusCode, catalog.body).toBe(200);
         expect(catalog.json().result.tools.some((tool: { name: string }) => tool.name === toolName)).toBe(true);

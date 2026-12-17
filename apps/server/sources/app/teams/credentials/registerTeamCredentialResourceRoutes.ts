@@ -1134,7 +1134,9 @@ export function registerTeamCredentialResourceRoutes(
             readiness: result.readiness,
         });
     });
-    routes.post(homeDomainActionPathForMethod("teams.credentials.list", "POST"), {
+    const listTeamCredentials = "teams.credentials.list";
+    routes.post(homeDomainActionPathForMethod(listTeamCredentials, "POST"), {
+        config: { allowAdmittedRemoteMcpAction: listTeamCredentials },
         preHandler: app.authenticate, attachValidation: true,
         schema: { body: TeamCredentialResourceListInputV1Schema, response: { 200: TeamCredentialResourcePageV1Schema, ...errors } },
     }, async (request, reply) => {
