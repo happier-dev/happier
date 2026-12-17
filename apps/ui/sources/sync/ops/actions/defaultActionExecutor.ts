@@ -153,7 +153,6 @@ import { createUiMachineRecipesRead } from './machineRecipeActionDeps';
 import { setSessionCapabilityV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
 import { readSessionConnectedServiceAuthOptions, setSessionConnectedServiceAuthBinding } from '@/sync/ops/connectedServices/sessionAuthSwitch';
 import { MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineVitals';
-import { MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineResources';
 import { MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineResourcesActionIdsV1';
 import { MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineRoles';
 import { MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineIsolation';
@@ -6581,17 +6580,15 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     machineResourcesPolicyAction: async ({ actionId, input, signal }) => {
       account.assertCurrent();
       if (actionId === MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1) {
-        const request = MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS[actionId].parse(input);
         const { readMachineResourcesOutcomes } = await import('./readMachineResourcesOutcomes');
-        return readMachineResourcesOutcomes(account, request.serverId, request.keys, signal);
+        return readMachineResourcesOutcomes(account, input.serverId, input.keys, signal);
       }
       if (input.serverId && !areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return actionId === 'machines.resources.policy.get'
         ? { status: 'unavailable' } : { status: 'unavailable', reason: 'server_target_mismatch' };
       if (actionId === 'machines.resources.policy.get') {
         return machineResourcesPolicyGet(input.machineId, { serverId: account.serverId });
       }
-      const target = MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS['machines.resources.policy.set'].parse(input);
-      return machineActionRpc(actionId, target, signal);
+      return machineActionRpc(actionId, input, signal);
     },
     machineRolesAction: async ({ actionId, input, signal }) => {
       account.assertCurrent();

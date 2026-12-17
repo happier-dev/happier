@@ -8,7 +8,7 @@ import { MachineVitalsActionIdSchema, MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from
 import { ManagedServiceNativeLogResultV1Schema } from '../../../local/services/nativeLogsV1.js';
 import { MachineStorageActionIdSchema, MACHINE_STORAGE_ACTION_INPUT_SCHEMAS } from '../../specs/storage.js';
 import { MachineProcessesActionIdSchema, MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS } from '../../specs/machineProcesses.js';
-import { MachineResourcesActionIdSchema, MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from '../../specs/machineResources.js';
+import { MachineResourcesActionIdSchema } from '../../specs/machineResources.js';
 import { MachineRolesActionIdSchema, MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '../../specs/machineRoles.js';
 import { MachineIsolationActionIdSchema, MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS } from '../../specs/machineIsolation.js';
 import { MachineAdminAccessActionIdSchema, MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS } from '../../specs/machine/adminAccess.js';
@@ -174,10 +174,12 @@ export async function dispatchMachineControls1(inv: Pick<CoreInvocation, 'action
         return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
       if (machineResourcesActionId !== null) {
-        const input = parsed.data as z.infer<(typeof MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS)[typeof machineResourcesActionId]>;
-        if (ctx.serverId && input.serverId && !isSameHome(input.serverId, ctx.serverId, ctx)) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
+        // Admission validated this exact Action ID/input pair; retain its correlation at the host port.
+        const request = { actionId: machineResourcesActionId, input: parsed.data, context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}) } as Parameters<NonNullable<typeof deps.machineResourcesPolicyAction>>[0];
+        if (ctx.serverId && request.input.serverId && !isSameHome(request.input.serverId, ctx.serverId, ctx)) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
         if (!deps.machineResourcesPolicyAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        const result = await deps.machineResourcesPolicyAction({ actionId: machineResourcesActionId, input, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+        const result = await deps.machineResourcesPolicyAction(request);
         return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
       const machineRolesActionId = isActionFamilyId(actionId, MachineRolesActionIdSchema) ? actionId : null;

@@ -7,7 +7,6 @@ import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from '.
 import { executeCapturedMachineAction } from '@/api/machine/capturedMachineAction';
 import { MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineVitals';
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
-import { MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineResources';
 import { MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineResourcesActionIdsV1';
 import { MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineRoles';
 import { MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineIsolation';
@@ -525,36 +524,33 @@ export function createCliMachineResourceActionDeps(
         if (!await current()) return { status: 'unavailable' };
         if (actionId === MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1) {
           if (!params.credentials) return { status: 'unavailable' };
-          const request = MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS[actionId].parse(input);
           const { createCliAccountKvJsonCollectionTransport } = await import('@/api/client/accountKvJsonTransport');
           const { readMachineOutcomeSummaries } = await import('@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1');
           const transport = createCliAccountKvJsonCollectionTransport({ credentials: params.credentials,
             serverBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...(signal ? { signal } : {}),
             shouldContinue: () => !signal?.aborted,
             resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) });
-          const outcomes = await readMachineOutcomeSummaries(transport, request.keys);
+          const outcomes = await readMachineOutcomeSummaries(transport, input.keys);
           if (!await current()) return { status: 'unavailable' };
           return { status: 'ready', outcomes: outcomes.filter(outcome => outcome.serverId === serverId) };
         }
         if (actionId === 'machines.resources.policy.set') {
-          const request = MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS[actionId].parse(input);
           const { executeCapturedMachineAction } = await import("@/api/machine/capturedMachineAction");
           return executeCapturedMachineAction({ actionId, assertCurrent: async () => {
             signal?.throwIfAborted();
             if (!await current()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
             signal?.throwIfAborted();
-          }, invoke: options => callMachineAction({ machineId: request.machineId, serverId, method: RPC_METHODS.MACHINES_RESOURCES_POLICY_SET,
-            request: { ...request, serverId }, authority: context.authority, context, effectActionId: actionId, exactMachine: true,
+          }, invoke: options => callMachineAction({ machineId: input.machineId, serverId, method: RPC_METHODS.MACHINES_RESOURCES_POLICY_SET,
+            request: { ...input, serverId }, authority: context.authority, context, effectActionId: actionId, exactMachine: true,
             ...(signal ? { signal } : {}), ...options }) });
         }
-        const request = MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS[actionId].parse(input);
         const { readMachineResourcesPolicySnapshot } = await import('@/api/machine/machineResourcesPolicy');
         const { ApiClient } = await import('@/api/api');
         const authorization = context.externalActionExecutionAuthorization;
-        return readMachineResourcesPolicySnapshot({ machineId: request.machineId, isCurrent: current, readMachine: async () => {
-          if (authorization) return ApiClient.getRequesterMachine(request.machineId, { authorization, effectActionId: actionId, ...(signal ? { signal } : {}) });
+        return readMachineResourcesPolicySnapshot({ machineId: input.machineId, isCurrent: current, readMachine: async () => {
+          if (authorization) return ApiClient.getRequesterMachine(input.machineId, { authorization, effectActionId: actionId, ...(signal ? { signal } : {}) });
           const readOwnedMachine = await resolveOwnedMachineReader();
-          return readOwnedMachine(request.machineId, { ...(signal ? { signal } : {}) });
+          return readOwnedMachine(input.machineId, { ...(signal ? { signal } : {}) });
         } });
       };
       return withProjectHome(execute);

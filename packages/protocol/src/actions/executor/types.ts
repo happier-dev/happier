@@ -4186,12 +4186,14 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<unknown>;
 
-  machineResourcesPolicyAction?: (args: Readonly<{
-    actionId: import('../specs/machineResources.js').MachineResourcesActionId;
-    input: import('../specs/machineResources.js').MachineResourcesActionInput;
-    context: ActionExecutorContext;
-    signal?: AbortSignal;
-  }>) => Promise<unknown>;
+  machineResourcesPolicyAction?: (args: {
+    [Id in import('../specs/machineResources.js').MachineResourcesActionId]: Readonly<{
+      actionId: Id;
+      input: z.infer<(typeof import('../specs/machineResources.js').MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS)[Id]>;
+      context: ActionExecutorContext;
+      signal?: AbortSignal;
+    }>;
+  }[import('../specs/machineResources.js').MachineResourcesActionId]) => Promise<unknown>;
 
   machineRolesAction?: (args: Readonly<{
     actionId: import('../specs/machineRoles.js').MachineRolesActionId;
