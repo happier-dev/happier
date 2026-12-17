@@ -1,6 +1,13 @@
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AutomationReplyHandoffDispatchRequestV1 } from "@happier-dev/protocol";
+import { AutomationReplyHandoffDispatchRequestV1Schema } from "@happier-dev/protocol/automations/event";
+import { connectAutomationWorkerRuntime, startWorkerSocket } from "@/app/api/socket/workerSocket";
 
 import { toAutomationRunV3DetailApiDto } from "./automationApiProjection";
 import { getAutomationRun } from "./automationCrudService";
@@ -616,6 +623,69 @@ describe("Automation reply handoff worker", () => {
         };
     }
 
+
+    it.skipIf(process.platform === "win32")("rejoins the durable claim after an API socket loses the reply acknowledgment", async () => {
+        await seedReadyHandoff();
+        const directory = await mkdtemp(join(tmpdir(), "reply-handoff-"));
+        const firstPath = join(directory, "first.sock");
+        const secondPath = join(directory, "second.sock");
+        const logWarning = vi.spyOn(logging, "warn").mockImplementation(() => undefined);
+        const firstRequests: unknown[] = [];
+        const first = createServer(incoming => {
+            incoming.setEncoding("utf8");
+            let body = "";
+            incoming.on("data", chunk => { body += String(chunk); });
+            incoming.on("end", () => {
+                firstRequests.push(JSON.parse(body));
+                incoming.socket.destroy();
+            });
+        });
+        const secondRequests: AutomationReplyHandoffDispatchRequestV1[] = [];
+        let closeSecond: (() => Promise<void>) | undefined;
+        const closeFirst = () => first.listening
+            ? new Promise<void>((resolve, reject) => first.close(error => error ? reject(error) : resolve()))
+            : Promise.resolve();
+        try {
+            first.listen(firstPath);
+            await once(first, "listening");
+            closeSecond = await startWorkerSocket(secondPath, {
+                replyHandoff: ({ input }) => {
+                    secondRequests.push(input);
+                    return { kind: "settled", settlement: { kind: "accepted" }, accountCurrentness: input.handoff.accountCurrentness };
+                },
+            });
+            const { dispatchReplyHandoff: dispatch } = connectAutomationWorkerRuntime([firstPath, secondPath]);
+            await runAutomationReplyHandoffWorkerPass({ now: () => NOW, dispatch });
+            expect(logWarning).toHaveBeenCalledWith(
+                expect.objectContaining({ handoffId: HANDOFF_ID, code: "outcome_uncertain" }), expect.any(String),
+            );
+            expect(secondRequests).toEqual([]);
+
+            const row = await db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID } });
+            const deadline = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS);
+            expect(row).toMatchObject({ replyHandoffId: HANDOFF_ID, replyHandoffState: "ready",
+                replyHandoffAttempt: 1, replyHandoffDueAt: deadline });
+            await expect(runAutomationReplyHandoffWorkerPass({
+                now: () => new Date(deadline.getTime() - 1), dispatch,
+            })).resolves.toMatchObject({ claimed: false });
+
+            await closeFirst();
+            await runAutomationReplyHandoffWorkerPass({ now: () => deadline, dispatch });
+            const [forwarded] = firstRequests as { input?: unknown }[];
+            const firstDispatch = AutomationReplyHandoffDispatchRequestV1Schema.parse(forwarded?.input);
+            expect(secondRequests.map(dispatchedFrozenIdentity)).toEqual([dispatchedFrozenIdentity(firstDispatch)]);
+            await expect(db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID } })).resolves.toMatchObject({
+                replyHandoffId: HANDOFF_ID, replyHandoffState: "accepted", replyHandoffAttempt: 2,
+            });
+        } finally {
+            logWarning.mockRestore();
+            try {
+                await Promise.all([closeFirst(), closeSecond?.()]);
+            } finally {
+                await rm(directory, { recursive: true, force: true });
+            }
+        }
+    });
 
     it("rejoins repeated malformed dispatch responses without changing the frozen identity", async () => {
         await seedReadyHandoff();

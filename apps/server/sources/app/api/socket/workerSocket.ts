@@ -13,6 +13,7 @@ import {
     type ReadMachineDaemonPresence,
 } from '@/app/machines/machineDaemonPresence';
 import type { Fastify } from '@/app/api/types';
+import type { AutomationReplyHandoffDispatcher } from '@/app/automations/automationReplyHandoffWorker';
 
 const id = z.string().check(z.minLength(1));
 const operationSchema = z.discriminatedUnion('kind', [
@@ -41,13 +42,13 @@ type SocketReply =
 
 export interface AutomationWorkerRuntime {
     readMachinePresence: ReadMachineDaemonPresence;
-    dispatchReplyHandoff: (request: unknown) => Promise<AutomationReplyHandoffDispatchResultV1>;
+    dispatchReplyHandoff: AutomationReplyHandoffDispatcher;
 }
 
 export function automationWorkerRuntimeFromApi(api: Pick<Fastify,
-    'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>): AutomationWorkerRuntime {
+    'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>) {
     return {
-        readMachinePresence: input => getMachineDaemonPresenceInventory({ ...input, io: api.machineDaemonPresence }),
+        readMachinePresence: ((input) => getMachineDaemonPresenceInventory({ ...input, io: api.machineDaemonPresence })) satisfies ReadMachineDaemonPresence,
         dispatchReplyHandoff: api.forwardAutomationReplyHandoffToMachine,
     };
 }
@@ -138,7 +139,11 @@ export function createWorkerSocketClient(paths: readonly string[]) {
     };
 }
 
-export function startAutomationWorkerSocket(path: string, api: AutomationWorkerRuntime) {
+export function startAutomationWorkerSocket(
+    path: string, api: Omit<AutomationWorkerRuntime, 'dispatchReplyHandoff'> & {
+        dispatchReplyHandoff: (request: unknown) => Promise<AutomationReplyHandoffDispatchResultV1>;
+    },
+) {
     return startWorkerSocket(path, {
         machinePresence: async ({ accountId, machineIds }) => {
             const inventory = await api.readMachinePresence({ accountId, machineIds });
@@ -164,7 +169,8 @@ export function connectAutomationWorkerRuntime(paths: readonly string[], signal?
             if (!input.success) return { kind: 'unavailable', code: 'invalidRequest' };
             const reply = await call({ kind: 'replyHandoff', input: input.data }, signal);
             if (reply.kind === 'unavailable') return { kind: 'unavailable', code: 'targetUnavailable' };
-            const parsed = AutomationReplyHandoffDispatchResultV1Schema.safeParse(reply.kind === 'reply' ? reply.value : undefined);
+            if (reply.kind === 'outcome_uncertain') return reply;
+            const parsed = AutomationReplyHandoffDispatchResultV1Schema.safeParse(reply.value);
             return parsed.success ? parsed.data : { kind: 'unavailable', code: 'contractInvalid' };
         },
     };

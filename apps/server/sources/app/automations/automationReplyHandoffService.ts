@@ -89,16 +89,16 @@ function isValidDate(value: Date): boolean {
     return Number.isFinite(value.getTime());
 }
 
-function isRetryOutcomeWithoutHint(value: unknown): value is Readonly<{ kind: "retry" }> {
+function shouldRecoverAtClaimDeadline(value: unknown): boolean {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
     const record = value as Readonly<Record<string, unknown>>;
-    return Object.keys(record).length === 1 && record.kind === "retry";
+    return Object.keys(record).length === 1 && (record.kind === "retry" || record.kind === "outcome_uncertain");
 }
 
 function normalizeAutomationReplyHandoffRetryOutcome(value: unknown): unknown {
     // Zero means no external deadline; retain the current claim's existing
     // recovery boundary rather than inventing an attempt-derived cadence.
-    return isRetryOutcomeWithoutHint(value)
+    return shouldRecoverAtClaimDeadline(value)
         ? { kind: "retry", retryAfterMs: 0 }
         : value;
 }

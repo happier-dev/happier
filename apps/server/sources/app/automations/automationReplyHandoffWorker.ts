@@ -17,7 +17,7 @@ const AUTOMATION_REPLY_HANDOFF_DATABASE_RECOVERY_MS = 10_000;
 
 export type AutomationReplyHandoffDispatcher = (
     request: unknown,
-) => Promise<AutomationReplyHandoffDispatchResultV1>;
+) => Promise<AutomationReplyHandoffDispatchResultV1 | Readonly<{ kind: "outcome_uncertain" }>>;
 
 export type AutomationReplyHandoffWorkerPassResult = Readonly<{
     claimed: boolean;
@@ -128,7 +128,7 @@ async function dispatchAndSettleAutomationReplyHandoff(params: Readonly<{
         ...failure,
     }, "Automation reply handoff request construction failed"));
     const warnDispatchFailure = (
-        code: Extract<AutomationReplyHandoffDispatchResultV1, { kind: "unavailable" }>["code"],
+        code: Extract<AutomationReplyHandoffDispatchResultV1, { kind: "unavailable" }>["code"] | "outcome_uncertain",
         failureCause?: ActionFailureCauseV1,
     ): void => warn({ module: "automation-reply-handoff-worker", operation: "dispatch",
         runId: claim.runId, handoffId: claim.handoffId, code,
@@ -143,13 +143,18 @@ async function dispatchAndSettleAutomationReplyHandoff(params: Readonly<{
         return { claimed: true, settled: settlement.applied };
     }
 
-    let rawResult: unknown;
+    let rawResult: Awaited<ReturnType<AutomationReplyHandoffDispatcher>>;
     let dispatchFailureCause: ActionFailureCauseV1 | undefined;
     try {
         rawResult = await params.dispatch(request);
     } catch (error) {
         dispatchFailureCause = projectActionFailureCauseV1(error, "automation.reply_handoff.dispatch", { allowUnknownErrorCode: false });
         rawResult = { kind: "unavailable", code: "targetUnavailable" };
+    }
+    if (rawResult?.kind === "outcome_uncertain") {
+        warnDispatchFailure(rawResult.kind);
+        const settlement = await settleAutomationReplyHandoff({ claim, now: params.now(), outcome: rawResult });
+        return { claimed: true, settled: settlement.applied };
     }
     const result = AutomationReplyHandoffDispatchResultV1Schema.safeParse(rawResult);
     if (!result.success) {

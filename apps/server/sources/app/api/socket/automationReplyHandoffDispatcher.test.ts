@@ -246,7 +246,7 @@ it.skipIf(process.platform === 'win32')('does not send a claimed reply handoff t
 
         dropping.listen(first);
         await once(dropping, 'listening');
-        await expect(worker.dispatchReplyHandoff(request)).resolves.toEqual({ kind: 'unavailable', code: 'contractInvalid' });
+        await expect(worker.dispatchReplyHandoff(request)).resolves.toEqual({ kind: 'outcome_uncertain' });
         expect(firstReceived).toHaveBeenCalledTimes(1);
         expect(backupDispatch).toHaveBeenCalledTimes(1);
     } finally {
