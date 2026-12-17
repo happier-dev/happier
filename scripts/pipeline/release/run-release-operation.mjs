@@ -690,8 +690,6 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
       const digest = nativeBuildCacheDigest(repoRoot, admitted.sourceSha, placement.slice('mobile-'.length));
       await appendFile(process.env.GITHUB_OUTPUT, `digest=${digest}\n`);
     }
-    const runner = selected.find((node) => node.runner)?.runner;
-    if (runner) await appendFile(process.env.GITHUB_OUTPUT, `runner=${runner}\n`);
     if (placement === 'npm-oidc') await appendFile(process.env.GITHUB_OUTPUT,
       `version=${resolved.versions.cli ?? ''}\nstack_version=${resolved.versions.stack ?? ''}\nserver_version=${resolved.versions.server ?? ''}\n`
       + npmProducts.map((product) => `publish_${product}=true\n`).join('')

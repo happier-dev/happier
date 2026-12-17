@@ -138,7 +138,7 @@ test('iOS CI seeds the CocoaPods download cache shared with release builds', () 
   assert.match(steps[digestIndex].run, /native-build-cache-inputs\.mjs HEAD /u);
   assert.equal(steps[digestIndex].if, undefined, 'both platforms need the canonical input digest');
   const owner = release.jobs.release_node_ui.steps.find(step => step.name === 'Restore iOS native build inputs');
-  const ciKey = owner.with.key.replace('needs.admit_release_node.outputs.native_cache_digest', 'steps.native_cache_inputs.outputs.digest');
+  const ciKey = owner.with.key.replace('steps.admit.outputs.digest', 'steps.native_cache_inputs.outputs.digest');
   const restoreIndex = steps.findIndex(step => step.uses === owner.uses && step.with.key === ciKey);
   assert.ok(restoreIndex >= 0, 'CI and release restore the same CocoaPods downloads');
   assert.deepEqual(steps[restoreIndex].with, { ...owner.with, key: ciKey });

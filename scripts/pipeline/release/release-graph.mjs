@@ -1,5 +1,5 @@
 import { selectsMobileNative, selectsMobileSubmit, shouldPublishUiWeb } from './lib/ui-release-selection.mjs';
-import { planBundleCandidates } from '../tauri/bundle-candidate.mjs';
+import { BUNDLE_CANDIDATE_PLATFORMS } from '../tauri/bundle-candidate.mjs';
 import { CLI_BINARY_TARGETS } from '../../../packages/cli-common/src/componentArtifacts/targets.ts';
 import { formatPublicReleaseChannel, normalizePublicReleaseChannel } from './lib/public-release-rings.mjs';
 
@@ -53,13 +53,13 @@ const devIos = {
 };
 export const devIosNodeIds = (submit) => ['mobile:build-ios', ...(submit ? ['mobile:submit-ios', testflight.id] : [])];
 
-const desktopBuilds = planBundleCandidates({}).buildMatrix.include.map(({ platform_key: platform, os: runner }) => ({
-  id: `desktop:build-${platform}`, platform, runner,
+const desktopBuilds = BUNDLE_CANDIDATE_PLATFORMS.map((platform) => ({
+  id: `desktop:build-${platform}`, platform,
   placement: platform.startsWith('darwin-') ? 'desktop-darwin-build' : `desktop-${platform.split('-')[0]}-build`,
   trusted: false, build: true, deps: [],
 }));
-const desktopFinalizers = desktopBuilds.map(({ id, platform, placement, runner }) => ({
-  id: `desktop:finalize-${platform}`, platform, runner, placement: placement === 'desktop-darwin-build' ? 'darwin' : placement.replace(/-build$/u, ''), trusted: true, deps: [id],
+const desktopFinalizers = desktopBuilds.map(({ id, platform, placement }) => ({
+  id: `desktop:finalize-${platform}`, platform, placement: placement === 'desktop-darwin-build' ? 'darwin' : placement.replace(/-build$/u, ''), trusted: true, deps: [id],
 }));
 const desktopValidation = {
   id: 'desktop:validate', placement: 'linux-untrusted', trusted: false, hosted: true,

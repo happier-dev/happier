@@ -858,7 +858,10 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       ciRunId: '21', operationId: 'rel_native_cache_fixture', versions: { mobile: '1.2.3' },
     }, () => undefined);
     const steps = await admitPlacement(inputs);
-    const output = workflow.jobs.admit_release_node.outputs.native_cache_digest;
+    const job = workflow.jobs.release_node_ui;
+    assert.equal(evaluate(job.if, inputs, {}), true);
+    assert.match(job.steps.find(({ id }) => id === 'admit')?.run ?? '', /--admit-request-env/u);
+    const output = job.steps.find(({ uses }) => uses === './.github/actions/cache-android-native-inputs').with.digest;
     assert.equal(evaluate(output ?? '${{ undefined }}', inputs, {}, {}, steps), digest);
   });
   await t.test('Docker dispatch and ingress carry only the selected binary version', async () => {

@@ -54,23 +54,30 @@ test('F2 hosted placements dispatch independently and rolling readback stays in 
   assert.ok(!release.jobs.coordinator.steps.some(({ name }) => name?.includes('Restore Yarn')));
   for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow && node.placement !== 'coordinator').map((node) => node.placement))) {
     const jobs = Object.entries(release.jobs)
-      .filter(([id, job]) => id.startsWith('release_node_') && (
-        job.if?.includes(`inputs.placement == '${placement}'`) || job.if?.includes(JSON.stringify(placement))
-      ))
+      .filter(([id, job]) => id.startsWith('release_node_') && evaluate(job.if, {
+        nodes: '{"ids":"fixture"}', placement,
+      }, {}))
       .map(([, job]) => job);
     assert.equal(jobs.length, 1, placement);
     const [job] = jobs;
     const separate = evaluate(release.jobs.admit_release_node.if,
       { nodes: '{"ids":"fixture"}', placement }, {}, { event_name: 'workflow_dispatch' });
-    assert.equal(Boolean(separate), Boolean(job.needs), placement);
-    if (job.needs) assert.deepEqual(job.needs, ['admit_release_node']);
+    const needsSeparateAdmission = job.environment !== 'release-shared' || Boolean(job.uses);
+    assert.equal(Boolean(separate), needsSeparateAdmission, placement);
+    if (needsSeparateAdmission) assert.deepEqual(job.needs, ['admit_release_node'], placement);
     else {
+      assert.equal(job.needs, undefined, placement);
       const admit = job.steps.findIndex(step => step.id === 'admit');
       const actor = job.steps.findIndex(step => step.uses === './.github/actions/release-actor-guard');
       const run = job.steps.findIndex(step => step.run?.includes('--request'));
       assert.ok(actor >= 0 && actor < admit && admit < run, placement);
+      assert.ok(!job.steps.some(step => step.with?.name === 'admitted-release-node'), placement);
+      const request = job.steps[admit].run.match(/--out ("[^"]+")/u)?.[1];
+      assert.ok(request && job.steps[run].run.includes(`--request ${request}`), placement);
     }
   }
+  assert.equal(evaluate(release.jobs.admit_release_node.if,
+    { nodes: '{"ids":"fixture"}', placement: 'unknown' }, {}, { event_name: 'workflow_dispatch' }), false);
   assert.ok(release.jobs.admit_release_node.steps.some((step) => step.uses?.endsWith('/release-actor-guard')));
   for (const [, output] of JSON.stringify(release.jobs).matchAll(/needs\.admit_release_node\.outputs\.(\w+)/gu)) {
     assert.ok(Object.hasOwn(release.jobs.admit_release_node.outputs, output), `undeclared release node output: ${output}`);

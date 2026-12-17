@@ -27,8 +27,10 @@ from candidate dependencies.
 Windows, Linux ARM64 PTY, npm, Docker, protected infrastructure deploys and
 production native builds requiring a store baseline stay on GitHub. Deployment
 credentials stay in their protected environments. The GitHub coordinator links
-the hosted runs from the checkpoint. Each node-mode job consumes the admitted
-selection and uploads its result under its run ID.
+the hosted runs from the checkpoint. A node-mode job in `release-shared`
+admits the request and runs it on the same runner. Secret-free build jobs and
+the npm reusable workflow receive admission from a separate job. Node results
+are uploaded under the hosted run ID.
 
 ## Release-only source checks
 

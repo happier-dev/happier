@@ -272,8 +272,8 @@ jobs:
 
   admit_release_node:
     name: Admit exact release node request
-    # Dynamic placements and secret-free build/pack runners consume this admission.
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.nodes != '' && !contains(fromJSON('["darwin","docker","linux-release-shared","dev-ios","issues"]'), inputs.placement) }}
+    # Secret-free build runners and the reusable npm workflow consume this admission.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.nodes != '' && contains(fromJSON('["linux-untrusted","desktop-darwin-build","desktop-linux-build","desktop-windows-build","windows","linux-arm64","npm-oidc"]'), inputs.placement) }}
     environment: release-shared
     runs-on: ubuntu-24.04
     permissions:
@@ -290,12 +290,6 @@ jobs:
       publish_server: ${{ steps.admit.outputs.publish_server }}
       tag: ${{ steps.admit.outputs.tag }}
       launcher_run: ${{ steps.admit.outputs.launcher_run }}
-      runner: ${{ steps.admit.outputs.runner }}
-      expo: ${{ steps.admit.outputs.expo }}
-      apple_store: ${{ steps.admit.outputs.apple_store }}
-      google_play: ${{ steps.admit.outputs.google_play }}
-      native_cache_digest: ${{ steps.admit.outputs.digest }}
-      desktop_darwin: ${{ steps.admit.outputs.desktop_darwin }}
     steps:
       - &node_control
         name: Checkout workflow control
@@ -326,6 +320,7 @@ jobs:
       - &node_admit
         name: Admit exact source, CI evidence or waiver, and node identities
         id: admit
+        shell: bash
         env:
           INPUTS: ${{ toJSON(inputs) }}
           GH_TOKEN: ${{ github.token }}
@@ -339,7 +334,7 @@ jobs:
   release_node_linux_untrusted:
     if: ${{ inputs.nodes != '' && contains(fromJSON('["linux-untrusted","desktop-darwin-build","desktop-linux-build","desktop-windows-build"]'), inputs.placement) }}
     needs: [admit_release_node]
-    runs-on: ${{ needs.admit_release_node.outputs.runner || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON('{"linux-untrusted":"ubuntu-24.04","desktop-darwin-build":"macos-15","desktop-linux-build":"ubuntu-22.04","desktop-windows-build":"windows-2025"}')[inputs.placement] }}
     permissions:
       actions: read
       contents: read
@@ -576,27 +571,18 @@ jobs:
 
   release_node_ui:
     if: ${{ inputs.nodes != '' && contains(fromJSON('["desktop-linux","desktop-windows","mobile-android","mobile-ios","mobile-reconcile"]'), inputs.placement) }}
-    needs: [admit_release_node]
-    runs-on: ${{ needs.admit_release_node.outputs.runner || fromJSON('{"mobile-android":"ubuntu-24.04","mobile-ios":"xcode-27","mobile-reconcile":"ubuntu-24.04"}')[inputs.placement] }}
+    runs-on: ${{ fromJSON('{"desktop-linux":"ubuntu-22.04","desktop-windows":"windows-2025","mobile-android":"ubuntu-24.04","mobile-ios":"xcode-27","mobile-reconcile":"ubuntu-24.04"}')[inputs.placement] }}
     permissions:
       actions: read
       contents: read
     environment: release-shared
     steps:
-      - name: Checkout workflow control
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ needs.admit_release_node.outputs.control_sha }}
-          persist-credentials: false
-          fetch-depth: 1
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: admitted-release-node
-          path: ${{ runner.temp }}
+      - *node_control
+      - *node_setup
+      - *node_bind
+      - *node_actor
+      - *node_admit
+      - *admitted_node_control
       - uses: ./.github/actions/enable-corepack-yarn
       - *restore_yarn_downloads
       - uses: ./.github/actions/setup-xcode
@@ -617,14 +603,14 @@ jobs:
         if: inputs.placement == 'mobile-android'
         uses: ./.github/actions/cache-android-native-inputs
         with:
-          digest: ${{ needs.admit_release_node.outputs.native_cache_digest }}
+          digest: ${{ steps.admit.outputs.digest }}
       - name: Restore iOS native build inputs
         if: inputs.placement == 'mobile-ios'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           # EAS local host builds run pod install; keep its download cache only.
           path: ~/Library/Caches/CocoaPods
-          key: ios-native-v1-${{ runner.os }}-${{ needs.admit_release_node.outputs.native_cache_digest }}
+          key: ios-native-v1-${{ runner.os }}-${{ steps.admit.outputs.digest }}
           restore-keys: |
             ios-native-v1-${{ runner.os }}-
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -644,10 +630,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
-          EXPO_TOKEN: ${{ needs.admit_release_node.outputs.expo == 'true' && secrets.EXPO_TOKEN || '' }}
-          SENTRY_AUTH_TOKEN: ${{ needs.admit_release_node.outputs.expo == 'true' && secrets.SENTRY_AUTH_TOKEN || '' }}
-          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ needs.admit_release_node.outputs.google_play == 'true' && secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '' }}
-          APPLE_API_PRIVATE_KEY: ${{ needs.admit_release_node.outputs.apple_store == 'true' && secrets.APPLE_API_PRIVATE_KEY || '' }}
+          EXPO_TOKEN: ${{ steps.admit.outputs.expo == 'true' && secrets.EXPO_TOKEN || '' }}
+          SENTRY_AUTH_TOKEN: ${{ steps.admit.outputs.expo == 'true' && secrets.SENTRY_AUTH_TOKEN || '' }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ steps.admit.outputs.google_play == 'true' && secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '' }}
+          APPLE_API_PRIVATE_KEY: ${{ steps.admit.outputs.apple_store == 'true' && secrets.APPLE_API_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(inputs.placement, 'desktop-') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(inputs.placement, 'desktop-') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS: ${{ vars.APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS }}
