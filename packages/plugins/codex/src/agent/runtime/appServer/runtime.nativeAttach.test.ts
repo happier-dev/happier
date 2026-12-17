@@ -868,7 +868,7 @@ describe('native Codex attachment preparation', () => {
     }, { providerBinding: codexNativeRetryProviderBinding() });
   });
 
-  it('keeps a stopped Provider model change through retained open, Send and model readback', async () => {
+  it.each(['response', 'notification'] as const)('keeps a stopped Provider model change through retained open, Send and model readback (%s)', async (acknowledgment) => {
     const binding = codexNativeRetryProviderBinding();
     const previousModel = 'deepseek-flash';
     const nextModel = 'deepseek-v4-pro';
@@ -903,7 +903,7 @@ describe('native Codex attachment preparation', () => {
           await expect(session.send({ inputIds: ['retained-model-choice'], input: { text: 'Reply OK.' },
             delivery: { kind: 'newTurn', turnId: 'retained-model-turn' } })).resolves.toMatchObject({ status: 'admitted' });
           const turn = requests.findLast(request => request.method === 'turn/start');
-          expect.soft(turn?.params).toMatchObject({ threadId: providerSessionId, model: nextModel });
+          expect(turn?.params).toMatchObject({ threadId: providerSessionId, model: nextModel });
           emitNotification('turn/completed', { threadId: providerSessionId,
             turn: { id: 'provider-turn-1', status: 'completed' } });
           expect(publications.modelsSource.read().currentModelId).toBe(nextModel);
@@ -915,6 +915,12 @@ describe('native Codex attachment preparation', () => {
         providerBinding: { ...binding, model: { ...binding.model, id: saved.selection.modelId } },
         threadStartModel: previousModel,
         threadResumeModel: previousModel,
+        ...(acknowledgment === 'notification' ? {
+          dropSuccessfulTurnStartResponse: true,
+          onTurnStart({ socket, params, turnId }) {
+            socket.send(JSON.stringify({ method: 'turn/started', params: { threadId: params.threadId, turn: { id: turnId } } }));
+          },
+        } satisfies Parameters<typeof withFixture>[1] : {}),
       });
     } finally {
       publications.dispose();

@@ -3312,7 +3312,8 @@ export function createCodexAppServerRuntime(
           });
       };
       const started = await requestTurnStart(requestParams);
-      if ('value' in started) publishCurrentModel(readModelId(started.value) ?? trimStringValue(requestParams.model));
+      const observedModel = 'value' in started ? readModelId(started.value) : null;
+      publishCurrentModel(observedModel ?? trimStringValue(requestParams.model));
       const { agentTurnId } = started;
       nativeReadyThreadId = activeTurn.threadId;
       publishThreadIdentity(activeTurn.threadId);
