@@ -185,7 +185,7 @@ function npmPublicationIdentity(npm) {
 
 async function runHostedGraph(request, { env, read, resolveCommand, previous }) {
   const { version } = request;
-  const waitOptions = { repository: request.repository, env, resolveCommand };
+  const waitOptions = { repository: request.repository, env, resolveCommand, retryRunnerAcquisition: true };
   const recover = async (node, run, resumed, { failed = false, delivery = request.delivery } = {}) => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-release-node-'));
     try {

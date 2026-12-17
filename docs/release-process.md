@@ -1228,6 +1228,12 @@ exact candidate version. If the origin proved the immutable candidate under
 the requested verification profile, resume can proceed to rolling promotion
 without repeating those nodes.
 
+If a single job in an admitted hosted release node is cancelled before a
+runner or step starts, the coordinator checks the GitHub runner acquisition
+annotation. When confirmed, it requeues that job once with the release App
+and follows attempt two of the same run. Other failures remain visible in
+the hosted run.
+
 The historical `candidate_run_id`, `candidate_version`, and
 `candidate_source_sha` inputs still identify previously admitted signed CLI
 candidate bundles in supported channels. The coordinator fetches the exact
