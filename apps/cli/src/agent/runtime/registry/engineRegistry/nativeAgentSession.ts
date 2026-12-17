@@ -1780,6 +1780,9 @@ type NativeAgentSessionInteractionLifecycle = Readonly<{
     getCommittedUserMessageSeq?(localId: string): number | null;
     getLastObservedMessageSeq?(): number;
     updateMetadata?(updater: (metadata: Metadata) => Metadata): Promise<void> | void;
+    canWriteOwnerMetadata?(): boolean;
+    hasOwnerMetadataAuthority?(): boolean;
+    publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
     /** Records the ranges a rollback removed, through the daemon when this runner can't write owner metadata. */
     publishRollbackRanges?(ranges: readonly SessionRollbackRangeV1[]): ReturnType<typeof writeSessionOwnerRuntimeFacts>;
     onRollbackBoundary?(input: RuntimeRollbackBoundaryObservation): void | Promise<void>;
@@ -2438,6 +2441,8 @@ export function createNativeAgentSessionOperations(
             message: 'Native Agent session operations require declared session capabilities',
         });
     }
+    const canWriteOwnerMetadata = interactionLifecycle?.canWriteOwnerMetadata ?? (() => true);
+    const hasOwnerMetadataAuthority = interactionLifecycle?.hasOwnerMetadataAuthority ?? (() => true);
     let disposeStarted = false;
     let disposePromise: Promise<void> | null = null;
     let disposeRuntimeScopePromise: Promise<void> | null = null;
@@ -2994,17 +2999,23 @@ export function createNativeAgentSessionOperations(
             firstAssistantTextTiming = null;
         }
         if (event.kind === 'config-options' && interactionLifecycle?.updateMetadata) {
-            void publishSessionControlsMetadataBestEffort({
-                session: { updateMetadata: interactionLifecycle.updateMetadata },
-                sessionConfigOptionsState: {
-                    v: 1, agentId: directFacets.context.agent.id, updatedAt: event.emittedAtMs,
-                    ...(event.modelConfigOptionId === undefined ? {} : { modelConfigOptionId: event.modelConfigOptionId }),
-                    configOptions: event.configOptions.map(({ options, groups, overridesWhenOn, ...option }) => ({ ...option,
-                        ...(overridesWhenOn === undefined ? {} : { overridesWhenOn: { ...overridesWhenOn, optionIds: [...overridesWhenOn.optionIds] } }),
-                        ...(options === undefined ? {} : { options: [...options] }),
-                        ...(groups === undefined ? {} : { groups: groups.map(group => ({ ...group, options: [...group.options] })) }),
-                    })),
-                },
+            const sessionConfigOptionsV1 = {
+                v: 1 as const, agentId: directFacets.context.agent.id, updatedAt: event.emittedAtMs,
+                ...(event.modelConfigOptionId === undefined ? {} : { modelConfigOptionId: event.modelConfigOptionId }),
+                configOptions: event.configOptions.map(({ options, groups, overridesWhenOn, ...option }) => ({ ...option,
+                    ...(overridesWhenOn === undefined ? {} : { overridesWhenOn: { ...overridesWhenOn, optionIds: [...overridesWhenOn.optionIds] } }),
+                    ...(options === undefined ? {} : { options: [...options] }),
+                    ...(groups === undefined ? {} : { groups: groups.map(group => ({ ...group, options: [...group.options] })) }),
+                })),
+            };
+            const updateMetadata = interactionLifecycle.updateMetadata;
+            void writeSessionOwnerRuntimeFacts({
+                session: { canWriteOwnerMetadata, hasOwnerMetadataAuthority },
+                facts: { catalog: { sessionConfigOptionsV1 } },
+                writeLocally: () => publishSessionControlsMetadataBestEffort({
+                    session: { updateMetadata }, sessionConfigOptionsState: sessionConfigOptionsV1,
+                }),
+                publishToDaemon: interactionLifecycle.publishOwnerRuntimeFacts,
             }).catch(error => { logger.debug('[NativeAgentSession] Config catalog publication failed', error); });
         }
         if (event.kind === 'catalog-changed') publications?.observeCatalogChange(event, runtimeIncarnationId);
@@ -3013,9 +3024,11 @@ export function createNativeAgentSessionOperations(
             providerNativeCommandNames = new Set(details.map((detail) => detail.command));
             if (interactionLifecycle?.updateMetadata) {
                 publishSlashCommandsToMetadata({
-                    session: { updateMetadata: interactionLifecycle.updateMetadata },
+                    session: { updateMetadata: interactionLifecycle.updateMetadata,
+                        canWriteOwnerMetadata, hasOwnerMetadataAuthority },
                     details,
-                });
+                    publishToDaemon: interactionLifecycle.publishOwnerRuntimeFacts,
+                }).catch(error => { logger.debug('[NativeAgentSession] Slash catalog publication failed', error); });
             }
         }
         if (event.kind === 'runtime-ended') {
@@ -5420,8 +5433,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 NativeAgentNewTurnAdmissionWitness | null => null;
             // Owner facts a protected runner sends to its daemon once this Open is recorded
             // (permission mode, terminal binding, work state, rollback ranges).
-            const publishOwnerRuntimeFactsAfterOpen = params.attestSessionOpen
-                ? async (ownerRuntimeFacts: SessionOwnerRuntimeFacts) => {
+            let deferredForkAttestation: ReturnType<typeof Promise.withResolvers<boolean>> | undefined;
+            const publishOwnerRuntimeFactsAfterOpen: PublishSessionOwnerRuntimeFacts | undefined = params.attestSessionOpen
+                ? async (ownerRuntimeFacts) => {
+                    if (deferredForkAttestation && !await deferredForkAttestation.promise) {
+                        throw new Error('Session Fork open was not attested');
+                    }
+                    assertGenerationCurrent();
                     signal.throwIfAborted();
                     return await attestOpenOutcome('commit', { ownerRuntimeFacts });
                 }
@@ -6273,7 +6291,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             const deferForkAttestation = openRequest.kind === 'fork' && params.attestSessionOpen
                 ? hostRuntimeParams.deferNativeForkOpenAttestation : undefined;
-            const deferredForkAttestation = deferForkAttestation && daemonOpenIdentityPublication
+            deferredForkAttestation = deferForkAttestation && daemonOpenIdentityPublication
                 ? Promise.withResolvers<boolean>() : undefined;
             let cancellation: NativeAgentSessionCancellation;
             let configuration: NativeAgentSessionConfiguration;
@@ -6284,17 +6302,18 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 assertNativeAgentSessionModeAvailable(openInputs.configuration, publications);
                 nativeGoals = resolveNativeAgentSessionGoals(session, sessionCapabilities, sessions.goals);
                 if (deferForkAttestation) {
-                    deferForkAttestation(deferredForkAttestation ? async () => {
+                    const forkAttestation = deferredForkAttestation;
+                    deferForkAttestation(forkAttestation ? async () => {
                         try {
                             await commitOpen();
-                            deferredForkAttestation.resolve(true);
+                            forkAttestation.resolve(true);
                         } finally {
-                            deferredForkAttestation.resolve(false);
+                            forkAttestation.resolve(false);
                         }
                     } : commitOpen);
-                    if (deferredForkAttestation) {
-                        const abort = addAbortListener(signal, () => deferredForkAttestation.resolve(false));
-                        void deferredForkAttestation.promise.then(() => abort[Symbol.dispose]());
+                    if (forkAttestation) {
+                        const abort = addAbortListener(signal, () => forkAttestation.resolve(false));
+                        void forkAttestation.promise.then(() => abort[Symbol.dispose]());
                     }
                 } else {
                     await commitOpen();
@@ -6576,6 +6595,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         : {}),
                     getLastObservedMessageSeq: () => hostRuntimeParams.session.getLastObservedMessageSeq(),
                     updateMetadata: (updater) => hostRuntimeParams.session.updateMetadata(updater),
+                    canWriteOwnerMetadata: hostRuntimeParams.session.canWriteOwnerMetadata?.bind(hostRuntimeParams.session),
+                    hasOwnerMetadataAuthority: hostRuntimeParams.session.hasOwnerMetadataAuthority?.bind(hostRuntimeParams.session),
+                    publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen,
                     publishRollbackRanges: publishSessionRollbackRanges,
                     // Without the turn store the rewind can't record its marks, so it reports the range as not recorded.
                     onRollbackApplied: enqueueSessionTurnMutation
@@ -6674,16 +6696,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ...(session.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: session.runtimeDescriptorV1 }
                     : {}),
-                ...(daemonOpenIdentityPublication ? {
+                ...(daemonOpenIdentityPublication && publishOwnerRuntimeFactsAfterOpen ? {
                     daemonOpenIdentityPublication,
-                    publishOwnerRuntimeFacts: async (ownerRuntimeFacts: import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFacts) => {
-                        if (deferredForkAttestation && !await deferredForkAttestation.promise) {
-                            throw new Error('Session Fork open was not attested');
-                        }
-                        assertGenerationCurrent();
-                        signal.throwIfAborted();
-                        return await attestOpenOutcome('commit', { ownerRuntimeFacts });
-                    },
+                    publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen,
                 } : {}),
                 ...(session.runtimeCapabilities || rollbackControl || sessionCapabilities.conversationRollback === true
                     ? { runtimeCapabilities: {

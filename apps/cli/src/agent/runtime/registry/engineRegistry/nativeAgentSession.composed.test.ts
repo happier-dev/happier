@@ -11282,7 +11282,11 @@ describe('native Agent session host adapter', () => {
             });
             return {
                 send: vi.fn(async () => ({ status: 'admitted' as const })),
-                watch: () => ({ dispose: () => undefined }),
+                watch: listener => {
+                    listener({ kind: 'available-commands', commands: [{ name: '/goal', description: 'Private fork command' }],
+                        sessionId: 'host-child', sequence: 1, emittedAtMs: 1 });
+                    return { dispose: () => undefined };
+                },
                 dispose: vi.fn(),
             };
         });
@@ -11342,7 +11346,7 @@ describe('native Agent session host adapter', () => {
             directory: '/tmp/acme-native-fork-agent',
             metadata: {},
             machineId: 'machine-1',
-            session: createNativeSessionClientTestPort('host-child'),
+            session: createNativeSessionClientTestPort('host-child', { canWriteOwnerMetadata: () => false, hasOwnerMetadataAuthority: () => true }),
             transcriptSession: {},
             messageBuffer: {},
             mcpServers: {},
@@ -11396,13 +11400,15 @@ describe('native Agent session host adapter', () => {
         expect(committedOpenIdentities).toEqual([]);
         expect(created.daemonOpenIdentityPublication).toBe('descriptor');
         if (!created.publishOwnerRuntimeFacts) throw new Error('Expected protected runtime facts publisher');
+        created.operations.subscribeRuntimeEvents(() => undefined);
         const publication = created.publishOwnerRuntimeFacts(runtimeFacts);
         expect(publishedRuntimeFacts).toEqual([]);
         durableChildIdentity = 'provider-child';
         await deferredOpen.complete?.();
         await publication;
         expect(committedOpenIdentities).toEqual(['provider-child']);
-        expect(publishedRuntimeFacts).toEqual([runtimeFacts]);
+        expect(publishedRuntimeFacts).toEqual([{ catalog: { slashCommands: ['goal'],
+            slashCommandDetails: [{ command: 'goal', description: 'Private fork command' }] } }, runtimeFacts]);
         await created.operations.resetOrDisposeRuntime();
     });
 

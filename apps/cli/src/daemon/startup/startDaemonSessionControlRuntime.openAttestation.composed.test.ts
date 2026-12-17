@@ -13,11 +13,17 @@ import { decryptStoredSessionPayload, tryOpenSessionOwnerMetadata } from '@/sess
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { reloadConfiguration } from '@/configuration';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createDeferred } from '@/testkit/async/deferred';
 import { readSessionCapabilitySelectionFromMetadataV1, writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { normalizeAvailableCommands, publishSlashCommandsToMetadata } from '@/agent/acp/commands/publishSlashCommands';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
+import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 
 const boundary = vi.hoisted(() => ({ control: null as unknown }));
 // Substitute only the OS listener; retain the actual startup and private dispatcher.
@@ -383,6 +389,86 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
         availableModels: expect.arrayContaining([expect.objectContaining({ id: 'applied-model', name: 'Applied model' })]) },
     } },
   });
+  // A native-runtime boundary emits a command catalog to the real host producer with a Session key only.
+  // Its daemon retains the requester's Account root and seals the private catalog.
+  const childCredentials = bindRequesterSessionCredentialScope({ token, encryption: {
+    type: 'dataKey' as const, machineKey: machine.secretKey, publicKey: machine.publicKey,
+  } }, { serverId: fixture.requester.bootstrap.attribution.serverId, serverHttpBaseUrl: 'https://session-home.test',
+    requesterSession: { sessionId, attribution: fixture.requester.bootstrap.attribution } });
+  const admittedSessionDataKey = { sessionId, dataKey: admission.dataKey };
+  const childSnapshot = await readSessionMetadataTupleWriterSnapshot({ credentials: childCredentials,
+    admittedSessionDataKey, accountEncryptionCurrentness: currentness, rawSession: row });
+  const catalog = normalizeAvailableCommands([{ name: '/goal', description: 'Private native command' }]);
+  let catalogPublication: Promise<void> | undefined;
+  const publishCatalog = {
+    session: {
+      canWriteOwnerMetadata: () => false,
+      hasOwnerMetadataAuthority: () => true,
+      updateMetadata: async (update: (metadata: import('@/api/types').Metadata) => import('@/api/types').Metadata) => {
+        await updateSessionMetadataEnvelopeTupleWithRetry({ token, sessionId, admittedSessionDataKey,
+          authority: { kind: 'owner' as const, credentials: childCredentials, accountEncryptionCurrentness: currentness },
+          mode: 'e2ee' as const, ctx: { encryptionKey: admission.dataKey, encryptionVariant: 'dataKey' as const },
+          initialSnapshot: childSnapshot, mutation: { kind: 'metadata' as const, update } });
+      },
+    },
+    details: catalog,
+    publishToDaemon: (ownerRuntimeFacts: import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFacts) => {
+      catalogPublication = fixture.dispatch({ ...opening, requestId: 'native-slash-catalog', ownerRuntimeFacts }).then(reply => {
+        expect(reply).toMatchObject({ ok: true, result: { status: 'recorded' } });
+      });
+      return catalogPublication;
+    },
+  };
+  let observeNativeEvent: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+  const runtime = createNativeAgentSessionOperations({
+    send: async () => ({ status: 'admitted' }),
+    watch(listener) {
+      observeNativeEvent = listener;
+      listener({ sequence: 1, sessionId, emittedAtMs: 1, kind: 'available-commands',
+        commands: catalog.map(detail => ({ name: detail.command, description: detail.description })) });
+      return { dispose() {} };
+    },
+    dispose() {},
+  }, sessionId, undefined, undefined, undefined, undefined, undefined, {
+    // The external runtime boundary reads only this native Agent identity from its host context.
+    context: { agent: { id: 'codex' } } as AgentSessionRuntimeContext,
+    cwd: fixture.cwd, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+  }, undefined, [], {
+    onTurnTerminal() {},
+    ...publishCatalog.session,
+    publishOwnerRuntimeFacts: publishCatalog.publishToDaemon,
+  });
+  try {
+    runtime.subscribeRuntimeEvents(() => undefined);
+    if (!catalogPublication) throw new Error('Native catalog did not reach the daemon owner publication');
+    await catalogPublication;
+    expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row }))
+      .toMatchObject({ ownerMetadata: { runtime: { slashCommands: ['goal'],
+        slashCommandDetails: [{ command: 'goal', description: 'Private native command' }] } } });
+    const configOptions = createFxConfigOptionsFixture();
+    catalogPublication = undefined;
+    observeNativeEvent!({ sequence: 2, sessionId, emittedAtMs: 2, kind: 'config-options',
+      modelConfigOptionId: 'model', configOptions });
+    if (!catalogPublication) throw new Error('Native catalog did not reach the daemon owner publication');
+    await catalogPublication;
+    expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row }))
+      .toMatchObject({ ownerMetadata: { runtime: { sessionConfigOptionsV1: {
+        v: 1, agentId: 'codex', updatedAt: 2, modelConfigOptionId: 'model', configOptions,
+      } } } });
+    catalogPublication = undefined;
+    observeNativeEvent!({ sequence: 3, sessionId, emittedAtMs: 3, kind: 'config-options', configOptions: [] });
+    if (!catalogPublication) throw new Error('Native catalog did not reach the daemon owner publication');
+    await catalogPublication;
+    expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row }))
+      .toMatchObject({ ownerMetadata: { runtime: { sessionConfigOptionsV1: { updatedAt: 3, configOptions: [] } } } });
+  } finally { await runtime.resetOrDisposeRuntime(); }
+  expect(JSON.stringify(openShared(row.metadata))).not.toContain('Private native command');
+  expect(JSON.stringify(openShared(row.metadata))).not.toContain('slashCommands');
+  expect(JSON.stringify(openShared(row.metadata))).not.toContain('sessionConfigOptionsV1');
+  // The routing correction never gives a Session-key writer private owner authority.
+  await expect(publishCatalog.session.updateMetadata(metadata => ({ ...metadata, slashCommands: ['forbidden'] })))
+    .rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
   const sealed = tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row });
   expect(JSON.stringify(sealed)).toContain('changed-endpoint');
   expect(JSON.stringify(openShared(row.metadata))).not.toContain('changed-endpoint');
@@ -500,4 +586,21 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
     ok: false, error: { code: 'requester_session_not_current' },
   });
   expect(row.metadataVersion).toBe(committedVersion);
+});
+
+
+it('keeps catalog facts process-local for a scoped guest without owner metadata authority', async () => {
+  let localWrites = 0;
+  let daemonWrites = 0;
+  // The Session metadata writer and runner-to-daemon publication are persistence/process boundaries.
+  const disposition = await publishSlashCommandsToMetadata({
+    session: {
+      canWriteOwnerMetadata: () => false,
+      hasOwnerMetadataAuthority: () => false,
+      async updateMetadata() { localWrites++; },
+    },
+    details: normalizeAvailableCommands([{ name: '/guest-only', description: 'Private guest command' }]),
+    async publishToDaemon() { daemonWrites++; },
+  });
+  expect({ disposition, localWrites, daemonWrites }).toEqual({ disposition: 'not_kept', localWrites: 0, daemonWrites: 0 });
 });

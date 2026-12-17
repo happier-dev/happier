@@ -739,7 +739,8 @@ export function classifyPrimarySessionRuntimeIssue(
     : metadataPrivacyUpgradeRequired ? 'metadata_privacy_upgrade_required'
     : reLinkRequired ? PAIRING_CONTENT_RELINK_REQUIRED
     : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? providerFailure?.code ?? (temporaryThrottle ? 'provider_temporary_throttle'
-      : source === 'agent_session_error' || (source === 'auth_error' && diagnosticAuthenticationFailure)
+      : source === 'agent_session_error' || source === 'agent_status_error'
+        || (source === 'auth_error' && diagnosticAuthenticationFailure)
         ? typedDiagnostic?.code ?? source : source);
   const nativeAuthPreview = presentNativeSessionSignInPreview({ code, source, ...(agentId ? { agentId } : {}) });
 

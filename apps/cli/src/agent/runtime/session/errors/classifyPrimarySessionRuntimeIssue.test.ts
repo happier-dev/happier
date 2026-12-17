@@ -15,6 +15,15 @@ import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/
 import { StructuredInputComposerAttachmentResolutionError, StructuredInputComposerAttachmentUnavailableError } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 
 describe('classifyPrimarySessionRuntimeIssue', () => {
+  it('retains the validated native diagnostic code for agent status errors', () => {
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'opencode', occurredAt: 100,
+      error: { code: 'opencode_session_retry', severity: 'error', message: 'Temporary upstream failure',
+        details: { v: 1, source: 'agent_status_error', agentId: 'opencode' } },
+    });
+    expect(issue).toMatchObject({ code: 'opencode_session_retry', source: 'agent_status_error', agentId: 'opencode' });
+    expect(issue.failureCause).toBeUndefined();
+  });
+
   it.each(['pi', 'opencode', 'codex'])('uses shared OpenAI code facts for %s diagnostics', (provider) => {
     expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider, occurredAt: 100,
       error: { code: 'invalid_api_key', severity: 'error', message: 'Request rejected',

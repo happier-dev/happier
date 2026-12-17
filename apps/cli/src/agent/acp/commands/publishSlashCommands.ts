@@ -1,5 +1,5 @@
-import type { AcpReplayHistorySessionClient } from '@/agent/acp/sessionClient';
-import { updateMetadataBestEffort } from '@/api/session/sessionWritesBestEffort';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { applySessionOwnerRuntimeFacts, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { normalizeSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
 
 export type SlashCommandDetail = {
@@ -28,20 +28,15 @@ export function normalizeAvailableCommands(input: unknown): SlashCommandDetail[]
 }
 
 export function publishSlashCommandsToMetadata(params: {
-  session: Pick<AcpReplayHistorySessionClient, 'updateMetadata'>;
+  session: Pick<ApiSessionClient, 'updateMetadata' | 'canWriteOwnerMetadata' | 'hasOwnerMetadataAuthority'>;
+  publishToDaemon?: PublishSessionOwnerRuntimeFacts;
   details: SlashCommandDetail[];
-}): void {
-  const { session, details } = params;
-  const names = details.map((d) => d.command);
-
-  updateMetadataBestEffort(
-    session,
-    (metadata) => ({
-      ...metadata,
-      slashCommands: names,
-      slashCommandDetails: details,
-    }),
-    '[ACP]',
-    'publish_slash_commands',
-  );
+}): ReturnType<typeof writeSessionOwnerRuntimeFacts> {
+  const facts = { catalog: { slashCommands: params.details.map(detail => detail.command), slashCommandDetails: params.details } };
+  return writeSessionOwnerRuntimeFacts({
+    session: params.session,
+    facts,
+    writeLocally: async () => { await params.session.updateMetadata(metadata => applySessionOwnerRuntimeFacts(metadata, facts)); },
+    publishToDaemon: params.publishToDaemon,
+  });
 }

@@ -59,6 +59,12 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilityAgentFactsV1Schema)),
   agentRuntimeCapabilitiesV1: z.optional(z.nullable(asHostProtocolZod(runtime.agentRuntimeCapabilitiesV1._zod.def.innerType))),
   agentRuntimeFacetsV1: z.optional(z.nullable(asHostProtocolZod(runtime.agentRuntimeFacetsV1._zod.def.innerType))),
+  /** Native catalogs stay in the private owner layer; the daemon seals protected-runner observations. */
+  catalog: z.optional(z.strictObject({
+    slashCommands: z.optional(asHostProtocolZod(runtime.slashCommands)),
+    slashCommandDetails: z.optional(asHostProtocolZod(runtime.slashCommandDetails)),
+    sessionConfigOptionsV1: z.optional(asHostProtocolZod(runtime.sessionConfigOptionsV1)),
+  })),
   /** The terminal host this runner bound; written at the first message, after Open. */
   terminal: z.optional(asHostProtocolZod(runtime.terminal._zod.def.innerType)),
   /** One work-state source's normalized publication (goals, todos, tasks); the daemon merges it. */
@@ -200,6 +206,7 @@ export function applySessionOwnerRuntimeFacts(current: Metadata, facts: SessionO
     ...(nextCapabilities ? { agentRuntimeCapabilitiesV1: nextCapabilities } : {}),
     ...(facets ? { agentRuntimeFacetsV1: facets } : {}),
     ...(facts.terminal ? { terminal: facts.terminal } : {}),
+    ...(facts.catalog ?? {}),
   };
   if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
   if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);

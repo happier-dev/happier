@@ -32,6 +32,12 @@ import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/test
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readAssistantTurnFailure, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
 import { formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
 
@@ -6180,6 +6186,72 @@ describe('createOpenCodeServerRuntime', () => {
     }));
     expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
     await runtime.resetOrDisposeRuntime();
+  });
+
+  it.each([
+    { label: 'generic retry', message: 'Temporary upstream failure', code: 'opencode_session_retry', source: 'agent_status_error' },
+    { label: 'endpoint refusal', message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
+      code: 'provider_endpoint_unreachable', source: 'agent_status_error' },
+    { label: 'usage-limit override', message: 'The usage limit has been reached', code: 'usage_limit', source: 'usage_limit' },
+  ] as const)('retains the native $label cause through host Turn, History and input result', async ({ label, message, code, source }) => {
+    const { ctx, harness } = createContextFixture();
+    const client = createClientFixture();
+    const operations = await createStartedRuntime({ ctx, harness, client });
+    const native = createNativeSessionRuntimeForTest(operations);
+    const sessionId = 'happy-session-1';
+    const turnId = 'typed-native-retry-turn';
+    const statusIssues: SessionRuntimeIssueV1[] = [];
+    const historyRows: Array<Readonly<{ body: unknown; meta: unknown }>> = [];
+    const projectHistory = createRuntimeFailureTranscriptProjector({
+      provider: 'opencode', providerName: 'OpenCode',
+      session: { sessionId, async enqueueAgentMessageCommitted(_provider, body, { meta }) {
+        historyRows.push({ body, meta });
+        return { persisted: true, delivered: true };
+      } },
+    });
+    const lifecycle = createSessionTurnLifecycle({ agentId: 'opencode',
+      session: { sessionId, async enqueueSessionTurnMutation(rawMutation) {
+        const mutation = SessionTurnMutationV1Schema.parse(rawMutation);
+        if (mutation.action === 'fail') statusIssues.push(projectRuntimeIssueForServer(mutation.issue));
+      } },
+      onAcceptedTurnFailure: async (event, issue) => { await projectHistory(event, { issue }); },
+    });
+    const subscription = native.watch(event => lifecycle.observeRuntimeEvent(event));
+    try {
+      operations.beginTurnLifecycle(turnId);
+      // Drive OpenCode's real provider event and retry producer. Only its network client is a boundary fixture.
+      await expect(operations.handleProviderEvent({ type: 'session.status', properties: {
+        sessionID: 'ses-1', status: { type: 'retry', attempt: 3, message, next: Date.now() + 600_000 },
+      } })).rejects.toMatchObject({ type: 'opencode_session_retry' });
+      await lifecycle.drainAcceptedLifecycle();
+
+      expect(statusIssues).toEqual([expect.objectContaining({ code, source, agentId: 'opencode' })]);
+      expect(historyRows).toEqual([
+        expect.objectContaining({ body: { type: 'message', message: expect.any(String) },
+          meta: expect.objectContaining({ runtimeIssueV1: statusIssues[0] }) }),
+        expect.objectContaining({ body: { type: 'turn_failed', id: expect.any(String) },
+          meta: expect.objectContaining({ runtimeIssueV1: statusIssues[0], runtimeEventKind: 'turn-failed', runtimeTurnId: turnId }) }),
+      ]);
+      for (const row of historyRows) {
+        const outcome = readAssistantTurnFailure({ role: 'agent', content: { type: 'acp', provider: 'opencode', data: row.body }, meta: row.meta });
+        expect(outcome).toMatchObject({ kind: 'failed', runtimeIssueV1: statusIssues[0] });
+        if (!outcome) throw new Error('The real History writer must produce a readable input failure');
+        expect(resultFromAssistantTurnOutcome(outcome, { serverId: 'server-1', sessionId }))
+          .toMatchObject({ kind: 'failed', runtimeIssueV1: statusIssues[0] });
+      }
+      const issue = SessionRuntimeIssueV1Schema.parse(statusIssues[0]);
+      if (label === 'endpoint refusal') {
+        expect(issue.failureCause).toEqual({ phase: 'turn', code: 'provider_endpoint_unreachable', failureReason: 'unclassified_provider_error' });
+      } else {
+        expect(issue.failureCause).toBeUndefined();
+      }
+      // A retry diagnostic is not a decoded vendor error: never invent providerErrorCode.
+      expect(issue.failureCause?.providerErrorCode).toBeUndefined();
+    } finally {
+      subscription.dispose();
+      lifecycle.dispose();
+      await native.dispose();
+    }
   });
 
   it.each(['session', 'run'] as const)('preserves native usage-limit retry evidence for the $0 runtime scope', async (scope) => {
