@@ -6,6 +6,10 @@ import type {
     PluginProjectedAgentV2,
     PluginProjectionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    findExternalSessionNativeImportDestination,
+    type ExternalSessionNativeImportSourceSelection,
+} from '@happier-dev/protocol/plugins/backendExternalSessionSourceInstances';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { parseExternalSessionsSourceForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -65,6 +69,20 @@ export function resolveProjectedExternalSessionsAgent(params: Readonly<{
     const installedPackage = projection.installedPackagesById[externalSessions.agent.pluginId];
     if (installedPackage?.id !== externalSessions.agent.pluginId || installedPackage.enabled !== true) return null;
     return { agent, externalSessions };
+}
+
+export type ExternalSessionNativeImportTarget = Readonly<{ agent: PluginContributionIdentityV1; title: string }>;
+
+export function listProjectedExternalSessionNativeImportTargets(
+    projection: PluginProjectionV2 | null | undefined,
+    source: ExternalSessionNativeImportSourceSelection,
+): readonly ExternalSessionNativeImportTarget[] {
+    return Object.keys(projection?.agentsById ?? {}).flatMap(providerId => {
+        const target = resolveProjectedExternalSessionsAgent({ providerId, projection });
+        return target && findExternalSessionNativeImportDestination(target.externalSessions.sources, source)
+            ? [{ agent: target.externalSessions.agent, title: target.agent.title ?? target.externalSessions.agent.localId }]
+            : [];
+    });
 }
 
 /** Import and background observation start at the tail and continue from its append frontier. */

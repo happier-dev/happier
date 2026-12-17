@@ -846,6 +846,27 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
             });
         },
 
+        async resolveNativeImportSource(request) {
+            const stopped = invocationFailure(request);
+            if (stopped) return stopped;
+            const env = readEnv();
+            const source = validateSource({ source: request.source, env });
+            if (!source.ok) return source;
+            // Linked Claude history owns one project. An unqualified Local History
+            // lookup can intentionally fall back to another project with the same ID.
+            if (!readProjectId(request.linkData)) return failed('invalid_request', 'local_history_invalid_project');
+            try {
+                const log = await lookupLocalHistoryLog(request, source.value.legacySource, env, request.signal);
+                const after = invocationFailure(request);
+                if (after) return after;
+                if (!log.ok) return log;
+                if (!log.value) return failed('candidate_not_found', 'local_history_log_missing');
+                return ok({ path: log.value.filePath, remoteSessionId: request.remoteSessionId });
+            } catch {
+                return invocationFailure(request) ?? failed('agent_error', 'local_history_log_description_failed');
+            }
+        },
+
         async pageTranscript(request) {
             const stopped = invocationFailure(request);
             if (stopped) return stopped;

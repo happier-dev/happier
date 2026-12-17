@@ -2307,6 +2307,47 @@ describe('ensureExternalSessionLink', () => {
     expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
   });
 
+  it('writes conversion lineage during native link creation and keeps the existing destination on a retry', async () => {
+    const linkInput = {
+      credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
+      machineId: 'machine_1',
+      agentId: 'codex' as const,
+      remoteSessionId: 'thread_native_conversion',
+      source: { kind: 'codexHome' as const, home: 'user' as const },
+      nowMs: () => 123,
+    };
+    const lineage = {
+      v: 1 as const,
+      parentSessionId: 'source_session',
+      parentCutoffSeqInclusive: 0,
+      createdAtMs: 120,
+      strategy: 'external_native_import',
+    };
+    const rows = new Map<string, { id: string; metadata: Record<string, unknown> }>();
+    getOrCreateSessionByTagMock.mockImplementation(async ({ tag, metadata }: {
+      tag: string;
+      metadata: Record<string, unknown>;
+    }) => {
+      const existing = rows.get(tag);
+      if (existing) return { session: existing, created: false, creationConfirmed: false };
+      const session = { id: 'sess_imported', metadata };
+      rows.set(tag, session);
+      return { session, created: true, creationConfirmed: false };
+    });
+
+    const first = await ensureExternalSessionLink({ ...linkInput, newSessionFork: lineage });
+    expect(first).toMatchObject({ sessionId: 'sess_imported', created: true });
+    expect(rows.get(first.tag)?.metadata.forkV1).toEqual(lineage);
+
+    const second = await ensureExternalSessionLink({
+      ...linkInput,
+      newSessionFork: { ...lineage, parentSessionId: 'different_source_session' },
+    });
+    expect(second).toEqual({ ...first, created: false });
+    expect(rows.get(first.tag)?.metadata.forkV1).toEqual(lineage);
+    expect(rows.size).toBe(1);
+  });
+
   it('preserves the indexed absence proof after legacy metadata recovery across a concurrent create winner', async () => {
     let scansBeforeCreate: number | null = null;
     lookupSessionsByTagsMock.mockImplementationOnce(async ({ tags }: { tags: string[] }) => ({

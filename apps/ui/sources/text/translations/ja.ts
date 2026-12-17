@@ -18517,6 +18517,7 @@ settingsSession: {
     takeoverImportOnlyTitle: "インポートのみ",
     takeoverImportOnlyDescription: "履歴を Happier にコピーして閲覧・共有します。エージェントはそのまま続きます。",
     takeoverImportOnlyPrimary: "Happier にインポート",
+    takeoverNativeImportPrimary: ({ agent }: { agent: string }) => `${agent} にインポート`,
     takeoverFactHistoryStaysWithAgent: "履歴はエージェント側に残ります",
     takeoverFactNeedsMachineOnline: ({ machine }: { machine: string }) => `${machine} のオンラインが必要`,
     takeoverFactFullCopy: "Happier に完全なコピー",

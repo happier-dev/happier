@@ -15000,6 +15000,7 @@ settingsSession: {
     },
 
     chatFooter: {
+        takeoverNativeImportPrimary: ({ agent }: { agent: string }) => `匯入至 ${agent}`,
         permissionsTerminalOnly: '權限只會顯示在終端機中。重設或傳送訊息即可從 app 控制。',
         sessionRunningLocally: '此工作階段正在這台電腦上以本機模式執行。你可以切換到遠端，從 app 控制它。',
         sessionRunningLocallyAndRemotely: '此工作階段已在本機連接，且仍可從 app 控制。',

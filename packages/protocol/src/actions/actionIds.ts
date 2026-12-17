@@ -431,6 +431,7 @@ export const WORKFLOW_RUN_GET_ACTION_ID_V1 = 'workflow.run.get';
 export const WORKFLOW_RUN_RESUME_ACTION_ID_V1 = 'workflow.run.resume';
 export const WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 = 'workflow.run.invocations.retry';
 export const EXTERNAL_SESSION_STATUS_GET_ACTION_ID = 'sessions.external.status.get';
+export const EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID = 'sessions.external.materialize.start';
 export const EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID = 'sessions.external.takeover.start';
 export const EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID = 'sessions.external.backgroundFollow.set';
 export const EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID = 'sessions.external.transcript.page';
@@ -1048,7 +1049,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID,
     EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID,
     'sessions.external.takeover',
-    'sessions.external.materialize.start',
+    EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID,
     EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID,
     'sessions.external.operation.status.get',
     'sessions.external.operation.cancel',

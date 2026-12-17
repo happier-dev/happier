@@ -86,7 +86,7 @@ export type RequesterAccountActionCustody = Readonly<{
   serverHttpBaseUrl: string;
   isCurrent(): Promise<boolean>;
   getBoundSessionId?(): string | null;
-}>;
+}> & Pick<RequesterAccountActionTransportContext, 'readAccountSettings'>;
 
 const requesterDeploymentArtifacts = Symbol('requesterDeploymentArtifacts');
 const requesterTokenStorage = Symbol('admittedRequesterTokenStorage');
@@ -752,6 +752,7 @@ async function projectAdmittedAccountCustody(
     Object.defineProperty(projection, requesterActionContext, { enumerable: false, value: Object.freeze({
       authorization: carrier, credentials: bootstrap.credentials, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, isCurrent,
       resolveEncryption: createRequesterEncryptionResolver(bootstrap.credentials, input.serverIdentityId, isCurrent),
+      ...(bootstrap.readAccountSettings ? { readAccountSettings: bootstrap.readAccountSettings } : {}),
     } satisfies RequesterAccountActionTransportContext) });
     Object.freeze(projection);
     return Object.freeze(carrier);

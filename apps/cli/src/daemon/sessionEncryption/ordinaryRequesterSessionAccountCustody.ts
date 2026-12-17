@@ -87,8 +87,13 @@ export async function readOrdinaryRequesterSessionAccountCustodyForHost(
     homeServerIdentityId: input.hostHomeServerIdentityId }) !== 'absent'
     || readInstallationIdentityIfExistsSync()?.installationId !== attribution.installationId
     || !await input.isCurrent()) return null;
-  return Object.freeze({ credentials: input.credentials, attribution, serverHttpBaseUrl: input.serverHttpBaseUrl,
-    isCurrent: async () => await input.isCurrent(), getBoundSessionId: () => input.sessionId });
+  const custody = { credentials: input.credentials, attribution, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    isCurrent: async () => await input.isCurrent(), getBoundSessionId: () => input.sessionId };
+  return Object.freeze({ ...custody, async readAccountSettings(signal?: AbortSignal) {
+    if (!await custody.isCurrent()) return null;
+    const snapshot = await readSettingsForOrdinaryCustody(custody, signal);
+    return snapshot.source === 'network' && await custody.isCurrent() ? snapshot.rawSettings : null;
+  } });
 }
 
 /** Read the published Settings for the admitted Account on its configured Home.
@@ -135,6 +140,14 @@ async function readPublishedSettingsForOrdinaryCustody(
     settingsSecretsReadKeys, settingsCurrentContentFingerprint, settingsCurrentSecretReader };
 }
 
+async function readSettingsForOrdinaryCustody(custody: OrdinaryRequesterSessionAccountCustody, signal?: AbortSignal) {
+  return await readPublishedSettingsForOrdinaryCustody(custody, signal)
+    ?? await runWithServerHttpBaseUrl(custody.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
+      credentials: custody.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+      honorAccountSettingsModeEnv: false, allowCacheFallback: false, signal,
+    }));
+}
+
 /** Borrow the exact ordinary Session Account, never the focused daemon Account.
  * Private birth and guest custody remain the requester runtime's responsibility. */
 export async function readOrdinaryRequesterSessionAccountOperationContextForHost(
@@ -143,12 +156,7 @@ export async function readOrdinaryRequesterSessionAccountOperationContextForHost
   const custody = await readOrdinaryRequesterSessionAccountCustodyForHost(input);
   if (!custody) return null;
   // The invocation context copies mutable catalog keys before it can retire them.
-  const snapshot = await readPublishedSettingsForOrdinaryCustody(custody, input.signal)
-    ?? await runWithServerHttpBaseUrl(custody.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
-      credentials: custody.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
-      honorAccountSettingsModeEnv: false, allowCacheFallback: false,
-      ...(input.signal ? { signal: input.signal } : {}),
-    }));
+  const snapshot = await readSettingsForOrdinaryCustody(custody, input.signal);
   return createInvocationSavedSecretOperationContextV1({ credentials: custody.credentials, snapshot,
     serverHttpBaseUrl: custody.serverHttpBaseUrl,
     machineAdmission: { actorAccountId: custody.attribution.accountId,

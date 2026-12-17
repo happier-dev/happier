@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 import { deriveLinkFromHostedMetadata } from '../../index.js';
 
@@ -14,6 +15,23 @@ describe('deriveLinkFromHostedMetadata', () => {
     expect(deriveLinkFromHostedMetadata({
       machineId: 'machine', opencodeSessionId: 'open-id', path: '/repo',
     })).toMatchObject({ source: { kind: 'opencodeServer', directory: '/repo' } });
+  });
+
+  it('reopens the exact native address of a stored conversion Link', () => {
+    const externalSessionV1 = {
+      v: 1, agentId: 'claude', machineId: 'machine', remoteSessionId: 'native-id', linkedAtMs: 42,
+      source: { kind: 'claudeConfig', configDir: '/native/config', projectId: 'checkout' },
+    };
+    const metadata = { flavor: 'claude', machineId: 'machine', claudeSessionId: 'native-id', externalSessionV1 };
+    const options = { requireExactSource: true };
+    const forkV1 = {
+      v: 1, parentSessionId: 'source', parentCutoffSeqInclusive: 0, createdAtMs: 42,
+      strategy: EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY,
+    };
+    expect(deriveLinkFromHostedMetadata({ ...metadata, forkV1 }, options),
+      'a converted Link must retain its exact native address').toEqual(externalSessionV1);
+    expect(deriveLinkFromHostedMetadata(metadata, options)).toBeNull();
+    expect(deriveLinkFromHostedMetadata({ ...metadata, forkV1, claudeSessionId: 'another-id' }, options)).toBeNull();
   });
 
   it('does not guess a source for an opaque current descriptor or repair an invalid explicit link', () => {

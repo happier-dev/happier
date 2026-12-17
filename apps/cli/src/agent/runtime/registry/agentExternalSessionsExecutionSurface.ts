@@ -201,7 +201,18 @@ export function createAgentExternalSessionsExecutionSurface(
     recordedNativeSource?: true,
 ): ExternalSessionExecutionSurface {
     const sourceAdmission = recordedNativeSource ? { recordedNativeSource } : {};
+    const resolveNativeImportSource = contribution.resolveNativeImportSource;
     const surface: ExternalSessionExecutionSurface = {
+        ...(resolveNativeImportSource && {
+            async resolveNativeImportSource(request: Parameters<NonNullable<ExternalSessionExecutionSurface['resolveNativeImportSource']>>[0]) {
+                return unwrap('resolveNativeImportSource', await resolveNativeImportSource({
+                    source: toAgentSource(request.source, 'resolveNativeImportSource'),
+                    remoteSessionId: request.remoteSessionId,
+                    linkData: request.linkData ?? {},
+                    ...invocation(undefined, request.signal, request.deadlineAtMs),
+                }));
+            },
+        }),
         externalLinkedTakeoverWriterSafety,
         ...(contribution.localHistory && {
             localHistory: createLocalHistoryExecutionSurface(contribution.localHistory),

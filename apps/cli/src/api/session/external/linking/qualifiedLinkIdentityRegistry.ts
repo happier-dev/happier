@@ -7,7 +7,7 @@ import {
   indexAgentRoutingIdsByContributionIdentity,
   readAgentRoutingIdForContributionIdentity,
 } from '@/plugins/projection/registry/agentRoutingIdentity';
-import type { ResolvedAgentContribution, ResolvedPluginEnablement, UnavailableAgentPlugin } from '@/plugins/projection/registry/types';
+import type { ResolvedAgentContribution, ResolvedContributionRegistry, ResolvedPluginEnablement, UnavailableAgentPlugin } from '@/plugins/projection/registry/types';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 
 import type { CurrentExternalSessionAgentIdentity } from './qualifiedLinkIdentity';
@@ -54,32 +54,35 @@ export async function resolveCurrentExternalSessionAgentIdentity(
  */
 export async function resolveCurrentExternalSessionAgentRoutingId(
   identity: PluginContributionIdentityV1,
+  registry?: ResolvedContributionRegistry,
 ): Promise<ExternalSessionsAgentId | null> {
-  const resolution = await resolveCurrentAgentRouting(identity);
+  const resolution = registry ? readAgentRouting(identity, registry) : await resolveCurrentAgentRouting(identity);
   return resolution.kind === 'available' ? resolution.routingId : null;
 }
 
-/** Keeps the effective admission refusal beside the identity lookup that consumes it. */
-export async function resolveCurrentAgentRouting(
-  identity: PluginContributionIdentityV1,
-): Promise<Readonly<
+type AgentRoutingResolution = Readonly<
   | { kind: 'available'; routingId: ExternalSessionsAgentId }
   | { kind: 'unavailable'; code: UnavailableAgentPlugin['code']; enablement: ResolvedPluginEnablement }
   | { kind: 'missing' }
->> {
+>;
+
+function readAgentRouting(identity: PluginContributionIdentityV1, registry: ResolvedContributionRegistry): AgentRoutingResolution {
+  const enablement = registry.pluginEnablementById?.[identity.pluginId];
+  if (enablement?.enabled === false) {
+    return { kind: 'unavailable', code: enablement.unavailableCode ?? 'plugin_disabled', enablement };
+  }
+  const routingId = readAgentRoutingIdForContributionIdentity(
+    indexAgentRoutingIdsByContributionIdentity([...registry.agentDefinitionsById.values()]),
+    identity,
+  );
+  return routingId ? { kind: 'available', routingId } : { kind: 'missing' };
+}
+
+/** Keeps the effective admission refusal beside the identity lookup that consumes it. */
+export async function resolveCurrentAgentRouting(identity: PluginContributionIdentityV1): Promise<AgentRoutingResolution> {
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
   try {
-    const enablement = lease.registry.contributes.pluginEnablementById?.[identity.pluginId];
-    if (enablement?.enabled === false) {
-      return { kind: 'unavailable', code: enablement.unavailableCode ?? 'plugin_disabled', enablement };
-    }
-    const routingId = readAgentRoutingIdForContributionIdentity(
-      indexAgentRoutingIdsByContributionIdentity([
-        ...lease.registry.contributes.agentDefinitionsById.values(),
-      ]),
-      identity,
-    );
-    return routingId ? { kind: 'available', routingId } : { kind: 'missing' };
+    return readAgentRouting(identity, lease.registry.contributes);
   } finally {
     await lease.release();
   }

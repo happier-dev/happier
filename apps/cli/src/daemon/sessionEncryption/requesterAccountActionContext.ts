@@ -70,7 +70,10 @@ export function createRequesterAccountContextRetiredError(effectAttempted?: fals
 
 /** Session issuers already own Account custody without an ingress settings lifetime. */
 export type RequesterAccountActionTransportContext = Pick<RequesterAccountActionContext,
-  'authorization' | 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'resolveEncryption'>;
+  'authorization' | 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'resolveEncryption'> & Readonly<{
+    /** Present only when the issuing Session holds its Account's private Settings. */
+    readAccountSettings?(signal?: AbortSignal): Promise<Readonly<Record<string, unknown>> | null>;
+  }>;
 
 function readRequesterAccountCarrierContext(authorization?: ExternalActionExecutionAuthorizationV1):
   RequesterAccountActionContext | RequesterAccountActionTransportContext | null {

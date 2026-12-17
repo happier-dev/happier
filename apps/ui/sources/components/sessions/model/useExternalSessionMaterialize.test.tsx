@@ -1,13 +1,15 @@
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { ExternalSessionMaterializeStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { ExternalSessionMaterializeActionInputV1Schema, ExternalSessionMaterializeStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { ExternalSessionOperationProgressV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, createDeferred, createModalModuleMock, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -23,14 +25,15 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { useExternalSessionMaterialize } = await import('./useExternalSessionMaterialize');
 const { t } = await import('@/text');
 
-const actionId = 'sessions.external.materialize.start';
+const actionId = EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID;
 const machineId = 'materialize-machine';
 const accountId = 'materialize-account';
 const sessionId = 'materialize-session';
 const serverUrl = 'https://materialize-actions.test';
+const serverIdentityId = 'srv_materialize_actions';
 const link = {
-    v: 1, agentId: 'codex', machineId, remoteSessionId: 'remote-session',
-    source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 1_000,
+    v: 1, agentId: 'claude', machineId, remoteSessionId: 'remote-session',
+    source: { kind: 'claudeConfig', projectId: 'fixture-project' }, linkedAtMs: 1_000,
 } satisfies LinkedExternalSessionV1;
 const progress = ExternalSessionOperationProgressV1Schema.parse({
     v: 1, operationId: 'materialize-operation', revision: 1,
@@ -67,11 +70,12 @@ beforeEach(async () => {
     requests.length = 0;
     modal.spies.alert.mockClear();
     modal.spies.confirm.mockReset().mockResolvedValue(true);
-    serverId = await homes.addHome({ name: 'Materialize Action Home', serverUrl, accountId });
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    serverId = await homes.addHome({ name: 'Materialize Action Home', serverUrl, serverIdentityId, accountId, credentials });
     const machine = createPlainMachineRowFixture({ id: machineId, accountId });
     homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine } });
     homes.answer(serverId, '/v1/machines', { body: [machine] });
-    connection = await restoreServerAccountForTest({ serverUrl, accountId, request: homes.request });
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials, request: homes.request });
     installHomeGovernanceBoundaries(homes);
     storage.getState().activateProfileScope({ serverId, accountId });
     storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId })], true, { sourceServerId: serverId });
@@ -136,6 +140,145 @@ describe('footer materialization through the Action front door', () => {
             expect(refreshNow).not.toHaveBeenCalled();
         } finally {
             await hook.unmount();
+        }
+    });
+
+    it('replays a signed native import for the same requester after the Session footer remounts', async () => {
+        const targetAgent = { pluginId: 'happier.agent.kilo', localId: 'kilo' };
+        const convertedId = 'converted-session';
+        const openSession = vi.fn();
+        const idempotencyKeys: string[] = [];
+        await answerExternalActionAccountForHome(homes, serverId, {
+            actionId, machineId, tokenEpoch: 0,
+            execute(input, context) {
+                expect(context.authorization.binding).toMatchObject({
+                    accountId, custodianAccountId: accountId, machineId, actionId,
+                });
+                expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } });
+                const { request } = ExternalSessionMaterializeActionInputV1Schema.parse(input);
+                expect(request).toMatchObject({ sessionId, targetAgent });
+                idempotencyKeys.push(request.idempotencyKey);
+                return idempotencyKeys.length === 2 && idempotencyKeys[0] === idempotencyKeys[1]
+                    ? { ok: true, conversion: { sessionId: convertedId, alreadyImported: true } }
+                    : { ok: false, error: { code: 'internal_error', message: 'Link temporarily unavailable' } };
+            },
+        });
+        answerRpc = () => ({ ok: false, error: { code: 'not_allowed', message: 'Custodian required' } });
+        const first = await mount();
+        try {
+            await act(async () => { await first.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            expect(idempotencyKeys).toHaveLength(1);
+            expect(requests).toHaveLength(0);
+            expect(modal.spies.alert).toHaveBeenCalledWith(t('common.error'), t('externalSessions.operationErrorInternal'));
+            expect(openSession).not.toHaveBeenCalled();
+        } finally {
+            await first.unmount();
+        }
+
+        const remounted = await mount();
+        try {
+            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            expect(openSession).toHaveBeenCalledWith(convertedId);
+            expect(requests).toHaveLength(0);
+        } finally {
+            await remounted.unmount();
+        }
+    });
+
+    it('starts a new attempt on an explicit Import after the previous session opened', async () => {
+        const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
+        const openSession = vi.fn();
+        const convertedByKey = new Map<string, string>();
+        await answerExternalActionAccountForHome(homes, serverId, {
+            actionId, machineId, tokenEpoch: 0,
+            execute(input) {
+                const { request } = ExternalSessionMaterializeActionInputV1Schema.parse(input);
+                const previous = convertedByKey.get(request.idempotencyKey);
+                const convertedId = previous ?? `conversion-${convertedByKey.size + 1}`;
+                convertedByKey.set(request.idempotencyKey, convertedId);
+                return { ok: true, conversion: { sessionId: convertedId, alreadyImported: previous !== undefined } };
+            },
+        });
+
+        const first = await mount();
+        await act(async () => { await first.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+        await first.unmount();
+        const next = await mount();
+        await act(async () => { await next.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+        await next.unmount();
+
+        expect(openSession.mock.calls).toEqual([['conversion-1'], ['conversion-2']]);
+        expect(requests).toHaveLength(0);
+        expect(modal.spies.confirm).not.toHaveBeenCalled();
+    });
+
+    it('reports the confirmed Codex no-op without opening a new Session', async () => {
+        const targetAgent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const openSession = vi.fn();
+        const idempotencyKeys: string[] = [];
+        await answerExternalActionAccountForHome(homes, serverId, {
+            actionId, machineId, tokenEpoch: 0,
+            execute(input) {
+                const { request } = ExternalSessionMaterializeActionInputV1Schema.parse(input);
+                expect(request.targetAgent).toEqual(targetAgent);
+                idempotencyKeys.push(request.idempotencyKey);
+                return { ok: false, error: { code: 'native_import_no_identity', message: 'Fixture confirmed no write' } };
+            },
+        });
+        const hook = await mount();
+        try {
+            await act(async () => { await hook.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            expect(modal.spies.alert).toHaveBeenCalledWith(
+                t('common.error'), expect.stringContaining('did not create a new Session'),
+            );
+            expect(openSession).not.toHaveBeenCalled();
+
+            await act(async () => { await hook.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            expect(new Set(idempotencyKeys).size).toBe(2);
+            expect(modal.spies.confirm).not.toHaveBeenCalled();
+            expect(openSession).not.toHaveBeenCalled();
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('requires a new explicit confirmation before replacing an uncertain attempt', async () => {
+        const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
+        const openSession = vi.fn();
+        const idempotencyKeys: string[] = [];
+        await answerExternalActionAccountForHome(homes, serverId, {
+            actionId, machineId, tokenEpoch: 0,
+            execute(input) {
+                const { request } = ExternalSessionMaterializeActionInputV1Schema.parse(input);
+                idempotencyKeys.push(request.idempotencyKey);
+                return idempotencyKeys.length > 1 && idempotencyKeys[0] !== request.idempotencyKey
+                    ? { ok: true, conversion: { sessionId: 'reviewed-conversion', alreadyImported: false } }
+                    : { ok: false, error: { code: 'reconciliation_required', message: 'Fixture write was interrupted' } };
+            },
+        });
+
+        const uncertain = await mount();
+        await act(async () => { await uncertain.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+        expect(idempotencyKeys).toHaveLength(1);
+        expect(openSession).not.toHaveBeenCalled();
+        await uncertain.unmount();
+
+        const remounted = await mount();
+        try {
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            expect(modal.spies.confirm).toHaveBeenCalledOnce();
+            expect(idempotencyKeys).toHaveLength(1);
+            expect(openSession).not.toHaveBeenCalled();
+
+            modal.spies.confirm.mockResolvedValueOnce(true);
+            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            expect(idempotencyKeys).toHaveLength(2);
+            expect(idempotencyKeys[1]).not.toBe(idempotencyKeys[0]);
+            expect(openSession).toHaveBeenCalledWith('reviewed-conversion');
+            expect(requests).toHaveLength(0);
+        } finally {
+            await remounted.unmount();
         }
     });
 

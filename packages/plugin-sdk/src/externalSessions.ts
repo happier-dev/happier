@@ -1,4 +1,9 @@
 /** @moduleRealm daemon */
+import type {
+    AgentExternalSessionNativeImport,
+    AgentExternalSessionNativeImportSource,
+    AgentExternalSessionNativeImportSourceRequest,
+} from './externalSessionNativeImport.js';
 import { AgentExternalSessionTranscriptRawRecordSchema as canonicalAgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
 import { HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1 as canonicalHappierBaseSystemPromptAttachmentsV1, HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1 as canonicalHappierBaseSystemPromptLinkedWorkspaceFilesV1, HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 as canonicalHappierBaseSystemPromptOptionsV1, HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 as canonicalHappierBaseSystemPromptSessionTitleInitialV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import {
@@ -83,6 +88,13 @@ export const AgentExternalSessionTranscriptRawRecordSchema: SessionSchema<
 > = canonicalAgentExternalSessionTranscriptRawRecordSchema;
 
 export { isAgentExternalSessionsFailureCode };
+export type {
+    AgentExternalSessionNativeImport,
+    AgentExternalSessionNativeImportRequest,
+    AgentExternalSessionNativeImportResult,
+    AgentExternalSessionNativeImportSource,
+    AgentExternalSessionNativeImportSourceRequest,
+} from './externalSessionNativeImport.js';
 export type { AgentExternalSessionsFailureCode };
 
 export type AgentExternalSessionsResult<T> =
@@ -657,6 +669,11 @@ type AgentExternalAcpHistoryDeclaration = Readonly<{
 }>;
 
 export type AgentExternalSessionsContribution = Readonly<{
+    /** Resolve an admitted linked history to the primary file a native importer consumes. */
+    resolveNativeImportSource?(
+        request: AgentExternalSessionNativeImportSourceRequest,
+    ): Promise<AgentExternalSessionsResult<AgentExternalSessionNativeImportSource>>;
+    nativeImport?: AgentExternalSessionNativeImport;
     acpHistory?: AgentExternalAcpHistoryDeclaration;
     localHistory?: AgentLocalHistoryContribution;
     /** Called only for an image-bearing item accepted by the ordered Session importer. */

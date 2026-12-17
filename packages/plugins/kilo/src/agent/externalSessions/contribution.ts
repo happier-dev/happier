@@ -4,6 +4,7 @@ import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage, AgentExternalSessionsResolvedIdentity } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionFileObservation, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listKiloCandidates } from './candidates.js';
+import { importKiloNativeSession } from './importNativeSession.js';
 import {
   computeKiloPrefixStatDigest, messageIds, readMessage, readTranscript, resolveKiloSessionDirs, unsupported,
   type KiloMessageProjection,
@@ -183,6 +184,7 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
     return { source: store.source, remoteSessionId: session.id, linkData: {} } satisfies AgentExternalSessionsResolvedIdentity;
   });
   return {
+    nativeImport: { importSession: request => importKiloNativeSession(request, env) },
     resolveSource: request => guarded(request, async () => {
       const store = await resolveKiloStore(request.source, env, request.recordedNativeSource);
       if (request.includeAccountingSource === false) return { source: store.source };

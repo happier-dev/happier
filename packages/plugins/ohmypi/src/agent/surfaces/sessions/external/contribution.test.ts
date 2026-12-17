@@ -16,11 +16,14 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { OH_MY_PI_PLUGIN } from '../../../../manifest.js';
+import { OH_MY_PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from '../../../sessionFileStoreDescriptor.js';
+import { OH_MY_PI_SYSTEM_TOOL_ID } from '../../../systemTool.js';
 import { createOhMyPiExternalSessionsContribution } from './contribution.js';
 import { listOhMyPiSessionRoots } from './files.js';
 
@@ -237,7 +240,7 @@ describe('Oh My Pi public External Sessions contribution', () => {
     }
   });
 
-  it('exposes exactly six bounded methods and preserves tree/compaction item identity', async () => {
+  it('exposes its bounded methods and preserves tree/compaction item identity', async () => {
     const agentDir = await createAgentDir();
     const remoteSessionId = 'tree-session';
     const transcriptPath = await writeTranscript({
@@ -288,6 +291,7 @@ describe('Oh My Pi public External Sessions contribution', () => {
 
     expect(Object.keys(contribution).sort()).toEqual([
       'listCandidates',
+      'nativeImport',
       'pageTranscript',
       'readAfterTranscript',
       'resolveLinkIdentity',
@@ -1130,6 +1134,85 @@ describe('Oh My Pi public External Sessions contribution', () => {
       ok: true,
       value: { outcome: 'already_current' },
     });
+  });
+
+  it('imports the selected Claude journal into the configured native store and reopens its returned ID', async () => {
+    const checkout = await realpath(await createAgentDir());
+    const ambient = await createAgentDir();
+    const agentDir = await realpath(await createAgentDir());
+    const sourceId = 'c3f5b0d5-b56b-4032-96a1-e275850978f9';
+    const sourcePath = join(checkout, `${sourceId}.jsonl`);
+    const sourceBytes = jsonlLine({
+      type: 'user', uuid: 'b6fa7419-a0af-445f-a248-f1630b1c6465', parentUuid: null,
+      sessionId: sourceId, cwd: checkout, timestamp: '2026-12-09T10:00:00.000Z',
+      message: { role: 'user', content: 'Synthetic source for the native import' },
+    });
+    await writeFile(sourcePath, sourceBytes);
+
+    const nativeId = '01a25a3e-d9d7-76d2-8a1e-c27322f3b005';
+    const nativeBytes = await readFile(new URL('./__fixtures__/ohmypi-19.4.9-initial.jsonl', import.meta.url));
+    const journalRoot = join(agentDir, 'sessions', '-fixture-work');
+    const journalPath = join(journalRoot, `2026-12-09T09-59-58-167Z_${nativeId}.jsonl`);
+    const unexpected = () => { throw new Error('Unexpected native process capability'); };
+    const executable = { kind: 'systemTool' as const, id: OH_MY_PI_SYSTEM_TOOL_ID };
+    let writeAdmitted = false;
+    // Substitute the vendor process; storage, the contribution and transcript readers are real.
+    const exec: ExecService = {
+      agentCli: { checkReadiness: unexpected },
+      clients: { connectJsonRpc: unexpected, spawn: unexpected },
+      prepareNativeSocketDirectory: unexpected,
+      withSpawnAdmission: unexpected,
+      spawn: unexpected,
+      systemTools: { async resolve(request) {
+        expect(writeAdmitted).toBe(false);
+        expect(request).toMatchObject({ toolId: OH_MY_PI_SYSTEM_TOOL_ID, cwd: checkout });
+        return { executable, executablePath: join(checkout, 'fixture-omp') };
+      } },
+      async run(request) {
+        expect(writeAdmitted).toBe(true);
+        expect(request).toMatchObject({
+          executable, cwd: checkout, args: ['session', 'import-claude', sourcePath, '--cwd', checkout],
+          requiredFiles: [sourcePath], env: { [OH_MY_PI_SESSION_FILE_STORE_DESCRIPTOR_V1.agentDirEnvVar]: agentDir },
+        });
+        expect(await readFile(sourcePath, 'utf8')).toEqual(sourceBytes);
+        await mkdir(journalRoot, { recursive: true });
+        await writeFile(journalPath, nativeBytes);
+        return {
+          termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+          stdout: new TextEncoder().encode(`${journalPath}\n`), stderr: new Uint8Array(),
+          stdoutTruncated: false, stderrTruncated: false,
+        };
+      },
+    };
+    const reader = createOhMyPiExternalSessionsContribution({
+      env: { [OH_MY_PI_SESSION_FILE_STORE_DESCRIPTOR_V1.agentDirEnvVar]: ambient },
+    });
+    const request = { ...invocation(), exec };
+    const importRequest = {
+      ...request, checkout, managedServices: { supervise: unexpected },
+      async beforeWrite() { writeAdmitted = true; },
+      sourceAgent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+      nativeSource: { path: sourcePath, remoteSessionId: sourceId },
+      targetSource: { kind: 'ohMyPiAgentDir', agentDir },
+    };
+    await expect(reader.nativeImport?.importSession({
+      ...importRequest,
+      sourceAgent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+      beforeWrite: unexpected,
+    })).resolves.toMatchObject({ ok: false, code: 'unsupported' });
+    const imported = await reader.nativeImport?.importSession(importRequest);
+    expect(imported).toMatchObject({ ok: true, value: { remoteSessionId: nativeId } });
+    if (!imported?.ok) throw new Error('Expected the native import result');
+
+    // Reopen using exactly the identity that the native import returned.
+    const linked = await reader.resolveLinkedIdentity({ ...request, ...imported.value });
+    if (!linked.ok) throw new Error(`Could not reopen the imported journal: ${linked.code}`);
+    const page = await reader.pageTranscript({ ...request, ...linked.value, direction: 'older', maxItems: 10 });
+    expect(page).toMatchObject({ ok: true, value: { items: [
+      { raw: { role: 'user' } },
+      { raw: { role: 'agent', content: { data: { message: 'EXTERNAL_READER_REPLY_FIRST' } } } },
+    ] } });
+    expect(await readFile(sourcePath, 'utf8')).toEqual(sourceBytes);
   });
 
   it('browses and follows the Oh My Pi 19.4.9 writer without showing lifecycle records', async () => {

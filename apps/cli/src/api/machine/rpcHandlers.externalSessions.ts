@@ -1,3 +1,6 @@
+import { ExternalSessionMaterializeStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { captureNativeImportAccountAdmission } from '@/session/actions/externalSessions/nativeImportAdmission';
+import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalSessionCloudReadScope } from '@/session/actions/externalSessions/externalSessionCloudReadScope';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -264,12 +267,22 @@ export function resolveExternalSessionOperationRequiredPublicationFenceVersion(
 
 async function captureExternalSessionOperationExecutionContext(
   actionId: ActionId,
+  input: unknown,
   context?: RpcActionExecutorContext,
 ): Promise<RpcActionExecutorContext | undefined> {
   if (context?.externalSessionOperationAdmission) return context;
+  if (actionId === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID) {
+    const parsed = ExternalSessionMaterializeStartInputV1Schema.safeParse(input);
+    if (parsed.success && parsed.data.request.targetAgent) {
+      const admission = await captureNativeImportAccountAdmission({
+        activeServerDir: configuration.activeServerDir, context, signal: context?.signal,
+      });
+      return admission ? { ...context, externalSessionOperationAdmission: admission } : context;
+    }
+  }
   switch (actionId) {
     case 'sessions.external.takeover.start':
-    case 'sessions.external.materialize.start':
+    case EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID:
     case 'sessions.external.operation.resume':
     case 'sessions.external.operation.retry':
     case 'sessions.external.operation.cancel':
@@ -373,15 +386,18 @@ export function createExternalSessionRpcActionExecutor(
               : undefined,
           ),
         };
-      case 'sessions.external.materialize.start':
+      case EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID:
         return materializeStart
           ? {
             ok: true,
             result: await materializeStart.start(
               input,
-              executionContext?.signal || accountAdmission
-                ? { ...(accountAdmission ? { accountAdmission } : {}), ...(executionContext?.signal ? { signal: executionContext.signal } : {}) }
-                : undefined,
+              {
+                accountAdmission,
+                approvalContext: executionContext,
+                signal: executionContext?.signal,
+                deadlineAtMs: executionContext?.deadlineAtMs,
+              },
             ),
           }
           : unsupportedExternalSessionAction(actionId);
@@ -443,7 +459,7 @@ export function createExternalSessionRpcActionExecutor(
   }
   return {
     execute: async (actionId, input, executionContext) => {
-      const admitted = await captureExternalSessionOperationExecutionContext(actionId, executionContext);
+      const admitted = await captureExternalSessionOperationExecutionContext(actionId, input, executionContext);
       const usesCloud = projectExternalSessionCloudActionScopeV1(actionId, input) === true;
       const cloudRead = usesCloud ? openExternalSessionCloudReadScope({
         authorization: admitted?.externalActionExecutionAuthorization,
@@ -490,7 +506,7 @@ function readExternalSessionGenericFailure(actionId: ActionId): string {
 }
 
 const EXTERNAL_SESSION_DURABLE_OPERATION_ACTION_IDS = new Set<ActionId>([
-  'sessions.external.materialize.start',
+  EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID,
   'sessions.external.takeover.start',
   'sessions.external.operation.status.get',
   'sessions.external.operation.cancel',
@@ -985,11 +1001,11 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       importExecutor: materializeActionExecutor,
     })
     : null;
-  const materializeStartActionExecutor = materializeActionExecutor
+  const materializeStartActionExecutor = materializeActionExecutor || params.machineId
     ? createDefaultExternalSessionMaterializeStartActionExecutor({
       activeServerDir: configuration.activeServerDir,
       ...(params.machineId ? { machineId: params.machineId } : {}),
-      materialize: materializeActionExecutor,
+      ...(materializeActionExecutor ? { materialize: materializeActionExecutor } : {}),
     })
     : null;
   const takeoverStartActionExecutor =
@@ -1134,7 +1150,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     );
   const publicationFenceAwareActionExecutor: RpcActionExecutor = {
     execute: async (actionId, input, context) => {
-      context = await captureExternalSessionOperationExecutionContext(actionId, context);
+      context = await captureExternalSessionOperationExecutionContext(actionId, input, context);
       let requiredPublicationFenceVersion: number | undefined;
       if (
         actionId === 'sessions.external.operation.resume'

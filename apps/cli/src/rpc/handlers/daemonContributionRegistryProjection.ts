@@ -456,6 +456,7 @@ async function resolveHostedWebFeatureDecision(
 
 type ProjectionOutputContext = Readonly<{
     eventObservationBindings?: boolean;
+    externalSessionNativeImport?: boolean;
     selection?: ProjectionClientContext['selection'];
     pluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     requestedLocale?: string;
@@ -468,6 +469,7 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
     return {
         selection: input.selection ?? 'full',
         eventObservationBindings: full && input.eventObservationBindings === true,
+        externalSessionNativeImport: input.externalSessionNativeImport === true,
         // Artifact admission consumes physical-frame availability and the Host
         // UI API, rather than the app release/channel or adapter's name.
         pluginUiHostRuntime: full ? {
@@ -1445,6 +1447,7 @@ async function acquireProjectionContributionRegistryLease(
 
 type ProjectionClientContext = Readonly<{
     eventObservationBindings?: boolean;
+    externalSessionNativeImport?: boolean;
     sectionRead?: Exclude<DaemonContributionRegistryProjectionDescribeRequest, { selection: string }>['sectionRead'];
     selection?: Exclude<DaemonContributionRegistryProjectionDescribeRequest['selection'], 'skills' | 'mountedActions'>;
     locale?: string;
@@ -1519,6 +1522,7 @@ async function withProjectionBuild<T>(
             pluginUiHostRuntime: resolvedPluginUiHostRuntime,
             requestedLocale: context.locale,
             eventObservationBindings: context.eventObservationBindings,
+            externalSessionNativeImport: context.externalSessionNativeImport,
         }));
         // A page finishes the immutable revision already advertised to this
         // output context. Its plugin-wide facts belong to that build, rather
@@ -1533,6 +1537,7 @@ async function withProjectionBuild<T>(
         const baseInputs: ProjectionBuildInputs = {
             generation,
             eventObservationBindings: full && context.eventObservationBindings === true,
+            externalSessionNativeImport: context.externalSessionNativeImport,
             ...(context.selection ? { selection: context.selection } : {}),
             ...(resolvedPluginUiHostRuntime ? { resolvedPluginUiHostRuntime } : {}),
             brandAssetsByPluginId: {},
@@ -1559,6 +1564,7 @@ async function withProjectionBuild<T>(
             };
             const parts = createProjectionCacheKeyParts({ generation, registryCacheToken: lease.cacheToken,
                 eventObservationBindings: currentInputs.eventObservationBindings,
+                externalSessionNativeImport: currentInputs.externalSessionNativeImport,
                 selection: context.selection, pluginUiHostRuntime: resolvedPluginUiHostRuntime,
                 brandAssetsByPluginId: currentInputs.brandAssetsByPluginId,
                 ...(brandAssetsResult ? { brandAssetsSerialized: brandAssetsResult.serialized } : {}),
@@ -1656,6 +1662,7 @@ async function withProjectionBuild<T>(
 type ProjectionBuildInputs = Readonly<{
     generation: number;
     eventObservationBindings?: boolean;
+    externalSessionNativeImport?: boolean;
     selection?: ProjectionClientContext['selection'];
     resolvedPluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     installedPackages: readonly PluginCatalogEntry[];
@@ -1706,7 +1713,7 @@ function buildSelectedProjection(
     if (inputs.selection === 'settings') return { protocolVersion: 1,
         projection: buildPluginSettingsProjectionV2({ registry: lease.registry, generation: inputs.generation }) };
     if (inputs.selection === 'agents') return { protocolVersion: 1, projection: {
-        v: 2, generation: inputs.generation, agentsById: buildAgentsById(lease.registry, inputs.generation),
+        v: 2, generation: inputs.generation, agentsById: buildAgentsById(lease.registry, inputs.generation, inputs.externalSessionNativeImport),
         installedPackagesById: {}, actionsById: {}, resourcesById: {},
         settingsById: {}, familiesById: {}, diagnostics: [],
     } };
@@ -1801,6 +1808,7 @@ function buildProjection(
         registry: lease.registry,
         generation,
         installedPackages: buildInputs.installedPackages,
+        externalSessionNativeImport: buildInputs.externalSessionNativeImport,
         pluginDiagnosticsByPluginId: lease.pluginDiagnosticsByPluginId,
         pluginUiHostRuntime,
         brandAssetsByPluginId,
@@ -2146,7 +2154,9 @@ async function describeProjection(
     });
     signal?.throwIfAborted();
     return await withProjectionBuild(opts, { ...request, eventObservationBindings: request.selection === undefined
-        && request.supportedEventObservationBindingVersions?.includes(1) === true },
+        && request.supportedEventObservationBindingVersions?.includes(1) === true,
+        externalSessionNativeImport: (request.selection === undefined || request.selection === 'agents')
+            && request.externalSessionNativeImport === true },
         request.selection === 'connectedAccountAdmission' || request.selection === 'workflowMaterialization', (build) => {
         signal?.throwIfAborted();
         if (request.selection === undefined && request.deferredSections === true && build.readDeferredSections) {

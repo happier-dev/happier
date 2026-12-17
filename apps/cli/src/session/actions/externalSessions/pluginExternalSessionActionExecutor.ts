@@ -11,6 +11,7 @@ import {
 import type { StoredCredentials } from '@/persistence';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { configuration } from '@/configuration';
+import { captureNativeImportAccountAdmission } from './nativeImportAdmission';
 import {
   readExternalSessionOperationStoredEntry,
   projectExternalSessionTerminalReceiptStatus,
@@ -64,6 +65,17 @@ function operationStatusFailure(
   return { ok: true, result: { ok: false, error: { code, message } } };
 }
 
+function projectMaterializeResult(
+  result: Awaited<ReturnType<PluginExternalSessionMaterializeStart>>,
+  sessionId: string,
+): ActionExecuteResult {
+  try {
+    return { ok: true, result: projectExternalSessionMaterializeActionResultV1(result, sessionId) };
+  } catch {
+    return { ok: false, errorCode: 'external_session_action_failed', error: 'external_session_action_failed' };
+  }
+}
+
 export async function executePluginExternalSessionAction(args: Readonly<
   PluginExternalSessionActionArgs & { credentials: StoredCredentials }
 >, options: PluginExternalSessionActionExecutorOptions = {}): Promise<ActionExecuteResult> {
@@ -104,6 +116,21 @@ export async function executePluginExternalSessionAction(args: Readonly<
         : 'plugin_external_operation_idempotency_key_invalid';
       return { ok: false, errorCode: code, error: code };
     }
+    const activeServerDir = options.activeServerDir ?? configuration.activeServerDir;
+    if (parsed.data.request.targetAgent) {
+      if (!options.materializeStart) {
+        return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:sessions.external.materialize.start' };
+      }
+      const accountAdmission = await captureNativeImportAccountAdmission({
+        activeServerDir, credentials: args.credentials, context: args.context, signal: args.signal,
+      });
+      if (!accountAdmission) return { ok: false, errorCode: 'not_allowed', error: 'not_allowed', effectAttempted: false };
+      const result = await options.materializeStart({
+        sessionId, durableIdempotencyKey, authorIntent, accountAdmission,
+        targetAgent: parsed.data.request.targetAgent, signal: args.signal, approvalContext: args.context,
+      });
+      return projectMaterializeResult(result, sessionId);
+    }
     // Operation admission order is fixed: (1) authenticate the exact
     // Session/account ownership — the durable owner must never become an
     // idempotency oracle for a caller that cannot read the Session's owner
@@ -123,8 +150,6 @@ export async function executePluginExternalSessionAction(args: Readonly<
         error: ownership.error,
       };
     }
-    const activeServerDir = options.activeServerDir
-      ?? configuration.activeServerDir;
     const accountAdmission = await captureExternalSessionOperationAccountAdmission(
       activeServerDir,
       args.credentials,
@@ -220,11 +245,7 @@ export async function executePluginExternalSessionAction(args: Readonly<
       accountAdmission,
       ...(args.signal ? { signal: args.signal } : {}),
     });
-    try {
-      return { ok: true, result: projectExternalSessionMaterializeActionResultV1(result, sessionId) };
-    } catch {
-      return { ok: false, errorCode: 'external_session_action_failed', error: 'external_session_action_failed' };
-    }
+    return projectMaterializeResult(result, sessionId);
   }
 
   const linked = await loadPersistedLinkedExternalSession({

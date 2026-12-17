@@ -11,7 +11,7 @@ import {
     type ExternalSessionFollowFailureKind,
 } from '@/session/external/externalSessionFollowFailure';
 import { isExternalSessionProviderFailureError, readExternalSessionJsonlRecordLimit } from '@/session/external/providerOps';
-import { isAgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
+import { isAgentExternalSessionsFailureCode, type AgentExternalSessionNativeImportResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 
@@ -310,6 +310,18 @@ function sanitizeExternalSessionsLogContext(context: string): string {
     return /^[a-z][a-z0-9_.:-]{0,127}$/u.test(context)
         ? context
         : 'external_session.internal_error';
+}
+
+export type NativeImportVendorFailureCode = Extract<AgentExternalSessionNativeImportResult, { ok: false }>['code'];
+
+export function logExternalSessionsNativeImportRefusal(code: NativeImportVendorFailureCode | undefined): void {
+    const safeCode = isAgentExternalSessionsFailureCode(code)
+        || code === 'native_import_source_not_detected'
+        || code === 'native_import_no_identity';
+    logger.debug('[externalSessions][internal_error]', {
+        context: 'native_import.vendor_write',
+        errorCode: safeCode ? code : 'internal_error',
+    });
 }
 
 export function logExternalSessionsInternalError(context: string, error: unknown): void {

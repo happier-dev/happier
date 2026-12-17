@@ -1,6 +1,7 @@
 import { QualifiedConnectedAccountIdSchema, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import type { QualifiedConnectedAccountProfileV4 } from '../connect/qualifiedConnectedAccountsV4.js';
 import { buildQualifiedPluginContributionKey } from './contributionKey.js';
+import type { PluginContributionIdentityV1 } from './contributionIdentity.js';
 import { ConnectedServiceProfileIdSchema } from '../connect/connectedServiceBindings.js';
 import { isConnectedServiceCredentialHealthStatusUsable } from '../connect/connectedServiceSchemas.js';
 import {
@@ -38,7 +39,28 @@ export type ExternalSessionSourceInstanceInput = Readonly<{
 export type ExternalSessionSourceDeclarationInput = Readonly<{
   sourceKind: string;
   instances?: readonly ExternalSessionSourceInstanceInput[];
+  nativeImportFrom?: readonly Readonly<{ agent: PluginContributionIdentityV1; sourceKind: string }>[];
+  nativeImportExcludedLinkData?: Readonly<{ key: string; value: string }>;
 }>;
+
+export type ExternalSessionNativeImportSourceSelection = Readonly<{
+  agent: PluginContributionIdentityV1;
+  sourceKind: string;
+  declaration: ExternalSessionSourceDeclarationInput;
+  linkData: Readonly<Record<string, unknown>>;
+}>;
+
+/** Target discovery and Machine admission consume the same declared pair and source format. */
+export function findExternalSessionNativeImportDestination<Declaration extends ExternalSessionSourceDeclarationInput>(
+  declarations: readonly Declaration[],
+  source: ExternalSessionNativeImportSourceSelection,
+): Declaration | undefined {
+  const exclusion = source.declaration.nativeImportExcludedLinkData;
+  if (exclusion && source.linkData[exclusion.key] === exclusion.value) return undefined;
+  const agentKey = buildQualifiedPluginContributionKey(source.agent);
+  return declarations.find(declaration => declaration.nativeImportFrom?.some(pair =>
+    pair.sourceKind === source.sourceKind && buildQualifiedPluginContributionKey(pair.agent) === agentKey));
+}
 
 /** Account preference roots consumed by declaration-owned source instances. */
 export function configuredExternalSessionSourceSettingsKeys(

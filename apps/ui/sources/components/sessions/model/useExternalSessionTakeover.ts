@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import type { ExternalSessionNativeImportTarget } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { captureExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -36,7 +38,10 @@ type UseExternalSessionTakeoverParams = Readonly<{
     targetMachinePlatform?: string | null;
 }>;
 
-type TakeoverPreflightOptions = Readonly<{ importOnly?: () => unknown }>;
+type TakeoverPreflightOptions = Readonly<{
+    importOnly?: (targetAgent?: PluginContributionIdentityV1) => unknown;
+    nativeImportTargets?: readonly ExternalSessionNativeImportTarget[];
+}>;
 
 type UseExternalSessionTakeoverResult = Readonly<{
     takeoverInFlight: DirectTakeoverMode | null;
@@ -394,6 +399,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     canTakeOverDirect: latestStatus.canTakeOverDirect,
                     canTakeOverPersist: latestStatus.canTakeOverPersist,
                     ...(options?.importOnly ? { canImportOnly: true } : {}),
+                    ...(options?.nativeImportTargets?.length ? { nativeImportTargets: options.nativeImportTargets } : {}),
                     ...(takeoverDialogTarget ? { target: takeoverDialogTarget } : {}),
                 });
                 if (
@@ -404,7 +410,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     return false;
                 }
                 if (resolution.action === 'import') {
-                    await options?.importOnly?.();
+                    await options?.importOnly?.(resolution.targetAgent);
                     return false;
                 }
 

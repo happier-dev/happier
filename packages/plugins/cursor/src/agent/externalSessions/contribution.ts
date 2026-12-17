@@ -11,7 +11,7 @@ import { readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/pl
 import { discoverCursorNativeFiles, readCursorMetadata, resolveCursorNativeSource, type CursorNativeFile, type CursorNativeSource } from './source.js';
 import { cursorFileWitness, decodeCursorNativeRecord, decodeTranscriptCursor, encodeCursor, type CursorFileWitness, type CursorTranscriptCursor } from './transcript.js';
 import { listCursorNativeCandidates } from './candidates.js';
-import { CURSOR_CLI_SOURCE, cursorCliStoreWatchFiles, discoverCursorCliStores } from './cliStore.js';
+import { CURSOR_CLI_LINK_DATA, CURSOR_CLI_NATIVE_IMPORT_EXCLUSION, CURSOR_CLI_SOURCE, cursorCliStoreWatchFiles, discoverCursorCliStores } from './cliStore.js';
 import { findCursorCliStore, isCursorCliStoreCursor, pageCursorCliStoreTranscript, readAfterCursorCliStoreTranscript } from './cliStoreTranscript.js';
 import { cursorAppWatchFiles, describeCursorAppAccountingSource, listCursorAppCandidates, pageCursorAppTranscript, readAfterCursorAppTranscript, resolveCursorAppLinkIdentity, resolveCursorAppStore } from './appStore.js';
 import { CURSOR_CLOUD_SOURCE_KIND } from '../connectedAccount.js';
@@ -175,7 +175,7 @@ export const cursorExternalSessionsContribution: AgentExternalSessionsContributi
       const file = await findFile(root, request.remoteSessionId, request.signal);
       if (!file) {
         const store = await findCursorCliStore(root.homeDir, request.remoteSessionId, request.signal);
-        return store ? ok({ source: root.source, remoteSessionId: store.id, linkData: { cursorSource: CURSOR_CLI_SOURCE } })
+        return store ? ok({ source: root.source, remoteSessionId: store.id, linkData: CURSOR_CLI_LINK_DATA })
           : { ok: false, code: 'candidate_not_found' };
       }
       if (!(await readCursorMetadata(file)).supported) return { ok: false, code: 'unsupported' };
@@ -183,6 +183,19 @@ export const cursorExternalSessionsContribution: AgentExternalSessionsContributi
     });
   },
   resolveLinkedIdentity(request) { return cursorExternalSessionsContribution.resolveLinkIdentity(request); },
+  resolveNativeImportSource(request) { return run(request, async () => {
+    // A selected CLI database keeps its store identity even if a JSONL shares its ID.
+    const exclusion = CURSOR_CLI_NATIVE_IMPORT_EXCLUSION;
+    if (request.source.kind !== 'cursorHome' || request.linkData[exclusion.key] === exclusion.value) {
+      return { ok: false, code: 'unsupported' };
+    }
+    const root = await resolveCursorNativeSource(request.source);
+    if (!root) return { ok: false, code: 'source_invalid' };
+    const file = await findFile(root, request.remoteSessionId, request.signal);
+    if (!file) return { ok: false, code: 'candidate_not_found' };
+    if (!(await readCursorMetadata(file)).supported) return { ok: false, code: 'unsupported' };
+    return ok({ path: file.path, remoteSessionId: file.id });
+  }); },
   pageTranscript(request) {
     if (request.source.kind === CURSOR_CLOUD_SOURCE_KIND) return pageCursorCloudTranscript(request);
     return run(request, async () => {

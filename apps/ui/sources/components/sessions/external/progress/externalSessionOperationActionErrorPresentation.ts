@@ -11,6 +11,7 @@ export type ExternalSessionOperationActionErrorTranslationKey =
     | 'externalSessions.operationActionErrorInvalidState'
     | 'externalSessions.operationActionErrorNotAllowed'
     | 'externalSessions.operationStatusNeedsReview'
+    | 'externalSessions.nativeImportNoIdentity'
     | 'externalSessions.operationErrorSourceUnavailable'
     | 'externalSessions.operationErrorSourceChanged'
     | 'externalSessions.transcriptLoadFailed'
@@ -35,6 +36,8 @@ const ERROR_TRANSLATION_KEYS: Readonly<
     read_failed: 'externalSessions.transcriptLoadFailed',
     JSONL_RECORD_TOO_LARGE: 'externalSessions.operationErrorRequiredItems',
     required_items_failed: 'externalSessions.operationErrorRequiredItems',
+    native_import_no_identity: 'externalSessions.nativeImportNoIdentity',
+    native_import_source_not_detected: 'externalSessions.operationErrorSourceUnavailable',
     internal_error: 'externalSessions.operationErrorInternal',
 };
 

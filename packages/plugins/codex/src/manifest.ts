@@ -39,6 +39,7 @@ import {
 import { verifyResumeReachableCodex } from './agent/auth/services/runtime/control/verifyResumeReachable.js';
 import { reconcileCodexSharedJsonlState } from './agent/auth/services/home/sync/fixedJsonlState.js';
 import { codexExternalSessionsContribution } from './agent/surfaces/sessions/external/contribution.js';
+import { codexNativeImportFormats } from './agent/surfaces/sessions/external/nativeImportAdapters.js';
 import { codexExternalSessionHooksContribution } from './agent/surfaces/sessions/external/externalSessionHooks.js';
 import { codexExternalSessionObservationContribution } from './agent/surfaces/sessions/external/observation.js';
 import { codexExternalSessionTakeoverContribution } from './agent/surfaces/sessions/external/takeover.js';
@@ -392,6 +393,7 @@ export const CODEX_PLUGIN = definePlugin({
           externalLinkedTakeover: { writerSafety: 'native_prevention' },
           sources: [{
             sourceKind: 'codexHome',
+            nativeImportFrom: codexNativeImportFormats.map(({ agent, sourceKind }) => ({ agent, sourceKind })),
             contentSearch: true,
             schema: {
               fields: [

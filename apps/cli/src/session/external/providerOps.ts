@@ -3,6 +3,7 @@ import type {
   ExternalSessionsSource,
   ExternalSessionTranscriptRawMessageV1,
   PluginAgentExternalLinkedTakeoverWriterSafetyV1,
+  PluginAgentExternalSessionLinkData,
   RuntimeDescriptorV1,
 } from '@happier-dev/protocol';
 import type {
@@ -10,6 +11,7 @@ import type {
   TranscriptSourcePage,
 } from '@happier-dev/agents';
 import type {
+  AgentExternalSessionNativeImportSource,
   AgentExternalSessionCandidateIndexLookup,
   AgentExternalSessionTerminalObservation,
   AgentExternalSessionCandidateIndexState,
@@ -232,7 +234,15 @@ export function readExternalSessionJsonlRecordLimit(error: unknown): Readonly<{
   };
 }
 
-export type ExternalSessionExecutionSurface = Readonly<Partial<ExternalSessionProviderOps>>;
+export type ExternalSessionExecutionSurface = Readonly<Partial<ExternalSessionProviderOps> & {
+  resolveNativeImportSource?(request: Readonly<{
+    source: ExternalSessionsSource;
+    remoteSessionId: string;
+    linkData?: PluginAgentExternalSessionLinkData;
+    signal?: AbortSignal;
+    deadlineAtMs?: number;
+  }>): Promise<AgentExternalSessionNativeImportSource>;
+}>;
 
 /** Provider callbacks required by the canonical transcript-follow corridor. */
 export type ExternalSessionFollowProviderOps = Required<Pick<

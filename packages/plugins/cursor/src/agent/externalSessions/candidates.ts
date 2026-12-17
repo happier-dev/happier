@@ -19,7 +19,7 @@ import {
   type CursorNativeFile,
   type CursorNativeSource,
 } from './source.js';
-import { CURSOR_CLI_SOURCE, CursorCliStoreFormatError, discoverCursorCliStores, readCursorCliStoreHead, readCursorCliStoreWorkingDirectory, type CursorCliStoreConversation } from './cliStore.js';
+import { CURSOR_CLI_LINK_DATA, CursorCliStoreFormatError, discoverCursorCliStores, readCursorCliStoreHead, readCursorCliStoreWorkingDirectory, type CursorCliStoreConversation } from './cliStore.js';
 import { cursorFileWitness, decodeCursorNativeRecord, encodeCursor, type CursorFileWitness } from './transcript.js';
 
 type Scan = { v: 1; kind: 'cursorCandidates'; homeDir: string; query: string; target: string; after: string; incomplete?: boolean;
@@ -278,7 +278,7 @@ export async function listCursorNativeCandidates(root: CursorNativeSource, reque
  * unsupported-format failure instead of the row silently vanishing.
  */
 async function readCursorCliStoreCandidate(store: CursorCliStoreConversation, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionCandidate | null> {
-  const linkData = { cursorSource: CURSOR_CLI_SOURCE };
+  const linkData = CURSOR_CLI_LINK_DATA;
   const updatedAtMs = await storeUpdatedAtMs(store);
   try {
     const { head, state } = await readCursorCliStoreHead(store, request.readCandidateIndexState?.({ remoteSessionId: store.id, linkData }));

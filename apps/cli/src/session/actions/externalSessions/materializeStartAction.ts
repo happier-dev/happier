@@ -1,5 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { ExternalSessionMaterializeStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { ExternalSessionMaterializeStartInputV1Schema, type ExternalSessionMaterializeStartResponseV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationAuthorIntentV1, ExternalSessionOperationSemanticRequestV1 } from '@happier-dev/protocol';
 
@@ -30,6 +30,7 @@ import {
   createExternalSessionSourceGenerationAnchor,
 } from './sourceGenerationAnchor';
 import { acknowledgeExternalSessionOperationAdmission } from './operationAdmission';
+import { executeExternalSessionNativeImport, type NativeImportExecutionContext } from './nativeImport';
 
 type MaterializeStartIntent = Readonly<{
   v: 1;
@@ -54,8 +55,10 @@ export type ExternalSessionPluginMaterializeStart = (
     >;
     accountAdmission: ExternalSessionMaterializeAccountAdmission;
     signal?: AbortSignal;
+    targetAgent?: Parameters<typeof executeExternalSessionNativeImport>[0]['targetAgent'];
+    approvalContext?: NativeImportExecutionContext['approvalContext'];
   }>,
-) => Promise<ExternalSessionOperationActionResponseV1>;
+) => Promise<ExternalSessionMaterializeStartResponseV1>;
 
 type MaterializeStartDependencies = Readonly<{
   resolveAdmission(
@@ -77,22 +80,22 @@ type MaterializeStartDependencies = Readonly<{
     accountScope?: ExternalSessionOperationAccountScope;
     sourceAdmission?: ExternalSessionMaterializeSourceAdmission;
   }>>;
-  startSemanticRequest:
+  startSemanticRequest?:
     ExternalSessionMaterializeActionExecutor['start'];
+  nativeImport?: (request: Parameters<typeof executeExternalSessionNativeImport>[0],
+    context?: NativeImportExecutionContext) => ReturnType<typeof executeExternalSessionNativeImport>;
 }>;
 
 export type ExternalSessionMaterializeStartActionExecutor = Readonly<{
   start(
     input: unknown,
-    context?: Readonly<{
-      signal?: AbortSignal;
-      accountAdmission?: ExternalSessionMaterializeAccountAdmission;
+    context?: NativeImportExecutionContext & Readonly<{
       authorIntent?: Extract<
         ExternalSessionOperationAuthorIntentV1,
         { kind: 'materialize' }
       >;
     }>,
-  ): Promise<ExternalSessionOperationActionResponseV1>;
+  ): Promise<ExternalSessionMaterializeStartResponseV1>;
   startPluginMaterialize: ExternalSessionPluginMaterializeStart;
 }>;
 
@@ -123,7 +126,8 @@ export function createExternalSessionMaterializeStartActionExecutor(
    * outlives this call, so the caller follows it through the operation status
    * and progress owners instead of waiting for the import to finish.
    */
-  const admitDurableOperation = async (
+  const { startSemanticRequest } = dependencies;
+  const admitDurableOperation = startSemanticRequest ? async (
     request: MaterializeSemanticRequest,
     context?: Readonly<{
       signal?: AbortSignal;
@@ -137,7 +141,7 @@ export function createExternalSessionMaterializeStartActionExecutor(
     sourceAdmission?: ExternalSessionMaterializeSourceAdmission,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
     return await acknowledgeExternalSessionOperationAdmission((onAdmitted) =>
-      dependencies.startSemanticRequest({ request }, {
+      startSemanticRequest({ request }, {
         ...(context?.signal ? { signal: context.signal } : {}),
         ...(context?.authorIntent ? { authorIntent: context.authorIntent } : {}),
         ...(context?.accountAdmission ? { accountAdmission: context.accountAdmission } : {}),
@@ -145,7 +149,7 @@ export function createExternalSessionMaterializeStartActionExecutor(
         ...(sourceAdmission ? { sourceAdmission } : {}),
         onAdmitted,
       }), 'materialize.start');
-  };
+  } : undefined;
 
   const start: ExternalSessionMaterializeStartActionExecutor['start'] =
     async (raw, context) => {
@@ -153,7 +157,12 @@ export function createExternalSessionMaterializeStartActionExecutor(
       if (!parsed.success) {
         return failure('invalid_state', 'Invalid materialization request.');
       }
-      const intent = parsed.data.request as unknown as MaterializeStartIntent;
+      const { targetAgent, ...intent } = parsed.data.request;
+      if (targetAgent) {
+        return await dependencies.nativeImport?.({ ...intent, targetAgent }, context)
+          ?? failure('not_allowed', 'Native Import is unavailable on this Machine.');
+      }
+      if (!admitDurableOperation) return failure('upgrade_required', 'Historical Import is unavailable on this Machine.');
       let request: MaterializeSemanticRequest;
       let admissionAccountScope: ExternalSessionOperationAccountScope | undefined;
       let sourceAdmission: ExternalSessionMaterializeSourceAdmission | undefined;
@@ -259,9 +268,11 @@ export function createExternalSessionMaterializeStartActionExecutor(
           plan: 'materialize',
           targetStorageMode: 'external-linked',
           targetRuntimeMode: null,
+          ...(input.targetAgent ? { targetAgent: input.targetAgent } : {}),
         },
       }, {
         authorIntent: input.authorIntent,
+        ...(input.approvalContext ? { approvalContext: input.approvalContext } : {}),
         accountAdmission: input.accountAdmission,
         ...(input.signal ? { signal: input.signal } : {}),
       });
@@ -273,7 +284,7 @@ export function createDefaultExternalSessionMaterializeStartActionExecutor(
   input: Readonly<{
     activeServerDir: string;
     machineId?: string;
-    materialize: Pick<ExternalSessionMaterializeActionExecutor, 'start'>;
+    materialize?: Pick<ExternalSessionMaterializeActionExecutor, 'start'>;
   }>,
 ): ExternalSessionMaterializeStartActionExecutor {
   return createExternalSessionMaterializeStartActionExecutor({
@@ -358,6 +369,7 @@ export function createDefaultExternalSessionMaterializeStartActionExecutor(
         },
       };
     },
-    startSemanticRequest: input.materialize.start,
+    ...(input.materialize ? { startSemanticRequest: input.materialize.start } : {}),
+    nativeImport: (request, context) => executeExternalSessionNativeImport(request, input.machineId, context),
   });
 }

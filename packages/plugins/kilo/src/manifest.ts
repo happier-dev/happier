@@ -5,13 +5,14 @@ import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/
 import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
-import { KILO_ACP_COMMAND } from './agent/acp/command.js';
+import { KILO_ACP_COMMAND, KILO_NATIVE_STORE_ENV_KEYS, KILO_SERVER_PASSWORD_ENV, KILO_SERVER_USERNAME_ENV } from './agent/acp/command.js';
 import { KILO_PERMISSION_ENV } from './agent/permissions/kiloPermissionPolicy.js';
 import { KILO_CLOUD_ORGANIZATION_ENV } from './agent/runtime/cloud.js';
 import { detectKiloCloudReadiness } from './agent/runtime/cloudReadiness.js';
 import { createKiloAgentRuntime } from './agent/runtime/factory.js';
 import { KILO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { kiloExternalSessionObservation, kiloExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { kiloNativeImportFormats } from './agent/externalSessions/importNativeSession.js';
 import { KILO_PROVIDER_BINDING_ADAPTER_V1, KILO_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
 import { KILO_CODEX_PURPOSE, prepareKiloConnectedAccount } from './agent/runtime/connectedAccounts.js';
 import { KILO_KEY_ACCOUNTS, KILO_KEY_DECLARATIONS, KILO_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
@@ -50,7 +51,11 @@ export const KILO_PLUGIN = definePlugin({
       reason: 'Run the declared Kilo CLI executable.',
       scope: {
         executables: [{ kind: 'systemTool', id: 'kilo-cli' }],
-        envKeys: [...new Set([KILO_PERMISSION_ENV, KILO_CLOUD_ORGANIZATION_ENV, ...KILO_PROVIDER_OWNED_ENV_KEYS, ...KILO_KEY_ENVIRONMENT_USES.map(use => use.environmentKey), CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV])],
+        envKeys: [...new Set([
+          ...KILO_NATIVE_STORE_ENV_KEYS, KILO_SERVER_USERNAME_ENV, KILO_SERVER_PASSWORD_ENV,
+          KILO_PERMISSION_ENV, KILO_CLOUD_ORGANIZATION_ENV, ...KILO_PROVIDER_OWNED_ENV_KEYS,
+          ...KILO_KEY_ENVIRONMENT_USES.map(use => use.environmentKey), CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
+        ])],
       },
     }],
     optional: [],
@@ -135,6 +140,7 @@ export const KILO_PLUGIN = definePlugin({
           externalSession: {
             externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{ sourceKind: 'kiloStorage', contentSearch: true,
+              nativeImportFrom: kiloNativeImportFormats.map(({ agent, sourceKind }) => ({ agent, sourceKind })),
               schema: { fields: [
                 { kind: 'literal', name: 'kind', value: 'kiloStorage' },
                 { kind: 'string', name: 'storageRoot', min: 1, nullish: true },

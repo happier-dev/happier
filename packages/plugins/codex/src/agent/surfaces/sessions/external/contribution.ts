@@ -50,6 +50,7 @@ import {
   listCodexLocalHistoryCandidates,
   resolveCodexLocalHistoryRoots,
 } from './localHistory.js';
+import { codexNativeImport, resolveCodexNativeImportSource } from './nativeImportAdapters.js';
 import {
   pageCodexExternalSessionTranscript,
   readAfterCodexExternalSessionTranscript,
@@ -360,7 +361,23 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
     }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
   };
 
-  return Object.freeze({
+  return Object.freeze<AgentExternalSessionsContribution>({
+    nativeImport: codexNativeImport,
+    async resolveNativeImportSource(request) {
+      const stopped = getAgentExternalSessionsInvocationFailure(request);
+      if (stopped) return stopped;
+      const env = readEnv();
+      const validation = validateSource({ source: request.source, env });
+      if (!validation.ok) return validation;
+      const result = await resolveCodexNativeImportSource({
+        source: validation.value.codexSource,
+        remoteSessionId: request.remoteSessionId,
+        env,
+        signal: request.signal,
+        deadlineAtMs: request.deadlineAtMs,
+      });
+      return result.ok ? bounded(result.value, request.maxSerializedBytes, 'external_sessions_result_byte_budget') : result;
+    },
     localHistory: {
       storage: 'files' as const,
       async resolveRoots(request) {

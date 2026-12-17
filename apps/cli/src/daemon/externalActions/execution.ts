@@ -43,7 +43,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createClientActionReverseDispatcher } from "@/session/actions/clientActionReverseDispatch";
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { createHostExternalSessionActionAdapter } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
+import { createHostExternalSessionActionAdapter, type HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import type { ApiMachineClient } from "@/api/apiMachine";
 import type { RuntimeProviderAccountModelProjectionContext } from '@/providers/modelManagement/runtimeServices';
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -179,7 +179,7 @@ resolveCurrentMachineExecutionOriginContext?: (
       signal?: AbortSignal,
     ) => Promise<CurrentMachineExecutionOriginContext | null>;
 resolveExternalSessionHostAction?: () =>
-      | ActionExecutorDeps['hostExternalSessionAction']
+      | HostExternalSessionActionHandler
       | undefined;
 resolveProjectAction?: () => ActionExecutorDeps['projectAction'];
 resolveProjectWorkerAction?: () => ActionExecutorDeps['projectWorkerAction'];

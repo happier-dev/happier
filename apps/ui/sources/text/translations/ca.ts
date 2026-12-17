@@ -17158,6 +17158,7 @@ settingsSession: {
         takeoverImportOnlyTitle: "Només importar",
         takeoverImportOnlyDescription: "Copia l’historial a Happier per llegir-lo o compartir-lo. L’agent continua on és.",
         takeoverImportOnlyPrimary: "Importa a Happier",
+        takeoverNativeImportPrimary: ({ agent }: { agent: string }) => `Importa a ${agent}`,
         takeoverFactHistoryStaysWithAgent: "L’historial es queda amb l’agent",
         takeoverFactNeedsMachineOnline: ({ machine }: { machine: string }) => `Cal que ${machine} estigui en línia`,
         takeoverFactFullCopy: "Còpia completa a Happier",

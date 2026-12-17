@@ -52,6 +52,7 @@ import { declaresHostSynthesizedAgentResumeOnlyExternalSources } from '@happier-
 import { logExternalSessionsInternalError } from '@/session/actions/externalSessions/responseErrors';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import type { AgentExternalSessionNativeImportRequest, AgentExternalSessionNativeImportResult } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ValidatedAgentSessionRunnerFactoryFactV1 } from '../../activationSources';
 import { readRetainedBundledAgentFactory } from '../../retainedBundledAgentFactory';
 import {
@@ -206,6 +207,8 @@ type AgentRuntimeRegistrationLeaseBase = Readonly<{
     sourceCustody: PluginSourceCustodyV1;
     startupInstructionsVersions?: readonly [1];
     externalSessions?: BoundedAgentExternalSessionsContribution;
+    importNativeExternalSession?(request: Omit<AgentExternalSessionNativeImportRequest, 'exec' | 'managedServices'>,
+        approvalContext?: ActionExecutorContext): Promise<AgentExternalSessionNativeImportResult>;
     bindExternalSessionsHttpPurpose?(purpose: ExternalSessionHttpPurpose): BoundedAgentExternalSessionsContribution;
     /**
      * Host-synthesized Agent session-lifecycle controls for a resume-only ACP
@@ -1562,6 +1565,7 @@ function createLease(params: Readonly<{
             },
         }) satisfies AgentTerminalSurface
         : undefined;
+    const importNativeExternalSession = params.registration.externalSessions?.nativeImport?.importSession;
     const daemonSpawnHooks = params.boundedDaemonSpawnHooks
         ?? (params.registration.daemonSpawnHooks
             ? createOccurrenceBoundAgentDaemonSpawnHooks({
@@ -1584,6 +1588,19 @@ function createLease(params: Readonly<{
         ...(externalSessions
             ? { externalSessions }
             : {}),
+        ...(importNativeExternalSession ? {
+            async importNativeExternalSession(request: Omit<AgentExternalSessionNativeImportRequest, 'exec' | 'managedServices'>,
+                approvalContext?: ActionExecutorContext) {
+                const signal = request.signal
+                    ? AbortSignal.any([request.signal, params.retirementSignal])
+                    : params.retirementSignal;
+                const invocation = await createInvocationContext({ signal, cwd: request.checkout, approvalContext });
+                return await importNativeExternalSession({
+                    ...request, signal, exec: invocation.services.exec, managedServices: invocation.services.managedServices,
+                    logger: invocation.services.logger,
+                });
+            },
+        } : {}),
         ...(bindExternalSessions && !params.boundedExternalSessions
             ? { bindExternalSessionsHttpPurpose: bindExternalSessions }
             : {}),

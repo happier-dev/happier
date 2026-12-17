@@ -2044,6 +2044,7 @@ export type ActionExecutorDeps = Readonly<{
     actionId: PluginExternalSessionActionId;
     input: unknown;
     pluginId: string;
+    context?: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<ActionExecuteResult>;
   /**

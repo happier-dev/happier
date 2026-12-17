@@ -302,7 +302,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
           ...(authorization.binding.machineId === params.machineId
             ? { verifyMachineAdmissionCurrent: isCurrent }
             : {}),
-          ...(!requesterRuntime && encryption.settingsVersion !== undefined
+          ...(encryption.settingsVersion !== undefined
             ? { accountSettingsVersion: encryption.settingsVersion }
             : {}),
         }

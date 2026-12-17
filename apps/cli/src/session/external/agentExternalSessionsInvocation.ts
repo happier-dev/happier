@@ -195,7 +195,7 @@ type WithoutHostStampedInvocationServices<T> = T extends unknown
  * generation-bound owner stamps the capability into the plugin leaf request.
  */
 export type BoundedAgentExternalSessionsContribution = Readonly<{
-    [Method in keyof AgentExternalSessionsContribution as Method extends 'localHistory' ? never : Method]:
+    [Method in keyof AgentExternalSessionsContribution as Method extends 'localHistory' | 'nativeImport' ? never : Method]:
         NonNullable<AgentExternalSessionsContribution[Method]> extends (
             request: infer Request,
         ) => infer Result
@@ -1475,7 +1475,26 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         }),
         ...(historyRemoval && { remove: historyRemoval }),
     } : undefined;
+    const resolveNativeImportSource = params.contribution.resolveNativeImportSource;
     const wrap = Object.freeze({
+        ...(resolveNativeImportSource && {
+            async resolveNativeImportSource(request: Parameters<NonNullable<BoundedAgentExternalSessionsContribution['resolveNativeImportSource']>>[0]) {
+                const identity = readIdentity(request);
+                if (!identity || !identity.linkData) return invalidRequest();
+                return await historyOperation(request, context => resolveNativeImportSource.call(params.contribution, {
+                    ...context,
+                    remoteSessionId: identity.remoteSessionId,
+                    linkData: identity.linkData,
+                }), candidate => {
+                    if (candidate === null || typeof candidate !== 'object') return null;
+                    const path = Reflect.get(candidate, 'path');
+                    const resultId = Reflect.get(candidate, 'remoteSessionId');
+                    return typeof path === 'string' && isCanonicalAbsoluteObservationFilePath(path) && resultId === identity.remoteSessionId
+                        ? Object.freeze({ path, remoteSessionId: identity.remoteSessionId })
+                        : null;
+                });
+            },
+        }),
         ...(localHistory && { localHistory }),
         supportsTranscriptMedia,
         async materializeTranscriptMedia(request) {

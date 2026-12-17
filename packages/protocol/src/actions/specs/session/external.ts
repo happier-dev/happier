@@ -8,7 +8,7 @@ import { ExternalSessionTakeoverInputV1Schema, ExternalSessionTakeoverResultV1Sc
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { type ActionInputHints } from '../../metadata.js';
 import { ExternalSessionBackgroundFollowActionResultV1Schema, ExternalSessionFollowPolicySetResponseSchema, ExternalSessionStatusGetResponseSchema, ExternalSessionStatusActionResultV1Schema } from '../../../sessions/external/daemonRpcV1.js';
-import { ExternalSessionMaterializeStartInputV1Schema, ExternalSessionMaterializeActionInputV1Schema, ExternalSessionMaterializeActionResultV1Schema, ExternalSessionOperationActionResultV1Schema, ExternalSessionOperationActionResponseV1Schema, ExternalSessionOperationCancelInputV1Schema, ExternalSessionOperationDiscardInputV1Schema, ExternalSessionOperationResumeInputV1Schema, ExternalSessionOperationRetryInputV1Schema, ExternalSessionOperationStatusInputV1Schema, ExternalSessionOperationTransportReferenceV1Schema, ExternalSessionTakeoverStartInputV1Schema, ExternalSessionTakeoverActionInputV1Schema, projectExternalSessionMaterializeActionResultV1, projectExternalSessionOperationActionResultV1 } from '../../../sessions/external/operationActionSchemasV1.js';
+import { ExternalSessionMaterializeStartInputV1Schema, ExternalSessionMaterializeStartResponseV1Schema, ExternalSessionMaterializeActionInputV1Schema, ExternalSessionMaterializeActionResultV1Schema, ExternalSessionOperationActionResultV1Schema, ExternalSessionOperationActionResponseV1Schema, ExternalSessionOperationCancelInputV1Schema, ExternalSessionOperationDiscardInputV1Schema, ExternalSessionOperationResumeInputV1Schema, ExternalSessionOperationRetryInputV1Schema, ExternalSessionOperationStatusInputV1Schema, ExternalSessionOperationTransportReferenceV1Schema, ExternalSessionTakeoverStartInputV1Schema, ExternalSessionTakeoverActionInputV1Schema, projectExternalSessionMaterializeActionResultV1, projectExternalSessionOperationActionResultV1 } from '../../../sessions/external/operationActionSchemasV1.js';
 import { ExternalSessionOperationStatusResponseV1Schema } from '../../../sessions/external/operationActionSchemasV1.js';
 import { RPC_METHODS } from '../../../rpc/methods.js';
 
@@ -99,8 +99,10 @@ function createExternalSessionOperationActionSpecsV1() {
   return [
   {
     id: 'sessions.external.materialize.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    requesterAccountContentDemandForInput: input =>
+      ExternalSessionMaterializeActionInputV1Schema.parse(input).request.targetAgent !== undefined,
     title: 'Materialize external session',
-    description: 'Start or converge on the canonical external-session materialization operation. To continue a session that cannot be taken over, materialize it, then fork it with the replay strategy (the app\'s "Continue in a new session").',
+    description: 'Import a saved external session into Happier. Set request.targetAgent to the qualified destination Agent to import into its native store on the source Machine. To continue a session that cannot be taken over, materialize it, then fork it with the replay strategy (the app\'s "Continue in a new session").',
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START, mcpToolName: 'sessions_external_materialize_start' },
@@ -108,7 +110,7 @@ function createExternalSessionOperationActionSpecsV1() {
       rpc: {
         inputSchema: ExternalSessionMaterializeStartInputV1Schema,
         decodeInput: identityActionSurfaceValue,
-        outputSchema: ExternalSessionOperationActionResponseV1Schema,
+        outputSchema: ExternalSessionMaterializeStartResponseV1Schema,
         encodeOutput: identityActionSurfaceValue,
       },
       plugin: {
@@ -128,7 +130,7 @@ function createExternalSessionOperationActionSpecsV1() {
     outputSchema: ExternalSessionMaterializeActionResultV1Schema,
     inputSchema: ExternalSessionMaterializeActionInputV1Schema,
     inputHints: {
-      description: 'Bring a session you started outside Happier into Happier so you can follow it here.',
+      description: 'Import a saved external session. A native destination returns the ID of the new linked Happier Session.',
       title: 'Materialize external session',
       fields: [{ path: 'request', title: 'Operation request', widget: 'textarea', required: true }],
     },

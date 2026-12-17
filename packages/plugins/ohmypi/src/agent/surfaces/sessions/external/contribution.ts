@@ -1,4 +1,4 @@
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isPluginError } from '@happier-dev/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 
@@ -37,6 +37,7 @@ import {
   type OhMyPiExternalSessionCandidate,
 } from './candidates.js';
 import { resolveOhMyPiSessionFile, resolveOhMyPiSessionsRoot } from './files.js';
+import { importClaudeSessionIntoOhMyPi, ohMyPiNativeImportFormat } from './importClaudeSession.js';
 import {
   OhMyPiExternalSessionIncompleteBranchError,
   OhMyPiExternalSessionInvalidCursorError,
@@ -48,6 +49,7 @@ import {
 } from './transcript.js';
 import {
   projectOhMyPiExternalSessionSource,
+  resolveOhMyPiAgentDir,
   validateOhMyPiExternalSessionSource,
   type OhMyPiExternalSessionSource,
 } from './source.js';
@@ -511,7 +513,22 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
 }> = {}): AgentExternalSessionsContribution {
   const readEnv = () => params.env ?? process.env;
 
-  return Object.freeze({
+  const contribution: AgentExternalSessionsContribution = {
+    nativeImport: {
+      async importSession(request) {
+        if (buildQualifiedPluginContributionKey(request.sourceAgent) !== buildQualifiedPluginContributionKey(ohMyPiNativeImportFormat.agent)) {
+          return failed('unsupported', 'This native transcript format cannot be imported into Oh My Pi.');
+        }
+        const env = readEnv();
+        const validation = validateSource({ source: request.targetSource, env });
+        if (!validation.ok) return validation;
+        return await importClaudeSessionIntoOhMyPi({
+          ...request,
+          sourceFilePath: request.nativeSource.path,
+          targetSource: { kind: 'ohMyPiAgentDir', agentDir: resolveOhMyPiAgentDir({ source: validation.value.legacySource, env }) },
+        });
+      },
+    },
     async resolveSource(request) {
       const stopped = invocationFailure(request);
       if (stopped) return stopped;
@@ -818,7 +835,8 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
         return ok({ outcome: 'read_failed' });
       }
     },
-  });
+  };
+  return Object.freeze(contribution);
 }
 
 export const ohMyPiExternalSessionsContribution: AgentExternalSessionsContribution = createOhMyPiExternalSessionsContribution();

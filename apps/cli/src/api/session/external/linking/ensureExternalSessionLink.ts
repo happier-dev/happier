@@ -1,5 +1,6 @@
 import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionForkV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { buildLinkedExternalSessionMetadataV1, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData, RuntimeDescriptorV1, SessionOwnerMetadataV1, SessionSharedMetadataV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
@@ -392,6 +393,7 @@ type ExternalSessionLinkInput = Readonly<{
   source: ExternalSessionsSource;
   linkData?: PluginAgentExternalSessionLinkData;
   sourceDates?: ExternalSessionSourceDatesV1;
+  newSessionFork?: ReturnType<typeof SessionForkV1Schema.parse>;
   runtimeDescriptor?: RuntimeDescriptorV1 | null;
   titleHint?: string | null;
   directoryHint?: string | null;
@@ -947,11 +949,12 @@ async function ensureExternalSessionLinkMeasured(
     return { sessionId: existingSession.sessionId, created: false, tag };
   }
 
+  const creationMetadata = params.newSessionFork ? { ...metadata, forkV1: params.newSessionFork } : metadata;
   const { session, created, creationConfirmed } = await getOrCreateSessionByTag({
     credentials: params.credentials,
     accountEncryptionCurrentness,
     tag,
-    metadata,
+    metadata: creationMetadata,
     agentState: null,
     currentStorageState: 'machine_only',
     ...(params.sourceDates ? { externalSourceDates: params.sourceDates } : {}),
@@ -962,7 +965,7 @@ async function ensureExternalSessionLinkMeasured(
   });
 
   if (creationConfirmed) await publishLinkedSessionProject({
-    credentials: params.credentials, accountEncryptionCurrentness, rawSession: session, metadata,
+    credentials: params.credentials, accountEncryptionCurrentness, rawSession: session, metadata: creationMetadata,
     signal: params.signal, assertCurrent: () => assertExternalSessionLinkCommitPrecondition(params.shouldCommit),
   });
   await recordIdentity(session.id, true);

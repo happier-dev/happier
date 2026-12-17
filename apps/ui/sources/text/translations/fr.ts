@@ -18111,6 +18111,7 @@ settingsSession: {
     takeoverImportOnlyTitle: "Importer seulement",
     takeoverImportOnlyDescription: "Copiez l’historique dans Happier pour le lire ou le partager. L’agent continue là où il est.",
     takeoverImportOnlyPrimary: "Importer dans Happier",
+    takeoverNativeImportPrimary: ({ agent }: { agent: string }) => `Importer dans ${agent}`,
     takeoverFactHistoryStaysWithAgent: "L’historique reste chez l’agent",
     takeoverFactNeedsMachineOnline: ({ machine }: { machine: string }) => `${machine} doit être en ligne`,
     takeoverFactFullCopy: "Copie complète dans Happier",

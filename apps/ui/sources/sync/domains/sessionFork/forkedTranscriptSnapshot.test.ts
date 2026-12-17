@@ -70,6 +70,24 @@ function sessionMessagesRow(params: Readonly<{
 }
 
 describe('getForkedTranscriptSnapshotCached', () => {
+  it('uses the converted transcript once while retaining native Import lineage', () => {
+    const source = userMessage('source-turn', 0, 'Saved vendor turn');
+    const copy = userMessage('native-copy', 1, 'Saved vendor turn');
+    const state = createState({ sessions: {
+      source: sessionRow('source', { path: '/repo', host: 'dev' }),
+      converted: sessionRow('converted', { path: '/repo', host: 'dev', forkV1: {
+        v: 1, parentSessionId: 'source', parentCutoffSeqInclusive: 0, createdAtMs: 1,
+        strategy: 'external_native_import',
+      } }),
+    }, sessionMessagesHistoryStartLoaded: { converted: true }, sessionMessages: {
+      source: sessionMessagesRow({ idsOldestFirst: [source.id], messagesById: { [source.id]: source }, messagesVersion: 1, isLoaded: true }),
+      converted: sessionMessagesRow({ idsOldestFirst: [copy.id], messagesById: { [copy.id]: copy }, messagesVersion: 1, isLoaded: true }),
+    } });
+    const snapshot = getForkedTranscriptSnapshotCached(state, 'converted');
+    expect(snapshot?.segments.map(segment => segment.sessionId)).toEqual(['converted']);
+    expect(snapshot?.combinedMessageIdsOldestFirst).toEqual(['native-copy']);
+  });
+
   it('starts a first-prompt fork transcript without cached parent or ancestor messages', () => {
     const state = createState({ sessions: {
       'first-prompt-child': sessionRow('first-prompt-child', { path: '', host: '', forkV1: {

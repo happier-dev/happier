@@ -178,6 +178,7 @@ function projectAgentUiBehavior(
 function projectAgentExternalSessions(
     agent: ResolvedAgentContribution,
     generation: number,
+    externalSessionNativeImport: boolean,
 ): PluginProjectionV2['agentsById'][string]['externalSessions'] {
     const identity = agent.identity;
     const definition = agent.richDefinition?.definition;
@@ -202,7 +203,13 @@ function projectAgentExternalSessions(
             pageTranscript: true,
             readAfterTranscript: true,
         },
-        sources,
+        sources: externalSessionNativeImport ? sources : sources.map(source => {
+            if (!source.nativeImportFrom && !source.nativeImportExcludedLinkData) return source;
+            const released: typeof source = { ...source };
+            delete released.nativeImportFrom;
+            delete released.nativeImportExcludedLinkData;
+            return released;
+        }),
     };
 }
 
@@ -692,6 +699,7 @@ export function projectAgentConnectedAccounts(
 export function buildAgentsById(
     registry: ResolvedContributionRegistry,
     generation: number,
+    externalSessionNativeImport = false,
 ): PluginProjectionV2['agentsById'] {
     const agentsById: PluginProjectionV2['agentsById'] = {};
     for (const agent of registry.agents) {
@@ -701,7 +709,7 @@ export function buildAgentsById(
         }
         const projectionDefinition = readAgentProjectionDefinition(agent);
         const providerRequirements = AgentProviderRequirementsV1Schema.safeParse(projectionDefinition.providerRequirements);
-        const externalSessions = projectAgentExternalSessions(agent, generation);
+        const externalSessions = projectAgentExternalSessions(agent, generation, externalSessionNativeImport);
         const capabilities = projectAgentCapabilities(agent);
         const connectedServiceIds = agent.catalogEntry?.connectedServiceIds ?? [];
         const connectedAccounts = projectAgentConnectedAccounts(agent);
@@ -1166,6 +1174,7 @@ export function buildPluginConnectedAccountAdmissionProjectionV2(params: Readonl
 export function buildPluginProjectionV2(params: Readonly<{
     registry: ResolvedContributionRegistry;
     generation: number;
+    externalSessionNativeImport?: boolean;
     installedPackages?: readonly PluginCatalogEntry[];
     pluginDiagnosticsByPluginId?: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
     /** Immutable admitted brand facts from the Resource owner, never paths or bytes. */
@@ -1350,7 +1359,7 @@ export function buildPluginProjectionV2(params: Readonly<{
                 ? { pluginFinalPolicyCurrentRuntimesById: params.pluginFinalPolicyCurrentRuntimesById }
                 : {}),
         }),
-        agentsById: buildAgentsById(params.registry, params.generation),
+        agentsById: buildAgentsById(params.registry, params.generation, params.externalSessionNativeImport),
         actionsById: buildActionsById(
             params.registry,
             purposeScopes,

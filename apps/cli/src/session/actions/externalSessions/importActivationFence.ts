@@ -1,5 +1,5 @@
 import { EXTERNAL_SESSION_IMPORT_PUBLICATION_FENCE_VERSION_V1, EXTERNAL_SESSION_RUNTIME_BOUND_ADMISSION_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
-import { ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { ExternalSessionMaterializeStartInputV1Schema, ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -15,7 +15,10 @@ function requiresPublicationFence(
     input: unknown,
     requiredPublicationFenceVersion: number | undefined,
 ): boolean {
-    if (actionId === 'sessions.external.materialize.start') return true;
+    if (actionId === 'sessions.external.materialize.start') {
+        const parsed = ExternalSessionMaterializeStartInputV1Schema.safeParse(input);
+        return !parsed.success || !parsed.data.request.targetAgent;
+    }
     if (actionId === 'sessions.external.takeover.start') {
         const parsed = ExternalSessionTakeoverStartInputV1Schema.safeParse(input);
         // A start this owner cannot parse is not proven exempt from the fence.

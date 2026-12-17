@@ -692,8 +692,14 @@ async function prepareRequesterSessionBootstrapForAccount(
       if (!await isCurrent()) { await custody.cleanup(); return null; }
       return { path: custody.path, cleanup: custody.cleanup };
     };
-    const projectionBootstrap = { credentials, attribution, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
-      getBoundSessionId: () => bound?.sessionId ?? null };
+    const projectionBootstrap = {
+      credentials, attribution, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
+      getBoundSessionId: () => bound?.sessionId ?? null,
+      ...(!settingsWithheld ? { async readAccountSettings(signal?: AbortSignal) {
+        return await settingsPublication.ensureCurrent(signal)
+          ? savedSecretOperationContext.readSnapshot()?.rawSettings ?? null : null;
+      } } : {}),
+    } satisfies RequesterAccountActionAuthorizationInput['bootstrap'];
     const projectExternalActionAuthorization: AdmittedRequesterSessionBootstrap['projectExternalActionAuthorization'] =
       async (authorization, observedServerIdentityId, signal) => await projectRequesterAccountActionAuthorization({
         authorization, serverIdentityId: observedServerIdentityId, bootstrap: projectionBootstrap,

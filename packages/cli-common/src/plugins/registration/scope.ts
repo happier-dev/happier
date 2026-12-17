@@ -36,7 +36,18 @@ const agentCallbackCaptures = {
         const receiver = requireStaticRegistrationObject(value, label);
         const methods = captureRegistrationMethods(receiver, label, [
             'resolveSource', 'listCandidates', 'resolveLinkIdentity', 'resolveLinkedIdentity', 'pageTranscript', 'readAfterTranscript',
-        ], ['resolveManagedEndpointService', 'readAccounting', 'hydrateCandidates', 'materializeTranscriptMedia']);
+        ], [
+            'resolveManagedEndpointService', 'readAccounting', 'hydrateCandidates',
+            'materializeTranscriptMedia', 'resolveNativeImportSource',
+        ]);
+        const nativeImport = Reflect.get(receiver, 'nativeImport');
+        if (nativeImport !== undefined) {
+            Object.assign(methods, {
+                nativeImport: Object.freeze(captureRegistrationMethods(
+                    nativeImport, `${label}.nativeImport`, ['importSession'],
+                )),
+            });
+        }
         const acp = Reflect.get(receiver, 'acpHistory');
         const acpLabel = `${label}.acpHistory`;
         if (acp !== undefined) {

@@ -16,7 +16,7 @@ import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/ag
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
-import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { readLocalServiceControlActionRequest, resolveLocalServiceDomainActionRpcBinding } from '@happier-dev/protocol/actions/specs/localServices';
@@ -342,7 +342,8 @@ import { executeAppUpdateAction } from '@/updates/appUpdateActionRuntime';
 import { createUpdatesAction, readCurrentMachineUpdateItem } from '@/updates/updatesActionRuntime';
 import { startMachineAgentItemUpdate } from '@/updates/machineUpdateRuns';
 import { observeMachineAgentInstallJobCancellation, startAgentInstallJob } from '@/agents/machineAgents/installJobs/installJobStore';
-import { executeExternalSessionBrowseAction, type ExternalSessionBrowseActionOptions } from './externalSessionBrowseAction';
+import { executeExternalSessionBrowseAction, readExternalSessionMaterializeMachine, type ExternalSessionBrowseActionOptions } from './externalSessionBrowseAction';
+import { ExternalSessionMaterializeActionInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { createUiConnectedServiceAction } from './connectedServiceActionDeps';
 import { createUiUsageActionPorts } from './usageActionDeps';
 import { createUiPublicProfileActionPorts } from './publicProfileActionDeps';
@@ -1363,6 +1364,17 @@ function deferActionPort<T>(create: () => T): () => T {
     let requestedMachineId = presetMachineId ?? workspaceSourceMachineId ?? serviceRequest?.target.machineId ?? (demand?.target.kind === 'machine' ? demand.target.machineId : pluginInput !== null && typeof pluginInput === 'object'
       && 'machineId' in pluginInput && typeof pluginInput.machineId === 'string'
       ? pluginInput.machineId : undefined);
+    if (args.actionId === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID) {
+      const input = ExternalSessionMaterializeActionInputV1Schema.safeParse(args.input);
+      if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const owner = readExternalSessionMaterializeMachine(input.data.request.sessionId, accountContext?.serverId ?? args.context.serverId);
+      if (!owner) return { ok: false, errorCode: 'session_machine_target_unavailable', error: 'Session owner Machine is unavailable' };
+      const target = args.context.externalActionTarget;
+      if (target && (target.kind !== 'machine' || target.machineId !== owner.machineId)) {
+        return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
+      }
+      requestedMachineId = owner.machineId;
+    }
     if (readAdmittedActionId(args.actionId, args.input) === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
       const input = DeploymentActionInputSchemasV1[DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1].safeParse(pluginInput);
       if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };

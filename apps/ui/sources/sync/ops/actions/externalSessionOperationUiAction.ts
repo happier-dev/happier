@@ -1,7 +1,8 @@
-import { EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import {
     ExternalSessionMaterializeActionResultV1Schema,
     ExternalSessionOperationActionResultV1Schema,
+    type ExternalSessionMaterializeStartInputV1,
     type ExternalSessionOperationReferenceV1,
     type ExternalSessionTakeoverActionInputV1,
 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
@@ -50,13 +51,15 @@ export async function startUiExternalSessionMaterialization(params: Readonly<{
     signal: AbortSignal;
     sessionId: string;
     idempotencyKey: string;
+    expectedAccountId?: string;
     captureProgress?: (progress: ExternalSessionOperationProgressV1) => void;
+    targetAgent?: ExternalSessionMaterializeStartInputV1['request']['targetAgent'];
 }>) {
     const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     const dispatch = params.captureProgress ? createFrontDoorActionExecute(undefined, {
         captureExternalSessionMaterializeProgress: params.captureProgress,
     }) : createFrontDoorActionExecute();
-    const result = await dispatch('sessions.external.materialize.start', {
+    const result = await dispatch(EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, {
         request: {
             v: 1,
             idempotencyKey: params.idempotencyKey,
@@ -64,10 +67,11 @@ export async function startUiExternalSessionMaterialization(params: Readonly<{
             plan: 'materialize',
             targetStorageMode: 'external-linked',
             targetRuntimeMode: null,
+            ...(params.targetAgent ? { targetAgent: params.targetAgent } : {}),
         },
     }, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-        serverId: params.serverId ?? undefined, signal: params.signal,
+        serverId: params.serverId ?? undefined, expectedAccountId: params.expectedAccountId, signal: params.signal,
     });
     requireActionSuccess(result);
     return ExternalSessionMaterializeActionResultV1Schema.parse(result.result);

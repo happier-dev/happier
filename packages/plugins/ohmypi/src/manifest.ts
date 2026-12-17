@@ -12,6 +12,7 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { OH_MY_PI_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { resolveOhMyPiDaemonSpawnPrerequisites } from './agent/lifecycle/spawnHooks.js';
 import { createOhMyPiAgentRuntime } from './agent/runtime/engine.js';
+import { ohMyPiNativeImportFormat } from './agent/surfaces/sessions/external/importClaudeSession.js';
 import { ohMyPiExternalSessionsContribution } from './agent/surfaces/sessions/external/contribution.js';
 import {
   ohMyPiExternalSessionObservationContribution,
@@ -147,6 +148,7 @@ export const OH_MY_PI_PLUGIN = definePlugin({
             externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'ohMyPiAgentDir',
+              nativeImportFrom: [ohMyPiNativeImportFormat],
               contentSearch: true,
               schema: {
                 fields: [

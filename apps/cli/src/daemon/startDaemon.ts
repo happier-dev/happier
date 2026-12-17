@@ -2939,9 +2939,10 @@ export async function startDaemon(
       resolveExternalSessionHostAction: () => {
         const executor = externalSessionHostActionExecutor;
         if (!executor) return undefined;
-        return async ({ actionId, input, context, signal }) =>
+        return async ({ actionId, input, context, signal, externalSessionOperationAdmission }) =>
           await executor.execute(actionId, input, {
             ...context,
+            ...(externalSessionOperationAdmission ? { externalSessionOperationAdmission } : {}),
             ...(signal ? { signal } : {}),
           });
       },

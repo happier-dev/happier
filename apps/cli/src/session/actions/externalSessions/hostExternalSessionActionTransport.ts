@@ -1,3 +1,7 @@
+import { configuration } from '@/configuration';
+import { captureNativeImportAccountAdmission } from './nativeImportAdmission';
+import type { ExternalSessionOperationAccountAdmission } from './operationRecordStore';
+import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
@@ -22,13 +26,16 @@ type PreparedHostExternalSessionAction = Parameters<HostExternalSessionAction>[0
   sessionTarget?: Extract<ExternalActionTargetV1, { kind: 'session' }>;
   sessionId: string | null;
   ownerMachineId?: string;
+  externalSessionOperationAdmission?: ExternalSessionOperationAccountAdmission;
 }>;
+
+export type HostExternalSessionActionHandler = (input: PreparedHostExternalSessionAction) => ReturnType<HostExternalSessionAction>;
 
 /** The local owner and remote transport share the same public Action semantics. */
 export function createHostExternalSessionActionAdapter(params: Readonly<{
   credentials: StoredCredentials;
   receivingMachineId?: string;
-  execute: (input: PreparedHostExternalSessionAction) => ReturnType<HostExternalSessionAction>;
+  execute: HostExternalSessionActionHandler;
 }>): HostExternalSessionAction {
   return async ({ actionId, input, context, signal }) => {
     assertAccountContentKeysAvailable(params.credentials);
@@ -76,7 +83,16 @@ export function createHostExternalSessionActionAdapter(params: Readonly<{
         }) };
       }
     }
+    const nativeImport = params.receivingMachineId && actionId === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID
+      && request && typeof request === 'object' && 'targetAgent' in request && request.targetAgent !== undefined;
+    const externalSessionOperationAdmission = nativeImport ? await captureNativeImportAccountAdmission({
+      activeServerDir: configuration.activeServerDir, credentials: params.credentials, context, signal,
+    }) : undefined;
+    if (nativeImport && !externalSessionOperationAdmission) {
+      return { ok: false, errorCode: 'not_allowed', error: 'not_allowed', effectAttempted: false };
+    }
     const response = await params.execute({ actionId, input: transportValue, context,
+      ...(externalSessionOperationAdmission ? { externalSessionOperationAdmission } : {}),
       semanticInput: semantic, sessionId, cloud, ...(sessionTarget ? { sessionTarget } : {}), ...(ownerMachineId ? { ownerMachineId } : {}),
       ...(signal ? { signal } : {}) });
     if (!response.ok) return response;

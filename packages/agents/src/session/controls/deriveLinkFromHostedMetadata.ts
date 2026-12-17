@@ -3,6 +3,10 @@ import {
   resolveLinkedExternalSessionMetadataV1,
   type LinkedExternalSessionV1,
 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import {
+  EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY,
+  SessionForkV1Schema,
+} from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { readLegacyAgentRuntimeDescriptorV1FromMetadata, readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
@@ -29,6 +33,15 @@ export function deriveLinkFromHostedMetadata(
   const agentId = resolveAgentIdFromSessionMetadata(record);
   const machineId = nonBlank(record.machineId)?.trim();
   if (!agentId || !machineId) return null;
+  if (linked.ok && linked.source === 'canonical' && linked.linkedSession.linkedAtMs !== undefined) {
+    const fork = SessionForkV1Schema.safeParse(record.forkV1);
+    const address = linked.linkedSession;
+    if (fork.success && fork.data.strategy === EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY
+      && address.machineId === machineId && areSameAgentRoutingIdentity(address.agentId, agentId)
+      && address.remoteSessionId === resolveVendorResumeIdFromSessionMetadata(agentId, record)) {
+      return address;
+    }
+  }
   if (Object.hasOwn(record, 'runtimeDescriptorV1')) {
     const descriptor = readRuntimeDescriptorV1FromMetadata(record);
     if (!descriptor || !areSameAgentRoutingIdentity(descriptor.agentId, agentId)) return null;

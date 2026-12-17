@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '../../actions/actionIds.js';
+import { doesExternalActionConsumeRequesterAccountContentV1 } from '../../actions/actionSpecs.js';
 
 import {
   EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1,
@@ -75,6 +77,16 @@ describe('external-session operation action contracts', () => {
         portableActionSchemas[exportName],
       );
     }
+  });
+
+  it('requests the signed caller’s Account content custody for native conversion', () => {
+    const actionId = EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID;
+    const request = { v: 1, idempotencyKey: 'materialize-1', sessionId: claim.sessionId,
+      plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null } as const;
+    expect(doesExternalActionConsumeRequesterAccountContentV1({
+      actionId, input: { request: { ...request, targetAgent: source.qualifiedIdentity.agent } },
+    })).toBe(true);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { request } })).toBe(false);
   });
 
   it('keeps public start intent minimal and prevents callers from supplying daemon-owned generations', () => {

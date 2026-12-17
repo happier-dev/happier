@@ -21,6 +21,7 @@ import {
     type ResolvedExternalSessionSourceProjection,
 } from '@/plugins/projection/registry/externalSessionSources';
 import { resolveConfiguredExternalSessionSourceAtAdmission } from '@/session/external/configuredSourceMaterializer';
+import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import {
     ExternalSessionFollowFailureError,
@@ -71,7 +72,12 @@ export async function resolveExternalSessionSurfaceOps(agentId: ExternalSessions
 export async function resolveExternalSessionSourceSurface(
     agentId: ExternalSessionsAgentId,
     source: ExternalSessionsSource,
-    options: Readonly<{ activeServerDir?: string | null; cloudRead?: ExternalSessionCloudReadScope; recordedNativeSource?: true }> = {},
+    options: Readonly<{
+        activeServerDir?: string | null;
+        cloudRead?: ExternalSessionCloudReadScope;
+        recordedNativeSource?: true;
+        accountSettingsSource?: AgentPluginAccountSettingsSource;
+    }> = {},
 ): Promise<
     | Readonly<{
         ok: true;
@@ -158,6 +164,7 @@ export async function resolveExternalSessionSourceSurface(
         const agent = runtimeRegistryLease.registry.contributes.agentDefinitionsById.get(agentId);
         const configuredSettings = !cloudSource && agent ? await readConfiguredExternalSessionSettings({
             agents: [agent], registry: runtimeRegistryLease.registry, signal: runtimeLease.retirementSignal,
+            ...(options.accountSettingsSource ? { source: options.accountSettingsSource } : {}),
         }) : undefined;
         return Object.freeze({
             ok: true,

@@ -21010,6 +21010,7 @@ const enChatFooter = {
   takeoverImportOnlyTitle: "Import only",
   takeoverImportOnlyDescription: "Copy the history into Happier to read or share it. The agent carries on where it is.",
   takeoverImportOnlyPrimary: "Import into Happier",
+  takeoverNativeImportPrimary: ({ agent }: { agent: string }) => `Import into ${agent}`,
   takeoverFactHistoryStaysWithAgent: "History stays with the agent",
   takeoverFactNeedsMachineOnline: ({ machine }: { machine: string }) => `Needs ${machine} online`,
   takeoverFactFullCopy: "Full copy in Happier",

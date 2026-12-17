@@ -1,6 +1,6 @@
 import { ExternalSessionBackgroundFollowActionInputV1Schema, ExternalSessionCandidateDeleteRequestSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionStatusActionInputV1Schema, ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptReadAfterRequestSchema, type ExternalSessionsCandidatesListRequest } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -51,6 +51,12 @@ function readExternalActionOwnerMetadata(sessionId: string, serverId?: string | 
         ? direct
         : readSessionListRowForServerId(state.sessionListRowsByServerId, address.serverId, sessionId);
     return session ? { serverId: address.serverId, metadata: readSessionOwnerMetadataView(session) } : null;
+}
+
+export function readExternalSessionMaterializeMachine(sessionId: string, serverId?: string | null) {
+    const owner = readExternalActionOwnerMetadata(sessionId, serverId);
+    const machineId = readExternalSessionLink(owner?.metadata)?.machineId;
+    return owner && machineId ? { serverId: owner.serverId, machineId } : null;
 }
 
 export type ExternalSessionBrowseActionOptions = Readonly<{
@@ -147,15 +153,14 @@ export const executeExternalSessionBrowseAction = async (
             return { ok: true, result: await machineExternalSessionCandidateDelete(ExternalSessionCandidateDeleteRequestSchema.parse(input), options) };
         case 'sessions.external.link.ensure':
             return { ok: true, result: await machineExternalSessionLinkEnsure(ExternalSessionLinkEnsureRequestSchema.parse(input), options) };
-        case 'sessions.external.materialize.start': {
+        case EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID: {
             const parsed = ExternalSessionMaterializeActionInputV1Schema.parse(input);
-            const owner = readExternalActionOwnerMetadata(parsed.request.sessionId, context.serverId);
-            const machineId = readExternalSessionLink(owner?.metadata)?.machineId;
-            if (!machineId) return { ok: false, errorCode: 'session_machine_target_unavailable', error: 'Session owner Machine is unavailable' };
-            const response = await machineExternalSessionMaterializeStart({ machineId, ...parsed }, { ...options, serverId: owner?.serverId });
+            const owner = readExternalSessionMaterializeMachine(parsed.request.sessionId, context.serverId);
+            if (!owner) return { ok: false, errorCode: 'session_machine_target_unavailable', error: 'Session owner Machine is unavailable' };
+            const response = await machineExternalSessionMaterializeStart({ machineId: owner.machineId, ...parsed }, { ...options, serverId: owner.serverId });
             // Continue in a new session consumes the owner-only Start receipt in this invocation.
             // The shared Action result retains its stable public reference for every caller.
-            if (response.ok && !signal?.aborted) invocation?.captureMaterializeProgress?.(response.progress);
+            if (response.ok && 'progress' in response && !signal?.aborted) invocation?.captureMaterializeProgress?.(response.progress);
             return { ok: true, result: projectExternalSessionMaterializeActionResultV1(response, parsed.request.sessionId) };
         }
         case 'sessions.external.operation.status.get':

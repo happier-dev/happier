@@ -1,6 +1,7 @@
 import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import { createSessionAttachFile } from '../sessionAttachFile';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
+import type { HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -1233,7 +1234,7 @@ export async function startDaemonSessionControlRuntime(
     ) => Promise<CurrentMachineExecutionOriginContext | null>;
     /** Current exact external-session RPC executor; it may change after machine sync. */
     resolveExternalSessionHostAction?: () =>
-      | ActionExecutorDeps['hostExternalSessionAction']
+      | HostExternalSessionActionHandler
       | undefined;
     /** Current registered finite installation, resolved at the same exact-target request boundary. */
     resolveProjectAction?: () => ActionExecutorDeps['projectAction'];
@@ -12745,6 +12746,7 @@ export async function startDaemonSessionControlRuntime(
             serverHttpBaseUrl,
             token: credentials.token,
             credentials,
+            requesterRuntime,
             // A requester's mode was admitted with its bootstrap; the daemon's own Account reads its currentness.
             readAccountEncryptionMode: async signal => requesterRuntime?.bootstrap.accountEncryptionMode
               ?? (await readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token,

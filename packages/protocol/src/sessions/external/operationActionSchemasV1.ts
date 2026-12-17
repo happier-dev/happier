@@ -1,6 +1,7 @@
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 
 import { SessionIdSchema } from '../idsV1.js';
@@ -26,6 +27,7 @@ const ExternalSessionMaterializeStartIntentRequestV1Schema = lazyZodSchema(() =>
   plan: z.literal('materialize'),
   targetStorageMode: z.literal('external-linked'),
   targetRuntimeMode: z.null(),
+  targetAgent: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
 }));
 
 /**
@@ -47,6 +49,7 @@ const ExternalSessionMaterializeActionIntentRequestV1Schema = lazyZodSchema(() =
   plan: z.literal('materialize'),
   targetStorageMode: z.literal('external-linked'),
   targetRuntimeMode: z.null(),
+  targetAgent: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
 }));
 
 export const ExternalSessionMaterializeActionInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -181,6 +184,8 @@ export const ExternalSessionOperationActionErrorCodeV1Schema = lazyZodSchema(() 
   'read_failed',
   'JSONL_RECORD_TOO_LARGE',
   'required_items_failed',
+  'native_import_no_identity',
+  'native_import_source_not_detected',
   'internal_error',
 ]));
 export type ExternalSessionOperationActionErrorCodeV1 = z.infer<
@@ -210,6 +215,26 @@ export type ExternalSessionOperationActionResponseV1 = z.infer<
   typeof ExternalSessionOperationActionResponseV1Schema
 >;
 
+export const ExternalSessionNativeImportSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  conversion: z.strictObject({
+    sessionId: asProtocolZod(SessionIdSchema),
+    alreadyImported: z.boolean(),
+  }),
+}));
+
+export const ExternalSessionNativeImportResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  ExternalSessionNativeImportSuccessV1Schema,
+  z.strictObject({ ok: z.literal(false), error: ExternalSessionOperationActionErrorV1Schema }),
+]));
+export type ExternalSessionNativeImportResponseV1 = z.infer<typeof ExternalSessionNativeImportResponseV1Schema>;
+
+export const ExternalSessionMaterializeStartResponseV1Schema = lazyZodSchema(() => z.union([
+  ExternalSessionOperationActionResponseV1Schema,
+  ExternalSessionNativeImportSuccessV1Schema,
+]));
+export type ExternalSessionMaterializeStartResponseV1 = z.infer<typeof ExternalSessionMaterializeStartResponseV1Schema>;
+
 /**
  * Plugin-facing materialize admission result.
  *
@@ -221,11 +246,12 @@ export type ExternalSessionOperationActionResponseV1 = z.infer<
  * shared presentation result below.
  */
 export const ExternalSessionMaterializeActionResultV1Schema =
-  lazyZodSchema(() => z.discriminatedUnion('ok', [
+  lazyZodSchema(() => z.union([
     z.strictObject({
       ok: z.literal(true),
       operation: ExternalSessionOperationReferenceV1Schema,
     }),
+    ExternalSessionNativeImportSuccessV1Schema,
     z.strictObject({
       ok: z.literal(false),
       error: ExternalSessionOperationActionErrorV1Schema,
@@ -311,6 +337,7 @@ export function projectExternalSessionMaterializeActionResultV1(
   if (projected.success) {
     if (
       projected.data.ok
+      && 'operation' in projected.data
       && projected.data.operation.sessionId !== sessionId
     ) {
       throw new Error('external_session_operation_session_mismatch');

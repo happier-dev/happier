@@ -75,6 +75,17 @@ describe('External session takeover sheet', () => {
         expect(onResolve).toHaveBeenCalledWith({ action: 'import' });
     });
 
+    it('submits the chosen engine through the existing Import choice', async () => {
+        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const { screen, onResolve } = await renderSheet({
+            canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true,
+            nativeImportTargets: [{ agent, title: 'Codex' }],
+        });
+        await screen.pressByTestIdAsync('external-session-import-target:happier.agent.codex/codex');
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).toHaveBeenCalledWith({ action: 'import', targetAgent: agent });
+    });
+
     it('preserves a selected absolute POSIX target directory byte-for-byte', async () => {
         const { screen, onResolve } = await renderSheet({ canTakeOverPersist: false, target: { ...target, initialDirectory: '/work/repo ' } });
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');

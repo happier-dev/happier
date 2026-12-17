@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import type { ManagedServiceHandle } from '@happier-dev/plugin-sdk/managed-services';
 import { KILO_PLUGIN } from '../../manifest.js';
 
 const roots: string[] = [];
@@ -45,6 +46,79 @@ async function registeredReader(root: string) {
 }
 
 describe('registered Kilo 7.8.40 SQLite history', () => {
+  it.each([
+    { localId: 'claude', format: 'claude', name: 'selected.jsonl', row: { type: 'user', message: { role: 'user', content: 'Synthetic import' } } },
+    { localId: 'codex', format: 'codex', name: 'rollout-selected.jsonl', row: { type: 'session_meta', payload: { id: '98ce73fd-3bc1-44d8-8d35-f6735db88ffb' } } },
+  ])('imports the exact $format input and reopens the vendor receipt through the registered reader', async (source) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-kilo-import-'));
+    roots.push(root);
+    const checkout = join(root, 'checkout');
+    await mkdir(checkout);
+    const file = join(checkout, source.name);
+    await writeFile(file, JSON.stringify(source.row) + '\n');
+    const remoteSessionId = '98ce73fd-3bc1-44d8-8d35-f6735db88ffb';
+    const databasePath = join(root, 'kilo.db');
+    const { reader, request } = await registeredReader(root);
+    let importedId = '';
+    // Simulate only the vendor HTTP/process boundary. The import receives the
+    // exact response and the real Kilo reader opens the database it produced.
+    const handler = {
+      async request(call: Parameters<ManagedServiceHandle['request']>[0]) {
+        const url = new URL(call.pathAndQuery, 'http://fixture.invalid');
+        const body = JSON.parse(new TextDecoder().decode(call.body as Uint8Array));
+        expect(body).toMatchObject({ cwd: checkout, formats: [source.format] });
+        let payload;
+        if (url.pathname === '/kilocode/migrate/sessions/discover') {
+          expect(writeAdmitted).toBe(false);
+          payload = { sessions: [{ id: remoteSessionId, format: source.format, path: file }] };
+        } else {
+          expect(url.pathname).toBe('/kilocode/migrate/sessions');
+          expect(writeAdmitted).toBe(true);
+          expect(body.ids).toEqual([remoteSessionId]);
+          const db = openSqliteDatabaseSync(databasePath);
+          try {
+            db.exec(await readFile(new URL('./__fixtures__/kilo-sqlite-7.8.40-initial.sql', import.meta.url), 'utf8'));
+            importedId = String(db.prepare('SELECT id FROM session').get()?.id);
+          } finally {
+            db.close();
+          }
+          payload = { sessions: [{ id: remoteSessionId, format: source.format, sessionID: importedId, skipped: false }] };
+        }
+        const response = Response.json(payload);
+        return { ok: response.ok, status: response.status, statusText: response.statusText,
+          headers: Object.fromEntries(response.headers), body: response.body };
+      },
+      async waitUntilHealthy() {},
+      async dispose() {},
+    } as ManagedServiceHandle;
+
+    let writeAdmitted = false;
+    const imported = await reader.nativeImport?.importSession({
+      async beforeWrite() { writeAdmitted = true; },
+      signal: request.signal, checkout, targetSource: request.source, exec: request.exec,
+      sourceAgent: { pluginId: `happier.agent.${source.localId}`, localId: source.localId },
+      nativeSource: { path: file, remoteSessionId },
+      managedServices: { async supervise(spec) {
+        expect(spec.mode).toMatchObject({ kind: 'spawn', launch: { env: { KILO_DB: databasePath } } });
+        return handler;
+      } },
+    });
+    expect(imported, 'the Kilo native receipt must retain its database for Link').toMatchObject({
+      ok: true,
+      value: { remoteSessionId: importedId, source: { kind: 'kiloStorage', storageRoot: root, databasePath } },
+    });
+    expect(importedId).not.toBe(remoteSessionId);
+    if (!imported?.ok) throw new Error('Expected the Kilo import receipt');
+    const retained = { ...request, recordedNativeSource: true as const };
+    const linked = await reader.resolveLinkedIdentity({ ...retained, ...imported.value });
+    if (!linked.ok) throw new Error(`Could not reopen the imported session: ${linked.code}`);
+    const page = await reader.pageTranscript({ ...retained, ...linked.value, direction: 'older' });
+    expect(page).toMatchObject({ ok: true, value: { items: [
+      { raw: { role: 'user' } }, { raw: { role: 'agent', content: { data: { message: 'Reader capture reply 1.' } } } },
+    ] } });
+    expect(await readFile(file, 'utf8')).toBe(JSON.stringify(source.row) + '\n');
+  });
+
   it('browses and imports a real session, then reads the continuation from the live WAL', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-kilo-sqlite-'));
     roots.push(root);

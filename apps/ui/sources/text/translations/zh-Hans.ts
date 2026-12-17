@@ -17887,6 +17887,7 @@ settingsSession: {
     takeoverImportOnlyTitle: "仅导入",
     takeoverImportOnlyDescription: "将历史复制到 Happier 以阅读或分享。代理在原处继续。",
     takeoverImportOnlyPrimary: "导入到 Happier",
+    takeoverNativeImportPrimary: ({ agent }: { agent: string }) => `导入到 ${agent}`,
     takeoverFactHistoryStaysWithAgent: "历史保留在代理中",
     takeoverFactNeedsMachineOnline: ({ machine }: { machine: string }) => `需要 ${machine} 在线`,
     takeoverFactFullCopy: "在 Happier 中完整复制",

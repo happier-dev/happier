@@ -3,10 +3,16 @@ import { mkdir, opendir, readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { ExternalSessionRefSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
+import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 
 import { decideExternalSessionOperationUpdateV1, externalSessionOperationRetainsDiscardRecoveryV1, isExternalSessionOperationTerminalStatusV1, ExternalSessionOperationAuthorIntentV1Schema, ExternalSessionOperationRecordV1Schema, ExternalSessionOperationSharedPresentationV1Schema, projectExternalSessionOperationProgressV1, projectExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import {
   ExternalSessionOperationReferenceV1Schema,
+  ExternalSessionNativeImportSuccessV1Schema,
+  ExternalSessionOperationActionErrorV1Schema,
+  type ExternalSessionNativeImportResponseV1,
   type ExternalSessionOperationActionResultV1,
 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import type { ExternalSessionOperationReferenceV1, ExternalSessionOperationAuthorIntentV1, ExternalSessionOperationRecordV1, ExternalSessionOperationSemanticRequestV1, ExternalSessionOperationSharedPresentationV1, ExternalSessionMaterializeStartInputV1, ExternalSessionTakeoverStartInputV1, ExternalSessionOperationUpdateDecisionV1 } from '@happier-dev/protocol';
@@ -16,6 +22,7 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { logger } from '@/ui/logger';
+import { logExternalSessionsInternalError, logExternalSessionsNativeImportRefusal, type NativeImportVendorFailureCode } from './responseErrors';
 
 export type ExternalSessionOperationRecordReadFailureReason =
   | 'malformed_json'
@@ -119,6 +126,7 @@ export type ExternalSessionOperationAccountScope = Readonly<{
 export type ExternalSessionOperationAccountAdmission = Readonly<{
   credentials: StoredCredentials;
   accountScope?: ExternalSessionOperationAccountScope;
+  nativeImportSettings?: import('@/plugins/runtime/agentPluginSettings').AgentPluginAccountSettingsSource | null;
 }>;
 
 function accountDirectoryName(subject: string): string {
@@ -474,6 +482,134 @@ export async function withExternalSessionOperationSessionAdmissionLock<T>(
     pollIntervalMs: 5,
     errorCode: 'external_session_operation_session_admission_lock_timeout',
   }, operation);
+}
+
+const NativeImportIdentitySchema = z.strictObject({
+  source: ExternalSessionsSourceSchema,
+  checkout: z.string(),
+  remoteSessionId: ExternalSessionRefSchema.shape.remoteSessionId,
+  linkData: PluginAgentExternalSessionLinkDataSchema,
+});
+type NativeImportIdentity = z.infer<typeof NativeImportIdentitySchema>;
+
+const NativeImportAttemptSchema = z.strictObject({
+  v: z.literal(1),
+  sourceSessionId: z.string(),
+  targetAgentKey: z.string(),
+  state: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('submitted') }),
+    z.strictObject({ kind: z.literal('imported'), identity: NativeImportIdentitySchema }),
+    z.strictObject({ kind: z.literal('settled'), result: z.union([
+      ExternalSessionNativeImportSuccessV1Schema,
+      z.strictObject({ ok: z.literal(false), error: ExternalSessionOperationActionErrorV1Schema }),
+    ]) }),
+  ]),
+});
+type NativeImportAttempt = z.infer<typeof NativeImportAttemptSchema>;
+
+const activeNativeImports = new Map<string, Readonly<{
+  sourceSessionId: string;
+  targetAgentKey: string;
+  task: Promise<ExternalSessionNativeImportResponseV1>;
+}>>();
+
+/** The import operation owner retains the exact vendor write before asking Link to publish it. */
+export async function runExternalSessionNativeImportAttempt(params: Readonly<{
+  accountScope: ExternalSessionOperationAccountScope;
+  idempotencyKey: string;
+  sourceSessionId: string;
+  targetAgent: PluginContributionIdentityV1;
+  importSession(beforeVendorWrite: () => Promise<void>): Promise<Readonly<{ ok: true; value: NativeImportIdentity }>
+    | (Extract<ExternalSessionNativeImportResponseV1, { ok: false }> & Readonly<{
+      writeEffect?: 'none';
+      vendorCode?: NativeImportVendorFailureCode;
+    }>)>;
+  ensureLink(identity: NativeImportIdentity): Promise<Extract<ExternalSessionNativeImportResponseV1, { ok: true }>['conversion']>;
+}>): Promise<ExternalSessionNativeImportResponseV1> {
+  const { accountScope, idempotencyKey, sourceSessionId, targetAgent } = params;
+  const targetAgentKey = buildQualifiedPluginContributionKey(targetAgent);
+  const storageDir = join(accountPartitionDirectory(accountScope), 'native-import');
+  const key = createHash('sha256').update(idempotencyKey, 'utf8').digest('hex');
+  const path = join(storageDir, `${key}.json`);
+  // The target may have created a journal even when its process loses the reply.
+  const interrupted = { ok: false, error: {
+    code: 'reconciliation_required', message: 'The native import may have already created a session. Check the target engine before starting a new import.',
+  } } satisfies ExternalSessionNativeImportResponseV1;
+  const { task } = await withExternalSessionOperationSessionAdmissionLock(
+    accountScope.activeServerDir, `native-import:${idempotencyKey}`, async () => {
+      const serialized = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      const previous = serialized === null ? null : NativeImportAttemptSchema.parse(JSON.parse(serialized));
+      const running = activeNativeImports.get(path);
+      const admitted = previous ?? running;
+      if (admitted && (admitted.sourceSessionId !== sourceSessionId || admitted.targetAgentKey !== targetAgentKey)) {
+        return { task: Promise.resolve({ ok: false, error: {
+          code: 'operation_conflict', message: 'The Import request changed.',
+        } } satisfies ExternalSessionNativeImportResponseV1) };
+      }
+      if (running) return { task: running.task };
+      if (previous?.state.kind === 'settled') return { task: Promise.resolve(previous.state.result) };
+      if (previous?.state.kind === 'submitted') {
+        // Oh My Pi assigns a fresh ID on every write. After an interrupted
+        // write with no receipt, asking the vendor again can make a duplicate.
+        return { task: Promise.resolve(interrupted) };
+      }
+      const save = async (state: NativeImportAttempt['state']) => {
+        await writeJsonAtomic(path, { v: 1, sourceSessionId, targetAgentKey, state } satisfies NativeImportAttempt);
+      };
+      const work = (async (): Promise<ExternalSessionNativeImportResponseV1> => {
+        let writeSubmitted = false;
+        let native: Awaited<ReturnType<typeof params.importSession>>;
+        try {
+          native = previous?.state.kind === 'imported'
+            ? { ok: true, value: previous.state.identity }
+            : await params.importSession(async () => {
+              await mkdir(storageDir, { recursive: true, mode: 0o700 });
+              await save({ kind: 'submitted' });
+              writeSubmitted = true;
+            });
+        } catch (error) {
+          if (!writeSubmitted) throw error;
+          logExternalSessionsInternalError('native_import.vendor_write', error);
+          return interrupted;
+        }
+        if (!native.ok) {
+          const { writeEffect, vendorCode, ...result } = native;
+          if (writeSubmitted) {
+            if (writeEffect !== 'none') {
+              logExternalSessionsNativeImportRefusal(vendorCode);
+              return interrupted;
+            }
+            await save({ kind: 'settled', result }).catch(error => {
+              logExternalSessionsInternalError('native_import.no_write_receipt_save', error);
+            });
+          }
+          return result;
+        }
+        if (!previous) {
+          try {
+            await save({ kind: 'imported', identity: native.value });
+          } catch (error) {
+            logExternalSessionsInternalError('native_import.receipt_save', error);
+            return interrupted;
+          }
+        }
+        const result = { ok: true, conversion: await params.ensureLink(native.value) } as const;
+        await save({ kind: 'settled', result }).catch(error => {
+          logExternalSessionsInternalError('native_import.link_receipt_save', error);
+        });
+        return result;
+      })().finally(() => activeNativeImports.delete(path));
+      // Link can reject before the admission lock finishes releasing. Observe the
+      // rejection now and return the original task to every caller.
+      void work.catch(() => {});
+      activeNativeImports.set(path, { sourceSessionId, targetAgentKey, task: work });
+      return { task: work };
+    }, accountScope,
+  );
+  return await task;
 }
 
 function inventoryAdmissionLockPath(activeServerDir: string): string {

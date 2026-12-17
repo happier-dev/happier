@@ -1,5 +1,9 @@
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { describe, expect, it } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 
 import {
     PluginContributesV2Schema,
@@ -41,7 +45,7 @@ describe('buildPluginProjectionV2 external sessions', () => {
             }] });
     });
 
-    it('preserves the closed configured-path override instance in the canonical projection', () => {
+    it('preserves the configured-path override and only advertises native Import to readers that opt in', async () => {
         const definition = PluginContributesV2Schema.parse({
             agents: [{
                 id: 'acme-agent',
@@ -60,6 +64,7 @@ describe('buildPluginProjectionV2 external sessions', () => {
                     externalSession: {
                         sources: [{
                             sourceKind: 'acmeArchive',
+                            nativeImportFrom: [{ agent: { pluginId: 'happier.agent.claude', localId: 'claude' }, sourceKind: 'claudeConfig' }],
                             schema: {
                                 fields: [
                                     { name: 'kind', kind: 'literal', value: 'acmeArchive' },
@@ -105,10 +110,21 @@ describe('buildPluginProjectionV2 external sessions', () => {
             }],
         } satisfies ResolvedContributionRegistry;
 
-        const projection = buildPluginProjectionV2({ registry, generation: 17 });
-
-        expect(projection.agentsById['acme-agent']?.externalSessions?.sources)
-            .toEqual(definition.surfaces?.externalSession?.sources);
-        expect(PluginProjectionV2Schema.safeParse(projection).success).toBe(true);
+        const handlers = new Map<string, RpcHandler>();
+        registerDaemonContributionRegistryProjectionHandler({
+            registerHandler(method, handler) { handlers.set(method, handler); },
+        }, { resolveRegistry: async () => registry, resolveGeneration: async () => 17 });
+        const describe = handlers.get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+        if (!describe) throw new Error('Describe RPC is unavailable');
+        const base = { machineId: 'fixture-machine', selection: 'agents' };
+        const read = async (input: unknown) => {
+            const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse(await describe(input));
+            return response.projection.agentsById['acme-agent']?.externalSessions?.sources;
+        };
+        const released = await read(base);
+        expect(released?.[0]).toMatchObject({ instances: [{ kind: 'default' }, { kind: 'agentSettingOverride' }] });
+        expect(released?.[0]).not.toHaveProperty('nativeImportFrom');
+        expect(await read({ ...base, externalSessionNativeImport: true })).toEqual(definition.surfaces?.externalSession?.sources);
+        expect(await read(base)).toEqual(released);
     });
 });

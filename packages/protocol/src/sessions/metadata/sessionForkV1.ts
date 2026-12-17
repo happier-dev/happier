@@ -10,6 +10,9 @@ const OptionalRequestIdSchema = lazyZodSchema(() => z.nullable(z.string().check(
 /** Creation lineage is retained, but this fork starts a new transcript with an unsent prompt. */
 export const FIRST_PROMPT_FORK_STRATEGY = 'first_prompt';
 
+/** The native destination already owns the imported transcript. */
+export const EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY = 'external_native_import';
+
 /** One lineage shape for owner storage, stored reads and display projections. */
 export const SessionForkV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

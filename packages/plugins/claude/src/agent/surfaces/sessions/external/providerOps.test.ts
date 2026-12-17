@@ -211,6 +211,27 @@ describe('Claude native External Sessions contribution', () => {
         expect((await stat(sibling)).mtimeMs).toBe(siblingStats.mtimeMs);
     });
 
+    it('resolves the primary native import file only for the linked Claude project', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'claude-native-import-'));
+        roots.push(configDir);
+        const remoteSessionId = 'same-id';
+        const primary = await createTranscript({ configDir, projectId: 'linked', remoteSessionId, title: 'selected transcript' });
+        await createTranscript({ configDir, projectId: 'other', remoteSessionId, title: 'conflicting transcript' });
+        const contribution = createClaudeExternalSessionsContribution({ env: { HOME: configDir } });
+        const resolveSource = contribution.resolveNativeImportSource;
+        if (!resolveSource) throw new Error('Claude native import source is unavailable');
+        const source = { kind: 'claudeConfig', configDir };
+        const request = { ...invocation(), source, remoteSessionId, linkData: { projectId: 'linked' } };
+
+        await expect(resolveSource(request)).resolves.toEqual({
+            ok: true, value: { path: await realpath(primary), remoteSessionId },
+        });
+        await expect(resolveSource({ ...request, linkData: {} })).resolves.toMatchObject({ ok: false, code: 'invalid_request' });
+        await expect(resolveSource({ ...request, source: { ...source, projectId: 'other' } })).resolves.toMatchObject({ ok: false, code: 'invalid_request' });
+        await expect(resolveSource({ ...request, linkData: { projectId: 'absent' } })).resolves.toMatchObject({ ok: false, code: 'candidate_not_found' });
+        await expect(resolveSource({ ...request, signal: AbortSignal.abort() })).resolves.toMatchObject({ ok: false, code: 'cancelled' });
+    });
+
     it.skipIf(process.platform === 'win32')('does not touch a symlink substituted after authorizing a Claude transcript', async () => {
         const configDir = await realpath(await mkdtemp(join(tmpdir(), 'claude-keep-race-')));
         roots.push(configDir);
@@ -353,6 +374,7 @@ describe('Claude native External Sessions contribution', () => {
             'readAfterTranscript',
             'resolveLinkIdentity',
             'resolveLinkedIdentity',
+            'resolveNativeImportSource',
             'resolveSource',
         ]);
 

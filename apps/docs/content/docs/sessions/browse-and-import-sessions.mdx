@@ -78,6 +78,22 @@ When the Agent and session support safe takeover, use **Import and take over** w
 
 This is the best option when the session is no longer just something you want to observe—you want it to become part of your regular Happier workflow.
 
+### Import into another Agent
+
+In 0.3 development builds, open a saved conversation from **External sessions** on the Machine that holds it. Open **Import** and choose the destination Agent. Happier opens a new linked Session backed by that Agent's native store on the same Machine. The original conversation remains available in its original Agent.
+
+| Saved conversation | Import destinations |
+| --- | --- |
+| Claude Code | Codex, Kilo, Oh My Pi |
+| Codex | Kilo |
+| Cursor local history | Codex |
+
+The destination appears only when the Machine advertises support for the saved conversation's source. Native import is available to the Account that owns the Machine. Keep the Machine connected and make the conversation's checkout available there while the Agent imports it.
+
+If Happier cannot link the result, return to **Import** and choose the same Agent to resume that request. After a successful import, choosing that Agent again starts a new request. If Happier asks you to review an uncertain import, check the destination Agent first. Choose **Import again** only if it did not create a session. The confirmation applies on the device where you started the import. Starting an import independently on another device can create a second session in Agents such as Oh My Pi.
+
+If Happier reports that the import created no new session, check Codex for an existing copy of that conversation.
+
 ## A practical decision rule
 
 Use **Direct** when:

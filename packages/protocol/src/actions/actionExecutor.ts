@@ -5743,6 +5743,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           actionId,
           input: parsed.data,
           pluginId: pluginCaller.pluginId,
+          context: ctx,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
       }

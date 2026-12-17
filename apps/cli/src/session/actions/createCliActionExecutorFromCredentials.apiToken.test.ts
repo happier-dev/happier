@@ -29,7 +29,7 @@ import {
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
-import { REVIEW_HUMAN_ACTION_IDS_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, REVIEW_HUMAN_ACTION_IDS_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -816,6 +816,36 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     )).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
     expect(patRequests.map(url => url.pathname)).toEqual(['/v1/actions/plugins.install']);
   });
+
+  it.each([undefined, { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' }])(
+    'keeps untargeted CLI external materialize on signed Machine ingress for %j',
+    async targetAgent => {
+      const actionId = EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID;
+      const result = { ok: false, error: { code: 'operation_conflict', message: 'Fixture daemon holds the admitted import' } };
+      await withPublishedAccountDaemon(async ({ credentials, serverId, serverApiUrl, daemonTarget }) => {
+        const serverIdentityId = 'srv_home';
+        const input = { request: {
+          v: 1, sessionId: exactSessionId, idempotencyKey: 'untargeted-materialize', plan: 'materialize',
+          targetStorageMode: 'external-linked', targetRuntimeMode: null, ...(targetAgent ? { targetAgent } : {}),
+        } };
+        const receive = vi.fn(async () => ({ ok: true as const, result }));
+        installSignedMachineHomeFixture({ actionId, serverIdentityId, target: daemonTarget,
+          execute: async envelope => {
+            expect(envelope.input).toEqual(input);
+            return await receive();
+          },
+        });
+        const executor = createCliActionExecutorFromCredentials({
+          credentials, externalActionClient: true, serverId, serverApiUrl, serverIdentityId,
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({}),
+            getAccountSettings: () => accountSettingsParse({}) },
+        });
+        await expect(executor.execute(actionId, input, { surface: 'cli', authority: 'present_user' }))
+          .resolves.toEqual({ ok: true, result });
+        expect(receive).toHaveBeenCalledOnce();
+      });
+    },
+  );
 
   it('uses the fixed-Home daemon for Machine inventory until its publication is withdrawn', async () => {
     daemonPost.mockResolvedValue({

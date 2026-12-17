@@ -19,6 +19,11 @@ import { CURSOR_IO_CONCURRENCY } from './source.js';
  */
 export type CursorConversationSource = 'cli' | 'app';
 export const CURSOR_CLI_SOURCE: CursorConversationSource = 'cli';
+export const CURSOR_CLI_LINK_DATA = { cursorSource: CURSOR_CLI_SOURCE } as const;
+export const CURSOR_CLI_NATIVE_IMPORT_EXCLUSION = {
+  key: 'cursorSource',
+  value: CURSOR_CLI_LINK_DATA.cursorSource,
+} as const;
 
 /**
  * Cursor CLI chat store, observed in CLI 2026.11.05-86047df (undocumented and

@@ -37,13 +37,15 @@ export async function buildProjectionDescribeRequest(machineId: string, opts?: R
             ? { machineId, selection: 'machineRecipes',
                 ...(opts.recipeRefs === undefined ? {} : { recipeRefs: opts.recipeRefs }) }
             : opts?.selection === 'agents' || opts?.selection === 'connectedAccountAdmission'
-                ? { machineId, selection: opts.selection }
+                ? { machineId, selection: opts.selection,
+                    ...(opts.selection === 'agents' ? { externalSessionNativeImport: true } : {}) }
             : opts?.selection === 'mountedActions'
                 ? { machineId, selection: opts.selection, locale: opts.locale ?? getPreferredLanguage(), callers: opts.callers, actions: opts.actions }
                 : { ...await readProjectionClientContext(machineId, opts?.locale),
                     deferredSections: true as const,
                     sectionBindingOverlay: true as const,
                     supportedEventObservationBindingVersions: [1],
+                    externalSessionNativeImport: true,
                     ...(opts?.knownProjection ? { knownProjectionDigest: opts.knownProjection.projectionDigest } : {}) },
     );
 }

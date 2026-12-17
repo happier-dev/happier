@@ -369,6 +369,8 @@ export const DaemonContributionRegistryProjectionDescribeRequestSchema = lazyZod
     ...DaemonContributionRegistryProjectionClientContextV1Shape,
     /** Explicit offer: old Event readers must never receive an unknown authority-bearing binding. */
     supportedEventObservationBindingVersions: z.optional(z.array(z.literal(1))),
+    /** Old strict Agent readers receive the released source declaration shape. */
+    externalSessionNativeImport: z.optional(z.literal(true)),
     /** Older daemons ignore this hint and return the full projection with the same Event bindings. */
     automationEventsOnly: z.optional(z.literal(true)),
     /** Safely ignorable by older daemons: an unmatched witness returns the full response. */

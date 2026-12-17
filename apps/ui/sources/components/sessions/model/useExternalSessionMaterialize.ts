@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
@@ -8,7 +9,10 @@ import {
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { openNativeImportAttempt } from '@/sync/domains/session/external/nativeImportAttempt';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import type { ExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { startUiExternalSessionMaterialization } from '@/sync/ops/actions/externalSessionOperationUiAction';
@@ -24,14 +28,25 @@ type UseExternalSessionMaterializeParams = Readonly<{
         >;
 }>;
 
+type NativeImportSelection = Readonly<{
+    targetAgent: PluginContributionIdentityV1;
+    openSession(sessionId: string): void;
+}>;
+
 export type UseExternalSessionMaterializeResult = Readonly<{
     materializeInFlight: boolean;
     /**
      * Resolves to the operation the daemon started or converged on, so a caller can follow that exact
      * operation to settlement; `null` when nothing was started (every refusal is already shown).
      */
-    requestMaterialize: () => Promise<ExternalSessionOperationProgressV1 | null>;
+    requestMaterialize: (nativeImport?: NativeImportSelection) => Promise<ExternalSessionOperationProgressV1 | null>;
 }>;
+
+async function resolveNativeImportAccount(serverId: string | null): Promise<ServerAccountScopeLifetime | null> {
+    if (!serverId) return captureActiveServerAccountScopeLifetime();
+    const resolution = await resolveServerCredentialAccountScope(serverId);
+    return resolution.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(resolution) : null;
+}
 
 export function useExternalSessionMaterialize(
     params: UseExternalSessionMaterializeParams,
@@ -93,7 +108,7 @@ export function useExternalSessionMaterialize(
         };
     }, [materializeScopeKey, params.externalSessionRuntime.sessionServerId, presentation]);
 
-    const requestMaterialize = React.useCallback((): Promise<ExternalSessionOperationProgressV1 | null> => {
+    const requestMaterialize = React.useCallback((nativeImport?: NativeImportSelection): Promise<ExternalSessionOperationProgressV1 | null> => {
         const signal = requestControllerRef.current?.signal;
         if (!mountedRef.current || !signal || signal.aborted) return Promise.resolve(null);
         if (requestPromiseRef.current) {
@@ -110,11 +125,13 @@ export function useExternalSessionMaterialize(
 
         const requestGeneration = generationRef.current;
         const accountCurrentness = captureActiveServerAccountScopeCurrentness();
+        let nativeAccount: ServerAccountScopeLifetime | null = null;
         const isRequestCurrent = () => (
             mountedRef.current
             && !signal.aborted
             && generationRef.current === requestGeneration
             && accountCurrentness.isCurrent()
+            && (nativeAccount === null || nativeAccount.isCurrent())
         );
         let requestPromise: Promise<ExternalSessionOperationProgressV1 | null> | null = null;
         requestPromise = (async () => {
@@ -123,12 +140,35 @@ export function useExternalSessionMaterialize(
                 if (!isRequestCurrent()) {
                     return null;
                 }
-                idempotencyKeyRef.current ??= randomUUID();
+                let attempt: ReturnType<typeof openNativeImportAttempt> | undefined;
+                if (nativeImport) {
+                    nativeAccount = await resolveNativeImportAccount(params.externalSessionRuntime.sessionServerId);
+                    if (!isRequestCurrent()) return null;
+                    if (!nativeAccount) {
+                        Modal.alert(t('common.error'), t('externalSessions.operationActionErrorUnavailable'));
+                        return null;
+                    }
+                    attempt = openNativeImportAttempt(
+                        nativeAccount.scope, materializeScopeKey, buildQualifiedPluginContributionKey(nativeImport.targetAgent),
+                    );
+                    if (attempt.requiresConfirmation) {
+                        const confirmed = await Modal.confirm(
+                            t('externalSessions.operationStatusNeedsReview'),
+                            t('externalSessions.nativeImportReconciliationBody'),
+                            { cancelText: t('common.cancel'), confirmText: t('externalSessions.nativeImportConfirmAgain') },
+                        );
+                        if (!confirmed || !isRequestCurrent()) return null;
+                    }
+                }
+                const idempotencyKey = attempt ? attempt.start() : (idempotencyKeyRef.current ??= randomUUID());
+                if (idempotencyKey === null) return null;
                 const receipt: { progress?: ExternalSessionOperationProgressV1 } = {};
                 const result = await startUiExternalSessionMaterialization({
                     sessionId: normalizedSessionId,
-                    idempotencyKey: idempotencyKeyRef.current,
-                    serverId: params.externalSessionRuntime.sessionServerId,
+                    idempotencyKey,
+                    ...(nativeImport ? { targetAgent: nativeImport.targetAgent } : {}),
+                    serverId: nativeAccount?.scope.serverId ?? params.externalSessionRuntime.sessionServerId,
+                    expectedAccountId: nativeAccount?.scope.accountId,
                     signal,
                     captureProgress: progress => { receipt.progress = progress; },
                 });
@@ -136,10 +176,19 @@ export function useExternalSessionMaterialize(
                     return null;
                 }
                 if (!result.ok) {
-                    Modal.alert(
-                        t('common.error'),
-                        t(presentExternalSessionOperationActionError(result.error.code)),
-                    );
+                    const { code } = result.error;
+                    if (attempt && code === 'reconciliation_required') {
+                        attempt.receive(idempotencyKey, code);
+                        Modal.alert(t('externalSessions.operationStatusNeedsReview'), t('externalSessions.nativeImportReconciliationBody'));
+                    } else {
+                        if (code === 'native_import_no_identity') attempt?.receive(idempotencyKey, 'finished');
+                        Modal.alert(t('common.error'), t(presentExternalSessionOperationActionError(code)));
+                    }
+                    return null;
+                }
+                if ('conversion' in result && nativeImport) {
+                    attempt?.receive(idempotencyKey, 'finished');
+                    nativeImport.openSession(result.conversion.sessionId);
                     return null;
                 }
                 if (!receipt.progress) {
@@ -169,6 +218,7 @@ export function useExternalSessionMaterialize(
         requestPromiseRef.current = requestPromise;
         return requestPromise;
     }, [
+        materializeScopeKey,
         normalizedSessionId,
         params.externalSessionRuntime,
         params.hasWriteAccess,

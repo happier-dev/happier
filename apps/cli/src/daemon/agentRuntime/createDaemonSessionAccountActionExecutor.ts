@@ -36,7 +36,8 @@ import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protoc
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { bindCallerInput } from '@happier-dev/protocol/actions/executor/callerInput';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
@@ -125,6 +126,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   serverHttpBaseUrl: string;
   token: string;
   credentials?: StoredCredentials;
+  requesterRuntime?: Pick<RequesterSessionRuntimeContext, 'bootstrap' | 'readAccountSettingsSnapshot'> | null;
   /** The admitted Account encryption mode of `credentials`; opens the admitted Session's owner metadata once. */
   readAccountEncryptionMode?: (signal?: AbortSignal) => Promise<import('@happier-dev/protocol').AccountEncryptionCurrentnessResponse['mode']>;
   /** Existing observation of this daemon's bound Home, distinct from its local profile. */
@@ -153,9 +155,12 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     verifyMachineAdmissionCurrent?: ActionExecutorContext['verifyMachineAdmissionCurrent'];
   }> | ActionExecuteFailure | null | undefined>;
 }>) {
-  const actionSettingsProvider = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => createActionSettingsProvider({
-    scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
-  }));
+  const requester = params.requesterRuntime;
+  const actionSettingsProvider = requester
+    ? createSnapshotActionSettingsProvider(() => requester.readAccountSettingsSnapshot(), requester.bootstrap.savedSecretOperationContext)
+    : runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => createActionSettingsProvider({
+        scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
+      }));
   const execute = (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string): Promise<ActionExecuteResult> => {
     const run = () => executeOperation(operation, authority, observationSetup, targetMachineId);
     return operation.actionId === ACTION_INVOKE_ACTION_ID_V1
@@ -644,11 +649,16 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       const accountSettingsVersion = external.accountSettingsVersion;
       if (!credentials) return refuse('external_authorization_preparation_failed');
       try {
-        await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => refreshAccountSettingsForMinimumVersion({
-          credentials,
-          minSettingsVersion: accountSettingsVersion,
-          mode: 'blocking',
-        }));
+        if (requester) {
+          if (!await requester.bootstrap.refreshAccountSettings(accountSettingsVersion, authority.signal)) {
+            return refuse('external_authorization_preparation_failed',
+              authority.signal?.aborted ? 'cancelled' : 'target_unavailable');
+          }
+        } else {
+          await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => refreshAccountSettingsForMinimumVersion({
+            credentials, minSettingsVersion: accountSettingsVersion, mode: 'blocking',
+          }));
+        }
       } catch {
         return refuse('external_authorization_preparation_failed',
           authority.signal?.aborted ? 'cancelled' : 'target_unavailable');

@@ -20,6 +20,11 @@ import type { ActionOperationDomainOwner } from '@/daemon/actionOperations/actio
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createHostExternalSessionActionAdapter } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { executePluginExternalSessionAction } from '@/session/actions/externalSessions/pluginExternalSessionActionExecutor';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 const environment = vi.hoisted(() => ({ activeServerDir: '', accountId: 'account-1' as string | null,
@@ -125,7 +130,9 @@ async function register(retainedDirectory?: string) {
   });
   registrations.push(registration);
   if (!installedOwner) throw new Error('External Action operation owner was not installed');
-  return { runtime, snapshots, owner: installedOwner, rpcHandlerManager, hostActionExecutor: registration.hostExternalSessionActionExecutor, deleteSession: async () => {
+  return { runtime, snapshots, owner: installedOwner, rpcHandlerManager,
+    hostActionExecutor: registration.hostExternalSessionActionExecutor,
+    pluginAdmissionOwner: registration.pluginAdmissionOwner, deleteSession: async () => {
     if (!onDeleted) throw new Error('Session deletion feed is not attached');
     await onDeleted({ sessionId: 'session-1', cursor: 1, accountScope: { activeServerDir: environment.activeServerDir, accountSubject: 'account-1' } });
   } };
@@ -248,6 +255,135 @@ describe('durable external operations in shared Action Operations', () => {
     expect(result).toMatchObject({ ok: true, result: { ok: true, machineOnline: true,
       canTakeOverDirect: false, canTakeOverPersist: false } });
     expect(result.ok && getActionSpec(actionId).outputSchema.safeParse(result.result).success).toBe(true);
+  });
+
+  it('opens the source as the admitting agent Session Account after the installed Account has changed', async () => {
+    const { hostActionExecutor } = await register();
+    const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null };
+    const sessionId = 'session-1';
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { machineId: 'machine-1' },
+    });
+    environment.session = { id: sessionId, metadata: fields.sharedMetadata.ciphertext,
+      metadataVersion: 1, metadataLayoutVersion: 1, ownerMetadata: fields.ownerMetadata,
+      agentState: fields.agentState, agentStateVersion: 0, encryptionMode: 'plain' };
+    environment.accountId = 'account-2';
+    const receiver = (localCredentials: typeof credentials) => createHostExternalSessionActionAdapter({
+      credentials: localCredentials, receivingMachineId: 'machine-1',
+      execute: ({ actionId, input, context, externalSessionOperationAdmission }) =>
+        hostActionExecutor.execute(actionId, input, { ...context, externalSessionOperationAdmission }),
+    });
+    const input = { request: { v: 1, idempotencyKey: 'native-import-request', sessionId,
+      plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null,
+      targetAgent: { pluginId: 'happier.agent.kilo', localId: 'kilo' } } };
+    const request = {
+      actionId: EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID,
+      input,
+      context: {
+        surface: 'agent', authority: 'account_automation',
+        actionCaller: AgentStartSessionCallerV1Schema.parse({
+          kind: 'session', sessionId: 'agent-caller', starterDepth: 0, turnDepth: 0,
+        }),
+      },
+    } as const;
+    await expect(receiver(credentials)(request)).resolves.toMatchObject({ ok: true, result: { ok: false, error: {
+      code: 'source_unavailable', message: 'The source Link is unavailable on this Machine.',
+    } } });
+    // The fixture Home rejects the other Account at its Session boundary. The
+    // exact same source ID and request key cannot disclose its Link or replay.
+    await expect(receiver({ ...credentials, token: 'e30.eyJzdWIiOiJhY2NvdW50LTIifQ.signature' })(request))
+      .resolves.toMatchObject({ ok: true, result: { ok: false, error: {
+        code: 'source_unavailable', message: 'The source Session is unavailable to this Account.',
+      } } });
+  });
+
+  it('refuses a signed requester without their own custody before opening the installed Account’s Session', async () => {
+    const { hostActionExecutor, pluginAdmissionOwner } = await register();
+    const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null };
+    const sessionId = 'session-1';
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { machineId: 'machine-1' },
+    });
+    environment.session = { id: sessionId, metadata: fields.sharedMetadata.ciphertext,
+      metadataVersion: 1, metadataLayoutVersion: 1, ownerMetadata: fields.ownerMetadata,
+      agentState: fields.agentState, agentStateVersion: 0, encryptionMode: 'plain' };
+    const context = {
+      surface: 'agent' as const,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'fixture-authorization', binding: {
+          accountId: 'account-2', custodianAccountId: 'account-1', serverIdentityId: 'fixture-home',
+          machineId: 'machine-1', installationId: 'installation', admittedMachineRole: 'manage',
+          authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+          actionId: EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, requestId: 'native-import-without-custody',
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' },
+        },
+      }),
+    };
+    const input = { request: { v: 1, idempotencyKey: 'native-import-without-custody', sessionId,
+      plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null,
+      targetAgent: { pluginId: 'happier.agent.kilo', localId: 'kilo' } } };
+    const host = createHostExternalSessionActionAdapter({
+      credentials, receivingMachineId: 'machine-1',
+      execute: ({ actionId, input, context, externalSessionOperationAdmission }) =>
+        hostActionExecutor.execute(actionId, input, { ...context, externalSessionOperationAdmission }),
+    });
+    const refusal = { ok: false, errorCode: 'not_allowed', effectAttempted: false };
+    const actionId = EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID;
+    const [hostResult, pluginResult] = await Promise.all([
+      host({ actionId, context, input }),
+      executePluginExternalSessionAction({ actionId, context, input, credentials, pluginId: 'example.plugin' },
+        { materializeStart: pluginAdmissionOwner?.materializeStart }),
+    ]);
+    expect(hostResult).toMatchObject(refusal);
+    expect(pluginResult).toMatchObject(refusal);
+  });
+
+  it('uses the admitted native Import requester when the installed Account changes', async () => {
+    const { hostActionExecutor } = await register();
+    const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null };
+    const sessionId = 'session-1';
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { machineId: 'machine-1' },
+    });
+    environment.session = { id: sessionId, metadata: fields.sharedMetadata.ciphertext,
+      metadataVersion: 1, metadataLayoutVersion: 1, ownerMetadata: fields.ownerMetadata,
+      agentState: fields.agentState, agentStateVersion: 0, encryptionMode: 'plain' };
+    environment.accountId = 'account-2';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'fixture-authorization', binding: {
+        accountId: 'account-1', custodianAccountId: 'account-1', serverIdentityId: 'fixture-home',
+        machineId: 'machine-1', installationId: 'installation', admittedMachineRole: 'manage',
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+        actionId: EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, requestId: 'native-import-custody',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' },
+      },
+    });
+    // The verified receiving-owner port is the boundary here. It carries a
+    // private reader unavailable to arbitrary serialized Action inputs.
+    const transport: RequesterAccountActionTransportContext = {
+      credentials, authorization, serverHttpBaseUrl: 'https://fixture-home.example.test',
+      isCurrent: async () => true, resolveEncryption: async () => null,
+    };
+    const callerInputAuthorization = Object.defineProperty(authorization, 'requesterAccountProjection', {
+      value: { [requesterActionContext]: transport },
+    });
+    const input = { request: { v: 1, idempotencyKey: 'native-import-custody', sessionId,
+      plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null,
+      targetAgent: { pluginId: 'happier.agent.kilo', localId: 'kilo' } } };
+    await expect(hostActionExecutor.execute(EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, input, {
+      surface: 'agent', callerInputAuthorization,
+      actionCaller: AgentStartSessionCallerV1Schema.parse({
+        kind: 'session', sessionId: 'agent-caller', starterDepth: 0, turnDepth: 0,
+      }),
+    })).resolves.toMatchObject({ ok: true, result: { ok: false, error: {
+      code: 'not_allowed', message: 'Native Import requires the requester Account’s Agent settings.',
+    } } });
   });
 
   it('keeps shared Stop in its admitted Account when the selected Account changes before local dispatch', async () => {

@@ -1,6 +1,6 @@
 // Load the real Workflow schema owner before the contribution's cyclic SDK graph.
 import '@happier-dev/protocol/workflows/workflowV1';
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -96,6 +96,11 @@ function processResult(stdout: string): PluginProcessResult {
   };
 }
 
+type NativeImportWire = Readonly<{
+  environment: (keys: readonly string[]) => Readonly<Record<string, string>>;
+  request(method: string, value: unknown, emit: (method: string, params: unknown) => void): Promise<unknown>;
+}>;
+
 function createThreadListingExec(
   requests: string[],
   threads: readonly Readonly<{
@@ -112,11 +117,17 @@ function createThreadListingExec(
     cwd: '/repo/native',
   }],
   nativeHistory?: { items: Record<string, unknown>[]; onLaunch?: (spec: unknown) => void; onDispose?: () => Promise<void>; readFailure?: Error; onThreadRead?: (threadId: string, includeTurns: unknown) => void | Promise<void>; threadReadFailure?: Error; threadReadResult?: unknown },
+  nativeImport?: NativeImportWire,
 ): ExecService {
+  let onReceived: Parameters<PluginJsonRpcClient['onNotificationReceived']>[0] | undefined;
   const never = new Promise<PluginProcessResult>(() => undefined);
   const client: PluginJsonRpcClient = {
     async request(method, value) {
       requests.push(method);
+      if (nativeImport && method.startsWith('externalAgentConfig/')) {
+        return await nativeImport.request(method, value, (event, params) =>
+          onReceived?.({ method: event, params, receivedAtMs: Date.now() }));
+      }
       if (method === 'thread/items/list' && nativeHistory) {
         if (nativeHistory.readFailure) throw nativeHistory.readFailure;
         const args = value as { sortDirection: string; limit: number; cursor?: string };
@@ -144,7 +155,10 @@ function createThreadListingExec(
     },
     async notify() {},
     onNotification: () => ({ dispose: () => undefined }),
-    onNotificationReceived: () => ({ dispose: () => undefined }),
+    onNotificationReceived(receive) {
+      onReceived = receive;
+      return { dispose() { if (onReceived === receive) onReceived = undefined; } };
+    },
     onRequest: () => ({ dispose: () => undefined }),
     dispose: async () => undefined,
   };
@@ -163,6 +177,7 @@ function createThreadListingExec(
     dispose: async () => { await nativeHistory?.onDispose?.(); },
   };
   return {
+    ...(nativeImport ? { readEnvironment: nativeImport.environment } : {}),
     agentCli: { checkReadiness: async () => ({ launchable: [] }) },
     systemTools: {
       resolve: async () => ({
@@ -203,6 +218,101 @@ function invocation(overrides: Readonly<{
 }
 
 describe('Codex public Agent External Sessions contribution', () => {
+  it('refuses import without a native environment before admitting a write', async () => {
+    const unexpected = () => { throw new Error('Unexpected native write or managed service'); };
+    const contribution = createCodexExternalSessionsContribution();
+    await expect(contribution.nativeImport?.importSession({
+      ...invocation(),
+      checkout: '/fixture/checkout',
+      sourceAgent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+      nativeSource: { path: '/fixture/claude.jsonl', remoteSessionId: 'selected' },
+      targetSource: { kind: 'codexHome', home: 'user' },
+      beforeWrite: unexpected,
+      managedServices: { supervise: unexpected },
+    })).resolves.toMatchObject({ ok: false, code: 'unavailable' });
+  });
+
+  it.each([
+    { localId: 'claude', migrationSource: 'claude-code', sourceRow: { type: 'user', message: { content: 'Synthetic source' } } },
+    { localId: 'cursor', migrationSource: 'cursor', sourceRow: { role: 'user', message: { content: [{ type: 'text', text: 'Synthetic source' }] } } },
+  ])('imports only the selected $localId history and reopens the exact returned thread', async (source) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-codex-native-import-')));
+    try {
+      const home = join(root, 'codex');
+      const checkout = join(root, 'checkout');
+      const file = join(checkout, 'selected.jsonl');
+      await mkdir(home);
+      await mkdir(checkout);
+      await writeFile(file, jsonl({ ...source.sourceRow, cwd: checkout }));
+      const threadId = 'c3f5b0d5-b56b-4032-96a1-e275850978f9';
+      const directory = join(home, 'sessions', '2026', '12', '14');
+      const journalName = `rollout-2026-12-14T10-00-00-${threadId}.jsonl`;
+      const sourceAgent = { pluginId: `happier.agent.${source.localId}`, localId: source.localId };
+      let existing = false;
+      let reportUnusableId = false;
+      const item = { itemType: 'SESSIONS', details: { sessions: [{ path: file, cwd: checkout }] } };
+      const exec = createThreadListingExec([], [], undefined, {
+        environment: () => ({ CODEX_HOME: home, HOME: root, USERPROFILE: root }),
+        async request(method, value, emit) {
+          if (method === 'externalAgentConfig/detect') {
+            expect(value).toMatchObject({ migrationSource: source.migrationSource, cwds: [checkout] });
+            return { items: [
+              { itemType: 'SKILLS' },
+              { ...item, details: { sessions: [{ path: join(checkout, 'other.jsonl'), cwd: checkout }, ...item.details.sessions] } },
+            ] };
+          }
+          expect(method).toBe('externalAgentConfig/import');
+          expect(value).toEqual({ migrationSource: source.migrationSource, migrationItems: [item] });
+          expect(writeAdmitted).toBe(true);
+          if (!existing) {
+            await mkdir(directory, { recursive: true });
+            await writeFile(join(directory, journalName), [
+              { type: 'session_meta', timestamp: '2026-12-14T10:00:00Z', payload: { id: threadId, cwd: checkout, timestamp: '2026-12-14T10:00:00Z' } },
+              { type: 'response_item', timestamp: '2026-12-14T10:00:01Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Imported fixture message' }] } },
+            ].map(jsonl).join(''));
+          }
+          emit('externalAgentConfig/import/completed', { importId: 'receipt', itemTypeResults: [{ itemType: 'SESSIONS',
+            successes: existing && !reportUnusableId ? [] : [{
+              itemType: 'SESSIONS', source: file, target: reportUnusableId ? null : threadId,
+            }], failures: [],
+          }] });
+          existing = true;
+          return { importId: 'receipt' };
+        },
+      });
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation({ exec }), managedEndpointRead: async () => { throw new Error('No managed endpoint'); } };
+      const input = {
+        ...request, checkout, sourceAgent, nativeSource: { path: file, remoteSessionId: 'selected' },
+        async beforeWrite() { writeAdmitted = true; },
+        targetSource: { kind: 'codexHome', home: 'user' },
+        managedServices: { supervise: async () => { throw new Error('No managed service'); } },
+      };
+      let writeAdmitted = false;
+      const result = await contribution.nativeImport?.importSession(input);
+      expect(result).toMatchObject({ ok: true, value: { remoteSessionId: threadId } });
+      if (!result?.ok) throw new Error('No native import receipt');
+      const linked = await contribution.resolveLinkedIdentity({ ...request, ...result.value });
+      if (!linked.ok) throw new Error(`Could not reopen the imported thread: ${linked.code}`);
+      const page = await contribution.pageTranscript({ ...request, ...linked.value, direction: 'older', maxItems: 10 });
+      expect(page).toMatchObject({ ok: true, value: { items: [{ raw: { role: 'user' } }] } });
+      expect(JSON.stringify(page)).toContain('Imported fixture message');
+      writeAdmitted = false;
+      expect(await contribution.nativeImport?.importSession(input)).toEqual({
+        ok: false, code: 'native_import_no_identity', writeEffect: 'none',
+      });
+      expect(await readdir(directory)).toEqual([journalName]);
+      const retained = await contribution.pageTranscript({ ...request, ...linked.value, direction: 'older', maxItems: 10 });
+      expect(retained).toEqual(page);
+
+      reportUnusableId = true;
+      writeAdmitted = false;
+      expect(await contribution.nativeImport?.importSession(input)).toEqual({ ok: false, code: 'native_import_no_identity' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('lists local log facts without reading bodies and describes selected paths without a corpus walk', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codex-local-log-facts-'));
     try {

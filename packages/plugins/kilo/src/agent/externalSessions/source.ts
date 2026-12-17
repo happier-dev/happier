@@ -48,6 +48,14 @@ function kiloDatabaseConfig(env: NodeJS.ProcessEnv) {
   return { data, override };
 }
 
+export function resolveKiloNativeImportDatabasePath(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): string | null {
+  if (source.kind !== 'kiloStorage' || source.databasePath != null || env.KILO_DB === ':memory:') return null;
+  const { data, override } = kiloDatabaseConfig(env);
+  if (source.storageRoot == null) return override ?? join(data, 'kilo.db');
+  if (typeof source.storageRoot !== 'string' || !isAbsolute(source.storageRoot)) return null;
+  return override && dirname(override) === source.storageRoot ? override : join(source.storageRoot, 'kilo.db');
+}
+
 export function describeOpenedKiloTranscriptSource(env: NodeJS.ProcessEnv): AgentExternalSessionSource | null {
   // Without an override, Kilo may select its database by installation channel.
   const { override: databasePath } = kiloDatabaseConfig(env);

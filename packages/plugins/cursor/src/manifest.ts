@@ -8,6 +8,7 @@ import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { cursorCloudEnvironmentActions, cursorCloudEnvironmentInputTypes, cursorCloudEnvironmentResources } from './agent/runtime/cloudEnvironments.js';
 import { createCursorAgentRuntime } from './agent/runtime/engine.js';
 import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
+import { CURSOR_CLI_NATIVE_IMPORT_EXCLUSION } from './agent/externalSessions/cliStore.js';
 import { cursorExternalSessionObservation, cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
 import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_SESSION_PURPOSE } from './agent/cloudIdentity.js';
@@ -189,6 +190,7 @@ export const CURSOR_PLUGIN = definePlugin({
         surfaces: { externalSession: {
           externalLinkedTakeover: { writerSafety: 'unsupported' },
           sources: [{ sourceKind: 'cursorHome', contentSearch: true,
+            nativeImportExcludedLinkData: CURSOR_CLI_NATIVE_IMPORT_EXCLUSION,
             schema: { fields: [
               { kind: 'literal', name: 'kind', value: 'cursorHome' },
               { kind: 'string', name: 'homeDir', min: 1, max: 10_000, nullish: true },

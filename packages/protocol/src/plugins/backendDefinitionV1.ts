@@ -12,6 +12,7 @@ import { ConnectedServiceIdSchema } from '../connect/connectedServiceBindings.js
 import { ConnectedAccountHttpHeadersRequestSchema, ConnectedAccountPurposeIdSchema } from '../connect/connectedAccountPurposes.js';
 import { ConnectedAccountServiceIdentityV1Schema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { asProtocolZod } from './actions/internalProtocolZodAdapter.js';
+import { PluginContributionIdentityV1Schema } from './contributionIdentity.js';
 import { MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION } from './contributionLimits.js';
 
 export const PluginBackendLaunchV1Schema = lazyZodSchema(() => z.looseObject({
@@ -229,6 +230,16 @@ function externalSessionInstanceConstantMatchesField(
 
 export const PluginBackendExternalSessionSourceDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   sourceKind: z.string().check(z.trim(), z.minLength(1)),
+  /** Local saved Session formats this target can import into this native store. */
+  nativeImportFrom: z.optional(z.array(z.strictObject({
+    agent: asProtocolZod(PluginContributionIdentityV1Schema),
+    sourceKind: z.string().check(z.trim(), z.minLength(1)),
+  }))),
+  /** A distinct stored format of this source that has no native export file. */
+  nativeImportExcludedLinkData: z.optional(z.strictObject({
+    key: z.string().check(z.trim(), z.minLength(1)),
+    value: z.string().check(z.minLength(1)),
+  })),
   /** Only positive source evidence admits conversation-content search. */
   contentSearch: z.optional(z.boolean()),
   /** History starts at the oldest record and only supports advancing a cursor. */

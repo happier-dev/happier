@@ -4,6 +4,8 @@ import { createFrontDoorActionExecute } from './actions/frontDoorRuntimeActionEx
 import { requireActionSuccess } from './actions/actionResult';
 import {
     ExternalSessionOperationActionResponseV1Schema,
+    ExternalSessionMaterializeStartResponseV1Schema,
+    type ExternalSessionMaterializeStartResponseV1,
     ExternalSessionOperationCancelInputV1Schema,
     ExternalSessionOperationDiscardInputV1Schema,
     ExternalSessionOperationResumeInputV1Schema,
@@ -630,14 +632,14 @@ export async function machineExternalSessionTakeoverPersist(
 export async function machineExternalSessionMaterializeStart(
     input: ExternalSessionMaterializeOperationRequest,
     opts?: MachineExternalSessionsOpts,
-): Promise<ExternalSessionOperationActionResponseV1> {
+): Promise<ExternalSessionMaterializeStartResponseV1> {
     try {
         return await callExternalSessionMachineRpc({
             machineId: input.machineId,
             method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START,
             input: { request: input.request },
             requestSchema: ExternalSessionMaterializeStartInputV1Schema,
-            responseSchema: ExternalSessionOperationActionResponseV1Schema,
+            responseSchema: ExternalSessionMaterializeStartResponseV1Schema,
             opts,
         });
     } catch (error) {

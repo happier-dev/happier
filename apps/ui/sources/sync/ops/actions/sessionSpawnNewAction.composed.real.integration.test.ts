@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { basename, delimiter, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { spawn, ChildProcess, type SpawnOptions } from 'node:child_process';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { io } from 'socket.io-client';
@@ -71,6 +71,9 @@ import { readOrCreateDeviceLocalSecretStorage } from '../../../../../cli/src/dae
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '../../../../../cli/src/plugins/testkit/admittedRuntime';
 import { startInProcessAgentSessionRunner } from '../../../../../cli/src/testkit/backends/inProcessAgentSessionRunner';
 import { bootstrapAccountSettingsContext } from '../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
+import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import type { AgentRuntimeDaemonServiceRequestV1 } from '../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { resolveSessionStartAccountSettingsContext } from '../../../../../cli/src/settings/accountSettings/resolveSessionStartAccountSettingsContext';
 import { createCliPromptLibraryStore } from '../../../../../cli/src/settings/prompts/promptLibraryStore';
 import { refreshActivePromptLibraryCatalogAfterChange } from '../../../../../cli/src/settings/prompts/hydratePromptLibraryCatalog';
@@ -82,7 +85,7 @@ import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '../
 import { buildHappyCliSubprocessLaunchSpec, resolveTsxImportHookPath } from '../../../../../cli/src/utils/spawnHappyCLI';
 import { partitionProviderSessionArgs } from '../../../../../cli/src/cli/providerSessionArgPartition';
 import { pluginReloadController } from '../../../../../cli/src/plugins/runtime/reload/singleton';
-import { readRequesterSessionCredentialsForChild, REQUESTER_SESSION_ID_ENV, bindRequesterSessionRuntimeMachineAdmissionCurrentness, resolveRequesterSessionBootstrapFromCustody, createRequesterSessionRuntimeContextResolver, listRequesterSessionCredentialBindings, type RequesterSessionRuntimeContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
+import { readRequesterSessionCredentialsForChild, prepareRequesterSessionBootstrap, REQUESTER_SESSION_ID_ENV, bindRequesterSessionRuntimeMachineAdmissionCurrentness, resolveRequesterSessionBootstrapFromCustody, createRequesterSessionRuntimeContextResolver, listRequesterSessionCredentialBindings, type RequesterSessionRuntimeContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '../../../../../cli/src/daemon/machine/bootstrapMachineSyncRuntime';
 import { createCliRegistryHostV1 } from '../../../../../cli/src/registries/createCliRegistryHost';
 import { AgentRuntimeRunnerBootstrapV1Schema, HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '../../../../../cli/src/agent/runtime/session/process/agentRuntimeRunnerProtocol';
@@ -96,6 +99,7 @@ import { UserMessageSchema } from '../../../../../cli/src/api/types';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { fetchSessionById } from '../../../../../cli/src/session/transport/http/sessionsHttp';
+import { registerAutomationActionIndexRoutes } from '../../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerWorkflowRunStorageRoutes } from '../../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { createMachineSessionDirectTargetTransport } from '../../../../../cli/src/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { createSpawnNewSessionLifecycleActionHandler } from '../../../../../cli/src/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
@@ -105,7 +109,7 @@ import { ConnectedServiceRuntimeRegistry } from '../../../../../cli/src/daemon/c
 import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sessionMetadata';
 import { seedTestServerProfile } from '../../../../../cli/src/testkit/serverProfiles';
 import { resolveServerProfileHomeIdentityId } from '../../../../../cli/src/server/serverProfiles';
-import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
 import { enableSchemaValidation } from '../../../../../server/sources/app/api/utils/enableSchemaValidation';
 import { enableErrorHandlers } from '../../../../../server/sources/app/api/utils/enableErrorHandlers';
 import { enableAuthentication } from '../../../../../server/sources/app/api/utils/enableAuthentication';
@@ -166,22 +170,45 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { observeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '../../../../../cli/src/features/serverFeaturesClient';
 import { registerDeploymentRoutes } from '../../../../../server/sources/app/api/routes/deployments/deploymentRoutes';
 
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
+import {
+    bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalSessionMaterializeActionInputV1Schema, ExternalSessionMaterializeActionResultV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { loadPersistedLinkedExternalSession } from '../../../../../cli/src/api/session/external/takeover/loadLinkedExternalSession';
+import type { RpcActionExecutor } from '../../../../../cli/src/rpc/handlers/_actionDispatchAdapter';
+import { installOhMyPiNativeImportFixture } from '../../../../../cli/src/testkit/backends/ohMyPiNativeImportFixture';
+import { createEnvKeyScope } from '../../../../../cli/src/testkit/env/envScope';
+import { Modal } from '@/modal';
+import { t } from '@/text';
+import { installCodexNativeImportFixture } from '../../../../../cli/src/testkit/backends/codexNativeImportFixture';
+import { installKiloNativeImportFixture } from '../../../../../cli/src/testkit/backends/kiloNativeImportFixture';
+import { act, renderHook } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { useExternalSessionMaterialize } from '@/components/sessions/model/useExternalSessionMaterialize';
+import { storage } from '@/sync/domains/state/storage';
+import { callExternalSessionTranscriptPageRpc, machineExternalSessionLinkEnsure } from '@/sync/ops/machineExternalSessions';
+import { MetadataSchema } from '@happier-dev/session-core/state';
+
 // The two requester-custody slices omit a physical control listener. The full
 // retained-runner case serves the actual daemon HTTP routes on an ephemeral port.
 const composedControl = vi.hoisted(() => ({ real: false, port: 0, token: '' }));
-vi.mock('../../../../../cli/src/daemon/controlServer', () => ({
-    startDaemonControlServer: async (...args: Parameters<typeof import('../../../../../cli/src/daemon/controlServer')['startDaemonControlServer']>) => {
-        if (!composedControl.real) return { port: 44322, stop: async () => {} };
-        // The real listener imports SessionHostBridge too. Load it only after
-        // collection settles, rather than self-waiting in an async mock factory.
-        const actual = await vi.importActual<typeof import('../../../../../cli/src/daemon/controlServer')>(
-            '../../../../../cli/src/daemon/controlServer');
-        const control = await actual.startDaemonControlServer(...args);
-        composedControl.port = control.port;
-        composedControl.token = args[0].controlToken;
-        return control;
-    },
-}));
+vi.mock('../../../../../cli/src/daemon/controlServer', async importOriginal => {
+    const actual = await importOriginal<typeof import('../../../../../cli/src/daemon/controlServer')>();
+    return {
+        ...actual,
+        startDaemonControlServer: async (...args: Parameters<typeof actual.startDaemonControlServer>) => {
+            if (!composedControl.real) return { port: 44322, stop: async () => {} };
+            const control = await actual.startDaemonControlServer(...args);
+            composedControl.port = control.port;
+            composedControl.token = args[0].controlToken;
+            return control;
+        },
+    };
+});
 const physicalRunner = vi.hoisted(() => ({ launch: null as null | ((args: string[], options: SpawnOptions) => ChildProcess) }));
 
 describe('Account currentness through the real API creation and UI sink owners', () => {
@@ -252,11 +279,14 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
     let database: LightSqliteHarness;
     let app: AppFastify;
     let endpoint: string;
+    let refuseNativeImportLink = false;
+    let refusedNativeImportLinks = 0;
     let unavailableArtifactId: string | null = null;
     let unavailableArtifactReads = 0;
     let requiredAccountArtifactId: string | null = null;
     let requiredAccountArtifactReads = 0;
     let onRequiredAccountArtifactResponse: (() => void) | null = null;
+    let observeAgentImportMint: ((authorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>) => void) | null = null;
     const sourceRuntimeFixtures: Array<Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>> = [];
     beforeAll(async () => {
         database = await createLightSqliteHarness({ tempDirPrefix: 'happier-r35-shared-spawn-', initAuth: true, initEncrypt: true,
@@ -265,6 +295,11 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         // Each slice uses the same real Home and transport route.
         app = Fastify({ logger: false }) as unknown as AppFastify;
         app.addHook('onRequest', async (request, reply) => {
+            // The daemon posts directly to Home. Fail before Session creation can commit.
+            if (refuseNativeImportLink && request.method === 'POST' && request.url === '/v1/sessions') {
+                refusedNativeImportLinks += 1;
+                return await reply.code(503).send({ error: 'database_transaction_conflict_exhausted' });
+            }
             if (requiredAccountArtifactId && request.method === 'GET'
                 && request.url.split('?')[0] === `/v1/artifacts/${requiredAccountArtifactId}`) {
                 requiredAccountArtifactReads += 1;
@@ -276,6 +311,12 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             }
         });
         app.addHook('onSend', async (request, reply, payload) => {
+            if (observeAgentImportMint && request.method === 'POST' && reply.statusCode === 200
+                && request.url === bindExternalActionExecutionAuthorizationHttpPathV1(EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID)
+                && typeof payload === 'string') {
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(JSON.parse(payload));
+                if (authorization.success && authorization.data.binding.sessionActionOrigin) observeAgentImportMint(authorization.data);
+            }
             if (requiredAccountArtifactId && request.method === 'GET' && reply.statusCode === 200
                 && request.url.split('?')[0] === `/v1/artifacts/${requiredAccountArtifactId}`) {
                 onRequiredAccountArtifactResponse?.();
@@ -328,6 +369,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         machinesRoutes(app);
         startSocket(app);
         registerExternalActionRoutes(app);
+        registerAutomationActionIndexRoutes(app);
         registerWorkflowRunStorageRoutes(app);
         registerDeploymentRoutes(app);
         endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -343,6 +385,692 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         if (sockets instanceof SocketIoServer) await sockets.close();
         await app?.close();
         if (database) await database.close();
+    });
+
+    it('converts from the mounted external Import through a signed custodian admission and reopens its Link', async () => {
+        const { readStoredCredentials, readStoredCredentialsForServerId, writeStoredCredentialsForServerId } =
+            await import('../../../../../cli/src/persistence');
+        const { readAccountIdFromToken } = await import('../../../../../cli/src/cloud/decodeJwtPayload');
+        const { resolveAccountSettingsScopeKey } =
+            await import('../../../../../cli/src/settings/accountSettings/accountSettingsScopeKey');
+        const { createCliActionExecutorFromCredentials } =
+            await import('../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials');
+        const { createHostExternalSessionActionAdapter } =
+            await import('../../../../../cli/src/session/actions/externalSessions/hostExternalSessionActionTransport');
+        const { createCliApprovalsArtifactStore } = await import('../../../../../cli/src/session/actions/approvals/artifactStore');
+        const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const { buildActionExecuteResultFromRecordedApprovalExecution } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const actionId = EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID;
+        const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' } as const;
+        const daemonPath = join(database.baseDir, 'native-import-daemon');
+        await mkdir(daemonPath);
+        const daemonHome = await realpath(daemonPath);
+        const vendorRoot = join(daemonHome, 'vendor');
+        await mkdir(vendorRoot);
+        const codexOverrideKey = resolveAgentCliOverrideEnvKey('codex');
+        const kiloOverrideKey = resolveAgentCliOverrideEnvKey('kilo');
+        const environment = createEnvKeyScope([
+            'HAPPIER_CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'CODEX_HOME', codexOverrideKey, 'KILO_DB', kiloOverrideKey, 'PATH',
+        ]);
+        const vendor = await installOhMyPiNativeImportFixture(vendorRoot);
+        onTestFinished(() => vendor.restore());
+        const ownerAgentDir = join(vendorRoot, 'agent');
+        const installedAgentDir = join(daemonHome, 'installed-account-agent');
+        const foreignSettings = { ohMyPiAgentDir: installedAgentDir, managedMachineCreationEnabled: true };
+        const owner = await db.account.create({ data: {
+            encryptionMode: 'plain', settingsVersion: 1, settings: JSON.stringify({ t: 'plain', v: {
+                ohMyPiAgentDir: ownerAgentDir,
+            } }),
+        } });
+        const foreign = await db.account.create({ data: {
+            encryptionMode: 'plain', settingsVersion: 1,
+            settings: JSON.stringify({ t: 'plain', v: foreignSettings }),
+        } });
+        const token = await createAccountTokenForTests(owner.id, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const foreignToken = await createAccountTokenForTests(foreign.id, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const terminal = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal' } });
+        const terminalToken = await auth.createToken(owner.id, undefined, {
+            signIn: { existing: terminal.id }, kind: 'terminal', authority: 'account_automation',
+        });
+        const homeId = await getOrCreateServerIdentityId();
+        const checkout = join(daemonHome, 'checkout');
+        const claudeConfig = join(daemonHome, 'claude');
+        const projectId = 'import-fixture';
+        await mkdir(checkout);
+        await mkdir(join(claudeConfig, 'projects', projectId), { recursive: true });
+        const sourceId = crypto.randomUUID();
+        const marker = 'Native import live-owner fixture';
+        const sourcePath = join(claudeConfig, 'projects', projectId, sourceId + '.jsonl');
+        const sourceTurn = {
+            type: 'user', uuid: crypto.randomUUID(), parentUuid: null, sessionId: sourceId,
+            cwd: checkout, timestamp: '2026-12-10T00:00:00.000Z', message: { role: 'user', content: marker },
+        };
+        const writeSource = (fixtureNativeImportReply?: 'failed_exit' | 'missing_identity', fixtureCodexImport = false) =>
+            writeFile(sourcePath, JSON.stringify({ ...sourceTurn, fixtureNativeImportReply, fixtureCodexImport }) + '\n');
+        await writeSource();
+        const codex = await installCodexNativeImportFixture(join(daemonHome, 'codex'), sourcePath);
+        const kilo = await installKiloNativeImportFixture(join(daemonHome, 'kilo'), sourcePath, sourceId);
+        environment.patch({
+            HAPPIER_CLAUDE_CONFIG_DIR: claudeConfig, PI_CODING_AGENT_DIR: installedAgentDir,
+            CODEX_HOME: codex.home, [codexOverrideKey]: codex.executable, KILO_DB: kilo.databasePath, [kiloOverrideKey]: kilo.executable,
+            // Managed service admission can resolve the declared executable by name.
+            PATH: [dirname(kilo.executable), process.env.PATH].filter(Boolean).join(delimiter),
+        });
+        onTestFinished(environment.restore);
+
+        const machine = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, signInId: terminal.id, active: true,
+            metadata: encodePlainMachineStoredContent({
+                host: 'native-import-fixture', platform: 'linux', happyCliVersion: '0.3',
+                homeDir: daemonHome, happyHomeDir: daemonHome,
+            }),
+            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+                externalActionExecutionAuthorization: { protocolVersions: [1] },
+            }),
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'account', accountId: foreign.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+        const previousServersDir = configuration.serversDir;
+        let credentials: StoredCredentials;
+        try {
+            configuration.serversDir = join(daemonHome, 'servers');
+            await writeStoredCredentialsForServerId(homeId, { token: terminalToken, encryption: null });
+            const stored = await readStoredCredentialsForServerId(homeId);
+            if (!stored) throw new Error('Missing fixture terminal credentials');
+            credentials = stored;
+        } finally { configuration.serversDir = previousServersDir; }
+
+        const resolveMachineOrigin = createCurrentMachineExecutionOriginContextResolver({
+            serverUrl: endpoint, resolveCurrentMachineId: () => machine.id,
+        });
+        let hostActions: RpcActionExecutor | undefined;
+        let lastImportFailureCode: string | null = null;
+        let apiMachine: ApiMachineClient | null = null;
+        let nativeRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        const trackedSessions: TrackedSessionMap = new Map();
+        const connectedServiceRegistry = new ConnectedServiceRuntimeRegistry();
+        const resolveRequester = createRequesterSessionRuntimeContextResolver({
+            trackedSessions, getCreateRuntime: () => null,
+            recoverBootstrap: async () => { throw new Error('Expected the live runner to hold requester custody'); },
+        });
+        composedControl.real = true;
+        onTestFinished(() => { composedControl.real = false; });
+        const daemon = await createRequesterSessionControlRuntimeFixture({
+            happyHomeDir: daemonHome, activeServerDir: join(daemonHome, 'servers', homeId),
+            serverId: homeId, serverHttpBaseUrl: endpoint, machineId: machine.id,
+            custodianAccountId: owner.id, credentials, connectedServicesMaterializationBaseDir: join(daemonHome, 'connected-services'),
+            registry: connectedServiceRegistry, trackedSessions, getRequester: () => null,
+            resolveRequesterSessionRuntimeContext: resolveRequester,
+            getApiMachineForSessions: () => apiMachine, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+            beforeStartup: async () => {
+                await seedTestServerProfile({ id: homeId, homeId, serverUrl: endpoint });
+                const runtime = await createAdmittedPluginRuntimeFixture({
+                    happyHomeDir: daemonHome, controller: pluginReloadController,
+                    runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.ohmypi', 'happier.agent.codex', 'happier.agent.kilo'] },
+                });
+                sourceRuntimeFixtures.push(runtime);
+                nativeRuntime = runtime;
+            },
+            startup: {
+                resolveCurrentMachineExecutionOriginContext: resolveMachineOrigin,
+                resolveExternalSessionHostAction: () => {
+                    const executor = hostActions;
+                    if (!executor) return undefined;
+                    return async ({ actionId, input, context, signal, externalSessionOperationAdmission }) => {
+                        const result = await executor.execute(actionId, input, { ...context, signal, externalSessionOperationAdmission });
+                        if (actionId === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID) {
+                            lastImportFailureCode = result.ok ? null : result.errorCode;
+                        }
+                        return result;
+                    };
+                },
+            },
+        });
+        onTestFinished(daemon.dispose);
+        if (!daemon.installation || !daemon.runtime.externalActionIngressOwner) throw new Error('Missing installed native Import ingress');
+        const installation = daemon.installation;
+        await writeDaemonState({ pid: process.pid, httpPort: composedControl.port,
+            controlToken: composedControl.token, startedAt: Date.now(), startedWithCliVersion: 'test' });
+        await db.machine.update({ where: { id: machine.id }, data: {
+            installationId: installation.installationId,
+            installationPublicKey: new Uint8Array(decodeBase64(installation.publicKey, 'base64url')),
+        } });
+        await updateSettings(settings => ({
+            ...settings, machineIdByServerId: { ...settings.machineIdByServerId, [homeId]: machine.id },
+            machineIdByServerIdByAccountId: { ...settings.machineIdByServerIdByAccountId, [homeId]: { [owner.id]: machine.id } },
+            lastTokenSubByServerId: { ...settings.lastTokenSubByServerId, [homeId]: owner.id },
+        }));
+        const api = await runWithServerHttpBaseUrl(endpoint, () => ApiClient.create(credentials));
+        const published = await runWithServerHttpBaseUrl(endpoint, () => api.getMachine(machine.id));
+        if (!published) throw new Error('Missing installed Machine');
+        const installed = await runWithServerHttpBaseUrl(endpoint, () => api.machineSyncClient(published));
+        apiMachine = installed;
+        const registration = installed.setRPCHandlers({
+            spawnSession: daemon.runtime.spawnSession, stopSession: daemon.runtime.stopSession,
+            requestShutdown: () => { throw new Error('Unexpected shutdown'); },
+        }, {
+            externalActionIngressOwner: daemon.runtime.externalActionIngressOwner,
+        });
+        const hostExecutor = registration.externalSessionHostActionExecutor;
+        if (!hostExecutor) throw new Error('Missing native Import host executor');
+        hostActions = hostExecutor;
+        const sessionsRole = await activateSessionsRoleForMachineClient(installed, registration);
+        onTestFinished(async () => { await sessionsRole.stop(); await installed.shutdown(); });
+
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        const minted: { accountId: string; custodianAccountId: string; machineId: string; installationId: string }[] = [];
+        const dispatched: string[] = [];
+        const socketServer = app.machineDaemonPresence;
+        if (!(socketServer instanceof SocketIoServer)) throw new Error('Missing real Machine socket server');
+        const observeMachine = (socket: SocketIoSocket) => {
+            if (socket.handshake.auth.machineId !== machine.id) return;
+            socket.onAnyOutgoing((event: string, packet: unknown) => {
+                if (event !== SOCKET_RPC_EVENTS.REQUEST || !packet || typeof packet !== 'object'
+                    || Reflect.get(packet, 'method') !== machine.id + ':' + EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) return;
+                const delivered = ExternalActionDaemonDispatchRequestSchema.parse(Reflect.get(packet, 'params'));
+                if (delivered.actionId === actionId) dispatched.push(delivered.principal.authority);
+            });
+        };
+        socketServer.on('connection', observeMachine);
+        onTestFinished(() => { socketServer.off('connection', observeMachine); });
+        await new Promise<void>((resolve, reject) => {
+            void Promise.resolve(runWithServerHttpBaseUrl(endpoint, () => installed.connect({ onConnect: resolve }))).catch(reject);
+        });
+        await vi.waitFor(() => expect(installed.isMachineControlRegistrationReady()).toBe(true),
+            { timeout: resolveSessionStartupTimeoutMs() });
+        const ownerMints: Array<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>> = [];
+        const homes = await serveActionHomes({
+            homes: [{ key: 'home', serverUrl: endpoint, serverIdentityId: homeId, accountId: owner.id,
+                currentAccount: true, credentials: { token } }],
+            route: request => fetch(request.url, { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }), signal: request.signal }),
+        });
+        // The helper installs the focused credential. The journey itself uses
+        // Home's actual Account profile, currentness, Settings and Action routes.
+        setRuntimeFetch(async (input, init) => {
+            const request = new Request(input, init);
+            if (request.method !== 'POST' || new URL(request.url).pathname !== mintPath) return fetch(request);
+            ownerMints.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(await request.clone().json()));
+            const response = await fetch(request);
+            if (response.ok) {
+                const { binding } = ExternalActionExecutionAuthorizationV1Schema.parse(await response.clone().json());
+                const { accountId, custodianAccountId, machineId, installationId } = binding;
+                minted.push({ accountId, custodianAccountId, machineId, installationId });
+            }
+            return response;
+        });
+        onTestFinished(async () => {
+            await homes.dispose();
+            removeServerProfile(homes.homes.home!.profileId);
+        });
+        const serverId = homes.homes.home!.id;
+        const source = await machineExternalSessionLinkEnsure({
+            machineId: machine.id, agentId: 'claude', remoteSessionId: sourceId, directoryHint: checkout,
+            source: { kind: 'claudeConfig', configDir: claudeConfig, projectId },
+        }, { serverId, accountId: owner.id });
+        expect(source).toMatchObject({ ok: true, created: true });
+        if (!source.ok) throw new Error('Expected the stored source Link');
+        const saved = await runWithServerHttpBaseUrl(endpoint, () => loadPersistedLinkedExternalSession({
+            credentials, sessionId: source.sessionId,
+        }));
+        if (!saved.ok) throw new Error('Expected to load the stored source Link');
+        const link = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(saved.session.metadata);
+        if (!link) throw new Error('Expected the native source in the stored metadata');
+        const hydratedSource = createSessionFixture({ id: source.sessionId, serverId, metadata: MetadataSchema.parse(saved.session.metadata) });
+        storage.setState(state => ({ sessions: { ...state.sessions, [source.sessionId]: hydratedSource } }));
+        const mountImport = () => renderHook(() => useExternalSessionMaterialize({
+            sessionId: source.sessionId, hasWriteAccess: true,
+            externalSessionRuntime: { sessionServerId: serverId, externalSessionLink: link },
+        }));
+        let hook = await mountImport();
+        onTestFinished(() => hook.unmount());
+        const remountImport = async () => {
+            await hook.unmount();
+            hook = await mountImport();
+        };
+        // The authenticated Machine transport and the Agent retain their Home-scoped
+        // owner credential. The daemon's installed profile and active Settings point elsewhere.
+        const installedProfileId = crypto.randomUUID();
+        const installedToken = await createAccountTokenForTests(foreign.id, {
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        await writeStoredCredentialsForServerId(installedProfileId, { token: installedToken, encryption: null });
+        const previousCredentialFile = configuration.privateKeyFile;
+        const ownerCredentialFile = join(daemonHome, 'servers', homeId, 'access.key');
+        const installedCredentialFile = join(configuration.serversDir, installedProfileId, 'access.key');
+        configuration.privateKeyFile = installedCredentialFile;
+        onTestFinished(() => { configuration.privateKeyFile = previousCredentialFile; });
+        const installedCredentials = await readStoredCredentials();
+        expect(installedCredentials && readAccountIdFromToken(installedCredentials.token)).toBe(foreign.id);
+        if (!installedCredentials) throw new Error('Missing installed Account');
+        clearActiveAccountSettingsSnapshot();
+        onTestFinished(clearActiveAccountSettingsSnapshot);
+        await runWithServerHttpBaseUrl(endpoint, () => bootstrapAccountSettingsContext({
+            credentials: installedCredentials, mode: 'blocking', refresh: 'force', publication: 'active',
+            allowCacheFallback: false, honorAccountSettingsModeEnv: false,
+        }));
+        const installedSettingsScope = resolveAccountSettingsScopeKey(installedCredentials);
+        expect(getActiveAccountSettingsSnapshot()).toMatchObject({
+            scopeKey: installedSettingsScope, source: 'network', rawSettings: { ohMyPiAgentDir: installedAgentDir },
+        });
+
+        const openSession = vi.fn<(sessionId: string) => void>();
+        const pressImport = (destination: Readonly<{ pluginId: string; localId: string }> = targetAgent) => act(async () => {
+            await hook.getCurrent().requestMaterialize({ openSession, targetAgent: destination });
+        });
+        const lastMint = () => {
+            const mint = ownerMints.at(-1);
+            if (mint?.envelope.v !== 1) throw new Error('Missing Home-signed plaintext Import envelope');
+            return mint.envelope;
+        };
+        const lastAttemptKey = () => ExternalSessionMaterializeActionInputV1Schema.parse(lastMint().input).request.idempotencyKey;
+        const alerts = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const confirm = vi.spyOn(Modal, 'confirm');
+        onTestFinished(() => { alerts.mockRestore(); confirm.mockRestore(); });
+        const userBinding = { accountId: owner.id, custodianAccountId: owner.id,
+            machineId: machine.id, installationId: installation.installationId };
+        const beforeImport = await db.session.count({ where: { accountId: owner.id } });
+        refuseNativeImportLink = true;
+        try {
+            await pressImport();
+        } finally {
+            refuseNativeImportLink = false;
+        }
+        expect(minted, 'the mounted Import must obtain signed requester custody from Home').toEqual([userBinding]);
+        expect(dispatched).toEqual(['present_user']);
+        expect(refusedNativeImportLinks).toBe(1);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeImport);
+        expect(openSession).not.toHaveBeenCalled();
+        const journals = await readdir(vendor.journalRoot);
+        expect(journals).toHaveLength(1);
+        const initialAttemptKey = lastAttemptKey();
+
+        await remountImport();
+        await pressImport();
+        expect(minted).toEqual([userBinding, userBinding]);
+        expect(dispatched).toEqual(['present_user', 'present_user']);
+        expect(await readdir(vendor.journalRoot)).toEqual(journals);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeImport + 1);
+        expect(openSession).toHaveBeenCalledTimes(1);
+        const convertedId = openSession.mock.calls[0]![0];
+        expect(convertedId).not.toBe(source.sessionId);
+        const converted = await runWithServerHttpBaseUrl(endpoint, () => loadPersistedLinkedExternalSession({
+            credentials, sessionId: convertedId,
+        }));
+        if (!converted.ok) throw new Error('Expected to reopen the converted Session Link');
+        expect(converted.session.metadata).toMatchObject({
+            forkV1: { parentSessionId: source.sessionId, strategy: 'external_native_import' },
+        });
+        expect(converted.session.agentId).toBe('ohMyPi');
+        expect(journals[0]).toContain(converted.session.remoteSessionId);
+        const original = lastMint();
+        const { request } = ExternalSessionMaterializeActionInputV1Schema.parse(original.input);
+        expect(request.idempotencyKey).toBe(initialAttemptKey);
+        const refused = await app.inject({
+            method: 'POST', url: mintPath, headers: { authorization: 'Bearer ' + foreignToken },
+            payload: { v: 1, machineId: machine.id, envelope: {
+                ...original, requestId: crypto.randomUUID(), input: { request: { ...request, idempotencyKey: crypto.randomUUID() } },
+            } },
+        });
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json().failureCause).toMatchObject({ errorCode: 'custodian_only' });
+        expect(dispatched).toEqual(['present_user', 'present_user']);
+        expect(await db.session.count({ where: { accountId: foreign.id } })).toBe(0);
+        expect(await readdir(vendor.journalRoot)).toEqual(journals);
+
+        // A distinct Session publishes its live Machine binding, then originates
+        // its own signed Action through the real Agent Session authorization preparer.
+        api.setLocalMachineId(machine.id);
+        const agentPermissionMode = 'default';
+        const agentSession = await runWithServerHttpBaseUrl(endpoint, () => api.getOrCreateSession({
+            tag: crypto.randomUUID(), localBirthMachineId: machine.id,
+            metadata: createTestMetadata({ path: checkout, machineId: machine.id, homeDir: daemonHome,
+                permissionMode: agentPermissionMode }),
+            state: { controlledByUser: false },
+        }));
+        if (!agentSession) throw new Error('Missing requesting Agent Session');
+
+        // Approval returns to the origin daemon, whose currentness owner reads
+        // the tracked runner's real service publication. This process hosts the
+        // test runner boundary and uses the installed Agent's real binding.
+        const registry = nativeRuntime?.registry;
+        const runnerAgentId = resolveBundledAgentIdFromContributionIdentity(targetAgent);
+        if (!registry || !runnerAgentId) throw new Error('Missing installed Agent registry');
+        await registry.activateContributionsOnDemand([{ ...targetAgent, family: 'agents' }]);
+        const retainedAgent = registry.agentRuntimesByAgentId.get(runnerAgentId)?.sessionRunnerFactoryBinding;
+        const processIdentity = await readProcessIdentityByPid(process.pid);
+        if (!retainedAgent || processIdentity?.processStartTimeMs === undefined) {
+            throw new Error('Missing live Agent runner authority inputs');
+        }
+        const entrypoint = fileURLToPath(new URL('../../../../../cli/src/index.ts', import.meta.url));
+        const sourcePublication = resolveSessionRunnerEntrypointIdentityFromProcessCommand(
+            `${process.execPath} ${entrypoint} ${runnerAgentId}`,
+        );
+        if (sourcePublication.status !== 'known') throw new Error('Missing Agent runner source publication');
+        const runner = { pid: processIdentity.pid, processStartTimeMs: processIdentity.processStartTimeMs,
+            processCommandHash: hashProcessCommand(processIdentity.command), snapshotIdentity: sourcePublication.comparableId };
+        const agentClient = await runWithServerHttpBaseUrl(endpoint, async () =>
+            createTestApiSessionClient(ApiSessionClient, credentials.token, agentSession, {
+                transport: { ...createAccountSessionClientTransport(credentials.token), resolveToken: async () => credentials.token },
+                metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials },
+                localMachineId: machine.id,
+                getAccountEncryptionCurrentness: () => api.getAccountEncryptionCurrentness(),
+                initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
+                    sessionId: agentSession.id, agentRuntimeApplicability: 'not_applicable',
+                })], durableMutationDeliveryInitiallyActive: false,
+            }));
+        onTestFinished(() => agentClient.close());
+        expect(await agentClient.claimCurrentSessionPublisherAuthorityForStartup()).toEqual({ status: 'claimed' });
+        await agentClient.activateDurableMutationDelivery();
+
+        const attachRequester = async (sessionId: string, accountId: string, accountCredentials: StoredCredentials,
+            isCurrent: () => Promise<boolean>) => {
+            const attribution = { accountId, serverId: homeId, machineId: machine.id, installationId: installation.installationId };
+            const bootstrap = await prepareRequesterSessionBootstrap({
+                credentials: accountCredentials, homeServerIdentityId: homeId, boundSessionId: sessionId, attribution,
+                boundary: { serverId: homeId, serverHttpBaseUrl: endpoint, happyHomeDir: daemonHome },
+                verifyMachineAdmissionCurrent: isCurrent,
+            });
+            if (!bootstrap) throw new Error('Missing admitted Agent Session Account');
+            onTestFinished(bootstrap.admitted.dispose);
+            const requester = await createRequesterSessionRuntimeContext({
+                bootstrap: bootstrap.admitted, bootstrapOwnership: 'borrowed',
+                activeServerDir: configuration.activeServerDir,
+                connectedServicesMaterializationBaseDir: join(daemonHome, 'connected-services'),
+                providerAccountUsageStore: daemon.runtime.resolveProviderAccountUsageStore({ serverId: homeId, accountId }),
+                resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+                coordinatorInput: {
+                    happyHomeDir: daemonHome, machineId: machine.id, machineIdProvider: () => machine.id,
+                    runtimeId: crypto.randomUUID(), logger, processEnv: { NODE_ENV: 'test' },
+                    trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: connectedServiceRegistry,
+                    connectedServiceAuthGroupPreTurnSwitchCoordinator: daemon.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator,
+                    connectedServicePredictiveSwitchGuard: daemon.runtime.connectedServicePredictiveSwitchGuard,
+                    consumeCommittedAuthGroupGeneration: daemon.runtime.consumeCommittedAuthGroupGeneration,
+                },
+            });
+            if (!requester) throw new Error('Missing live Agent Session Account');
+            onTestFinished(requester.dispose);
+            const authority = await publishAgentRuntimeDaemonServiceAuthority({
+                happyHomeDir: daemonHome, publicReleaseRing: configuration.publicReleaseRing,
+                path: await createAgentRuntimeDaemonServiceAuthorityPath(configuration),
+                sessionId, runner, retainedAgent, httpPort: daemon.runtime.controlPort,
+            });
+            const tracked: TrackedSession = {
+                trackingKey: mintSessionTrackingKey(), pid: runner.pid, startedBy: 'daemon', happySessionId: sessionId,
+                runnerProcessIdentity: runner, runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+                requesterWorkAttributionV1: attribution, requesterSessionRuntimeContext: requester,
+                runnerAgentInvocationContext: { cwd: checkout, environment: {}, providerBindingActive: false },
+                agentRuntimeDaemonServiceAuthorityFilePath: authority.path,
+                agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
+            };
+            await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: runner.pid, happySessionId: sessionId,
+                startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+                agentRuntimeDaemonServiceAuthorityFilePath: authority.path, runnerAgentSourceCustodyV1: retainedAgent.sourceCustody });
+            trackSession(trackedSessions, tracked);
+            onTestFinished(() => { trackedSessions.delete(tracked.trackingKey); });
+            const dispatch = (operation: AgentRuntimeDaemonServiceRequestV1['operation']) =>
+                dispatchCurrentAgentRuntimeDaemonServiceRequest({
+                    authority: { happyHomeDir: daemonHome, publicReleaseRing: configuration.publicReleaseRing,
+                        path: authority.path, sessionId, runner, retainedAgent },
+                    createRequest: capability => ({ v: 1, context: { token: capability, sessionId }, operation }),
+                });
+            type SessionAction = Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>;
+            const witness: SessionAction['witness'] = {
+                turnId: 'import-turn', inputId: 'import-input', userMessageSeq: 1, userMessageSeqs: [1],
+                callerPermissionMode: agentPermissionMode, workDepth: 0,
+                agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+            };
+            const admitted = await dispatch({ kind: 'turn.admission.authorize', requestId: crypto.randomUUID(), witness });
+            expect(admitted).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
+            const execute = async (actionId: SessionAction['actionId'], input: SessionAction['input']) => {
+                const response = await dispatch({ kind: 'action.execute', surface: 'agent', actionId, input,
+                    requestId: crypto.randomUUID(), witness });
+                if (!response.ok) throw new Error(`Installed Session Action receiver refused: ${response.error.code}`);
+                if (response.result.kind !== 'action.execution') throw new Error('Expected an installed Session Action outcome');
+                return response.result.outcome;
+            };
+            return { requester, execute };
+        };
+        // The foreign Agent owns its Session and private Settings. It cannot
+        // borrow the installed Machine Account's choices or its saved conversations.
+        const foreignApi = await runWithServerHttpBaseUrl(endpoint, () => ApiClient.create(installedCredentials));
+        const foreignSession = await runWithServerHttpBaseUrl(endpoint, () => foreignApi.getOrCreateSession({
+            tag: crypto.randomUUID(), metadata: createTestMetadata({ path: checkout, machineId: machine.id,
+                homeDir: daemonHome, permissionMode: agentPermissionMode }), state: { controlledByUser: false },
+        }));
+        if (!foreignSession) throw new Error('Missing foreign Agent Session');
+        await db.account.update({ where: { id: foreign.id }, data: { settingsVersion: 2,
+            settings: JSON.stringify({ t: 'plain', v: { ...foreignSettings, managedMachineCreationEnabled: false } }) } });
+        const foreignAgent = await attachRequester(foreignSession.id, foreign.id, installedCredentials, async () =>
+            (await fetchSessionById({ token: installedCredentials.token, serverUrl: endpoint, sessionId: foreignSession.id }))?.id === foreignSession.id);
+        expect(foreignAgent.requester.bootstrap.attribution.accountId).not.toBe(owner.id);
+        expect(getActiveAccountSettingsSnapshot()?.settings.managedMachineCreationEnabled).toBe(true);
+        expect(await foreignAgent.execute(MANAGED_ACQUIRE_ACTION_ID_V1, {
+            enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
+            selection: { kind: 'one-off', homeId, controller: { machineId: machine.id, installationId: installation.installationId },
+                launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'fixture', choices: {} },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        }), 'Foreign Agent should consume its private Account Settings').toMatchObject({ ok: false, errorCode: 'creation_disabled' });
+
+        const agent = await attachRequester(agentSession.id, owner.id, credentials, async () => await app.resolveCurrentSessionMachine?.({
+            accountId: owner.id, sessionId: agentSession.id,
+        }) === machine.id);
+        const requesterRuntime = agent.requester;
+        expect(requesterRuntime.readAccountSettingsSnapshot()).toMatchObject({
+            scopeKey: resolveAccountSettingsScopeKey(requesterRuntime.bootstrap.credentials), source: 'network', settingsVersion: 1,
+            rawSettings: { ohMyPiAgentDir: ownerAgentDir },
+        });
+        // Move Home past the retained snapshot without publishing a Settings
+        // socket update. The signed Import admission must carry the new floor.
+        const ownerSettingsVersion = 2;
+        await db.account.update({ where: { id: owner.id }, data: { settingsVersion: ownerSettingsVersion } });
+        expect(requesterRuntime.readAccountSettingsSnapshot().settingsVersion).toBe(1);
+        const agentHostAction = createHostExternalSessionActionAdapter({
+            credentials, receivingMachineId: machine.id,
+            execute: ({ actionId, input, context, externalSessionOperationAdmission, signal }) =>
+                hostExecutor.execute(actionId, input, { ...context, externalSessionOperationAdmission, signal }),
+        });
+        const wireAuthorizations: Array<ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>> = [];
+        observeAgentImportMint = authorization => { wireAuthorizations.push(authorization); };
+        onTestFinished(() => { observeAgentImportMint = null; });
+        const agentImportRequest = { request: { ...request, idempotencyKey: crypto.randomUUID() } };
+        const runAgentImport = () => agent.execute(actionId, agentImportRequest);
+        const approvals = createCliApprovalsArtifactStore({ credentials: { token, encryption: null },
+            serverId: homeId, serverHttpBaseUrl: endpoint });
+        const decider = createDefaultActionExecutor();
+        const readApproval = (artifactId: string) => runWithServerHttpBaseUrl(endpoint, async () =>
+            ApprovalRequestV2Schema.parse(await approvals.approvalsGet({ artifactId })));
+        const proposeAgentImport = async () => {
+            const proposed = await runAgentImport();
+            expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: {
+                kind: 'approval_request_created', actionId,
+            } });
+            if (!proposed.ok) throw new Error('The Agent Session could not request Import approval');
+            return ActionApprovalRequestCreatedResultSchema.parse(proposed.result).artifactId;
+        };
+        const approveAgentImport = async (artifactId: string) => {
+            const decision = await runWithServerHttpBaseUrl(endpoint, () => decider.execute(
+                APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' },
+                { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId, serverIdentityId: homeId, runtimeAccountId: owner.id, actionRequestId: crypto.randomUUID() },
+            ));
+            const settled = await readApproval(artifactId);
+            const execution = buildActionExecuteResultFromRecordedApprovalExecution(settled);
+            expect({ decision, execution }, JSON.stringify({ decision, execution })).toMatchObject({
+                decision: { ok: true, result: { status: 'executed' } },
+                execution: { ok: true, result: { ok: true, conversion: { sessionId: expect.any(String) } } },
+            });
+            if (!execution?.ok) throw new Error('The approved Agent Session Import did not complete');
+            return ExternalSessionMaterializeActionResultV1Schema.parse(execution.result);
+        };
+        const beforeAgent = await db.session.count({ where: { accountId: owner.id } });
+        const artifactId = await proposeAgentImport();
+        expect(requesterRuntime.readAccountSettingsSnapshot(), 'Installed Session Action should refresh the admitted Settings floor')
+            .toMatchObject({ settingsVersion: ownerSettingsVersion });
+        expect((await readApproval(artifactId)).executionOriginV1).toMatchObject({
+            accountId: owner.id, authority: 'account_automation', surface: 'agent',
+            caller: { kind: 'session', sessionId: agentSession.id }, callerPermissionMode: agentPermissionMode,
+        });
+        expect(await readdir(vendor.journalRoot)).toEqual(journals);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeAgent);
+        const agentConversion = await approveAgentImport(artifactId);
+        if (!agentConversion.ok || !('conversion' in agentConversion)) throw new Error('Missing Agent Session Import Link');
+        expect(agentConversion.conversion.sessionId).not.toBe(convertedId);
+        const agentJournals = await readdir(vendor.journalRoot);
+        expect(agentJournals).toHaveLength(2);
+        expect(agentJournals).toEqual(expect.arrayContaining(journals));
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeAgent + 1);
+        expect(await approveAgentImport(await proposeAgentImport())).toMatchObject({
+            ok: true, conversion: agentConversion.conversion,
+        });
+        expect(wireAuthorizations.map(({ binding }) => ({
+            accountId: binding.accountId, sessionId: binding.sessionActionOrigin?.caller.sessionId,
+        }))).toEqual(Array.from({ length: 2 }, () => ({ accountId: owner.id, sessionId: agentSession.id })));
+        expect(await readdir(vendor.journalRoot)).toEqual(agentJournals);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeAgent + 1);
+        const agentLink = await runWithServerHttpBaseUrl(endpoint, () => loadPersistedLinkedExternalSession({
+            credentials, sessionId: agentConversion.conversion.sessionId,
+        }));
+        if (!agentLink.ok) throw new Error('The Agent Session conversion cannot be reopened');
+        expect(agentJournals.find(journal => !journals.includes(journal))).toContain(agentLink.session.remoteSessionId);
+        expect(agentLink.session.metadata).toMatchObject({
+            forkV1: { parentSessionId: source.sessionId, strategy: 'external_native_import' },
+        });
+        expect(getActiveAccountSettingsSnapshot()).toMatchObject({ scopeKey: installedSettingsScope });
+
+        // Exercise the receiving admission with only the real serialized Home
+        // binding. Approval replay must obtain private requester custody.
+        const wireAuthorization = wireAuthorizations.at(-1);
+        if (!wireAuthorization) throw new Error('Missing Home-signed Agent Session authorization');
+        const withoutSettings = await agentHostAction({
+            actionId, input: agentImportRequest,
+            context: { surface: 'agent', authority: 'account_automation', externalActionExecutionAuthorization: wireAuthorization },
+        });
+        expect(withoutSettings).toMatchObject({ ok: false, errorCode: 'not_allowed', effectAttempted: false });
+        expect(await readdir(vendor.journalRoot)).toEqual(agentJournals);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeAgent + 1);
+
+        // A fresh press after a completed attempt gets a separate native Session.
+        await remountImport();
+        await pressImport();
+        expect(lastAttemptKey()).not.toBe(initialAttemptKey);
+        expect(openSession).toHaveBeenCalledTimes(2);
+        expect(openSession.mock.calls[1]![0]).not.toBe(convertedId);
+        expect(await readdir(vendor.journalRoot)).toHaveLength(agentJournals.length + 1);
+        expect(confirm).not.toHaveBeenCalled();
+
+        // Distinct vendor terminal replies are both ambiguous after a write.
+        // Observe their safe diagnostic codes at the real receipt owner.
+        const report = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        onTestFinished(() => report.mockRestore());
+        const beforeRefusal = await db.session.count({ where: { accountId: owner.id } });
+        const beforeRefusalJournals = await readdir(vendor.journalRoot);
+        await writeSource('failed_exit');
+        await pressImport();
+        const uncertainKey = lastAttemptKey();
+        expect(alerts).toHaveBeenLastCalledWith(t('externalSessions.operationStatusNeedsReview'),
+            t('externalSessions.nativeImportReconciliationBody'));
+        expect(await readdir(vendor.journalRoot)).toHaveLength(beforeRefusalJournals.length + 1);
+        await remountImport();
+        confirm.mockResolvedValueOnce(false);
+        const beforeDecline = ownerMints.length;
+        await pressImport();
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(ownerMints).toHaveLength(beforeDecline);
+        expect(await readdir(vendor.journalRoot)).toHaveLength(beforeRefusalJournals.length + 1);
+
+        await writeSource('missing_identity');
+        confirm.mockResolvedValueOnce(true);
+        await pressImport();
+        expect(lastAttemptKey()).not.toBe(uncertainKey);
+        expect(await readdir(vendor.journalRoot)).toHaveLength(beforeRefusalJournals.length + 2);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeRefusal);
+        expect(openSession).toHaveBeenCalledTimes(2);
+        expect(report.mock.calls.flatMap(([, value]) =>
+            value && typeof value === 'object' && Reflect.get(value, 'context') === 'native_import.vendor_write'
+                ? [Reflect.get(value, 'errorCode')] : [])).toEqual(['agent_error', 'native_import_no_identity']);
+
+        // Codex' empty SESSIONS completion is confirmed no-write. The app
+        // must present that result and let a later press use a new key.
+        const codexTarget = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const beforeCodex = await codex.importCount();
+        const beforeCodexMint = ownerMints.length;
+        await pressImport(codexTarget);
+        expect(ownerMints).toHaveLength(beforeCodexMint + 1);
+        const codexRequest = ExternalSessionMaterializeActionInputV1Schema.parse(lastMint().input).request;
+        expect(codexRequest.targetAgent).toEqual(codexTarget);
+        const firstCodexKey = codexRequest.idempotencyKey;
+        expect(alerts).toHaveBeenLastCalledWith(t('common.error'), t('externalSessions.nativeImportNoIdentity'));
+        expect(await codex.importCount()).toBe(beforeCodex + 1);
+        await pressImport(codexTarget);
+        expect(lastAttemptKey()).not.toBe(firstCodexKey);
+        expect(await codex.importCount()).toBe(beforeCodex + 2);
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(openSession).toHaveBeenCalledTimes(2);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeRefusal);
+
+        await writeSource(undefined, true);
+        await pressImport(codexTarget);
+        expect(await codex.importCount()).toBe(beforeCodex + 3);
+        expect(openSession).toHaveBeenCalledTimes(3);
+        const codexSessionId = openSession.mock.calls[2]![0];
+        const kiloTarget = { pluginId: 'happier.agent.kilo', localId: 'kilo' };
+        const beforeKiloMint = ownerMints.length;
+        await pressImport(kiloTarget);
+        expect(ownerMints).toHaveLength(beforeKiloMint + 1);
+        expect(ExternalSessionMaterializeActionInputV1Schema.parse(lastMint().input).request.targetAgent).toEqual(kiloTarget);
+        const kiloNativeId = await kilo.readNativeId(lastImportFailureCode);
+        expect(openSession, `Kilo native receipt exists; Import result: ${lastImportFailureCode ?? 'success'}`).toHaveBeenCalledTimes(4);
+        const kiloSessionId = openSession.mock.calls[3]![0];
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(beforeRefusal + 2);
+
+        // Retained transcript reads run as the Machine's active Account. Switch
+        // both credentials and Settings after exercising the foreign installation.
+        configuration.privateKeyFile = ownerCredentialFile;
+        try {
+            const machineCredentials = await readStoredCredentials();
+            if (!machineCredentials) throw new Error('Missing fixture Machine owner credentials');
+            expect(readAccountIdFromToken(machineCredentials.token)).toBe(owner.id);
+            await runWithServerHttpBaseUrl(endpoint, () => bootstrapAccountSettingsContext({
+                credentials: machineCredentials, mode: 'blocking', refresh: 'force', publication: 'active',
+                allowCacheFallback: false, honorAccountSettingsModeEnv: false,
+            }));
+            expect(getActiveAccountSettingsSnapshot()).toMatchObject({
+                scopeKey: resolveAccountSettingsScopeKey(machineCredentials), source: 'network',
+                rawSettings: { ohMyPiAgentDir: ownerAgentDir },
+            });
+
+            for (const [retainedSessionId, nativeId] of [
+                [convertedId, converted.session.remoteSessionId],
+                [codexSessionId, codex.threadId],
+                [kiloSessionId, kiloNativeId],
+            ] as const) {
+                const reopened = await runWithServerHttpBaseUrl(endpoint, () => loadPersistedLinkedExternalSession({
+                    credentials, sessionId: retainedSessionId,
+                }));
+                if (!reopened.ok) throw new Error('Expected to reopen the native conversion Link');
+                expect(nativeId).not.toBe(sourceId);
+                expect(reopened.session.remoteSessionId).toBe(nativeId);
+                expect(reopened.session.metadata).toMatchObject({
+                    forkV1: { parentSessionId: source.sessionId, strategy: 'external_native_import' },
+                });
+                if (retainedSessionId === kiloSessionId) {
+                    expect(reopened.session.source).toMatchObject({ kind: 'kiloStorage', databasePath: kilo.databasePath });
+                }
+                const retainedPage = await callExternalSessionTranscriptPageRpc({
+                    machineId: reopened.session.machineId, agentId: reopened.session.agentId, remoteSessionId: nativeId,
+                    source: reopened.session.source, retainedSessionId, direction: 'older',
+                }, { serverId, accountId: owner.id });
+                if (!retainedPage.ok) throw new Error(`Retained transcript failed: ${retainedPage.errorCode}`);
+                expect(retainedPage.items.filter(item => item.raw.role === 'user' && JSON.stringify(item.raw.content).includes(marker))).toHaveLength(1);
+            }
+        } finally {
+            configuration.privateKeyFile = installedCredentialFile;
+        }
     });
 
     it('keeps approved deployment logs agent-safe across real UI and CLI Account HTTP daemon hops', async () => {

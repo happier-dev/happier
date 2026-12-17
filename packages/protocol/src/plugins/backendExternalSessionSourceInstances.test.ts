@@ -1,7 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
 import { PluginBackendExternalSessionSourceDeclarationV1Schema } from './backendDefinitionV1.js';
-import { materializeExternalSessionSourceInstances } from './backendExternalSessionSourceInstances.js';
+import {
+  findExternalSessionNativeImportDestination,
+  materializeExternalSessionSourceInstances,
+} from './backendExternalSessionSourceInstances.js';
+
+it('matches a native target only for the supported stored format within one source kind', () => {
+  const agent = { pluginId: 'happier.agent.cursor', localId: 'cursor' };
+  const declaration = {
+    sourceKind: 'cursorHome',
+    nativeImportExcludedLinkData: { key: 'cursorSource', value: 'cli' },
+  };
+  const target = { sourceKind: 'codexHome', nativeImportFrom: [{ agent, sourceKind: declaration.sourceKind }] };
+  expect(findExternalSessionNativeImportDestination([target], {
+    agent, sourceKind: declaration.sourceKind, declaration, linkData: {},
+  })).toBe(target);
+  expect(findExternalSessionNativeImportDestination([target], {
+    agent, sourceKind: declaration.sourceKind, declaration, linkData: { cursorSource: 'cli' },
+  })).toBeUndefined();
+});
 
 const DECLARATION = PluginBackendExternalSessionSourceDeclarationV1Schema.parse({
   sourceKind: 'opencodeServer',
