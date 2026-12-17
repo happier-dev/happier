@@ -258,6 +258,26 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
 export const supportsRollingGeneratedOutputs = true;
 
 export async function finalizeFrozenCommit(options, beforePublish, withPublicationLock = withCommitLock) {
+  const { syncIndex, ...result } = await publishFrozenCommit(options, beforePublish, withPublicationLock);
+  if (result.commit && syncIndex) {
+    // The ref has moved. Index reconciliation has its own admission and may
+    // wait on a foreign Git writer, so it must not occupy preparation too.
+    const { publication, repo } = options;
+    if (publication?.releasePreparation) {
+      publication.releasePreparation();
+      delete publication.releasePreparation;
+    }
+    try {
+      const count = await syncPublishedIndex({ repo, base: result.head, commit: result.commit });
+      if (count) console.error(`shared index: realigned ${count} entries`);
+    } catch (error) {
+      console.error(`WARNING HSTACK_SHARED_INDEX_SYNC_FAILED after ${result.commit}: ${error.message}`);
+    }
+  }
+  return result;
+}
+
+async function publishFrozenCommit(options, beforePublish, withPublicationLock) {
   const { repo, candidate, publication, ref = 'HEAD', rollingGeneratedOutputs } = options;
   const target = gitIn(repo)(['rev-parse', '--symbolic-full-name', ref]).trim();
   if (target !== 'refs/heads/v0.3') return await finalizeAdmittedCommit(options, beforePublish, withPublicationLock, false);
@@ -310,7 +330,8 @@ async function finalizeAdmittedCommit({
       // An already-running pre-cutover writer can still verify its loaded function.
       if (!git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
       const source = git(['show', `${head}:${gatePath}`]);
-      if (source.includes(finalizeFrozenCommit.toString()) && source.includes(finalizeAdmittedCommit.toString())) return;
+      if (source.includes(finalizeFrozenCommit.toString()) && source.includes(publishFrozenCommit.toString())
+        && source.includes(finalizeAdmittedCommit.toString())) return;
     }
     reportCommitPublicationSegment('stale-tooling', { candidate, head, boundary });
     return { gate: { verdict: 'incomplete', check: 'publication tooling',
@@ -708,15 +729,7 @@ async function finalizeAdmittedCommit({
   } finally {
     removeScratch();
   }
-  if (result.commit && syncIndex) {
-    try {
-      const count = await syncPublishedIndex({ repo, base: result.head, commit: result.commit });
-      if (count) console.error(`shared index: realigned ${count} entries`);
-    } catch (error) {
-      console.error(`WARNING HSTACK_SHARED_INDEX_SYNC_FAILED after ${result.commit}: ${error.message}`);
-    }
-  }
-  return result;
+  return result.commit && syncIndex ? { ...result, syncIndex } : result;
 }
 
 const send = message => new Promise((resolve, reject) => process.send(message, error => error ? reject(error) : resolve()));

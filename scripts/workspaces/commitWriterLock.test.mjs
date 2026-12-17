@@ -1,10 +1,37 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { withCommitPreparation, projectionInspectionConcurrency } from './commitWriterLock.mjs';
+import { commitGateLockPath, withCommitPreparation, projectionInspectionConcurrency } from './commitWriterLock.mjs';
+
+test('preparation cleanup failure preserves the publication result and original refusal', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-release-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const dir = commitGateLockPath(repo) + '.prepare';
+  const warnings = t.mock.method(console, 'error', () => {});
+  const obstructRelease = () => {
+    const marker = join(dir, readdirSync(dir).find(name => name.startsWith('active-')));
+    rmSync(marker);
+    mkdirSync(marker);
+    return marker;
+  };
+  let marker;
+  const published = await withCommitPreparation({ repo }, async () => {
+    marker = obstructRelease();
+    return { commit: 'published' };
+  });
+  assert.equal(published.commit, 'published');
+  rmSync(marker, { recursive: true });
+  const refusal = new Error('publication refused');
+  await assert.rejects(withCommitPreparation({ repo }, async () => {
+    obstructRelease();
+    throw refusal;
+  }), error => error === refusal);
+  assert.equal(warnings.mock.callCount(), 2);
+});
 
 test('publication expands isolated inspectors only with both process and shared headroom', () => {
   const capacity = (cpus, sharedGiB, availableGiB) => projectionInspectionConcurrency({

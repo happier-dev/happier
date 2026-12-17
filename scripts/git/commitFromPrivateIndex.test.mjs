@@ -406,7 +406,8 @@ function relocated() {
 });
 
 test('waits for an existing index.lock without deleting it', async (t) => {
-  const f = fixture(t);
+  const f = fixture(t, { initialBranch: 'v0.3' });
+  f.write('message', 'fix: selected packet\n\nLane: FIXTURE-REPLAY\n');
   const index = path.join(f.cwd, '.git', 'index');
   const staged = path.join(f.cwd, '.git', 'foreign-index');
   fs.copyFileSync(index, staged);
@@ -431,6 +432,10 @@ test('waits for an existing index.lock without deleting it', async (t) => {
   ]);
   assert.equal(fs.readFileSync(lock, 'utf8'), 'other writer');
   assert.equal(child.exitCode, null);
+  assert.equal(f.git('show', 'HEAD:changed'), 'selected\n');
+  const preparation = path.join(f.cwd, '.git', 'p03-commit-partial.lock.prepare');
+  assert.deepEqual(fs.readdirSync(preparation).filter(name => name.startsWith('active-')), [],
+    'a published packet must release preparation while waiting for the shared index');
   // Finish the concurrent Git writer's already-locked update.
   fs.copyFileSync(staged, lock);
   fs.renameSync(lock, index);

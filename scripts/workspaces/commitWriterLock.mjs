@@ -97,7 +97,15 @@ export async function acquireCommitPreparation({ repo, onWait, render }) {
       observer.close();
     }
   }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
-  return () => rmSync(marker, { force: true });
+  return () => {
+    try {
+      rmSync(marker, { force: true });
+    } catch (error) {
+      // The next admission can retire a dead holder. Never hide a publication
+      // or skip index reconciliation because its marker could not be removed.
+      console.error(`WARNING commit preparation release failed for ${marker}: ${error.message}`);
+    }
+  };
 }
 
 export async function withCommitPreparation(options, run) {
