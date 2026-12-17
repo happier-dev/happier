@@ -1044,7 +1044,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         try {
             const receipt = retainsEffectReceipt
                 ? current.requestEffectReceipt(path, init, options, readResponse)
-                : current.request(path, init, options).then(readResponse);
+                : withActionAccountRequestSignal(current, signal, ownedSignal =>
+                    current.request(path, { ...init, signal: ownedSignal }, options).then(readResponse));
             result = await (stopped ? Promise.race([receipt, stopped]) : receipt);
         } catch (error) {
             if (retainsEffectReceipt && !issued) {

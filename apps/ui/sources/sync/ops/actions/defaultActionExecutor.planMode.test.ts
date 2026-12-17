@@ -18,8 +18,6 @@ import {
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { DaemonSessionGoalGetRequestV1Schema, DaemonSessionGoalSetRequestV1Schema, DaemonSessionGoalSetRequestV2Schema,
-  DaemonSessionGoalClearRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createSessionFixture, createSessionAccessFixture, createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
@@ -1646,74 +1644,66 @@ describe('default Action executor mode and catalog contracts', () => {
     { active: false, listOnly: false },
     { active: true, listOnly: false },
     { active: true, listOnly: true },
-  ])('executes goal get, wake and clear through the selected Session daemon (%j, no native controls)', async ({ active, listOnly }) => {
-    installSession('goal-session', { path: '/repo', machineId: 'machine-a', flavor: 'codex', codexSessionId: 'native-thread' });
-    const session = storage.getState().sessions['goal-session'];
-    storage.setState({ sessions: { ...storage.getState().sessions, 'goal-session': { ...session, active } } });
-    // The Machine enters through the inventory ingress with its fresh presence answer.
-    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createMachineFixture({ id: 'machine-a',
-      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, activeAt: Date.now(),
-      metadata: { ...createMachineFixture().metadata!, host: 'goal.test', daemonSessionGoalControlsSupported: true } })]);
+  ])('executes Goal get, set and clear through the selected Session Machine (%j, no native controls)', async ({ active, listOnly }) => {
+    const sessionId = 'goal-session';
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a',
+      ...(listOnly ? { flavor: 'opencode' } : { flavor: 'codex', codexSessionId: 'native-thread' }) };
+    installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active, metadata }));
+    const retained = { ...storage.getState().sessions[sessionId], active };
+    storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: retained } });
     if (listOnly) {
-      const retained = { ...storage.getState().sessions['goal-session'], metadata: {
-        ...session.metadata!, flavor: 'opencode',
-      } };
       expect(supportsEditableSessionGoals({ agentId: 'opencode', session: retained, daemonGoalControlsSupported: true })).toBe(true);
       storage.setState({ sessions: {},
-        sessionListRowsByServerId: { [serverId]: { 'goal-session': buildSessionListRenderableFromSession(retained) } },
-        ordinarySessionListMembershipByServerId: { [serverId]: ['goal-session'] },
-        sessionListIndexByServerId: { [serverId]: [{ type: 'session', sessionId: 'goal-session', serverId, serverName: 'Mode Home' }] },
+        sessionListRowsByServerId: { [serverId]: { [sessionId]: buildSessionListRenderableFromSession(retained) } },
+        ordinarySessionListMembershipByServerId: { [serverId]: [sessionId] },
+        sessionListIndexByServerId: { [serverId]: [{ type: 'session', sessionId, serverId, serverName: 'Mode Home' }] },
       });
     }
-    daemonAnswer = request => {
-      if (request.method.startsWith('goal-session:')) return { ok: false,
-        errorCode: 'unsupported_session_runtime_method', error: `unsupported_session_runtime_method:${request.method.split(':')[1]}` };
-      const schema = request.method.endsWith(RPC_METHODS.DAEMON_SESSION_GOAL_GET) ? DaemonSessionGoalGetRequestV1Schema
-        : request.method.endsWith(RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR) ? DaemonSessionGoalClearRequestV1Schema
-          : DaemonSessionGoalSetRequestV2Schema;
-      expect(schema.parse(request.params)).toMatchObject({ sessionId: 'goal-session' });
-      return { workState: null };
-    };
     const executor = createDefaultActionExecutor();
-    const goalSet = await executor.execute('session.goal.set', { sessionId: 'goal-session', objective: 'Finish the task', tokenBudget: null }, context());
-    expect(goalSet, JSON.stringify(goalSet)).toMatchObject({ ok: true, result: { ok: true } });
-    const goalGet = await executor.execute('session.goal.get', { sessionId: 'goal-session' }, context());
-    expect(goalGet, JSON.stringify(goalGet))
-      .toMatchObject({ ok: true, result: { workState: null } });
-    expect(await executor.execute('session.goal.clear', { sessionId: 'goal-session' }, context()))
-      .toMatchObject({ ok: true });
-    expect(outgoing.map(request => request.method)).toEqual([
-      'machine-a:daemon.sessionGoal.set.v2', `machine-a:${RPC_METHODS.DAEMON_SESSION_GOAL_GET}`,
-      `machine-a:${RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR}`,
-    ]);
-    expect(outgoing[0]?.params).toMatchObject({ sessionId: 'goal-session', objective: 'Finish the task',
-      tokenBudget: null, resumeInactiveWithInitialGoal: true });
+    for (const [actionId, operands, reply] of [
+      ['session.goal.set', { objective: 'Finish the task', tokenBudget: null, resumeInactiveWithInitialGoal: true }, { ok: true }],
+      ['session.goal.get', {}, { workState: null }],
+      ['session.goal.clear', {}, { ok: true }],
+    ] as const) {
+      await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine-a', actionId, sessionId, tokenEpoch: 0,
+        execute(input, { authorization, invocation }) {
+          expect(input).toMatchObject({ sessionId, ...operands });
+          expect(authorization.binding).toMatchObject({
+            accountId: 'alice', machineId: 'machine-a', target: { kind: 'session', sessionId },
+          });
+          expect(invocation).toMatchObject({ surface: 'ui', authority: 'present_user' });
+          return reply;
+        },
+      });
+      const result = await executor.execute(actionId, { sessionId, ...operands }, context());
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: reply });
+    }
+    expect(outgoing).toEqual([]);
   });
   it.each([
     { status: 'blocked' as const },
     { objective: 'Finish the task', status: 'blocked' as const },
     { status: 'cancelled' as const },
-  ])('preserves the canonical Goal mutation at the daemon boundary (%j)', async mutation => {
-    installSession('goal-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
-    storage.setState({ machines: { ...storage.getState().machines, 'machine-a': createMachineFixture({ id: 'machine-a',
-      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      metadata: { ...createMachineFixture().metadata!, daemonSessionGoalControlsSupported: true } }) } });
+  ])('preserves the canonical Goal mutation and refusal across Machine admission (%j)', async mutation => {
+    const sessionId = 'goal-session';
+    installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
+    const refusal = { ok: false as const, errorCode: 'session_goal_control_unsupported', error: 'session_goal_control_unsupported' };
     let refuse = false;
-    daemonAnswer = request => {
-      const parsed = request.method.endsWith(RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2)
-        ? DaemonSessionGoalSetRequestV2Schema.parse(request.params)
-        : DaemonSessionGoalSetRequestV1Schema.parse(request.params);
-      expect(parsed).toMatchObject({ sessionId: 'goal-session', ...mutation });
-      return refuse ? { ok: false, errorCode: 'session_goal_control_unsupported', error: 'session_goal_control_unsupported' }
-        : { workState: null };
-    };
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'session.goal.set', sessionId, tokenEpoch: 0,
+      execute(input) {
+        expect(input).toMatchObject({ sessionId, ...mutation });
+        return refuse ? refusal : { ok: true };
+      },
+      failure: result => result === refusal ? refusal : null,
+    });
     const executor = createDefaultActionExecutor();
-    expect(await executor.execute('session.goal.set', { sessionId: 'goal-session', ...mutation }, context()))
-      .toMatchObject({ ok: true });
-    expect(outgoing.at(-1)?.params).toMatchObject({ sessionId: 'goal-session', ...mutation });
+    expect(await executor.execute('session.goal.set', { sessionId, ...mutation }, context()))
+      .toMatchObject({ ok: true, result: { ok: true } });
     refuse = true;
-    expect(await executor.execute('session.goal.set', { sessionId: 'goal-session', ...mutation }, context()))
-      .toMatchObject({ ok: false, errorCode: 'session_goal_control_unsupported' });
+    expect(await executor.execute('session.goal.set', { sessionId, ...mutation }, context())).toMatchObject(refusal);
+    expect(outgoing).toEqual([]);
   });
   it.each(['ui', 'cli'] as const)('retains Follow approval before Session authoring on %s', async surface => {
     installSession('source', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
@@ -1749,64 +1739,81 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requestsFor('/v2/sessions/destination/follows/sessions/source')).toEqual([]);
     expect(outgoing).toEqual([]);
   });
-  it('retains admitted Goal operations beyond the generic Machine RPC acknowledgement cutoff', async () => {
-    installSession('goal-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
-    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createMachineFixture({ id: 'machine-a',
-      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, activeAt: Date.now(),
-      metadata: { ...createMachineFixture().metadata!, daemonSessionGoalControlsSupported: true } })]);
+  it('keeps an admitted Goal request pending past the generic RPC cutoff and releases it on caller cancellation', async () => {
+    const sessionId = 'goal-session';
+    installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
     const executor = createDefaultActionExecutor();
-    vi.useFakeTimers();
-    try {
-      for (const actionId of ['session.goal.set', 'session.goal.get', 'session.goal.clear'] as const) {
-        let acknowledge!: (value: unknown) => void;
-        daemonAnswer = () => new Promise(resolve => { acknowledge = resolve; });
-        let settled = false;
-        const signal = new AbortController().signal;
-        const pending = executor.execute(actionId, { sessionId: 'goal-session',
-          ...(actionId === 'session.goal.set' ? { objective: 'Finish the task' } : {}) }, { ...context(), signal })
-          .then(result => { settled = true; return result; });
-        await vi.waitFor(() => expect(acknowledge).toBeTypeOf('function'));
-        // The daemon may still be preparing or publishing the native Goal.
-        // Its admitted receipt belongs to this operation, even after the
-        // transport's unqualified 30-second default would have elapsed.
+    for (const actionId of ['session.goal.set', 'session.goal.get', 'session.goal.clear'] as const) {
+      let issued = false;
+      const reply = actionId === 'session.goal.get' ? { workState: null } : { ok: true };
+      const receipt = createDeferred<typeof reply>();
+      await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine-a', actionId, sessionId, tokenEpoch: 0,
+        execute(_input, { signal }) {
+          issued = true;
+          const response = createDeferred<typeof reply>(signal);
+          void receipt.promise.then(response.resolve, response.reject);
+          return response.promise;
+        },
+      });
+      const abort = new AbortController();
+      let settled = false;
+      vi.useFakeTimers();
+      const pending = executor.execute(actionId, { sessionId,
+        ...(actionId === 'session.goal.set' ? { objective: 'Finish the task' } : {}) }, { ...context(), signal: abort.signal })
+        .finally(() => { settled = true; });
+      void pending.catch(() => {});
+      try {
+        await vi.waitFor(() => expect(issued, actionId).toBe(true));
         await vi.advanceTimersByTimeAsync(31_000);
         expect(settled, actionId).toBe(false);
-        acknowledge({ workState: null });
-        expect(await pending).toMatchObject({ ok: true, result: actionId === 'session.goal.get'
-          ? { workState: null } : { ok: true } });
+        if (actionId === 'session.goal.get') {
+          const cancellation = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+          abort.abort();
+          await cancellation;
+        } else {
+          receipt.resolve(reply);
+          expect(await pending).toMatchObject({ ok: true, result: reply });
+        }
+      } finally {
+        receipt.resolve(reply);
+        await pending.catch(() => {});
+        vi.useRealTimers();
       }
-      let acknowledge!: (value: unknown) => void;
-      daemonAnswer = () => new Promise(resolve => { acknowledge = resolve; });
-      const abort = new AbortController();
-      const cancelled = executor.execute('session.goal.get', { sessionId: 'goal-session' }, { ...context(), signal: abort.signal });
-      await vi.waitFor(() => expect(acknowledge).toBeTypeOf('function'));
-      const cancellation = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
-      abort.abort();
-      await cancellation;
-    } finally {
-      vi.useRealTimers();
     }
+    expect(outgoing).toEqual([]);
   });
   it('retires a signal-free Goal Action wait with its captured Account', async () => {
-    installSession('goal-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
-    storage.setState({ machines: { ...storage.getState().machines, 'machine-a': createMachineFixture({ id: 'machine-a',
-      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      metadata: { ...createMachineFixture().metadata!, daemonSessionGoalControlsSupported: true } }) } });
-    let acknowledge!: (value: unknown) => void;
-    daemonAnswer = () => new Promise(resolve => { acknowledge = resolve; });
+    const sessionId = 'goal-session';
+    installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
+    const reply = { workState: null };
+    const receipt = createDeferred<typeof reply>();
+    const requestEntered = createDeferred<void>();
+    let actionSignal: AbortSignal | undefined;
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'session.goal.get', sessionId, tokenEpoch: 0,
+      execute(_input, { signal }) {
+        actionSignal = signal ?? undefined;
+        requestEntered.resolve();
+        const response = createDeferred<typeof reply>(signal);
+        void receipt.promise.then(response.resolve, response.reject);
+        return response.promise;
+      },
+    });
     let settled = false;
-    const pending = createDefaultActionExecutor().execute('session.goal.get', { sessionId: 'goal-session' }, context())
-      .then(value => { settled = true; return value; }, error => { settled = true; return error; });
+    const pending = createDefaultActionExecutor().execute('session.goal.get', { sessionId }, context())
+      .finally(() => { settled = true; });
+    void pending.catch(() => {});
     try {
-      await vi.waitFor(() => expect(acknowledge).toBeTypeOf('function'));
-      const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
-      await disconnectActiveServerConnection();
+      await Promise.race([requestEntered.promise, pending.then(() => {
+        throw new Error('Goal completed before entering the held Home request');
+      })]);
       const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-      await TokenStorage.removeCredentialsForServerUrl('https://mode-actions.test', { serverId });
+      expect(await TokenStorage.removeCredentialsForServerUrl('https://mode-actions.test', { serverId })).toBe(true);
+      expect(actionSignal?.aborted, 'credential retirement aborts the held Goal request').toBe(true);
       await vi.waitFor(() => expect(settled, 'Account retirement must release its Goal wait').toBe(true));
     } finally {
-      acknowledge?.({ workState: null });
-      await pending.catch(() => {});
+      receipt.resolve(reply);
     }
   });
   it('runs a prepared API-token Action once across concurrent and repeated calls', async () => {
