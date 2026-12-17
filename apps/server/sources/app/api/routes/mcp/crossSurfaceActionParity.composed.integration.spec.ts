@@ -17,6 +17,11 @@ import {
     SUPPORTER_RING_SET_ACTION_ID_V1,
     type ActionId,
 } from "@happier-dev/protocol/actions/actionIds";
+import {
+    ACTION_POLICY_ACTION_IDS,
+    ACTION_POLICY_GET_ACTION_ID,
+    isApprovalRuleChangeActionId,
+} from "@happier-dev/protocol/actions/actionPolicyActionIds";
 import { BROWSER_BRIDGE_ACTION_IDS } from "@happier-dev/protocol/actions/actionIdsBrowser";
 import { BrowserBridgeStatusResultV1Schema } from "@happier-dev/protocol/actions/browserBridgeActions";
 import { SIDE_CHAT_ACTION_IDS } from "@happier-dev/protocol/actions/sideChatActionIds";
@@ -288,8 +293,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 { actionId: "artifact.folders.move", toolName: "artifact_folders_move", readOnlyHint: false, destructiveHint: false },
                 { actionId: "artifact.folders.delete", toolName: "artifact_folders_delete", readOnlyHint: false, destructiveHint: false },
                 { actionId: "artifact.folder.set", toolName: "artifact_folder_set", readOnlyHint: false, destructiveHint: false },
-                // Session Attention & Policy (read-only is public/standalone MCP; set/reset are permissionChanging + present_user and intentionally excluded from PublicActionIdSchema & Remote MCP)
-                { actionId: "actions.policy.get", toolName: "actions_policy_get", readOnlyHint: true, destructiveHint: false },
+                { actionId: ACTION_POLICY_GET_ACTION_ID, toolName: "actions_policy_get", readOnlyHint: true, destructiveHint: false },
             ];
 
             for (const expected of expectedStandaloneMcpActions) {
@@ -304,50 +308,51 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 });
             }
 
-            // Permission-changing policy mutations are intentionally excluded from PublicActionIdSchema and Remote MCP
-            for (const [excludedActionId, excludedToolName] of [
-                ["actions.policy.set", "actions_policy_set"],
-                ["actions.policy.reset", "actions_policy_reset"],
-            ] as const) {
-                expect(PublicActionIdSchema.safeParse(excludedActionId).success, excludedActionId).toBe(false);
-                expect(byName.has(excludedToolName), `${excludedToolName} excluded from POST /mcp`).toBe(false);
+            for (const actionId of ACTION_POLICY_ACTION_IDS.filter(isApprovalRuleChangeActionId)) {
+                const spec = getActionSpec(actionId);
+                expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
+                expect(spec).toMatchObject({ requiredAuthority: "present_user", permissionChanging: true });
+                expect(byName.get(spec.bindings?.mcpToolName ?? ""), actionId).toMatchObject({
+                    annotations: { readOnlyHint: false, destructiveHint: true },
+                });
             }
 
             expect(byName.has("action_execute")).toBe(true);
             for (const actionId of [
-                "community.following.list",
-                "store.listing.engagement.read",
-                "store.use",
-                "store.listing.like",
-                "store.creator.follow",
-            ] as const) {
+                COMMUNITY_INDEX_ACTION_IDS_V1.following,
+                COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead,
+                COMMUNITY_INDEX_ACTION_IDS_V1.use,
+                COMMUNITY_INDEX_ACTION_IDS_V1.like,
+                COMMUNITY_INDEX_ACTION_IDS_V1.follow,
+            ]) {
                 const spec = getActionSpec(actionId);
                 expect(isHomeDomainActionIdV1(actionId), actionId).toBe(true);
                 expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
                 expect(spec.surfaces.mcp, actionId).toBe(true);
-                expect(spec.bindings?.mcpToolName, actionId).toBeUndefined();
+                expect(byName.has(spec.bindings?.mcpToolName ?? ""), actionId).toBe(true);
             }
 
             const report = getActionSpec(COMMUNITY_INDEX_ACTION_IDS_V1.report);
             expect(report.requiredAuthority).toBe("present_user");
-            expect(PublicActionIdSchema.safeParse(report.id).success).toBe(false);
+            expect(PublicActionIdSchema.safeParse(report.id).success).toBe(true);
             expect(report.surfaces).toMatchObject({ agent: true, mcp: true });
+            expect(report.bindings?.mcpToolName).toBeUndefined();
 
             const appeal = getActionSpec(COMMUNITY_INDEX_ACTION_IDS_V1.appeal);
             expect(PublicActionIdSchema.safeParse(appeal.id).success).toBe(true);
-            expect(appeal.surfaces).toMatchObject({ agent: false, mcp: false });
+            expect(appeal.surfaces).toMatchObject({ agent: false, mcp: true });
+            expect(byName.has(appeal.bindings?.mcpToolName ?? "")).toBe(true);
 
-            // Operator moderation actions are intentionally excluded from agent & MCP surfaces
             for (const operatorId of [
-                "operator.community_index.reports.list",
-                "operator.community_index.listing.restrict",
-                "operator.community_index.listing.restore",
-                "operator.community_index.report.dismiss",
-            ] as const) {
+                COMMUNITY_INDEX_ACTION_IDS_V1.reports,
+                COMMUNITY_INDEX_ACTION_IDS_V1.restrict,
+                COMMUNITY_INDEX_ACTION_IDS_V1.restore,
+                COMMUNITY_INDEX_ACTION_IDS_V1.dismiss,
+            ]) {
                 const spec = getActionSpec(operatorId);
                 expect(isHomeDomainActionIdV1(operatorId), operatorId).toBe(true);
-                expect(spec.surfaces.mcp, operatorId).toBe(false);
-                expect(spec.surfaces.agent, operatorId).toBe(false);
+                expect(spec.surfaces).toMatchObject({ agent: false, mcp: true });
+                expect(byName.has(spec.bindings?.mcpToolName ?? ""), operatorId).toBe(true);
             }
 
             // Record observed MCP binding parity for Store publication actions (surfaces.mcp: true)
@@ -1231,7 +1236,12 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 target: { kind: "machine", machineId: "machine-1" },
             });
 
-            // 2. Permission-changing policy mutation (`actions_policy_set`) is excluded from External Remote MCP (-32602)
+            const accountSettings = {
+                where: { id: plainAccount.id },
+                select: { settings: true, settingsVersion: true },
+            } as const;
+            const settingsBefore = await db.account.findUniqueOrThrow(accountSettings);
+            const dispatchedBefore = dispatchedCalls.length;
             const policySetRefusal = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
@@ -1250,9 +1260,13 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 },
             }));
             expect(policySetRefusal.statusCode).toBe(200);
-            expect(policySetRefusal.json().error).toMatchObject({
-                code: -32602,
-            });
+            const policySetReply = readRemoteMcpTestResponse(policySetRefusal) as {
+                result: { isError?: boolean; content: Array<{ text: string }> };
+            };
+            expect(policySetReply).toHaveProperty("result.isError", true);
+            expect(JSON.parse(policySetReply.result.content[0].text)).toMatchObject({ errorCode: "present_user_required" });
+            expect(dispatchedCalls).toHaveLength(dispatchedBefore);
+            await expect(db.account.findUniqueOrThrow(accountSettings)).resolves.toEqual(settingsBefore);
 
             // E2EE online/offline and cross-person placement use the real dispatcher
             // in registerRemoteMcpRoutes.composed.integration.spec.ts.
