@@ -267,13 +267,58 @@ function readPermissionRequestStore(value: unknown): ExecutionRunPermissionReque
 const runInvocation = Symbol('runInvocation');
 type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' | 'projectSetupOperation'> & Readonly<{
   protectedSettings?: ProtectedSessionRunSettings;
+  requesterQualification?: RunRequesterQualification;
 }>;
 const personRunStarterAccountId = Symbol('personRunStarterAccountId');
+type RunRequesterQualification = Readonly<{
+  hasAdmittedRequester: boolean;
+  carriedRequester: ReturnType<typeof projectRpcRequesterWorkAttribution>;
+  nativeRequester: Parameters<ExecutionRunHostBridgeContract['start']>[0]['nativeRequester'];
+}>;
 
 type RunInvocationContext = ActionExecutorContext & Readonly<{
   [runInvocation]?: RunInvocation;
   [personRunStarterAccountId]?: string;
 }>;
+
+/** Reconcile an attached start's admitted requester with this host. Launch consumes the result. */
+async function qualifyAttachedRunRequester(
+  host: ExecutionRunRpcActionContext,
+  sessionId: string,
+  caller: RpcActionExecutorContext | undefined,
+  attachedRequesterAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'],
+): Promise<RunRequesterQualification | ExecutionRunRpcFailure> {
+  const machineAdmission = caller?.machineAdmission ?? caller?.admittedHostWorkflowRequester;
+  const localRoot = caller?.authenticatedLocalRootCustody;
+  const binding = attachedRequesterAuthorization?.binding ?? caller?.callerInputAuthorization?.binding;
+  const hasAdmittedRequester = !!(binding || machineAdmission || localRoot
+    || caller?.requesterWorkAttributionV1 || caller?.requesterSessionBootstrap);
+  const carriedRequester = projectRpcRequesterWorkAttribution(attachedRequesterAuthorization
+    ? { callerInputAuthorization: attachedRequesterAuthorization } : caller, host.serverId);
+  if (!hasAdmittedRequester) return { hasAdmittedRequester, carriedRequester, nativeRequester: undefined };
+  let nativeRequester: RunRequesterQualification['nativeRequester'] = null;
+  const receiver = machineAdmission ?? binding ?? localRoot;
+  const home = host.readHomeServerIdentityId?.();
+  if (receiver && receiver.machineId === host.machineId) {
+    const identity = resolveHostRequesterAgentExecutionIdentity(selectHostRequesterExecutionIdentity({
+      actionContext: { ...caller, externalActionExecutionAuthorization: attachedRequesterAuthorization },
+      hostHomeServerIdentityId: home === undefined ? binding?.serverIdentityId ?? localRoot?.serverIdentityId ?? null : home,
+      hostCustodianAccountId: machineAdmission?.custodianAccountId ?? binding?.custodianAccountId ?? localRoot?.accountId,
+      hostExecutionTarget: { machineId: receiver.machineId, installationId: receiver.installationId },
+    }));
+    if (identity.kind === 'isolated') nativeRequester = identity;
+    // A protected runner's retained signed root was admitted only for this reconciliation.
+    else if (readRetainedVerifiedExternalActionRequester(caller?.callerInputAuthorization)) {
+      return { ok: false, errorCode: identity.reason, error: identity.reason };
+    }
+  } else if (!receiver && carriedRequester && host.sessionId === sessionId) {
+    // A local Session hop can carry attribution without a Machine receipt.
+    // Reuse Session qualification only for its own authenticated principal.
+    const sessionRequester = await host.readRequesterWorkAttributionV1?.();
+    if (sessionRequester && sameStrictJsonValue(sessionRequester, carriedRequester)) nativeRequester = undefined;
+  }
+  return { hasAdmittedRequester, carriedRequester, nativeRequester };
+}
 
 function readRunInvocation(context?: ActionExecutorContext) {
   return (context as RunInvocationContext | undefined)?.[runInvocation];
@@ -563,13 +608,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const caller: (RpcActionExecutorContext & RunInvocationContext) | undefined = actionOptions?.runtimeAccountContext;
       const starterAccountId = caller?.[personRunStarterAccountId];
       const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
-      const machineAdmission = caller?.machineAdmission ?? caller?.admittedHostWorkflowRequester;
-      const localRoot = caller?.authenticatedLocalRootCustody;
-      const binding = attachedRequesterAuthorization?.binding ?? caller?.callerInputAuthorization?.binding;
-      const hasAdmittedRequester = !!(binding || machineAdmission || localRoot
-        || caller?.requesterWorkAttributionV1 || caller?.requesterSessionBootstrap);
-      const carriedRequester = sessionId === null ? undefined : projectRpcRequesterWorkAttribution(attachedRequesterAuthorization
-        ? { callerInputAuthorization: attachedRequesterAuthorization } : caller, params.context.serverId);
+      const qualification = sessionId === null ? undefined
+        : invocation?.requesterQualification
+          ?? await qualifyAttachedRunRequester(params.context, sessionId, caller, attachedRequesterAuthorization);
+      if (qualification && 'ok' in qualification) return beforeStart(qualification);
+      const nativeRequester = qualification?.nativeRequester;
       // A detached Run belongs to the admitted requester it runs for, including a local child's
       // carried Action. The same choice selects its Account settings and defaults.
       const runRequester = readRequesterAccountActionContext(readRunRequesterAuthorization({
@@ -578,35 +621,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const requesterWorkAttributionV1 = sessionId === null ? actionOptions?.requesterWorkAttributionV1
         ?? (runRequester ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: runRequester.authorization },
           params.context.serverId) : undefined)
-        : carriedRequester
-          ?? (!hasAdmittedRequester && params.context.sessionId === sessionId
+        : qualification?.carriedRequester
+          ?? (!qualification?.hasAdmittedRequester && params.context.sessionId === sessionId
             ? await params.context.readRequesterWorkAttributionV1?.() : undefined)
           ?? actionOptions?.requesterWorkAttributionV1;
-      let nativeRequester: Parameters<ExecutionRunHostBridgeContract['start']>[0]['nativeRequester'];
-      if (sessionId !== null && hasAdmittedRequester) {
-        nativeRequester = null;
-        const receiver = machineAdmission ?? binding ?? localRoot;
-        const home = params.context.readHomeServerIdentityId?.();
-        if (receiver && receiver.machineId === params.context.machineId) {
-          const identity = resolveHostRequesterAgentExecutionIdentity(selectHostRequesterExecutionIdentity({
-            actionContext: { ...caller, externalActionExecutionAuthorization: attachedRequesterAuthorization },
-            hostHomeServerIdentityId: home === undefined ? binding?.serverIdentityId ?? localRoot?.serverIdentityId ?? null : home,
-            hostCustodianAccountId: machineAdmission?.custodianAccountId ?? binding?.custodianAccountId ?? localRoot?.accountId,
-            hostExecutionTarget: { machineId: receiver.machineId, installationId: receiver.installationId },
-          }));
-          if (identity.kind === 'isolated') nativeRequester = identity;
-          // A protected runner's retained signed root was admitted only for this
-          // reconciliation; refuse it here, before any Session effect or Run.
-          else if (readRetainedVerifiedExternalActionRequester(caller?.callerInputAuthorization)) {
-            return beforeStart({ ok: false, errorCode: identity.reason, error: identity.reason });
-          }
-        } else if (!receiver && carriedRequester && params.context.sessionId === sessionId) {
-          // A local Session hop can carry attribution without a Machine receipt.
-          // Reuse Session qualification only for its own authenticated principal.
-          const sessionRequester = await params.context.readRequesterWorkAttributionV1?.();
-          if (sessionRequester && sameStrictJsonValue(sessionRequester, carriedRequester)) nativeRequester = undefined;
-        }
-      }
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
           && parsed.data.teamCredentialSessionBindingConsent.sessionId !== sessionId) {
         return beforeStart(invalidParams());
@@ -1411,6 +1429,16 @@ export function createExecutionRunRpcActionExecutor(
         error: "Runs aren't available in a shared Session yet; start the Run from a Session on your own Machine.",
         details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
       };
+      // Qualify a protected runner's signed requester before their settings, Project
+      // custody or approvals are read or written. The start consumes this result.
+      let requesterQualification: RunRequesterQualification | undefined;
+      if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && params.context.sessionId !== null
+        && readRetainedVerifiedExternalActionRequester(callerContext?.callerInputAuthorization)) {
+        const qualified = await qualifyAttachedRunRequester(params.context, params.context.sessionId, callerContext,
+          params.context.attachedRequesterAuthorization ?? callerContext?.externalActionExecutionAuthorization);
+        if ('ok' in qualified) return { ...qualified, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+        requesterQualification = qualified;
+      }
       const { readProtectedRunSettings } = params.context;
       const observesProtectedRun = isProtectedRunObservation(params.context, actionId);
       let protectedSettings: RunInvocation['protectedSettings'];
@@ -1439,7 +1467,7 @@ export function createExecutionRunRpcActionExecutor(
       // The same protected snapshot supplies Action governance and native launch.
       let context: RpcActionExecutorContext & RunInvocationContext = observesProtectedRun
         ? callerContext ?? {}
-        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings });
+        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
       // Account governance precedes Project custody/preparation. A disabled
@@ -1495,7 +1523,7 @@ export function createExecutionRunRpcActionExecutor(
         if (createsRun && params.context.resolveProjectLaunchContext && !projectLaunchContext) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
           error: 'Project launch requester custody is unavailable', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         context = { ...context, [runInvocation]: {
-          protectedSettings, projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
+          protectedSettings, requesterQualification, projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
         } };
       }
       const hostRoleStart = context?.authority === 'present_user'

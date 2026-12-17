@@ -3,6 +3,8 @@ import nacl from 'tweetnacl';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createSessionRpcAuthorization } from '@/api/session/client/sessionRpcAuthorization';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
@@ -189,9 +191,13 @@ it('carries a protected encrypted requester from signed Start into the native ch
     });
     // The Session access writer is a Home boundary; a refused requester must never reach it.
     const grantAttachedRunTeamVisibility = vi.fn(async () => ({ ok: true as const }));
+    // The daemon answers the requester's Run settings and can withhold their Review settings.
+    let settingsWithheld = false;
+    const readProtectedRunSettings = vi.fn(async () => projectProtectedSessionRunSettings({
+      settings: accountSettingsParse({}), ...(settingsWithheld ? { settingsWithheld } : {}) }));
     const context = { sessionId, cwd: fixture.directory, runtimeAccountId: requester.accountId,
       serverId: installed.serverId, serverUrl: fixture.serverHttpBaseUrl, machineId: installed.machineId,
-      readHomeServerIdentityId: () => fixture.session.getServerIdentityId(), grantAttachedRunTeamVisibility,
+      readHomeServerIdentityId: () => fixture.session.getServerIdentityId(), grantAttachedRunTeamVisibility, readProtectedRunSettings,
       readRequesterWorkAttributionV1: async () => null, readPromptCredentials: async () => fixture.credentials };
     const executor = createExecutionRunRpcActionExecutor({ manager: bridge, context,
       policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true });
@@ -233,6 +239,13 @@ it('carries a protected encrypted requester from signed Start into the native ch
     })).resolves.toMatchObject({ ok: false, errorCode: 'requester_authority_unavailable',
       details: { executionRunStart: { runCreation: 'noRunCreated' } } });
     expect(grantAttachedRunTeamVisibility).not.toHaveBeenCalled();
+    // A Review start must not answer with the settings refusal of a requester Home did not admit.
+    settingsWithheld = true;
+    await expect(signedStart('signed-other-reviewer', 'rpc_33333333-3333-4333-8333-333333333333', 'other-person',
+      { ...start, intent: 'review' })).resolves.toMatchObject({ ok: false, errorCode: 'requester_authority_unavailable',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    // Only the admitted Start read the requester's settings or created a Run.
+    expect(readProtectedRunSettings).toHaveBeenCalledTimes(1);
     expect(bridge.start).toHaveBeenCalledTimes(1);
   } });
 });
