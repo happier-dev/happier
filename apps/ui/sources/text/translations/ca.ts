@@ -6812,7 +6812,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             offDescription: 'Només la insígnia, sense banner',
         },
         types: {
-            machines: { title: "Màquines", subtitle: "Alertes dels indicadors de les màquines i del Memory Guard" },
+          machines: { title: "Màquines", subtitle: "Avisa quan una màquina té poca memòria o poc espai al disc, o continua molt ocupada" },
             title: 'Tipus',
             footer: 'Desactiva tipus individuals si només vols alguns avisos.',
             ready: {

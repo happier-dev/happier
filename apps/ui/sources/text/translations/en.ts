@@ -7100,7 +7100,7 @@ const enSettingsNotifications = {
     },
   },
   types: {
-    machines: { title: "Machines", subtitle: "Machine vitals and Memory Guard alerts" },
+    machines: { title: "Machines", subtitle: "Notify when a machine runs low on memory or disk space, or stays busy" },
     title: 'Types',
     footer: 'Disable individual types if you only want certain alerts.',
     ready: {

@@ -6890,7 +6890,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       accountDescription:
         "Użyj zachowania powiadomień w aplikacji z konta na tym urządzeniu",},
     types: {
-      machines: { title: "Maszyny", subtitle: "Alerty o stanie maszyn i z funkcji Memory Guard" },
+      machines: { title: "Maszyny", subtitle: "Powiadamiaj, gdy maszynie brakuje pamięci lub miejsca na dysku albo przez dłuższy czas jest mocno obciążona" },
       title: "Typy",
       footer:
         "Wyłącz poszczególne typy, jeśli chcesz tylko wybrane alerty.",

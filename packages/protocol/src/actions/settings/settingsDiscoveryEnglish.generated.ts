@@ -303,6 +303,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsNotifications.remoteAlerts.title": "Closed-app session alerts",
   "settingsNotifications.sounds.accountSilentTitle": "Silent",
   "settingsNotifications.sounds.title": "Notification sounds",
+  "settingsNotifications.types.machines.subtitle": "Notify when a machine runs low on memory or disk space, or stays busy",
   "settingsNotifications.types.title": "Types",
   "settingsNotifications.webhooks.title": "Webhook notifications",
   "settingsOverview.homeLayoutSectionTitle": "Home",

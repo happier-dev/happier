@@ -7148,7 +7148,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       accountDescription:
         "Usar o comportamento de notificações no app da conta neste dispositivo",},
     types: {
-      machines: { title: "Máquinas", subtitle: "Alertas de indicadores das máquinas e do Memory Guard" },
+      machines: { title: "Máquinas", subtitle: "Notifica quando uma máquina fica com pouca memória ou espaço em disco, ou sob carga alta por muito tempo" },
       title: "Tipos",
       footer: "Desative tipos individuais se quiser apenas certos alertas.",
       ready: {

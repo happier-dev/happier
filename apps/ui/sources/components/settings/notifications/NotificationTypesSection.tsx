@@ -113,16 +113,14 @@ export function NotificationTypesSection({
                 )}
                 showChevron={false}
             />
-            {builtin && (
-                <SettingRow
-                    testID="settings-notifications-type-machines"
-                    setting={NOTIFICATIONS_SETTINGS.settings.typesMachines}
-                    rightElement={(
-                        <Switch value={builtin.topics.machines} disabled={!pushEnabled} onValueChange={setMachinesEnabled} />
-                    )}
-                    showChevron={false}
-                />
-            )}
+            <SettingRow
+                testID="settings-notifications-type-machines"
+                setting={NOTIFICATIONS_SETTINGS.settings.typesMachines}
+                rightElement={builtin ? (
+                    <Switch value={builtin.topics.machines} disabled={!pushEnabled} onValueChange={setMachinesEnabled} />
+                ) : undefined}
+                showChevron={false}
+            />
         </ItemGroup>
     );
 }

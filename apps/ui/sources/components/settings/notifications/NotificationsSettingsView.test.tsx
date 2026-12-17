@@ -1445,7 +1445,9 @@ describe('NotificationsSettingsView', () => {
 
     it('draws no catalog-driven switch while the channel catalog has not answered', async () => {
         const screen = await openNotificationsScreen();
+        const machinesRow = () => requireRow(screen, 'settings-notifications-type-machines');
         expect(requireRow(screen, 'settings-notifications-push-enabled').props.rightElement).toBeTruthy();
+        expect(machinesRow().props.rightElement.props.value).toBe(true);
         const { applyNotificationChannelCatalogSnapshot, beginNotificationChannelCatalogLoad } =
             await import('@/sync/store/settings/notificationChannelCatalogSnapshot');
         await act(async () => {
@@ -1455,15 +1457,20 @@ describe('NotificationsSettingsView', () => {
             beginNotificationChannelCatalogLoad(fixture!.scope);
         });
         expect(requireRow(screen, 'settings-notifications-push-enabled').props.rightElement).toBeUndefined();
+        expect(machinesRow().props.rightElement).toBeUndefined();
         // The Account's own Follow update value is not a catalog fact: it keeps its real switch.
         expect(requireRow(screen, 'settings-notifications-type-follow-update').props.rightElement).toBeTruthy();
+
+        const { refreshNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
+        await act(async () => { await refreshNotificationChannelCatalog(fixture!.scope); });
+        expect(machinesRow().props.rightElement.props.value).toBe(true);
     });
 
-    it('omits the Machines push row when the Account has no built-in push channel', async () => {
+    it('keeps the Machines push row without a switch when the Account has no built-in push channel', async () => {
         settingsState.notificationChannelsV1 = [];
         const screen = await openNotificationsScreen('settings', false, false);
         expect(fixture!.readRecord().channels).toEqual([]);
-        expect(screen.findAllByTestId('settings-notifications-type-machines')).toEqual([]);
+        expect(requireRow(screen, 'settings-notifications-type-machines').props.rightElement).toBeUndefined();
     });
 
     it.each([false, true])('changes the built-in Machines topic only with the selected approval policy (Ask: %s)', async (ask) => {

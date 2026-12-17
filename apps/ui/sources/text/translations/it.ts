@@ -7236,7 +7236,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       accountDescription:
         "Usa il comportamento delle notifiche in-app dell'account su questo dispositivo",},
     types: {
-      machines: { title: "Macchine", subtitle: "Avvisi sui parametri delle macchine e di Memory Guard" },
+      machines: { title: "Macchine", subtitle: "Avvisa quando una macchina ha poca memoria o spazio su disco, o resta sotto carico elevato" },
       title: "Tipi",
       footer:
         "Disattiva i singoli tipi se vuoi ricevere solo alcuni avvisi.",
