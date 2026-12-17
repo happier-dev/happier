@@ -56,7 +56,7 @@ import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../en
 import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
 import { PluginUiScrollActivityProvider } from '../presentationHost/scrollActivity.js';
 import { HappierCollectionDetailWidthContext, HappierCollectionLayoutContext, resolveHappierCollectionLayoutState } from '../presentation/collection/collectionLayout.js';
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, resolveHappierCatalogDirectoryRowEdges, useHappierCollectionListRow } from '../presentation/collection/CollectionList.js';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, resolveHappierCatalogDirectoryRowEdges, resolveHappierCollectionListRowPadding, useHappierCollectionListRow } from '../presentation/collection/CollectionList.js';
 import { ListItemTrailingValue } from '../presentation/collection/ListItemFrame.js';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
 import { resolveHappierTypeLineMetrics, resolveHappierTypeScale } from '../presentation/text/typeScale.js';
@@ -3045,7 +3045,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // the column's edges as the column's own rows and group labels do: fills on its row gutter, row text and group
   // headings on its content inset, under the column's title (L2: they stood at 12 and 4 under a title at 20).
   const inColumnList = useHappierCollectionListRow() && enclosingPageSheet === null;
-  const restingTextInsetPx = inColumnList ? HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset
+  const restingTextInsetPx = inColumnList ? resolveHappierCollectionListRowPadding().paddingLeft
     : resolveRestingTextInsetPx(restingOnPageSheet ? columnEdgePx + stageEdgeInsetPx : columnEdgePx);
   // A group heading is not inside a row's gutter, so in a column it takes the whole content inset.
   const restingHeadingInsetPx = inColumnList ? HAPPIER_COLLECTION_LIST_METRICS.contentInset : restingTextInsetPx;
