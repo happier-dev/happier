@@ -4,8 +4,18 @@ import { logger } from '@/ui/logger';
 
 import type { Disposable } from './ptyProvider';
 
-type TerminalInput = Pick<NodeJS.ReadStream, 'isTTY' | 'isRaw' | 'setRawMode' | 'on' | 'off' | 'pause' | 'resume'>;
-type TerminalOutput = Pick<NodeJS.WriteStream, 'isTTY' | 'columns' | 'rows' | 'on' | 'off' | 'write'>;
+type TerminalInput = Pick<NodeJS.ReadStream, 'isTTY' | 'isRaw'> & {
+  setRawMode(enabled: boolean): void;
+  on(event: 'data', listener: (bytes: Buffer | string) => void): void;
+  off(event: 'data', listener: (bytes: Buffer | string) => void): void;
+  pause(): void;
+  resume(): void;
+};
+type TerminalOutput = Pick<NodeJS.WriteStream, 'isTTY' | 'columns' | 'rows'> & {
+  on(event: 'resize', listener: () => void): void;
+  off(event: 'resize', listener: () => void): void;
+  write(text: string): void;
+};
 
 export type PtyForegroundViewOptions = Readonly<{
   input: TerminalInput;

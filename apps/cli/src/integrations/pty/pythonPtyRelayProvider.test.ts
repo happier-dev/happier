@@ -51,19 +51,6 @@ describe('buildPythonPtyRelaySpawnCommand', () => {
     expect(invocation.args.slice(3)).toEqual(['--', '/bin/zsh', '-l']);
   });
 
-  it('writes PTY and pipe buffers with retry loops for partial POSIX writes', () => {
-    const invocation = buildPythonPtyRelaySpawnCommand({
-      pythonExecutable: '/usr/bin/python3',
-      file: '/bin/zsh',
-      args: ['-l'],
-    });
-    const relaySource = String(invocation.args[2]);
-
-    expect(relaySource).toContain('def _write_all');
-    expect(relaySource).toContain('_write_all(stdout_fd, data)');
-    expect(relaySource).toContain('_write_all(master_fd, data)');
-  });
-
   const pythonExecutable = resolvePythonPtyRelayExecutable({
     platform: process.platform,
     env: process.env,
@@ -138,6 +125,33 @@ describe('buildPythonPtyRelaySpawnCommand', () => {
 
 describe('createPythonPtyRelayProvider', () => {
   const pythonExecutable = resolvePythonPtyRelayExecutable();
+
+  it.skipIf(!pythonExecutable)('relays a frame larger than a pipe read without losing any input or output', async () => {
+    const text = 'λ\n🪴'.repeat(20_000);
+    const provider = createPythonPtyRelayProvider({ pythonExecutable })!;
+    const pty = provider.spawn({
+      file: pythonExecutable!,
+      args: ['-u', '-c', [
+        'import sys, tty',
+        'tty.setraw(0)',
+        'sys.stdout.write("ready\\n")',
+        `sys.stdout.buffer.write(sys.stdin.buffer.read(${Buffer.byteLength(text)}))`,
+      ].join('\n')],
+      options: {},
+    });
+    const ready = 'ready\n';
+    let output = '';
+    const subscription = pty.onData((data) => { output += data; });
+    try {
+      await expect.poll(() => output).toBe(ready);
+      pty.write(text);
+      await expect.poll(() => output.length).toBe(ready.length + text.length);
+      expect(output).toBe(ready + text);
+    } finally {
+      subscription.dispose();
+      pty.kill();
+    }
+  });
 
   it.skipIf(!pythonExecutable).each([
     { name: 'xterm-256color', inheritedTerm: undefined, expectedTerm: 'xterm-256color' },
