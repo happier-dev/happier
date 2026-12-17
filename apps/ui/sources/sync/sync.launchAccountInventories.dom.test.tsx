@@ -23,6 +23,7 @@ import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } f
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
 import { useVisibleSessionListSummaryState } from '@/hooks/session/useVisibleSessionListSummaryState';
 import { InboxSummaryProvider, useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
+import { useInboxFriendRequests } from '@/hooks/inbox/useInboxFriendRequests';
 import { InboxWorkSourcesBoundary } from '@/hooks/inbox/InboxWorkSourcesBoundary';
 import { useMachineFleetModel } from '@/components/machines/widgets/MachineFleetWidget';
 import { storage, useAuthoringMemoryField } from '@/sync/domains/state/storage';
@@ -321,6 +322,51 @@ describe('launch Account inventories', () => {
         expect(sessionStore.writes.toSorted()).toEqual(legacyIds);
         expect({ patchesBeforeUsable, discoveryBeforeUsable }).toEqual({ patchesBeforeUsable: [], discoveryBeforeUsable: 0 });
     });
+
+    it.each(['rail badge', 'rail badge and open Inbox'])(
+        'waits for the Friends identity before reading requests for the %s',
+        async surface => {
+            function OpenInboxRequests() {
+                const { requests } = useInboxFriendRequests();
+                return <span data-testid="visible-friend-requests">{requests.map(request => request.username).join(',')}</span>;
+            }
+            let username: string | null = null;
+            const friendId = 'waiting-friend';
+            const launch = await coldLaunch(
+                <InboxSummaryProvider>
+                    <RailInboxBadge />
+                    {surface === 'rail badge and open Inbox' ? <OpenInboxRequests /> : null}
+                </InboxSummaryProvider>,
+                async input => {
+                    const path = new URL(input).pathname;
+                    if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                        return Response.json(createRootLayoutFeaturesResponse({
+                            capabilities: { social: { friends: { allowUsername: true, requiredIdentityProviderId: null } } },
+                        }));
+                    }
+                    if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId, username }));
+                    if (path === '/v1/artifacts') return Response.json([]);
+                    if (path === '/v1/friends') return Response.json({ friends: [{
+                        id: friendId, firstName: 'Waiting', lastName: null, username: friendId,
+                        bio: null, avatar: null, status: 'pending', publicKey: null,
+                    }] });
+                    return undefined;
+                },
+            );
+            finishLaunchCurtain();
+            await launch.bootReachedInventories();
+            await launch.attentionRead();
+            expect.soft(launch.counts.get('/v1/friends') ?? 0).toBe(0);
+            const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+            username = 'ready-account';
+            await act(async () => getSyncSingleton().refreshProfile());
+            await vi.waitFor(() => expect(storage.getState().friends[friendId]?.status).toBe('pending'));
+            expect(launch.counts.get('/v1/friends')).toBe(1);
+            if (surface === 'rail badge and open Inbox') {
+                expect(document.querySelector('[data-testid="visible-friend-requests"]')?.textContent).toBe(friendId);
+            }
+        },
+    );
 
     it.each(['/', '/settings', '/settings/account/security'])('reads inventories only for a consumer on a usable %s destination', async pathname => {
         const previousPath = window.location.href;

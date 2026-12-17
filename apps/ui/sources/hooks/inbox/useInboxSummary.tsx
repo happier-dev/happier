@@ -5,13 +5,12 @@ import { AccountNoticeInvestigationBoundary } from './AccountNoticeInvestigation
 
 import { useActivityOverviewSummary } from '@/activity/source/useActivityOverview';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
-import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
 import { useInboxActionOperationSummary } from '@/sync/domains/actionOperations/useActionOperations';
 import { useActiveServerAccountScopeLifetime, useFriendRequestCount } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { countInboxDiscussionItems, countInboxItems, countInboxNeedsYou } from '@/components/inbox/inboxCounts';
 import { useInboxDiscussionAttention } from './useInboxDiscussionSource';
+import { useInboxFriendRequestsVisible } from './useInboxFriendRequests';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactRowDemand, useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 
@@ -49,9 +48,8 @@ export function useInboxSummary(): InboxSummary {
     const machineSignInItems = useInboxMachineSignInItems(usable ? lifetime : null);
     const openApprovalCount = useInboxArtifactOpenCount();
     const artifactNeedsYouCount = useInboxArtifactNeedsYouCount();
-    const friendsEnabled = useFriendsEnabled();
-    const friendsIdentityReadiness = useFriendsIdentityReadiness();
-    const friendRequestCount = useFriendRequestCount(usable);
+    const friendRequestsVisible = useInboxFriendRequestsVisible();
+    const friendRequestCount = useFriendRequestCount(usable && friendRequestsVisible);
     const actionOperations = useInboxActionOperationSummary();
     // Workflow attention is 03's window membership; the Inbox folds a step session's request
     // under its run, so a run is counted once here and its step rows are presentation.
@@ -62,9 +60,7 @@ export function useInboxSummary(): InboxSummary {
     const discussionAttention = useInboxDiscussionAttention(serverId);
     const discussionCount = React.useMemo(() => countInboxDiscussionItems(discussionAttention.source), [discussionAttention.source]);
     const discussionNeedsYouCount = React.useMemo(() => countInboxDiscussionItems(discussionAttention.source, 'needs_you'), [discussionAttention.source]);
-    const visibleFriendRequestCount = friendsEnabled && friendsIdentityReadiness.isReady
-        ? friendRequestCount
-        : 0;
+    const visibleFriendRequestCount = friendRequestsVisible ? friendRequestCount : 0;
     // The one Inbox count formula, fed from the always-mounted narrow projections; an open Inbox
     // feeds the same formula from its model, so the badge, popover and page agree.
     const count = countInboxItems({
