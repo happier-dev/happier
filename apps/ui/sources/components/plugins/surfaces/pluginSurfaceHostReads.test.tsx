@@ -5,6 +5,8 @@ import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecuto
 import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ScmDiffSummaryResultListInputSchema } from '@happier-dev/protocol/scm';
 import { type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageExportInputSchema, UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -14,6 +16,10 @@ import { useHappierReviewPublicationEvidence, useLivePluginResource, usePluginRe
 import { decodePluginUiManagedMachineInventory } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import { PluginHostApiProviderInternal } from '../../../../../../packages/plugin-ui/src/hostApi/context';
+import { PluginUiProviderInternal } from '../../../../../../packages/plugin-ui/src/components/PluginUiProvider';
+import { HappierReviewSummaryHost } from '../../../../../../packages/plugin-ui/src/components/ReviewSummaryHost';
+import * as machineRpcModule from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -346,12 +352,13 @@ describe('mounted native and hosted host reads', () => {
             expect(home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/comments')).toHaveLength(1);
         } finally { release?.dispose(); native.dispose(); }
     });
-    it.each(['current', 'moved'] as const)('projects protected round evidence and decides %s from the bound PR Review', async status => {
+    it.each(['current', 'moved', 'cold summary'] as const)('projects protected round evidence and decides %s from the bound PR Review', async scenario => {
+        const status = scenario === 'moved' ? scenario : 'current';
         const reviewId = 'scored-pr-review';
         const observedHead = 'b'.repeat(40);
         const source = { kind: 'revisionRange', baseOid: 'd'.repeat(40), headOid: status === 'current' ? observedHead : 'c'.repeat(40) } as const;
         const comparisonId = 'a'.repeat(64);
-        const machineId = 'machine-for-reviewed-code';
+        const machineId = scenario === 'cold summary' ? 'machine-1' : 'machine-for-reviewed-code';
         const cwd = '/repo';
         const reviewerQuality = [
             { reviewerId: 'reviewer-one', displayName: 'Claude', score: 2, rationale: 'Private reason one' },
@@ -422,6 +429,51 @@ describe('mounted native and hosted host reads', () => {
             return undefined;
         }, true, resource, undefined, 'happier.scm.forge.github');
         const { loadSavedScmDiffSummaryResult, retireScmDiffSummaryScope } = await import('@/sync/ops/scmDiffSummary/generate');
+        if (scenario === 'cold summary') {
+            // Hold the real saved-results network request. Round evidence and Findings are both ready on Home.
+            const releaseList = createDeferred<void>();
+            const inventoryRequests: Parameters<typeof ScmDiffSummaryResultListInputSchema.parse>[0][] = [];
+            const rpc = vi.spyOn(machineRpcModule, 'machineRpcWithServerScope').mockImplementation(
+                createServerScopedMachineRpcBoundaryMock(async request => {
+                    if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) return undefined;
+                    expect(request.machineId).toBe(machineId);
+                    inventoryRequests.push(ScmDiffSummaryResultListInputSchema.parse(request.payload));
+                    await releaseList.promise;
+                    return { success: true, results: [], count: 0, bytes: 0,
+                        sevenDayCost: { status: 'unavailable', pricedRunCount: 0, unpricedRunCount: 0, sinceMs: 0, untilMs: 1 } };
+                }).machineRpcWithServerScope);
+            const visible = new Set<number>();
+            const screen = await renderScreen(<PluginUiProviderInternal hostApi={native.api} resourceStore={controller.resourceStore}
+                accountLifetime={lifetime} mountedPluginId="happier.scm.forge.github"
+                context={createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+                    destination: { pluginId: 'happier.scm.forge.github', localId: 'summary' }, container: 'appPage' }, target: { kind: 'app' } })}
+                presentationHost={{ renderMarkdown: () => null, renderCodeBlock: () => null,
+                    renderPopover: () => null, renderIcon: () => null, renderReviewRoundFindings: ({ roundOrdinal }) => {
+                        if (roundOrdinal !== undefined) visible.add(roundOrdinal);
+                        return null;
+                    } }}>
+                <HappierReviewSummaryHost reviewId={reviewId} pullRequest={{ roundOrdinal: first.roundOrdinal, observedHead }} />
+            </PluginUiProviderInternal>);
+            try {
+                await vi.waitFor(() => expect(inventoryRequests.length > 0 || screen.getTextContent().includes('Nothing to fix')).toBe(true));
+                await flushHookEffects();
+                const summaryVisible = screen.getTextContent().includes('Nothing to fix');
+                const reviewReads = home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/get').length;
+                console.info('[review-pr-summary-cold-cost]', JSON.stringify({ inventoryReads: inventoryRequests.length, reviewReads, summaryVisible,
+                    observedRound: visible.has(second.roundOrdinal) ? second.roundOrdinal : null }));
+                expect(reviewReads).toBeGreaterThan(0);
+                expect(inventoryRequests).toEqual([]);
+                expect(summaryVisible).toBe(true);
+                expect(visible.has(second.roundOrdinal)).toBe(true);
+            } finally {
+                releaseList.resolve();
+                await screen.unmount();
+                rpc.mockRestore();
+                retireScmDiffSummaryScope(lifetime.scope);
+                native.dispose();
+            }
+            return;
+        }
         const stop = { id: 'retry', title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries.', changeRefs: [] };
         loadSavedScmDiffSummaryResult({ machineId, scope: lifetime.scope, result: {
             resultId: 'walkthrough-retained', revision: 1, canUndo: false, output: {

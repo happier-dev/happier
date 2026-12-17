@@ -47,7 +47,10 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
             });
         } finally { signal?.removeEventListener('abort', abort); unsubscribe(); release(); }
     };
-    const readRoundEvidence = async (value: ReviewDetailData, requestedOrdinal?: number, signal?: AbortSignal) => {
+    const readRoundEvidence = async (value: ReviewDetailData, options: Readonly<{
+        roundOrdinal?: number; includeWalkthrough?: false; signal?: AbortSignal;
+    }>) => {
+        const { roundOrdinal: requestedOrdinal, includeWalkthrough, signal } = options;
         const { review } = value;
         const roundOrdinal = requestedOrdinal ?? review.currentRoundOrdinal;
         const round = value.record?.rounds.find(candidate => candidate.ordinal === roundOrdinal);
@@ -64,7 +67,7 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
                 roundOrdinal, aggregation: quality.aggregation, score: quality.score,
                 reviewers: quality.reviewers.map(({ displayName, score }) => ({ displayName, score })),
             } : undefined;
-            const walkthrough = round?.comparisonCapture
+            const walkthrough = includeWalkthrough !== false && round.comparisonCapture
                 ? await (await import('@/sync/ops/scmDiffSummary/readCapturedScmWalkthrough'))
                     .readCapturedScmWalkthrough(round.comparisonCapture, input.lifetime, signal).catch(error => {
                         if (!input.lifetime.isCurrent() || signal?.aborted) throw error;
@@ -83,9 +86,9 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
     };
     const store = createPluginUiResourceStore({ accountLifetime: input.lifetime, client: {
         async readResource(resource, options) {
-            const { reviewId, roundOrdinal } = reviewInputFor(resource);
+            const { reviewId, roundOrdinal, includeWalkthrough } = reviewInputFor(resource);
             const value = await readSnapshot(reviewId, options?.signal);
-            const evidence = await readRoundEvidence(value, roundOrdinal, options?.signal);
+            const evidence = await readRoundEvidence(value, { roundOrdinal, includeWalkthrough, signal: options?.signal });
             const roundRevisions = roundOrdinal === undefined ? undefined : value.record?.rounds.flatMap(round =>
                 round.ordinal >= roundOrdinal && round.reviewedHead
                     ? [{ ordinal: round.ordinal, reviewedHead: round.reviewedHead, range: readReviewRoundRangeV1(round) }]

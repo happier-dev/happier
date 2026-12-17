@@ -36,7 +36,10 @@ export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.
   input: z.strictObject({ artifactId: ArtifactActionInputSchemasV1['artifact.get'].shape.artifactId }),
 }), z.strictObject({
   hostRead: z.literal('review.get'),
-  input: z.extend(ReviewGetRequestV1Schema, { roundOrdinal: z.optional(ReviewRoundBindingV1Schema.shape.roundOrdinal) }),
+  input: z.extend(ReviewGetRequestV1Schema, {
+    roundOrdinal: z.optional(ReviewRoundBindingV1Schema.shape.roundOrdinal),
+    includeWalkthrough: z.optional(z.literal(false)),
+  }),
 }), z.strictObject({
   // This Resource observes the canonical Review window; paging stays with that owner.
   hostRead: z.literal('reviews.comments.list'),

@@ -14,6 +14,14 @@ type ReviewDetailResource = PluginActionResultById['review.get'] & Readonly<{
   roundWalkthrough?: RoundWalkthrough;
 }>;
 
+export function reviewDetailResourceReference(reviewId: string, roundOrdinal?: number, includeWalkthrough?: false) {
+  return { hostRead: 'review.get', input: {
+    reviewId,
+    ...(roundOrdinal === undefined ? {} : { roundOrdinal }),
+    ...(includeWalkthrough === undefined ? {} : { includeWalkthrough }),
+  } } as const;
+}
+
 const utf8Decoder = new TextDecoder();
 
 export const reviewDetailProjection: PluginUiResourceProjection<ReviewDetailResource> = {

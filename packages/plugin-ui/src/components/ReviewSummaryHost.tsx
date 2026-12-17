@@ -11,7 +11,7 @@ import {
 import { useHappierReviewPublicationEvidence, useLivePluginResourceProjection, type PluginUiResourceProjection, type PluginUiResourceProjectionSnapshot } from '../hostApi/index.js';
 import { usePluginHostApi } from '../hostApi/context.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
-import { reviewDetailProjection } from '../hostApi/reviewDetailProjection.js';
+import { reviewDetailProjection, reviewDetailResourceReference } from '../hostApi/reviewDetailProjection.js';
 import { HappierReviewSummary, projectHappierReviewGlance } from '../presentation/work/ReviewSummary.js';
 import { HappierPageSheet } from '../presentation/layout/PageSection.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
@@ -75,9 +75,13 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const presentationHost = useOptionalPluginUiPresentationHost();
   const { palette } = resolveHappierWorkTheme(usePluginTheme());
   const roundOrdinal = pullRequest?.roundOrdinal;
-  const detailResource = useLivePluginResourceProjection({ hostRead: 'review.get',
-    input: { reviewId, ...(roundOrdinal === undefined ? {} : { roundOrdinal }) } }, reviewDetailProjection, select);
-  const publication = useHappierReviewPublicationEvidence(reviewId, roundOrdinal, pullRequest?.observedHead);
+  const includeWalkthrough = pullRequest ? false : undefined;
+  const detailResource = useLivePluginResourceProjection(
+    reviewDetailResourceReference(reviewId, roundOrdinal, includeWalkthrough), reviewDetailProjection, select,
+  );
+  const publication = useHappierReviewPublicationEvidence(
+    reviewId, roundOrdinal, pullRequest?.observedHead, { includeWalkthrough },
+  );
   const reviewedAt = publication.reviewedHead;
   // Where the host draws the Review page's own findings (decide, answer, page: FINALISE B3), that owner reads them; the
   // summary keeps only its verdict and skips its own read-only rows and their read.

@@ -12821,6 +12821,13 @@ List and Triage Action replies use matching Protocol, SDK, plugin, and App
 versions under the unpublished direct cut. The observation is transient and
 does not change Project records or stored Review data.
 
+In unreleased 0.3, the closed Plugin UI `review.get` Resource accepts
+`includeWalkthrough: false` for readers that need round evidence alone. Omission
+retains the saved walkthrough projection for publication. The Review summary
+uses the existing protected detail projection for its round and quality.
+Plugin UI, Protocol, and the mounted host load together. The Home Action and
+persisted Review format retain their contracts.
+
 In unreleased 0.3, the closed private requester invocation can carry the
 existing Agent Session caller identity, with Account automation authority.
 The CLI preserves that caller through requester Settings admission and child

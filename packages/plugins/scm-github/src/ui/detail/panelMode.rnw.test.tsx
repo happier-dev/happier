@@ -452,9 +452,10 @@ describe('the GitHub detail as Triage panels', () => {
     await expect(fixture.queryByText(needsYou)).resolves.toBeUndefined();
     await expect(fixture.getByText(direct ? 'Qualité 3/5' : 'Quality 3/5')).resolves.toBeDefined();
     await expect(fixture.getByText(direct ? 'Notes des réviseurs : Claude 2, Codex 5' : 'Reviewer scores: Claude 2, Codex 5')).resolves.toBeDefined();
-    expect(new Set(reads.map(input => JSON.stringify(input)))).toEqual(new Set([JSON.stringify({ reviewId: 'owned-pr-review', roundOrdinal: 1 })]));
+    const input = { reviewId: 'owned-pr-review', roundOrdinal: 1, includeWalkthrough: false } as const;
+    expect(new Set(reads.map(value => JSON.stringify(value)))).toEqual(new Set([JSON.stringify(input)]));
     needsDecision = 0;
-    await act(async () => { fixture.invalidateResource({ hostRead: 'review.get', input: { reviewId: 'owned-pr-review', roundOrdinal: 1 } }, `sha256:${'d'.repeat(64)}`); });
+    await act(async () => { fixture.invalidateResource({ hostRead: 'review.get', input }, `sha256:${'d'.repeat(64)}`); });
     await expect(fixture.getByText(decided)).resolves.toBeDefined();
     await act(async () => { await fixture.press(await fixture.getByRole('button', { name: open })); });
     expect(openedResources).toEqual([{ kind: 'artifact', artifactId: 'owned-pr-review' }]);

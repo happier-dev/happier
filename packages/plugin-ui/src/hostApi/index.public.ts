@@ -11,7 +11,7 @@ import type { ScmRevisionRangeV1 } from '@happier-dev/plugin-sdk/scm';
 import { usePluginHostApiResourceActive, usePluginHostApiResourceStore } from './context.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
-import { reviewDetailProjection } from './reviewDetailProjection.js';
+import { reviewDetailProjection, reviewDetailResourceReference } from './reviewDetailProjection.js';
 export { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
 import type {
   PluginUiResourceEntry,
@@ -237,9 +237,9 @@ type ReviewPublicationEvidence =
   | Readonly<{ status: 'unknown'; roundOrdinal: number | undefined; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown';
       quality?: undefined; range?: undefined; walkthrough?: undefined }>;
 
-function useReviewDetailEvidence(reviewId: string | undefined, roundOrdinal: number | undefined) {
+function useReviewDetailEvidence(reviewId: string | undefined, roundOrdinal: number | undefined, includeWalkthrough?: false) {
   return useLivePluginResourceProjection(
-    { hostRead: 'review.get', input: { reviewId: reviewId ?? '', ...(roundOrdinal === undefined ? {} : { roundOrdinal }) } },
+    reviewDetailResourceReference(reviewId ?? '', roundOrdinal, includeWalkthrough),
     reviewDetailProjection,
     snapshot => snapshot.freshness === 'fresh' ? snapshot.value : undefined,
     { enabled: reviewId !== undefined && roundOrdinal !== undefined },
@@ -251,8 +251,9 @@ export function useHappierReviewPublicationEvidence(
   reviewId: string | undefined,
   roundOrdinal: number | undefined,
   observedHead: string | undefined,
+  options?: Readonly<{ includeWalkthrough?: false }>,
 ): ReviewPublicationEvidence {
-  const detail = useReviewDetailEvidence(reviewId, roundOrdinal);
+  const detail = useReviewDetailEvidence(reviewId, roundOrdinal, options?.includeWalkthrough);
   const boundHead = detail?.roundRevision?.reviewedHead;
   const boundRevision = detail?.roundRevision;
   const roundRevisions = detail?.roundRevisions;
@@ -269,7 +270,7 @@ export function useHappierReviewPublicationEvidence(
   const range = match?.range;
   const newerOrdinal = matchingOrdinal !== roundOrdinal ? matchingOrdinal : undefined;
   // The head list uses the open Review body. Only the matching newer round needs its exact score and saved walkthrough.
-  const newerDetail = useReviewDetailEvidence(reviewId, newerOrdinal);
+  const newerDetail = useReviewDetailEvidence(reviewId, newerOrdinal, options?.includeWalkthrough);
   const evidence = newerOrdinal === undefined ? detail : newerDetail;
   return useMemo(() => {
     if (reviewId === undefined || roundOrdinal === undefined) return { status: 'unknown', roundOrdinal };
