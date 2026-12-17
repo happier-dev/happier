@@ -3,7 +3,7 @@ import type { FeatureState } from '@happier-dev/protocol/features/decision';
 
 import { resolveFeatureAvailabilityArm, type FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
@@ -72,19 +72,19 @@ export function useLocalServicePresentationFeatures(
     publicPreviewCapabilityDisabledReasons: LocalServiceCapabilityDisabledReasons;
 }> {
     const normalizedServerId = normalizeServerId(serverId);
-    const presented = useLayoutPresentationActive();
-    const enabled = presented && (options?.enabled ?? true);
+    const presentation = useLayoutPresentationSignal();
+    const enabled = options?.enabled ?? true;
     const settings = useFeatureLocalPolicySettings();
     useServerFeaturesSnapshotForServerId(normalizedServerId, {
         enabled: enabled && Boolean(normalizedServerId),
+        active: presentation,
     });
-    useServerFeaturesRuntimeSnapshot({ enabled: enabled && !normalizedServerId });
+    useServerFeaturesRuntimeSnapshot({ enabled: enabled && !normalizedServerId, active: presentation });
     const cachedSnapshot = getCachedServerFeaturesSnapshot(normalizedServerId
         ? { serverId: normalizedServerId }
         : undefined) ?? LOADING_SNAPSHOT;
-    const snapshot = enabled ? cachedSnapshot : LOADING_SNAPSHOT;
-    // A hidden retained pane keeps the last-known availability from the cache (no load of its own), so it
-    // never swaps its list for a loading state while hidden and loses its scroll and open row.
+    // A hidden pane releases its observation and keeps rendering the last-known feature facts from
+    // the cache. An unchanged Home snapshot does not need a render when the pane is shown again.
     const localServicesArm = useMemo(() => resolveFeatureAvailabilityArm(resolveRuntimeFeatureDecisionFromSnapshot({
         featureId: 'localServices', settings, snapshot: cachedSnapshot, scope: featureScope(normalizedServerId),
     })), [cachedSnapshot, normalizedServerId, settings]);
@@ -99,23 +99,23 @@ export function useLocalServicePresentationFeatures(
         const decision = resolveRuntimeFeatureDecisionFromSnapshot({
             featureId: 'localServices.publicPreview',
             settings,
-            snapshot,
+            snapshot: cachedSnapshot,
             scope: featureScope(normalizedServerId),
         });
         const temporary = resolveRuntimeFeatureDecisionFromSnapshot({
             featureId: 'localServices.temporaryPreview',
             settings,
-            snapshot,
+            snapshot: cachedSnapshot,
             scope: featureScope(normalizedServerId),
         })?.state === 'enabled';
         const homeQuickTunnel = resolveRuntimeFeatureDecisionFromSnapshot({
             featureId: 'localServices.temporaryPreview.quickTunnel',
             settings,
-            snapshot,
+            snapshot: cachedSnapshot,
             scope: featureScope(normalizedServerId),
         })?.state === 'enabled';
         const home = decision?.state === 'enabled';
-        const localServices = snapshot.status === 'ready' ? snapshot.features.capabilities.localServices : null;
+        const localServices = cachedSnapshot.status === 'ready' ? cachedSnapshot.features.capabilities.localServices : null;
         return {
             localServicesArm,
             publicPreviewStatusEnabled: home || temporary,
@@ -126,5 +126,5 @@ export function useLocalServicePresentationFeatures(
                 sharing: { home, temporary, homeQuickTunnel, maxTtlMs: localServices?.publicPreview.maxTtlMs },
             },
         };
-    }, [enabled, localServicesArm, normalizedServerId, settings, snapshot]);
+    }, [cachedSnapshot, enabled, localServicesArm, normalizedServerId, settings]);
 }

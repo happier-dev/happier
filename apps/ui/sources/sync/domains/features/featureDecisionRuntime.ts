@@ -4,6 +4,8 @@ import { createFeatureDecision, type FeatureDecision, type FeatureDecisionScope 
 import { featureRequiresServerSnapshot, getCanonicalFeatureId, getFeatureDependencies, isFeatureServerRepresented, type FeatureId } from '@happier-dev/protocol/features/catalog';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { ActiveSignal } from '@/utils/react/activeGatedExternalStore';
+import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
     getCachedServerFeaturesSnapshot,
@@ -29,7 +31,29 @@ export type ServerFeaturesMainSelectionSnapshot =
 
 const LOADING_SERVER_FEATURES_SNAPSHOT = Object.freeze({ status: 'loading' as const });
 
-export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: boolean }>): ServerFeaturesRuntimeSnapshot {
+type FeatureSnapshotObservationOptions = Readonly<{
+    enabled?: boolean;
+    /** A retained surface releases demand while inactive and keeps its last snapshot. */
+    active?: ActiveSignal;
+}>;
+
+function useServerFeaturesObservation(
+    enabled: boolean,
+    active: ActiveSignal | undefined,
+    setSnapshot: (snapshot: ServerFeaturesRuntimeSnapshot) => void,
+    observe: () => () => void,
+): void {
+    React.useEffect(() => {
+        if (!enabled) {
+            setSnapshot(LOADING_SERVER_FEATURES_SNAPSHOT);
+            return;
+        }
+        if (!active) return observe();
+        return followSignal(active, isActive => isActive ? observe() : undefined);
+    }, [active, enabled, observe, setSnapshot]);
+}
+
+export function useServerFeaturesRuntimeSnapshot(options?: FeatureSnapshotObservationOptions): ServerFeaturesRuntimeSnapshot {
     const enabled = options?.enabled ?? true;
     const [snapshot, setSnapshot] = React.useState<ServerFeaturesRuntimeSnapshot>(() => {
         if (!enabled) return LOADING_SERVER_FEATURES_SNAPSHOT;
@@ -37,12 +61,7 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
         return cached ?? LOADING_SERVER_FEATURES_SNAPSHOT;
     });
 
-    React.useEffect(() => {
-        if (!enabled) {
-            setSnapshot(LOADING_SERVER_FEATURES_SNAPSHOT);
-            return;
-        }
-
+    const observe = React.useCallback(() => {
         let cancelled = false;
         // Created only when this reader waits: a known fresh answer (every mount after the first) starts nothing.
         let observer: AbortController | null = null;
@@ -110,14 +129,15 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
             unsubscribe();
             unsubscribeSnapshot();
         };
-    }, [enabled]);
+    }, []);
+    useServerFeaturesObservation(enabled, options?.active, setSnapshot, observe);
 
     return snapshot;
 }
 
 export function useServerFeaturesSnapshotForServerId(
     serverIdRaw: string | null | undefined,
-    options?: Readonly<{ enabled?: boolean }>,
+    options?: FeatureSnapshotObservationOptions,
 ): ServerFeaturesRuntimeSnapshot {
     const enabled = options?.enabled ?? true;
     const serverId = normalizeId(serverIdRaw);
@@ -128,12 +148,7 @@ export function useServerFeaturesSnapshotForServerId(
         return cached ?? LOADING_SERVER_FEATURES_SNAPSHOT;
     });
 
-    React.useEffect(() => {
-        if (!enabled) {
-            setSnapshot(LOADING_SERVER_FEATURES_SNAPSHOT);
-            return () => undefined;
-        }
-
+    const observe = React.useCallback(() => {
         let cancelled = false;
         // Created only when this reader waits: a known fresh answer (every mount after the first) starts nothing.
         let observer: AbortController | null = null;
@@ -176,7 +191,8 @@ export function useServerFeaturesSnapshotForServerId(
             observer?.abort();
             unsubscribeSnapshot();
         };
-    }, [enabled, serverId]);
+    }, [serverId]);
+    useServerFeaturesObservation(enabled, options?.active, setSnapshot, observe);
 
     return snapshot;
 }

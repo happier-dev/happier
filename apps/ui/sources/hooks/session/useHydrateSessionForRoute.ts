@@ -307,7 +307,7 @@ export function useHydrateSession(
 }
 
 /** Route identity is published only by route consumers, never embedded or background Session reads. */
-export function useHydrateSessionForRoute(
+export function useReadSessionRouteHydration(
     sessionId: string,
     tag: string,
     options?: Parameters<typeof useHydrateSession>[2],
@@ -320,6 +320,25 @@ export function useHydrateSessionForRoute(
     });
     // The route read owns absence; a loaded list/cache alone cannot establish it.
     useDestinationPageTitle(result.kind === 'missing' ? t('errors.sessionDeleted') : undefined);
-    usePublishCurrentUiContext(React.useMemo(() => ({ sessionRouteHydration: result }), [result]));
     return result;
+}
+
+function usePublishSessionRouteHydration(hydration: SessionRouteHydrationState): void {
+    usePublishCurrentUiContext(React.useMemo(() => ({ sessionRouteHydration: hydration }), [hydration]));
+}
+
+/** A retained route can publish its hydration without subscribing its body to contextual eligibility. */
+export function SessionRouteHydrationPublication({ hydration }: Readonly<{ hydration: SessionRouteHydrationState }>): null {
+    usePublishSessionRouteHydration(hydration);
+    return null;
+}
+
+export function useHydrateSessionForRoute(
+    sessionId: string,
+    tag: string,
+    options?: Parameters<typeof useHydrateSession>[2],
+): SessionRouteHydrationState {
+    const hydration = useReadSessionRouteHydration(sessionId, tag, options);
+    usePublishSessionRouteHydration(hydration);
+    return hydration;
 }

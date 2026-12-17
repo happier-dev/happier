@@ -18,11 +18,13 @@ export type RenderWithAppProvidersResult = Readonly<{
     unmount: () => Promise<void>;
 }>;
 
+// Updating the mounted screen does not change the device geometry.
+const DEFAULT_SAFE_AREA_INSETS = Object.freeze({ top: 0, left: 0, right: 0, bottom: 0 });
+
 function applyWrapper(
     element: React.ReactElement,
     wrapper?: React.ComponentType<React.PropsWithChildren>,
 ): React.ReactElement {
-    const safeAreaInsets = { top: 0, left: 0, right: 0, bottom: 0 };
     const safeAreaModule = safeAreaContext as unknown as Record<string, unknown>;
     const SafeAreaInsetsContext =
         safeAreaModule
@@ -34,7 +36,7 @@ function applyWrapper(
     const wrapped = SafeAreaInsetsContext && typeof SafeAreaInsetsContext === 'object' && 'Provider' in SafeAreaInsetsContext
         ? React.createElement(
             (SafeAreaInsetsContext as unknown as { Provider: React.ComponentType<any> }).Provider,
-            { value: safeAreaInsets },
+            { value: DEFAULT_SAFE_AREA_INSETS },
             element,
         )
         : element;

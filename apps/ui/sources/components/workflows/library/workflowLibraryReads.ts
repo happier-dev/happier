@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { HOME_WIDGET_BODY_ROWS } from '@/components/widgets/frame/WidgetFrame';
 import { sync } from '@/sync/sync';
 import { workflowRunStoreKey, workflowRunListWindowStoreKey, type WorkflowRunListWindowStoreId } from '@/sync/store/domains/workflowRuns';
@@ -1082,7 +1083,7 @@ export type WorkflowRunWindow = Readonly<{
  * `enabled: false` holds no subscription and issues no read. `demanded: false`
  * retains observation of known rows/status while releasing network demand.
  */
-export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; enabled?: boolean; demanded?: boolean; demandSignal?: LayoutPresentationSignal; projection?: 'membership'; readMode?: 'complete' }> = {}): WorkflowRunWindow {
+export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; enabled?: boolean; demanded?: boolean; demandSignal?: LayoutPresentationSignal; projection?: 'membership'; readMode?: 'complete'; includeFailureDetails?: boolean }> = {}): WorkflowRunWindow {
     const enabled = options.enabled !== false;
     const demanded = enabled && options.demanded !== false;
     const demandSignal = options.demandSignal;
@@ -1100,7 +1101,11 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
     const scope = current ? lifetime?.scope ?? null : null;
     const scopeKey = scope === null ? null : serverAccountScopeKeySuffix(scope);
     const storeId = scope === null ? windowId : workflowRunListWindowStoreKey(windowId, scope);
-    const readStatus = React.useCallback(() => enabled ? readRunWindowStatus(storeId) : INITIAL_RUN_STATUS, [enabled, storeId]);
+    const readStatus = useShallow(() => {
+        const status = enabled ? readRunWindowStatus(storeId) : INITIAL_RUN_STATUS;
+        // A consumer that presents the phase alone need not redraw when a retry refreshes diagnostics.
+        return options.includeFailureDetails === false && status.failure !== null ? { ...status, failure: null } : status;
+    });
     const status = React.useSyncExternalStore(
         enabled ? runWindowStatusCell.subscribe : subscribeInactiveDefinitions,
         readStatus,

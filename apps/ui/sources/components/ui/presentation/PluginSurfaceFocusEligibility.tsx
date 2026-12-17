@@ -161,18 +161,20 @@ export function PluginSurfaceFocusEligibilityProvider(props: Readonly<{
     currentUiContextActive?: boolean;
     children: React.ReactNode;
 }>): React.ReactElement {
-    const parent = React.useContext(PluginSurfaceFocusEligibilityContext);
-    const value = React.useMemo<PluginSurfaceFocusEligibility>(() => {
-        const effective = (parent?.effective ?? true) && props.active;
-        const presentationEffective = (parent?.presentationEffective ?? true) && (props.presentationActive ?? props.active);
-        // A presented page can remain the semantic owner while its own details
-        // overlay takes input. Only an explicit semantic fact separates those
-        // roles; unnamed roots and withdrawn ancestors still withhold context.
-        const currentUiContextEffective = presentationEffective && (parent === null
-            ? props.currentUiContextActive === true
-            : parent.currentUiContextEffective && (props.currentUiContextActive ?? props.active));
-        return Object.freeze({ effective, currentUiContextEffective, presentationEffective });
-    }, [parent, props.active, props.currentUiContextActive, props.presentationActive]);
+    const presented = props.presentationActive ?? props.active;
+    // While this surface withholds both input and presentation, no ancestor can change its facts.
+    const parent = props.active || presented ? React.use(PluginSurfaceFocusEligibilityContext) : null;
+    const effective = (parent?.effective ?? true) && props.active;
+    const presentationEffective = (parent?.presentationEffective ?? true) && presented;
+    // A presented page can remain the semantic owner while its own details
+    // overlay takes input. Only an explicit semantic fact separates those
+    // roles; unnamed roots and withdrawn ancestors still withhold context.
+    const currentUiContextEffective = presentationEffective && (parent === null
+        ? props.currentUiContextActive === true
+        : parent.currentUiContextEffective && (props.currentUiContextActive ?? props.active));
+    // Masked parent changes leave this provider's entire publication stable.
+    const value = React.useMemo(() => Object.freeze({ effective, currentUiContextEffective, presentationEffective }),
+        [effective, currentUiContextEffective, presentationEffective]);
 
     return useEligibilityProviders(value, value.presentationEffective, props.children);
 }

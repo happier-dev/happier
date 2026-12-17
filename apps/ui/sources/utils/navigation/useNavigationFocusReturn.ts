@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
-import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocusSignal, useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
+import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
     type FocusReturnTarget,
@@ -76,6 +76,7 @@ function resolveVisibleFocusReturnTarget(stableTestId: string): DomFocusReturnTa
 export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> = {}) {
     const ready = options.ready ?? true;
     const sourceId = useDestinationInstanceKey();
+    const focus = useDestinationFocusSignal();
     const targetRef = React.useRef<FocusReturnTarget>(null);
     const [nativeTargetsByTestIdRef] = React.useState(() => ({ current: new Map<string, Exclude<FocusReturnTarget, number | null | undefined>>() }));
     const [nativeTargetCallbacksByTestIdRef] = React.useState(() => ({ current: new Map<
@@ -100,8 +101,8 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
         return callback;
     }, []);
 
-    useFocusEffect(React.useCallback(() => {
-        if (!ready) return;
+    React.useEffect(() => followSignal(focus, focused => {
+        if (!focused || !ready) return;
         const intent = navigationIntentRef.current;
         if (!intent) return;
         // Mounting/focusing a different retained page must not discard its source's return.
@@ -117,7 +118,7 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
         if ((!target || restored) && navigationIntentRef.current === intent) {
             navigationIntentRef.current = intent.previous ?? null;
         }
-    }, [navigationIntentRef, ready, restoreFocus, sourceId]));
+    }), [focus, ready, restoreFocus, sourceId, navigationIntentRef, nativeTargetsByTestIdRef]);
 
     const capture = React.useCallback((stableTestId?: string, restoreFallback?: () => boolean): NavigationFocusReturnCapture => {
         // The explicit opener can be inert behind its own picker right now.

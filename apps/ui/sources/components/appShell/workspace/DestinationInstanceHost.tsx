@@ -146,17 +146,19 @@ export function DestinationInstanceHost(props: Readonly<{
                 </LazySessionViewerDestinationScope>
             </React.Suspense>
         ) : props.children;
-        if (props.stackOwned) return scoped;
-        return <DestinationNavigationChrome scopeKey={`destination:${props.tabId}`} phone={props.phone === true} navigation={props.navigation} baseOptions={baseOptions}
-            identityKey={props.pathname}>
-            {qualify ? <HostedSessionRouteQualification params={props.ref.params} pathname={props.pathname} replace={qualify} /> : null}
-            {scoped}
-        </DestinationNavigationChrome>;
+        const content = props.stackOwned ? scoped : (
+            <DestinationNavigationChrome scopeKey={`destination:${props.tabId}`} phone={props.phone === true} navigation={props.navigation} baseOptions={baseOptions}
+                identityKey={props.pathname}>
+                {qualify ? <HostedSessionRouteQualification params={props.ref.params} pathname={props.pathname} replace={qualify} /> : null}
+                {scoped}
+            </DestinationNavigationChrome>
+        );
+        return <DestinationContentRegion>{content}</DestinationContentRegion>;
     }, [baseOptions, props.children, props.navigation, props.pathname, props.phone, props.ref.params, props.stackOwned, props.tabId,
         qualify, sessionId, sessionServerId]);
     return <DestinationInstanceContext.Provider value={value}>
         <PluginSurfaceFocusEligibilityProvider active={value.focused} presentationActive={value.visible} currentUiContextActive={value.focused}>
-            <DestinationContentRegion>{body}</DestinationContentRegion>
+            {body}
         </PluginSurfaceFocusEligibilityProvider>
     </DestinationInstanceContext.Provider>;
 }

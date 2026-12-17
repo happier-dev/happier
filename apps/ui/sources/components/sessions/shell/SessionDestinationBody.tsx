@@ -21,7 +21,7 @@ import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit
 import { getTempData } from '@/utils/sessions/tempDataStore';
 import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
 import { resolveSessionRouteAuthRecoveryState } from '@/hooks/session/sessionRouteAuthRecovery';
-import { useHydrateSessionForRoute } from '@/hooks/session/useHydrateSessionForRoute';
+import { SessionRouteHydrationPublication, useReadSessionRouteHydration } from '@/hooks/session/useHydrateSessionForRoute';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -191,7 +191,7 @@ export function SessionDestinationBody(props: Readonly<{
         if (sessionId) preloadSessionView();
     }, [sessionId]);
 
-    const routeHydrationState = useHydrateSessionForRoute(
+    const routeHydrationState = useReadSessionRouteHydration(
         sessionId,
         `SessionRoute.ensureSessionVisible gen=${activeServerGeneration}`,
         routeScope.hydrationOptions,
@@ -287,21 +287,14 @@ export function SessionDestinationBody(props: Readonly<{
     }, [activeServerSnapshot.serverId, endpointConnectivity.status, params, syncError]);
     const authRecoveryActive = Boolean(authRecoveryState.authSurfaceState);
 
-    if (!sessionId) {
-        return <SessionInvalidLinkFallback />;
-    }
-
-    if (routeSessionAddress === null || sessionSurfaceKey === null) {
-        return <SessionInvalidLinkFallback />;
-    }
-
-    if (routeHydrationState.kind === 'loading' && !sessionCached && !authRecoveryActive) {
+    let body: React.ReactElement;
+    if (!sessionId || routeSessionAddress === null || sessionSurfaceKey === null) {
+        body = <SessionInvalidLinkFallback />;
+    } else if (routeHydrationState.kind === 'loading' && !sessionCached && !authRecoveryActive) {
         // The route already supplies the atmosphere's address; Session detail is not a paint prerequisite.
-        return <SessionLoadingAtmosphere address={routeSessionAddress} />;
-    }
-
-    return (
-        <TranscriptSameSessionHandoffProvider
+        body = <SessionLoadingAtmosphere address={routeSessionAddress} />;
+    } else {
+        body = <TranscriptSameSessionHandoffProvider
             desiredExperience={useCockpitExperience ? 'cockpit' : 'classic'}
             sessionAddressKey={sessionSurfaceKey}
         >
@@ -327,6 +320,7 @@ export function SessionDestinationBody(props: Readonly<{
                     />
                 </SessionPromptLinkOfferContext.Provider>
             )}
-        </TranscriptSameSessionHandoffProvider>
-    );
+        </TranscriptSameSessionHandoffProvider>;
+    }
+    return <>{body}<SessionRouteHydrationPublication hydration={routeHydrationState} /></>;
 }

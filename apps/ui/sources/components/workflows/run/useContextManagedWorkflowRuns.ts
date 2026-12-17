@@ -147,6 +147,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
         enabled: selected && (enabled || retainWhileResolving),
         demanded: selected && enabled,
         demandSignal,
+        includeFailureDetails: false,
         ...(resourceKind === 'discussion' ? { readMode: 'complete' as const } : {}),
     });
     // Capability resolution releases demand without withdrawing already-proven rows.

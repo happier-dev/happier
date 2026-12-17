@@ -1345,6 +1345,17 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   return null;
 }
 
+// Only command demand follows presentation. The trigger and its anchor stay still.
+function SessionHeaderActionMenuDemand(props: Omit<SessionHeaderMenuRowsProps, 'commandsActive'> & Readonly<{
+  hasCommandConsumer: boolean;
+  rowsRequested: boolean;
+}>) {
+  const { hasCommandConsumer, rowsRequested, ...rows } = props;
+  const presented = useLayoutPresentationActive();
+  const commandsActive = hasCommandConsumer && presented;
+  return commandsActive || rowsRequested ? <SessionHeaderActionMenuRows {...rows} commandsActive={commandsActive} /> : null;
+}
+
 function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
   const [open, setOpen] = React.useState(false);
   const [localPalettePresented, setPalettePresented] = React.useState(false);
@@ -1357,9 +1368,6 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
   const currentUiContextReader = useOptionalCurrentUiContextReader();
   // The mounted Session owns both menu rows and command availability. A command consumer
   // must not need to open another surface before it can discover or invoke an operation.
-  const presentationActive = useLayoutPresentationActive();
-  const commandsActive = currentUiContextReader !== null && presentationActive;
-  const rowsDemanded = commandsActive || rowsMounted || palettePresented;
   const handleOpenChange = React.useCallback((next: boolean) => {
     if (next) setRowsMounted(true);
     setOpen(next);
@@ -1482,14 +1490,15 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
     ? props.pluginHeaderActions ?? []
     : [];
 
-  const commandRows = rowsDemanded ? (
-    <SessionHeaderActionMenuRows {...props} open={open} commandsActive={commandsActive}
+  const commandRows = (
+    <SessionHeaderActionMenuDemand {...props} open={open}
+      hasCommandConsumer={currentUiContextReader !== null} rowsRequested={rowsMounted || palettePresented}
       palettePresented={palettePresented} paletteModalId={paletteModalId} setOpen={setOpen}
       session={session} sessionServerId={sessionServerId} companionAddress={companionAddress}
       followEditor={followEditor} showCompanionInOverflow={showCompanionInOverflow}
       companionHeaderIntent={companionHeaderIntent} applyCompanionHeaderIntent={applyCompanionHeaderIntent}
       invokePluginHeaderAction={invokePluginHeaderAction} publish={rowsStore.set} />
-  ) : null;
+  );
   if (props.commandsOnly) return <>{followEditor.editor}{commandRows}</>;
 
   return (

@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { approvalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { deriveManagedDeleteApprovalSubjectKeyV1, deriveManagedPowerApprovalSubjectKeyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ManagedMachineRefV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -29,7 +29,7 @@ export function useOpenManagedMachineApprovalIds(
 ): Readonly<{ startId: string | null; deleteId: string | null }> {
     const scope = useAccountSettingsScope();
     const profilesGeneration = useServerProfilesGeneration();
-    const presented = useLayoutPresentationActive();
+    const presentation = useLayoutPresentationSignal();
     const homeId = machine?.homeId;
     const managedId = machine?.managedId;
     const subject = React.useMemo(() => {
@@ -41,9 +41,11 @@ export function useOpenManagedMachineApprovalIds(
     }, [homeId, managedId, includeDelete]);
     const matchingServer = Boolean(scope && (!serverId || areServerProfileIdentifiersEquivalent(scope.serverId, serverId)));
     React.useEffect(() => {
-        if (!scope || !subject || !matchingServer || !presented) return;
-        return sync.observeArtifactInventory(scope, subject.selection, { refreshOnAdmission: true });
-    }, [scope?.serverId, scope?.accountId, subject, matchingServer, profilesGeneration, presented]);
+        if (!scope || !subject || !matchingServer) return;
+        return followSignal(presentation, presented => presented
+            ? sync.observeArtifactInventory(scope, subject.selection, { refreshOnAdmission: true })
+            : undefined);
+    }, [scope?.serverId, scope?.accountId, subject, matchingServer, profilesGeneration, presentation]);
 
     const active = Boolean(subject && matchingServer);
     const candidateIds = useStorage(useShallow(state => active && subject && areServerAccountScopesEqual(state.profileScope, scope)
