@@ -1366,8 +1366,15 @@ In current 0.3 development, joint resource attempts and ordinary waiting
 publishers share the bundle-lock owner's publication preference. A group keeps
 its original age across publication contention without retaining actual leases
 or capacity. The admission client retains that same scope across busy resource
-attempts and withdraws it on acquisition, cancellation or exit. Dependency blockage or capacity denial suspends its preference;
-retrying restores the same age. Existing priority claims retain their handoff.
+attempts and withdraws it on acquisition, cancellation or exit. Dependency
+blockage or capacity denial suspends its preference and retrying restores the
+same age. The host broker orders its own offers. Its granted client may use the
+first eligible publication preference on a contested path when the broker
+observed that preference and its owner is still queued there. The broker holds
+that path's turn through the provisional offer until the client is ready or the
+offer returns. Other paths, including available alternatives, remain usable.
+An earlier independent publisher keeps its turn. Existing priority claims
+retain their handoff and the bundle-lock owner still acquires the actual lease.
 A group blocked by another scope's publication lease yields its free sibling
 resources to newer work. Its original age remains on the contested resource,
 and resource-change observation restores preference when that blocker releases.

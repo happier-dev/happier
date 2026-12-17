@@ -410,6 +410,7 @@ export function createAdmissionBroker({ root,
   checkDisk = request => request.cacheBaseDir
     ? inspectWorkerDiskBudget({ ...request, commandClass: diskClassFor(request) }) : { admitted: true } } = {}) {
   const slots = new Map();
+  const pendingPublicationTurns = new Set();
   const waiting = [];
   const observedSince = Date.now();
   const recentlyFinished = [];
@@ -869,7 +870,9 @@ export function createAdmissionBroker({ root,
   function hasCommitEntry() {
     return [...slots.values()].some(isCommitEntry);
   }
-  const canEnterServiceOrder = item => !item.blocked && !item.settled && !item.socket?.destroyed;
+  const waitsForPublicationTurn = item => pendingPublicationTurns.size > 0 && !item.slot
+    && item.observation?.publicationGroups.some(group => group.every(path => pendingPublicationTurns.has(path)));
+  const canEnterServiceOrder = item => !item.blocked && !item.settled && !item.socket?.destroyed && !waitsForPublicationTurn(item);
   function hasMemoryForTurn(item, budget) {
     return (!item.compilerBudget || minimumFloor(item) <= budget.unreservedMemoryKiB)
       && hostMemoryFloorFits(item, { budget });
@@ -1529,6 +1532,7 @@ export function createAdmissionBroker({ root,
     if (changed || retryCpu) await drain({ memoryObserved: changed });
   }
   function resourceChanged(item) {
+    if (consumeRetiredPublicationTurn(item)) return true;
     const resources = readResources(item);
     if (!resources) return false;
     const changed = resources.snapshot !== item.resourceSnapshot;
@@ -1536,8 +1540,14 @@ export function createAdmissionBroker({ root,
     item.resourceSnapshot = resources.snapshot;
     return changed && !resources.publicationBlocked;
   }
+  function consumeRetiredPublicationTurn(item) {
+    if (!item.excludedPublicationPaths?.some(path => !pendingPublicationTurns.has(path))) return false;
+    item.excludedPublicationPaths = undefined;
+    return true;
+  }
   function releaseReservation(slot) {
     if (!slots.delete(slot.address)) return false;
+    releasePublicationTurns(slot);
     // A provisional blocker can reach ready before its eventual release.
     if (slot.noWait) {
       for (const watch of capacityWatches.values()) {
@@ -1557,6 +1567,17 @@ export function createAdmissionBroker({ root,
       headPledge.memoryKiB += slotMemoryChargeKiB(slot)
         + Math.max(0, slotReboundKiB(slot) - workingSetGrowth(slots.values()).largest);
       headPledge.cpuCores += cpu.slotCharges.get(slot) ?? slot.cpuCores;
+    }
+    return true;
+  }
+  function releasePublicationTurns(slot) {
+    if (!slot.publicationTurnPaths) return false;
+    for (const path of slot.publicationTurnPaths) pendingPublicationTurns.delete(path);
+    slot.publicationTurnPaths = undefined;
+    // A busy reply can come from an attempt that skipped this path and found
+    // its alternative held. Retiring the turn need not change a lock file.
+    for (const item of waiting) {
+      if (item.blocked && consumeRetiredPublicationTurn(item)) item.blocked = false;
     }
     return true;
   }
@@ -1999,6 +2020,7 @@ export function createAdmissionBroker({ root,
       cpuCoresWithoutPressure -= cpuCores;
     };
     let observeFilesystem;
+    let publicationWaitersByScope;
     const diskForTurn = async item => {
       let disk;
       try {
@@ -2033,6 +2055,14 @@ export function createAdmissionBroker({ root,
       }
       if (minimumCpuCores(item) > totalCpuCores) {
         if (!placement) refuse(item, 'HSTACK_CPU_CAPACITY');
+        continue;
+      }
+      if (waitsForPublicationTurn(item)) {
+        if (!placement) {
+          item.waitingForMemory = item.waitingForCpu = false;
+          if (item.noWait) refuse(item, 'HSTACK_WORKSPACE_RESOURCE_BUSY');
+          else item.waitHold = 'publication-turn';
+        }
         continue;
       }
       // A real capacity check can discover a workspace block during this pass.
@@ -2204,7 +2234,27 @@ export function createAdmissionBroker({ root,
       item.slot = slot;
       if (headPledge?.item === item) reserveHead();
       item.resourceSnapshot = resources.snapshot;
+      const excludedPublicationPaths = pendingPublicationTurns.size > 0
+        ? item.observation.publicationPaths.filter(path => pendingPublicationTurns.has(path)) : [];
+      item.excludedPublicationPaths = excludedPublicationPaths.length ? excludedPublicationPaths : undefined;
+      let publicationPreferences;
+      if (item.publicationScopeId && resources.firstPreferences?.length) {
+        publicationWaitersByScope ??= new Map(waiting.filter(waiter => waiter.publicationScopeId)
+          .map(waiter => [waiter.publicationScopeId, waiter]));
+        // A live preference is independent unless this broker still has that
+        // client queued. Hold only the transferred paths until READY or return.
+        publicationPreferences = resources.firstPreferences.filter(([path, scopeId]) => {
+          const waiter = publicationWaitersByScope.get(scopeId);
+          return !pendingPublicationTurns.has(path) && waiter && !waiter.slot && !waiter.settled && !waiter.socket.destroyed;
+        });
+        if (publicationPreferences.length) {
+          slot.publicationTurnPaths = publicationPreferences.map(([path]) => path);
+          for (const path of slot.publicationTurnPaths) pendingPublicationTurns.add(path);
+        }
+      }
       send(item.socket, { kind: 'reserved', slotAddress: address, floorKiB, cpuCores, workers: slot.workers,
+        ...(publicationPreferences?.length ? { publicationPreferences } : {}),
+        ...(excludedPublicationPaths.length ? { excludedPublicationPaths } : {}),
         ...(slot.compilerMemoryMeasurement ? { compilerMemoryMeasurement: true } : {}),
         ...(slot.compilerBudget ? { compilerBudget: true } : {}),
         ...(slot.diskReservations ? { diskReservations: slot.diskReservations,
@@ -2546,6 +2596,7 @@ export function createAdmissionBroker({ root,
       }
       if (request.kind === 'ready' && item?.slot && !item.settled) {
         const protectedOffer = protectedTurn(item, Date.now());
+        let publicationTurnReleased;
         // Disk may have filled while this request waited on memory, CPU or
         // workspace locks. Only observe here. Reclamation belongs to enqueue.
         const checkHostMemoryFloor = request.recheckHostMemoryFloor === true && item.autoHostMemoryFloorKiB > 0;
@@ -2601,6 +2652,7 @@ export function createAdmissionBroker({ root,
           await connectSlot(item.slot);
           item.slot.reportsPayloadStart = request.reportsPayloadStart === true;
           item.slot.admitted = true;
+          publicationTurnReleased = releasePublicationTurns(item.slot);
           item.slot.admittedAt = item.slot.lastSampleAt = Date.now();
           refreshStallObservation();
           item.settled = true;
@@ -2616,7 +2668,7 @@ export function createAdmissionBroker({ root,
           }).catch(recordFailure);
           refreshWatchers();
         } catch { refuse(item, 'HSTACK_SLOT_UNAVAILABLE'); await releaseDecision(); return; }
-        if (protectedOffer) await drain();
+        if (protectedOffer || publicationTurnReleased) await drain();
         return;
       }
       if (request.kind === 'resources-busy' && item?.slot && !item.settled) {
@@ -2638,6 +2690,7 @@ export function createAdmissionBroker({ root,
         || !validCompilerMeasurement(request)
         || !validQueuePosition(request)
         || (request.queueOrder !== undefined && (!Number.isSafeInteger(request.queueOrder) || request.queueOrder <= 0))
+        || (request.publicationScopeId !== undefined && typeof request.publicationScopeId !== 'string')
         || !validHostMemoryFloor(request)
         || (request.minimumFreeBytes !== undefined
           && (!Number.isSafeInteger(request.minimumFreeBytes) || request.minimumFreeBytes < 0))

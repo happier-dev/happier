@@ -568,6 +568,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     if (locks.length) {
       const { createWorkspaceBuildResourcePriorityScope } = await import('./workspace_build_admission.mjs');
       priorityScope = createWorkspaceBuildResourcePriorityScope({ locks, env, signal: cancellation.signal });
+      request.publicationScopeId = priorityScope.id;
     }
     let selectedFloorKiB = floorKiB;
     let selectedCompilerScopeBudget = compilerScopeBudget;
@@ -656,7 +657,12 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             if (locks.length === 0) resources = { acquired: true, env };
             else {
               const { tryWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
-              resources = await tryWorkspaceBuildResources({ locks, env, signal: cancellation.signal, priorityScope });
+              const { publicationPreferences, excludedPublicationPaths } = response;
+              const publicationOffer = publicationPreferences || excludedPublicationPaths ? {
+                preferences: new Map(publicationPreferences), excludedPaths: new Set(excludedPublicationPaths),
+              } : undefined;
+              resources = await tryWorkspaceBuildResources({ locks, env, signal: cancellation.signal,
+                priorityScope, publicationOffer });
             }
             if (!resources.acquired) {
               control.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');

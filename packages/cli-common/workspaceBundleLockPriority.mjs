@@ -13,6 +13,7 @@ const indexPrefix = lockPath => `${basename(lockPath)}.priority-waiter-`;
 const indexPath = (lockPath, id) => `${lockPath}.priority-waiter-${id}`;
 const anchorPath = (lockPath, id) => `${lockPath}.priority-scope-${id}`;
 const compare = (left, right) => left.createdAtMs - right.createdAtMs || left.id.localeCompare(right.id);
+const firstEligible = ({ active }) => active.find(candidate => !candidate.blocked);
 
 /** Private projection of the bundle-lock owner's priority lifecycle. The owner
  * supplies all authentication, liveness, protection and quarantine recovery;
@@ -141,6 +142,7 @@ export function createWorkspaceBundleLockPriorityOwner(policy) {
         || policy.sameOwner(current, { owner }, state.anchor));
     }
     const scope = {
+      get id() { return id; },
       activate() {
         signal?.throwIfAborted();
         if (state.disposed) throw new Error('Workspace priority scope is already disposed');
@@ -205,6 +207,13 @@ export function createWorkspaceBundleLockPriorityOwner(policy) {
     snapshot(lockPath, options) {
       return observationSnapshot(inspect(lockPath, options));
     },
+    state(lockPath, options) {
+      const observed = inspect(lockPath, options);
+      return {
+        snapshot: observationSnapshot(observed),
+        firstScopeId: firstEligible(observed)?.id,
+      };
+    },
     observation(lockPath, scope, options) {
       const state = scopes.get(scope);
       if (!state) throw new Error('Workspace priority requires an owner-created scope');
@@ -212,8 +221,13 @@ export function createWorkspaceBundleLockPriorityOwner(policy) {
         throw new Error(`Workspace publication is outside its declared priority scope: ${lockPath}`);
       }
       const observed = inspect(lockPath, { ...options, priorityScope: scope });
+      const first = firstEligible(observed);
+      // The broker can serve its granted work through a peer's existing turn.
+      // The turn is usable only while that same scope is first on this path.
+      const predecessor = first && compare(first, state) < 0 && options.offeredPublicationPreferences?.get(lockPath) !== first.id
+        ? first : null;
       return {
-        predecessor: observed.active.find(candidate => !candidate.blocked && compare(candidate, state) < 0) ?? null,
+        predecessor,
         snapshot: observationSnapshot(observed),
       };
     },

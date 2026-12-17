@@ -17,6 +17,8 @@ export type WorkspaceBundleLockPriorityResource =
 
 /** Soft publication preference, never an actual lease or capacity reservation. */
 export interface WorkspaceBundleLockPriorityScope {
+  /** Identifies this soft preference when a broker knows which client declared it. */
+  readonly id: string;
   activate(): void;
   suspend(): void;
   dispose(): void;
@@ -36,6 +38,9 @@ export function observeWorkspaceBundleLockPriority(lockPath: string, options?: {
   /** Exclude the observer's own lifecycle changes, never another participant. */
   priorityScope?: WorkspaceBundleLockPriorityScope;
 }): string;
+export function readWorkspaceBundleLockPriorityState(lockPath: string, options?: {
+  priorityScope?: WorkspaceBundleLockPriorityScope;
+}): { snapshot: string; firstScopeId: string | undefined };
 export function isWorkspaceBundleLockPriorityChange(
   lockPath: string, filename: string, priorityScope?: WorkspaceBundleLockPriorityScope,
 ): boolean;
@@ -47,6 +52,8 @@ export interface WorkspaceBundleLockOptions<T = unknown, TimeoutMs extends numbe
   /** Refuse contention without watching or sleeping; an explicit priorityScope retains only soft preference. */
   wait?: boolean;
   priorityScope?: WorkspaceBundleLockPriorityScope;
+  /** Existing waiting scopes whose preference this broker grant may consume. */
+  offeredPublicationPreferences?: ReadonlyMap<string, string>;
   /** Bounds waits without a fresh authenticated heartbeat; null leaves async waits caller-cancellable. */
   timeoutMs?: TimeoutMs;
   pollIntervalMs?: number;

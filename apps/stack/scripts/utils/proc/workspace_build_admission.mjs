@@ -3,7 +3,7 @@ import { constants } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { callerHoldsWorkspaceBundleLock, createWorkspaceBundleLockPriorityScope, isWorkspaceBundleLockPriorityChange,
-  observeWorkspaceBundleLock, observeWorkspaceBundleLockPriority, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
+  observeWorkspaceBundleLock, readWorkspaceBundleLockPriorityState, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { parseWorkspaceLockLeaseValue } from '../../../../../packages/cli-common/workspaceLockLease.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { appendBoundedTail, formatFailureDiagnostic, getForegroundCommandResult, spawnForegroundCommand } from './proc.mjs';
@@ -37,7 +37,8 @@ export function createWorkspaceBuildResourcePriorityScope({ locks = [], env = pr
  * The returned release closes every acquired lease; a busy attempt retains none.
  * A supplied soft-priority scope belongs to the waiting client across attempts.
  */
-export async function tryWorkspaceBuildResources({ locks = [], env = process.env, signal, priorityScope: suppliedPriorityScope } = {}) {
+export async function tryWorkspaceBuildResources({ locks = [], env = process.env, signal,
+  priorityScope: suppliedPriorityScope, publicationOffer } = {}) {
   let resolveAttempt;
   const attempt = new Promise(resolve => { resolveAttempt = resolve; });
   let finish;
@@ -56,7 +57,7 @@ export async function tryWorkspaceBuildResources({ locks = [], env = process.env
     resolveAttempt({ acquired: true, env: acquiredEnv,
       release: async () => { finish(); await completion; if (releaseError) throw releaseError; } });
     await held;
-  }, priorityScope).catch(error => {
+  }, priorityScope, publicationOffer).catch(error => {
     if (!entered && isWorkspaceResourceBusy(error)) {
       console.error(error.message.replace(/^HSTACK_WORKSPACE_ADMISSION_ORDER: /u, ''));
       resolveAttempt({ acquired: false });
@@ -242,27 +243,32 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
     if (skipPriorityWhileHeld && publicationBlocked) {
       return { publicationBlocked, snapshot: JSON.stringify(publications) };
     }
+    const lockIdentities = lockPaths.map(path => {
+      let value;
+      try { value = readFileSync(path, 'utf8'); }
+      catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+      try {
+        const { updatedAtMs, ...identity } = JSON.parse(value);
+        return identity;
+      } catch { return value; }
+    });
+    const priorities = publicationPaths.map(path => readWorkspaceBundleLockPriorityState(path, { priorityScope }));
     const snapshot = JSON.stringify([
-      lockPaths.map(path => {
-        let value;
-        try { value = readFileSync(path, 'utf8'); }
-        catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-        try {
-          const { updatedAtMs, ...identity } = JSON.parse(value);
-          return identity;
-        } catch { return value; }
-      }),
+      lockIdentities,
       publications,
-      publicationPaths.map(path => observeWorkspaceBundleLockPriority(path, { priorityScope })),
+      priorities.map(priority => priority.snapshot),
       readerDirectories.map(path => {
         try { return readdirSync(path).sort(); }
         catch (error) { if (error.code === 'ENOENT') return []; throw error; }
       }),
     ]);
-    return { publicationBlocked, snapshot };
+    const observedPublications = publications.flat();
+    const firstPreferences = priorities.flatMap(({ firstScopeId }, index) => firstScopeId && !observedPublications[index].active
+      ? [[publicationPaths[index], firstScopeId]] : []);
+    return { publicationBlocked, snapshot, firstPreferences };
   };
   const readSnapshot = () => readState().snapshot;
-  return { directories, isRelevant, readSnapshot, readState };
+  return { directories, publicationGroups, publicationPaths, isRelevant, readSnapshot, readState };
 }
 
 /** Non-Linux and in-process publishers use the same all-resource attempt as
@@ -311,14 +317,14 @@ export async function withWorkspaceBuildResources({ locks = [], env = process.en
   }
 }
 
-async function withLocks(locks, env, signal, run, priorityScope, index = 0) {
+async function withLocks(locks, env, signal, run, priorityScope, publicationOffer, index = 0) {
   if (index === locks.length) return await run(env);
   const lock = locks[index];
   if (lock.kind === 'dependency' || lock.kind === 'dependency-input-writer') {
     let entered = false;
     const next = acquiredEnv => {
       entered = true;
-      return withLocks(locks, acquiredEnv, signal, run, priorityScope, index + 1);
+      return withLocks(locks, acquiredEnv, signal, run, priorityScope, publicationOffer, index + 1);
     };
     try {
       return lock.kind === 'dependency'
@@ -332,12 +338,14 @@ async function withLocks(locks, env, signal, run, priorityScope, index = 0) {
     }
   }
   let busy;
-  for (const path of workspaceBuildResourcePaths(lock)) {
+  const paths = workspaceBuildResourcePaths(lock).map(path => resolve(path));
+  for (const path of paths) {
+    if (publicationOffer?.excludedPaths.has(path)) continue;
     let entered = false;
     try {
-      return await withWorkspaceBuildLock(path, lock, env, signal, priorityScope, acquiredEnv => {
+      return await withWorkspaceBuildLock(path, lock, env, signal, priorityScope, publicationOffer?.preferences, acquiredEnv => {
         entered = true;
-        return withLocks(locks, acquiredEnv, signal, run, priorityScope, index + 1);
+        return withLocks(locks, acquiredEnv, signal, run, priorityScope, publicationOffer, index + 1);
       });
     } catch (error) {
       // Only a busy alternative may be skipped. Later resources and payload
@@ -346,10 +354,11 @@ async function withLocks(locks, env, signal, run, priorityScope, index = 0) {
       busy = error;
     }
   }
-  throw busy;
+  throw busy ?? Object.assign(new Error(`Workspace publication turn is pending: ${paths[0]}`),
+    { code: WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE });
 }
 
-async function withWorkspaceBuildLock(path, lock, env, signal, priorityScope, run) {
+async function withWorkspaceBuildLock(lockPath, lock, env, signal, priorityScope, offeredPublicationPreferences, run) {
   return await withWorkspaceBundleLock(async ({ heldLockValue }) => {
     const leases = env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES
       ? JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES) : [];
@@ -361,7 +370,7 @@ async function withWorkspaceBuildLock(path, lock, env, signal, priorityScope, ru
       HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: JSON.stringify([...new Set([...leases, heldLockValue])]),
     });
   }, {
-    lockPath: resolve(path), env, signal, wait: false, priorityScope,
+    lockPath, env, signal, wait: false, priorityScope, offeredPublicationPreferences,
     ...(lock.timeoutMs !== undefined ? { timeoutMs: lock.timeoutMs === null ? Infinity : lock.timeoutMs } : {}),
     ...(lock.staleAfterMs !== undefined ? { staleAfterMs: lock.staleAfterMs === null ? Infinity : lock.staleAfterMs } : {}),
     ...(lock.pollIntervalMs !== undefined ? { pollIntervalMs: lock.pollIntervalMs } : {}),

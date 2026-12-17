@@ -942,6 +942,10 @@ export function observeWorkspaceBundleLockPriority(lockPath, options = {}) {
   return workspaceBundlePriority.snapshot(lockPath, options);
 }
 
+export function readWorkspaceBundleLockPriorityState(lockPath, options = {}) {
+  return workspaceBundlePriority.state(lockPath, options);
+}
+
 export function isWorkspaceBundleLockPriorityChange(lockPath, filename, priorityScope) {
   return workspaceBundlePriority.isRelevant(lockPath, filename, priorityScope);
 }

@@ -14,8 +14,8 @@ import { brokerAddress, createAdmissionBroker, readAdmissionMemorySample } from 
 import { connectAdmissionBroker, projectExactAdmission, requestAdmissionSample, runAdmittedTask, runAdmissionClient, runAdmissionCommand, watchAdmissionSamples } from './admission_client.mjs';
 import * as admissionMemory from './admission_memory.mjs';
 import { slotAddress } from './admission_socket.mjs';
-import { tryWorkspaceBuildResources } from './workspace_build_admission.mjs';
-import { createWorkspaceBundleLockPriorityScope } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
+import { tryWorkspaceBuildResources, withWorkspaceBuildResources } from './workspace_build_admission.mjs';
+import { callerHoldsWorkspaceBundleLock, createWorkspaceBundleLockPriorityScope, observeWorkspaceBundleLockPriority } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { HEAVYWEIGHT_COMMAND_RESOURCES, resolveAdmissionCpuCost, resolveColdAdmissionCpuCost } from '../dev_targets/command_resources.mjs';
@@ -2540,40 +2540,257 @@ test('a job past its own learned duration does not overtake one that is overdue 
   await smallJob.admit();
 });
 
-test('the shared current-source server starts next after a busy producer lock is released', linux, async t => {
-  const { root, broker } = await fixture(t);
-  const locks = [{ path: join(root, 'build-producer.lock'), kind: 'workspace' }];
+const sourceReloadPreparationEnv = { HAPPIER_ADMISSION_PREPARES_CLASS: 'source-reload' };
+
+for (const standalonePosition of [null, 'first', 'between']) test(standalonePosition
+  ? `the shared current-source server respects standalone publication preference (${standalonePosition})`
+  : 'the shared current-source server starts next after a busy producer lock is released',
+linux, async t => {
+  const capacityKiB = standalonePosition ? 150 : 100;
+  const { root, broker } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: capacityKiB, totalMemoryKiB: capacityKiB }),
+  });
+  const path = join(root, 'build-producer.lock');
+  const locks = [{ path, kind: 'workspace' }];
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const publishing = await tryWorkspaceBuildResources({ locks, env: {} });
   assert.equal(publishing.acquired, true);
   const order = [];
   const waiters = [];
   const stop = new AbortController();
   const producer = (name, floorKiB, env) => {
+    now += 1;
     const job = runAdmittedTask({ root, repoDir: root, cacheBaseDir: root, ...priorityIdentity(root, 'producer'),
-      floorKiB, env, locks, signal: stop.signal, readJobPeakKiB: () => null }, async () => {
-      order.push({ name, floorKiB: broker.status().reservedMemoryKiB });
+      floorKiB, env, locks, signal: stop.signal, readJobPeakKiB: () => null }, async admittedEnv => {
+      order.push({ name, floorKiB: Number(admittedEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB) });
     });
     waiters.push(job);
-    return job;
   };
-  const blocked = async count => {
-    while (broker.status().waitingCount !== count || broker.status().activeCount) {
+  const standalone = () => {
+    now += 1;
+    waiters.push(withWorkspaceBuildResources({ locks, env: {}, admittedResourceWait: true, signal: stop.signal }, () => {
+      order.push({ name: 'standalone' });
+    }));
+  };
+  const blocked = async (count, preferences) => {
+    while (broker.status().waitingCount !== count || broker.status().activeCount
+      || JSON.parse(observeWorkspaceBundleLockPriority(path)).length !== preferences) {
+      t.signal.throwIfAborted();
       await new Promise(resolve => setImmediate(resolve));
     }
   };
+  const offers = [];
+  let releaseStarted = false;
+  const nativeWrite = Socket.prototype.write;
+  t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+    if (releaseStarted && typeof chunk === 'string' && chunk.startsWith('{')) {
+      const frame = JSON.parse(chunk);
+      if (frame.kind === 'reserved') offers.push(frame.floorKiB);
+    }
+    return nativeWrite.call(this, chunk, ...args);
+  });
   try {
+    if (standalonePosition === 'first') {
+      standalone();
+      await blocked(0, 1);
+    }
     producer('identity', 75, {});
-    await blocked(1);
-    producer('shared server', 60, { HAPPIER_ADMISSION_PREPARES_CLASS: 'source-reload' });
-    await blocked(2);
+    await blocked(1, standalonePosition === 'first' ? 2 : 1);
+    if (standalonePosition === 'between') {
+      standalone();
+      await blocked(1, 2);
+    }
+    producer('shared server', 60, sourceReloadPreparationEnv);
+    await blocked(2, standalonePosition ? 3 : 2);
     assert.deepEqual(order, [], 'neither build preempts the current publication');
+    releaseStarted = true;
     await publishing.release();
     await Promise.all(waiters);
-    assert.deepEqual(order, [{ name: 'shared server', floorKiB: 60 }, { name: 'identity', floorKiB: 75 }]);
+    if (!standalonePosition) assert.equal(offers[0], 60, 'the broker offers the reload the first turn');
+    const brokerOrder = [{ name: 'shared server', floorKiB: 60 }, { name: 'identity', floorKiB: 75 }];
+    const independent = { name: 'standalone' };
+    const expected = standalonePosition === 'first' ? [independent, ...brokerOrder]
+      : standalonePosition === 'between' ? [...brokerOrder, independent] : brokerOrder;
+    assert.deepEqual(order, expected);
   } finally {
     stop.abort();
     await Promise.allSettled(waiters);
     await publishing.release();
+  }
+});
+
+for (const finishOffer of ['cancellation', 'ready']) test(
+  `a pending publication offer keeps the producer turn until ${finishOffer} while other paths progress`, linux, async t => {
+  const capacityKiB = 250;
+  const { root, broker } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: capacityKiB, totalMemoryKiB: capacityKiB }),
+  });
+  const locks = [{ path: join(root, 'build-producer.lock') }];
+  const firstReloadPath = join(root, 'first-reload-alternative.lock');
+  const otherAlternative = join(root, 'other-alternative.lock');
+  const secondReloadPath = join(root, 'second-reload-alternative.lock');
+  const publishing = await tryWorkspaceBuildResources({ locks, env: {} });
+  assert.equal(publishing.acquired, true);
+  const publishingAlternative = finishOffer === 'ready'
+    ? await tryWorkspaceBuildResources({ locks: [{ path: firstReloadPath }], env: {} }) : undefined;
+  const busyAlternative = finishOffer === 'ready'
+    ? await tryWorkspaceBuildResources({ locks: [{ path: secondReloadPath }], env: {} }) : undefined;
+  if (publishingAlternative) assert.equal(publishingAlternative.acquired, true);
+  if (busyAlternative) assert.equal(busyAlternative.acquired, true);
+  const order = [];
+  const cancellation = new AbortController();
+  const cleanup = new AbortController();
+  const pendingOffer = Promise.withResolvers();
+  const pendingReady = Promise.withResolvers();
+  const firstStarted = Promise.withResolvers();
+  const secondDecision = Promise.withResolvers();
+  const releaseFirst = Promise.withResolvers();
+  const clientFloors = new WeakMap();
+  const competingOffers = new Map();
+  const waiters = [];
+  let releaseStarted = false;
+  const nativeWrite = Socket.prototype.write;
+  // Hold one outbound frame at the socket boundary while the real broker,
+  // resource acquisitions and the other clients continue to run.
+  t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+    if (typeof chunk === 'string' && chunk.startsWith('{')) {
+      const frame = JSON.parse(chunk);
+      if (frame.kind === 'acquire') clientFloors.set(this, frame.floorKiB);
+      if (releaseStarted && frame.kind === 'reserved' && frame.floorKiB === 60) {
+        pendingOffer.resolve(() => nativeWrite.call(this, chunk, ...args));
+        return true;
+      }
+      if (releaseStarted && frame.kind === 'reserved' && (frame.floorKiB === 61 || frame.floorKiB === 75)
+        && !competingOffers.has(frame.floorKiB)) {
+        competingOffers.set(frame.floorKiB, Promise.withResolvers());
+      }
+      if (frame.floorKiB === 61 && (frame.kind === 'reserved' || frame.kind === 'queued')) secondDecision.resolve(frame.kind);
+      if (frame.kind === 'ready' || frame.kind === 'resources-busy') {
+        const floorKiB = clientFloors.get(this);
+        if (finishOffer === 'ready' && frame.kind === 'ready' && floorKiB === 60) {
+          pendingReady.resolve(() => nativeWrite.call(this, chunk, ...args));
+          return true;
+        }
+        competingOffers.get(floorKiB)?.resolve({ floorKiB, result: frame.kind });
+      }
+    }
+    return nativeWrite.call(this, chunk, ...args);
+  });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const producer = (name, floorKiB, options = {}, run) => {
+    now += 1;
+    const job = runAdmittedTask({ root, repoDir: root, cacheBaseDir: root, ...priorityIdentity(root, 'producer'),
+      floorKiB, env: {}, locks, signal: cleanup.signal, readJobPeakKiB: () => null, ...options }, async env => {
+      order.push(name);
+      await run?.(env);
+    });
+    job.catch(error => competingOffers.get(floorKiB)?.resolve({ floorKiB, error }));
+    waiters.push(job);
+    return job;
+  };
+  const blocked = async count => {
+    while (broker.status().waitingCount !== count || broker.status().activeCount
+      || JSON.parse(observeWorkspaceBundleLockPriority(locks[0].path)).length !== count) {
+      t.signal.throwIfAborted();
+      await new Promise(setImmediate);
+    }
+  };
+  try {
+    const identity = producer('identity', 75);
+    await blocked(1);
+    const first = producer('first reload', 60, { env: sourceReloadPreparationEnv,
+      signal: AbortSignal.any([cleanup.signal, cancellation.signal]),
+      ...(finishOffer === 'ready' ? { locks: [{ path: firstReloadPath, alternativePaths: [locks[0].path] }] } : {}),
+    }, env => {
+      if (finishOffer === 'ready') {
+        const leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES);
+        assert.ok(leases.some(lease => callerHoldsWorkspaceBundleLock(firstReloadPath, lease)));
+      }
+      firstStarted.resolve();
+      return releaseFirst.promise;
+    });
+    await blocked(2);
+    let second;
+    if (finishOffer === 'cancellation') {
+      second = producer('second reload', 61, { env: sourceReloadPreparationEnv });
+      await blocked(3);
+    }
+    releaseStarted = true;
+    await publishing.release();
+    const deliver = await pendingOffer.promise;
+    await publishingAlternative?.release();
+    let deliverReady;
+    if (finishOffer === 'ready') {
+      deliver();
+      deliverReady = await pendingReady.promise;
+    }
+    const unrelatedFloorKiB = finishOffer === 'cancellation' ? 150 : 20;
+    if (finishOffer === 'cancellation') {
+      const { className: resourceClass, component, entry } = priorityIdentity(root, 'producer');
+      const placement = await requestAdmissionSample(root, { kind: 'sample', identity: {
+        resourceClass, component, entry, projects: [], floorKiB: unrelatedFloorKiB, autoHostMemoryFloorKiB: 0,
+      } });
+      assert.equal(placement.placementFit, 'ready', 'waiting producers on the held path consume no projected capacity');
+    }
+    await producer('unrelated', unrelatedFloorKiB, { locks: [{ path: join(root, 'unrelated.lock') }], noWait: true });
+    await producer('alternative', 21, { locks: [{ path: locks[0].path, alternativePaths: [otherAlternative] }], noWait: true }, env => {
+      const leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES);
+      assert.ok(leases.some(lease => callerHoldsWorkspaceBundleLock(otherAlternative, lease)));
+    });
+    if (finishOffer === 'ready') {
+      // The first reload has one real alternative and has withdrawn its
+      // preference. Its broker turn is the only thing excluding the shared path.
+      second = producer('second reload', 61, { env: sourceReloadPreparationEnv,
+        locks: [{ path: locks[0].path, alternativePaths: [secondReloadPath] }],
+      }, env => {
+        const leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES);
+        assert.ok(leases.some(lease => callerHoldsWorkspaceBundleLock(locks[0].path, lease)));
+      });
+      assert.equal(await secondDecision.promise, 'reserved');
+    }
+    await requestAdmissionSample(root);
+    const competingDecisions = await Promise.all([...competingOffers.values()].map(offer => offer.promise));
+    for (const decision of competingDecisions) if (decision.error) throw decision.error;
+    // READY follows acquisition of every real workspace lock. A busy reply
+    // establishes that the contender did not acquire the publication.
+    assert.deepEqual(competingDecisions.filter(decision => decision.result === 'ready'), [],
+      'another client acquired the publication while the first offer was pending');
+    if (finishOffer === 'ready') {
+      assert.deepEqual(competingDecisions, [{ floorKiB: 61, result: 'resources-busy' }]);
+      // Wait until the broker has processed the busy frame. The first
+      // reload is still the only provisional reservation.
+      while (broker.status().activeCount !== 1) {
+        t.signal.throwIfAborted();
+        await new Promise(setImmediate);
+      }
+    }
+    assert.deepEqual(order, ['unrelated', 'alternative'], 'another offer for this publication could consume the held turn');
+    if (finishOffer === 'cancellation') {
+      cancellation.abort(new Error('cancel delayed producer'));
+      await assert.rejects(first, /cancel delayed producer/u);
+      await Promise.all([identity, second]);
+      assert.deepEqual(order, ['unrelated', 'alternative', 'second reload', 'identity']);
+    } else {
+      competingOffers.clear();
+      deliverReady();
+      await Promise.race([firstStarted.promise, first]);
+      await requestAdmissionSample(root);
+      assert.equal(competingOffers.keys().next().value, 61, 'READY must reconsider the waiting alternative before the older identity');
+      await Promise.all([identity, second]);
+      assert.deepEqual(order.filter(name => name !== 'first reload'), ['unrelated', 'alternative', 'second reload', 'identity']);
+      releaseFirst.resolve();
+      await first;
+      assert.ok(order.includes('first reload'));
+    }
+  } finally {
+    cleanup.abort();
+    releaseFirst.resolve();
+    await publishing.release();
+    await publishingAlternative?.release();
+    await busyAlternative?.release();
+    await Promise.allSettled(waiters);
   }
 });
 
