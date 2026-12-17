@@ -11,6 +11,7 @@ export type BuiltInProfileId =
     | 'zai'
     | 'minimax'
     | 'minimax-cn'
+    | 'atlascloud'
     | 'codex'
     | 'openai'
     | 'azure-openai'
@@ -24,6 +25,7 @@ export type BuiltInProfileNameKey =
     | 'profiles.builtInNames.zai'
     | 'profiles.builtInNames.minimax'
     | 'profiles.builtInNames.minimaxCn'
+    | 'profiles.builtInNames.atlascloud'
     | 'profiles.builtInNames.codex'
     | 'profiles.builtInNames.openai'
     | 'profiles.builtInNames.azureOpenai'
@@ -92,6 +94,8 @@ export function getBuiltInProfileNameKey(id: string): BuiltInProfileNameKey | nu
             return 'profiles.builtInNames.minimax';
         case 'minimax-cn':
             return 'profiles.builtInNames.minimaxCn';
+        case 'atlascloud':
+            return 'profiles.builtInNames.atlascloud';
         case 'codex':
             return 'profiles.builtInNames.codex';
         case 'openai':

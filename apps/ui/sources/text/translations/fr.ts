@@ -11155,6 +11155,7 @@ settingsSession: {
             zai: 'Z.AI (GLM-4.6)',
             minimax: 'MiniMax (M3.1 Flash)',
             minimaxCn: 'MiniMax (M3.1 Flash, CN)',
+            atlascloud: 'Atlas Cloud (DeepSeek V4 Pro)',
             codex: 'Codex (par défaut)',
             openai: 'OpenAI (GPT-5)',
             azureOpenai: 'Azure OpenAI',

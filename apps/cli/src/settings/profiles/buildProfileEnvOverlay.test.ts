@@ -263,3 +263,50 @@ describe('buildProfileEnvOverlay with the shipped MiniMax built-in profiles', ()
     }
   });
 });
+
+describe('buildProfileEnvOverlay with the shipped Atlas Cloud built-in profile', () => {
+  it('expands defaults and routes every Claude model tier to Atlas Cloud', async () => {
+    const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+
+    const profile = getBuiltInBackendProfile('atlascloud');
+    expect(profile).not.toBeNull();
+
+    const result = await buildProfileEnvOverlay({
+      agentId: 'claude',
+      profile: profile!,
+      accountSettings: {},
+      credentials: makeCredentials(),
+      processEnv: { ATLASCLOUD_API_KEY: 'ac-from-env' },
+      promptSecretFn: null,
+      startedBy: 'terminal',
+    });
+
+    expect(result.envOverlayExpanded).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.atlascloud.ai',
+      ANTHROPIC_AUTH_TOKEN: 'ac-from-env',
+      ANTHROPIC_MODEL: 'deepseek-ai/deepseek-v4-pro',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-ai/deepseek-v4-pro',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-ai/deepseek-v4-pro',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'deepseek-ai/deepseek-v4-flash',
+      API_TIMEOUT_MS: '600000',
+    });
+  });
+
+  it('refuses to build without ATLASCLOUD_API_KEY', async () => {
+    const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+
+    await expect(buildProfileEnvOverlay({
+      agentId: 'claude',
+      profile: getBuiltInBackendProfile('atlascloud')!,
+      accountSettings: {},
+      credentials: makeCredentials(),
+      processEnv: {},
+      promptSecretFn: null,
+      startedBy: 'terminal',
+    })).rejects.toThrow(/ATLASCLOUD_API_KEY/);
+  });
+
+  it('does not offer Atlas Cloud to Codex sessions', () => {
+    expect(getBuiltInBackendProfile('atlascloud')?.compatibilityByTargetKey?.['agent:codex']).toBe(false);
+  });
+});

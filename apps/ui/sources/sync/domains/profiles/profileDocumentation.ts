@@ -295,6 +295,73 @@ export MINIMAX_CN_SONNET_MODEL="MiniMax-M3.1-Flash"
 export MINIMAX_CN_HAIKU_MODEL="MiniMax-M3.1-Flash"
 export MINIMAX_CN_CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"`,
             };
+        case 'atlascloud':
+            return {
+                setupGuideUrl: 'https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=happier',
+                description: 'Atlas Cloud open-weight models (DeepSeek, GLM, Kimi, Qwen, ...) through its Anthropic-compatible endpoint, with a single API key',
+                environmentVariables: [
+                    {
+                        name: 'ATLASCLOUD_BASE_URL',
+                        expectedValue: 'https://api.atlascloud.ai',
+                        description: 'Atlas Cloud API endpoint (Anthropic-compatible; Claude Code appends /v1/messages)',
+                        isSecret: false,
+                    },
+                    {
+                        name: 'ATLASCLOUD_API_KEY',
+                        expectedValue: '',
+                        description: 'Your Atlas Cloud API key (https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=happier)',
+                        isSecret: true,
+                    },
+                    {
+                        name: 'ATLASCLOUD_API_TIMEOUT_MS',
+                        expectedValue: '600000',
+                        description: 'API timeout (10 minutes for reasoning models)',
+                        isSecret: false,
+                    },
+                    {
+                        name: 'ATLASCLOUD_MODEL',
+                        expectedValue: 'deepseek-ai/deepseek-v4-pro',
+                        description: 'Default model (any model id listed by GET https://api.atlascloud.ai/v1/models)',
+                        isSecret: false,
+                    },
+                    {
+                        name: 'ATLASCLOUD_OPUS_MODEL',
+                        expectedValue: 'deepseek-ai/deepseek-v4-pro',
+                        description: 'Model used when the session selects the Opus tier',
+                        isSecret: false,
+                    },
+                    {
+                        name: 'ATLASCLOUD_SONNET_MODEL',
+                        expectedValue: 'deepseek-ai/deepseek-v4-pro',
+                        description: 'Model used when the session selects the Sonnet tier',
+                        isSecret: false,
+                    },
+                    {
+                        name: 'ATLASCLOUD_HAIKU_MODEL',
+                        expectedValue: 'deepseek-ai/deepseek-v4-flash',
+                        description: 'Fast model used for background tasks and the Haiku tier',
+                        isSecret: false,
+                    },
+                    {
+                        name: 'ATLASCLOUD_CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+                        expectedValue: '1',
+                        description: 'Disable non-essential network traffic',
+                        isSecret: false,
+                    },
+                ],
+                shellConfigExample: `# Add to ~/.zshrc or ~/.bashrc:
+export ATLASCLOUD_BASE_URL="https://api.atlascloud.ai"
+export ATLASCLOUD_API_KEY="YOUR_ATLASCLOUD_API_KEY"
+export ATLASCLOUD_API_TIMEOUT_MS="600000"
+export ATLASCLOUD_MODEL="deepseek-ai/deepseek-v4-pro"
+export ATLASCLOUD_OPUS_MODEL="deepseek-ai/deepseek-v4-pro"
+export ATLASCLOUD_SONNET_MODEL="deepseek-ai/deepseek-v4-pro"
+export ATLASCLOUD_HAIKU_MODEL="deepseek-ai/deepseek-v4-flash"
+export ATLASCLOUD_CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"
+
+# Other models (e.g. zai-org/glm-5.2, moonshotai/kimi-k3) can be selected by id;
+# see GET https://api.atlascloud.ai/v1/models (authenticated) for the current list.`,
+            };
         case 'openai':
             return {
                 setupGuideUrl: 'https://platform.openai.com/docs/api-reference',
