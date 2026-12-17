@@ -22,6 +22,8 @@ export const AZURE_DEVOPS_API_VERSIONS = {
   pullRequest: '7.1',
   iterations: '7.1',
   iterationChanges: '7.1',
+  // This read-only diff resource is preview. A refusal leaves the captured anchor unproven.
+  fileDiffs: '7.2-preview.1',
   threads: '7.1',
   reviewers: '7.1',
   commits: '7.1',

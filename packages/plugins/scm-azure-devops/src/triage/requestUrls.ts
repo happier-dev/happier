@@ -67,6 +67,8 @@ function routeSegments(route: AzureDevOpsRoute): readonly string[] {
         String(route.iterationId),
         'changes',
       ];
+    case 'fileDiffs':
+      return [route.project, API_ROOT_SEGMENT, GIT_AREA_SEGMENT, REPOSITORIES_SEGMENT, route.repositoryId, 'FileDiffs'];
     case 'commits':
       return [...pullRequestSubResource(route), 'commits'];
     case 'threads':

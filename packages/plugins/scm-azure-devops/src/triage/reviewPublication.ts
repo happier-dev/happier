@@ -1,6 +1,12 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
+import {
+  isTriageReviewPublicationHeadAnchorCoveredV1,
+  projectTriageSourceInvocationFailureV1,
+  readTriageReviewPublicationHeadAnchorV1,
+  type TriageReviewPublicationHeadAnchorV1,
+  type TriageReviewPublicationHeadLineSpanV1,
+} from '@happier-dev/triage-sources/runtime';
 import {
   createReviewCommentPublicationSettlementRequestV1,
   formatReviewCommentPublicationMarkerV1,
@@ -21,7 +27,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from '../azureDevopsContracts.js';
 import { AZURE_CHANGES_PAGE_SIZE_V1 } from './detail/reads.js';
-import { readAzureChangeEntryRows, readAzureCollectionRows } from './decode.js';
+import { readAzureChangeEntryRows, readAzureCollectionRows, readCommitId } from './decode.js';
 import { AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID } from './descriptor.js';
 import { createAzureSourceFailure, projectAzureSourceFailure } from './failureProjection.js';
 import { isAzureDevOpsAmbiguousWriteFailure } from './failures.js';
@@ -190,11 +196,27 @@ function canonicalAzurePath(value: string): string {
   return value.startsWith('/') ? value.slice(1) : value;
 }
 
-type RawChangedFile = Readonly<{ path: string; changeTrackingId: number }>;
+type RawChangedFile = Readonly<{ path: string; originalPath: string | null; changeTrackingId: number }>;
+
+function readOriginalDiffPath(change: Readonly<Record<string, unknown>> | null, path: string): string | null {
+  const original = change?.originalPath;
+  if (typeof original === 'string' && original.length > 0) return original;
+  // Same-path edits and additions do not have a different original path. For a rename,
+  // guessing here could make unchanged lines look new if the path did not exist in the base.
+  const kind = change?.changeType;
+  return kind === 'edit' || kind === 'add' || kind === 2 || kind === 1 ? path : null;
+}
+
+type IterationComparison = Readonly<{ base: string | null; head: string | null }>;
+type CurrentChangedFiles = Readonly<{
+  iterationId: number;
+  comparison: IterationComparison;
+  rows: readonly RawChangedFile[];
+}>;
 
 async function readCurrentChangedFiles(
   mutation: AzureMutationContext,
-): Promise<Readonly<{ ok: true; iterationId: number; rows: readonly RawChangedFile[] }> | Readonly<{ ok: false; failure: AzureDevOpsFailure }>> {
+): Promise<Readonly<{ ok: true } & CurrentChangedFiles> | Readonly<{ ok: false; failure: AzureDevOpsFailure }>> {
   const iterations = await mutation.client.request({
     route: { resource: 'iterations', ...mutation.address }, signal: mutation.signal,
   });
@@ -203,13 +225,17 @@ async function readCurrentChangedFiles(
   if (iterationRows === null) {
     return { ok: false, failure: malformed('Azure DevOps returned an unusable iteration collection.') };
   }
-  let iterationId: number | null = null;
+  let iteration: Readonly<{ id: number; comparison: IterationComparison }> | null = null;
   for (const raw of iterationRows) {
-    const id = positiveInteger(record(raw)?.id);
+    const value = record(raw);
+    const id = positiveInteger(value?.id);
     if (id === null) return { ok: false, failure: malformed('Azure DevOps returned an incomplete iteration row.') };
-    if (iterationId === null || id > iterationId) iterationId = id;
+    if (iteration === null || id > iteration.id) {
+      iteration = { id, comparison: { base: readCommitId(value?.commonRefCommit), head: readCommitId(value?.sourceRefCommit) } };
+    }
   }
-  if (iterationId === null) return { ok: false, failure: malformed('Azure DevOps returned no current pull-request iteration.') };
+  if (iteration === null) return { ok: false, failure: malformed('Azure DevOps returned no current pull-request iteration.') };
+  const iterationId = iteration.id;
 
   const rows: RawChangedFile[] = [];
   let skip = 0;
@@ -236,7 +262,7 @@ async function readCurrentChangedFiles(
       if (path === null || changeTrackingId === null) {
         return { ok: false, failure: malformed('Azure DevOps returned an incomplete iteration change required for an inline comment.') };
       }
-      rows.push(Object.freeze({ path, changeTrackingId }));
+      rows.push(Object.freeze({ path, originalPath: readOriginalDiffPath(change, path), changeTrackingId }));
     }
     const hasSkip = Object.prototype.hasOwnProperty.call(body, 'nextSkip');
     const hasTop = Object.prototype.hasOwnProperty.call(body, 'nextTop');
@@ -249,7 +275,7 @@ async function readCurrentChangedFiles(
     skip = nextSkip;
     top = nextTop;
   }
-  return { ok: true, iterationId, rows: Object.freeze(rows) };
+  return { ok: true, iterationId, comparison: iteration.comparison, rows: Object.freeze(rows) };
 }
 
 type ChangedFileIndex = Readonly<{
@@ -258,7 +284,7 @@ type ChangedFileIndex = Readonly<{
 }>;
 
 function indexChangedFiles(
-  changed: Readonly<{ iterationId: number; rows: readonly RawChangedFile[] }>,
+  changed: CurrentChangedFiles,
 ): ChangedFileIndex {
   const byCanonicalPath = new Map<string, RawChangedFile | 'ambiguous'>();
   for (const row of changed.rows) {
@@ -270,13 +296,80 @@ function indexChangedFiles(
   return { iterationId: changed.iterationId, byCanonicalPath };
 }
 
+type FileDiffPath = Readonly<{ path: string; originalPath: string }>;
+type HeadAnchorCandidate = Readonly<{ anchor: TriageReviewPublicationHeadAnchorV1; file: FileDiffPath }>;
+
+function readHeadAnchorCandidates(
+  plan: ReviewCommentPublicationPlanV1,
+  changed: ChangedFileIndex,
+): ReadonlyMap<number, HeadAnchorCandidate> {
+  const anchors = new Map<number, HeadAnchorCandidate>();
+  plan.entries.forEach((entry, index) => {
+    if (snapshotMatchesPlan(entry, plan)) return;
+    const anchor = readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
+    if (anchor === null) return;
+    const file = changed.byCanonicalPath.get(canonicalAzurePath(anchor.path));
+    if (file === undefined || file === 'ambiguous' || file.originalPath === null) return;
+    anchors.set(index, { anchor, file: { path: file.path, originalPath: file.originalPath } });
+  });
+  return anchors;
+}
+
+function readAzureFileDiffHeadSpans(raw: unknown): readonly TriageReviewPublicationHeadLineSpanV1[] | null {
+  if (!Array.isArray(raw)) return null;
+  const spans: TriageReviewPublicationHeadLineSpanV1[] = [];
+  for (const row of raw) {
+    const block = record(row);
+    const change = block?.changeType;
+    if (change === 'none' || change === 'delete' || change === 0 || change === 2) continue;
+    if (change !== 'add' && change !== 'edit' && change !== 1 && change !== 3) return null;
+    const startLine = positiveInteger(block?.modifiedLineNumberStart);
+    const lineCount = positiveInteger(block?.modifiedLinesCount);
+    if (startLine === null || lineCount === null || !Number.isSafeInteger(startLine + lineCount)) return null;
+    spans.push({ startLine, lineCount });
+  }
+  return spans.sort((a, b) => a.startLine - b.startLine);
+}
+
+async function readAzurePublicationHeadEvidence(
+  mutation: AzureMutationContext,
+  base: string,
+  head: string,
+  files: ReadonlyMap<string, FileDiffPath>,
+): Promise<Readonly<{
+  ok: true;
+  spansByPath: ReadonlyMap<string, readonly TriageReviewPublicationHeadLineSpanV1[] | null>;
+}> | Readonly<{ ok: false; failure: AzureDevOpsFailure }>> {
+  const response = await mutation.client.request({
+    route: { resource: 'fileDiffs', project: mutation.address.project, repositoryId: mutation.address.repositoryId },
+    method: 'POST',
+    body: { baseVersionCommit: base, targetVersionCommit: head, fileDiffParams: [...files.values()] },
+    signal: mutation.signal,
+  });
+  if (!response.ok) return response;
+  const rows = readAzureCollectionRows(response.body);
+  if (rows === null) return { ok: false, failure: malformed('Azure DevOps returned an unusable file-diffs collection.') };
+  const spansByPath = new Map<string, readonly TriageReviewPublicationHeadLineSpanV1[] | null>();
+  for (const row of rows) {
+    const file = record(row);
+    const path = file?.path;
+    if (typeof path !== 'string') continue;
+    const requested = files.get(path);
+    if (requested === undefined) continue;
+    spansByPath.set(path, spansByPath.has(path) || file?.originalPath !== requested.originalPath
+      ? null : readAzureFileDiffHeadSpans(file.lineDiffBlocks));
+  }
+  return { ok: true, spansByPath };
+}
+
 function inlineContext(
   entry: ReviewCommentPublicationEntryV1,
   plan: ReviewCommentPublicationPlanV1,
   changed: ChangedFileIndex,
+  headAnchorProven: boolean,
 ): PublicationContext | null {
   if ((entry.anchor.kind !== 'file' && entry.anchor.kind !== 'line' && entry.anchor.kind !== 'range')
-    || !snapshotMatchesPlan(entry, plan)) return null;
+    || (!headAnchorProven && !snapshotMatchesPlan(entry, plan))) return null;
   const anchor = entry.anchor;
   const matched = changed.byCanonicalPath.get(canonicalAzurePath(anchor.filePath));
   if (matched === undefined || matched === 'ambiguous') return null;
@@ -455,6 +548,9 @@ async function executePublication(input: Readonly<{
 
   let contexts: readonly (PublicationContext | null)[] = [];
   let projectionFailure: AzureDevOpsFailure | undefined;
+  let headEvidenceFailure: AzureDevOpsFailure | undefined;
+  let headCandidates: ReadonlyMap<number, HeadAnchorCandidate> = new Map();
+  let headSpans: ReadonlyMap<string, readonly TriageReviewPublicationHeadLineSpanV1[] | null> = new Map();
   let ranMultiPageReads = false;
   if (input.mode.kind !== 'reply') {
     const needsInline = input.plan.entries.some((entry) => (
@@ -468,13 +564,27 @@ async function executePublication(input: Readonly<{
         projectionFailure = changed.failure;
       } else {
         changedIndex = indexChangedFiles(changed);
+        const { base, head } = changed.comparison;
+        // The equal-iteration thread context selects this exact common-commit to source-commit diff.
+        if (base !== null && head !== null && head === input.plan.headRevision) {
+          headCandidates = readHeadAnchorCandidates(input.plan, changedIndex);
+          if (headCandidates.size > 0) {
+            const files = new Map(Array.from(headCandidates.values(), ({ file }) => [file.path, file] as const));
+            const evidence = await readAzurePublicationHeadEvidence(input.mutation, base, head, files);
+            if (evidence.ok) headSpans = evidence.spansByPath;
+            else headEvidenceFailure = evidence.failure;
+          }
+        }
       }
     }
     const resolved = input.plan.entries.map((entry, index): PublicationContext | null => {
       if (entry.anchor.kind === 'file' || entry.anchor.kind === 'line' || entry.anchor.kind === 'range') {
-        return current.row!.supportsIterations === false
-          ? legacyInlineContext(entry, input.plan)
-          : changedIndex !== null ? inlineContext(entry, input.plan, changedIndex) : null;
+        if (current.row!.supportsIterations === false) return legacyInlineContext(entry, input.plan);
+        if (changedIndex === null) return null;
+        const candidate = headCandidates.get(index);
+        const proven = candidate !== undefined
+          && isTriageReviewPublicationHeadAnchorCoveredV1(candidate.anchor, headSpans.get(candidate.file.path) ?? []);
+        return inlineContext(entry, input.plan, changedIndex, proven);
       }
       if (summaryEntryIndexSet.has(index)
         || (input.mode.kind !== 'submit' && reviewCommentPublicationEntryIsDiffLessV1(entry))) {
@@ -636,14 +746,15 @@ async function executePublication(input: Readonly<{
       continue;
     }
     if (contexts[index] === null) {
+      const failure = projectionFailure ?? (headCandidates.has(index) ? headEvidenceFailure : undefined);
       entryResults[index] = Object.freeze({
         happierCommentId: entry.happierCommentId,
         publicationCorrelationId: correlation.publicationCorrelationId,
-        outcome: projectionFailure === undefined
+        outcome: failure === undefined
           ? { kind: 'failed' as const, code: 'anchor_unresolvable' }
-          : failureOutcome(projectionFailure),
+          : failureOutcome(failure),
       });
-      if (projectionFailure !== undefined) firstFailure ??= projectAzureSourceFailure(projectionFailure);
+      if (failure !== undefined) firstFailure ??= projectAzureSourceFailure(failure);
       stopped = true;
       continue;
     }

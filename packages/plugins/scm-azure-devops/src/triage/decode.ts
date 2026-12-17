@@ -274,7 +274,7 @@ export function decodeAzureConnectionData(raw: unknown): AzureConnectionData | n
   };
 }
 
-function readCommitId(raw: unknown): string | null {
+export function readCommitId(raw: unknown): string | null {
   const record = readRecord(raw);
   if (record === null) return null;
   return readString(record.commitId);

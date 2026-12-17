@@ -96,6 +96,11 @@ export type AzureDevOpsRoute =
     iterationId: number;
   }>
   | Readonly<{
+    resource: Extract<AzureDevOpsResource, 'fileDiffs'>;
+    project: string;
+    repositoryId: string;
+  }>
+  | Readonly<{
     resource: Extract<AzureDevOpsResource, 'commits'>;
     project?: string;
     repositoryId: string;

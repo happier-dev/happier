@@ -23,7 +23,8 @@ const BASE_URL = 'https://dev.azure.com/acme';
 const PROJECT_ID = '5feb1c2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d';
 const REPOSITORY_ID = 'f4b7c1a2-3d4e-4f50-9a6b-7c8d9e0f1a2b';
 const PULL_REQUEST_ID = 17;
-const ROUTING_TOKEN = 'acme/Payments/payments';
+const REPOSITORY_NAME = 'payments';
+const ROUTING_TOKEN = `acme/Payments/${REPOSITORY_NAME}`;
 const VIEWER_ID = 'd6245f20-2af8-44f4-9451-8107cb2767db';
 const BASE_COMMIT = '1b0847af63d5c1e299f2c1a7d4b6e08f3a5c9d2e';
 const HEAD_COMMIT = '9f2c1a7d4b6e08f3a5c9d2e1b0847af63d5c1e29';
@@ -78,7 +79,7 @@ function pullRequest(overrides: Readonly<Record<string, unknown>> = {}) {
     pullRequestId: PULL_REQUEST_ID,
     repository: {
       id: REPOSITORY_ID,
-      name: 'payments',
+      name: REPOSITORY_NAME,
       project: { id: PROJECT_ID, name: 'Payments' },
       url: `${BASE_URL}/_apis/git/repositories/${REPOSITORY_ID}`,
     },
@@ -799,6 +800,94 @@ describe('Azure DevOps Reviews publication', () => {
     });
     expect(threadWrites(requests)).toHaveLength(1);
     expect(threadWrites(requests)[0]?.body).toMatchObject({ comments: [{ content: exactSummary }] });
+  });
+
+  it.each([
+    { side: 'after', line: 12, diffStatus: 200, outcome: { kind: 'published', externalRef: '900:901' } },
+    { side: 'after', line: 13, diffStatus: 200, outcome: { kind: 'failed', code: 'anchor_unresolvable' } },
+    { side: 'after', line: 12, diffStatus: 404, outcome: { kind: 'failed', code: 'azure-devops/not-found-or-forbidden' } },
+    { side: 'before', line: 11, diffStatus: 200, outcome: { kind: 'failed', code: 'anchor_unresolvable' } },
+  ] as const)('settles a $side anchor at $line from Azure iteration evidence (diff status $diffStatus)', async ({ side, line, diffStatus, outcome }) => {
+    const original = entry('comment-1');
+    const iterationCommonCommit = '5555555555555555555555555555555555555555';
+    const changedPath = '/src/index.ts';
+    const originalPath = '/src/previous.ts';
+    const isFileDiffRead = (candidate: Captured) => {
+      const url = new URL(candidate.url);
+      return candidate.method === 'POST'
+        && url.pathname.toLowerCase().endsWith(`/payments/_apis/git/repositories/${REPOSITORY_NAME}/filediffs`)
+        && url.searchParams.get('api-version') === '7.2-preview.1';
+    };
+    const { context, requests } = harness({
+      respond: candidate => {
+        const path = new URL(candidate.url).pathname.toLowerCase();
+        if (candidate.method === 'GET' && path.endsWith('/iterations')) return {
+          body: { value: [{
+            id: 3,
+            commonRefCommit: { commitId: iterationCommonCommit },
+            sourceRefCommit: { commitId: HEAD_COMMIT },
+            targetRefCommit: { commitId: BASE_COMMIT },
+          }] },
+        };
+        if (candidate.method === 'GET' && path.endsWith('/iterations/3/changes')) return {
+          body: { changeEntries: [{
+            changeTrackingId: 42, changeType: 'rename, edit', originalPath, item: { path: changedPath },
+          }] },
+        };
+        if (isFileDiffRead(candidate)) return diffStatus === 200
+          ? { body: { count: 1, value: [{
+            path: changedPath,
+            originalPath,
+            lineDiffBlocks: [{
+              changeType: 'add',
+              originalLineNumberStart: 12,
+              originalLinesCount: 0,
+              modifiedLineNumberStart: 12,
+              modifiedLinesCount: 1,
+            }],
+          }] } }
+          : { status: diffStatus, body: { message: 'File diffs resource was not found' } };
+        return undefined;
+      },
+    });
+    const publicationPlan = plan({
+      entries: [{
+        ...original,
+        anchor: { kind: 'line', filePath: original.anchor.filePath, line, side },
+        snapshot: {
+          ...original.snapshot,
+          diffContext: { ...original.snapshot.diffContext, baseSha: ADVANCED_BASE, side },
+        },
+      }],
+    });
+
+    const result = await createAzureDevOpsPullRequestThreadComment(request(publicationPlan), context);
+    const settled = result.kind === 'settled' ? result.publication.entries[0]?.outcome : undefined;
+    expect(settled?.kind === 'failed' ? settled.code : settled?.kind, 'The iteration diff decides the anchor outcome')
+      .toBe(outcome.kind === 'failed' ? outcome.code : outcome.kind);
+    expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome }] } });
+    const writes = providerWrites(requests).filter(candidate => !isFileDiffRead(candidate));
+    if (outcome.kind === 'published') {
+      expect(requests.filter(isFileDiffRead)).toEqual([expect.objectContaining({
+        body: {
+          baseVersionCommit: iterationCommonCommit,
+          targetVersionCommit: HEAD_COMMIT,
+          fileDiffParams: [{ path: changedPath, originalPath }],
+        },
+      })]);
+      expect(writes).toEqual([expect.objectContaining({
+        body: expect.objectContaining({
+          threadContext: { filePath: changedPath, rightFileStart: { line: 12, offset: 1 }, rightFileEnd: { line: 12, offset: 1 } },
+          pullRequestThreadContext: { changeTrackingId: 42, iterationContext: { firstComparingIteration: 3, secondComparingIteration: 3 } },
+        }),
+      })]);
+    } else {
+      expect(writes).toEqual([]);
+      expect(requests.filter(isFileDiffRead)).toHaveLength(side === 'after' ? 1 : 0);
+      if (diffStatus === 404) {
+        expect(result).toMatchObject({ failure: { class: 'unknown', code: 'azure-devops/not-found-or-forbidden' } });
+      }
+    }
   });
 
   it('uses Azure Server legacy inline context without probing unsupported iteration resources', async () => {
