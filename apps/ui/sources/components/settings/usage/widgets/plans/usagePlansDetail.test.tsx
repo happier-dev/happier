@@ -1119,7 +1119,8 @@ it('names available model-meter headroom through the catalog and readable unknow
   expect(screen.findByTestId('fit.plan.work.modelHeadroom.external')).toBeTruthy();
   expect(screen.getTextContent()).toContain('Fable 5');
   // An id outside the catalog is shown exactly (2a2cc0979c), never title-cased into a name.
-  expect(screen.getTextContent()).toContain('third-party/model-snapshot');
+  expect(screen.getTextContent()).toContain('model-snapshot');
+  expect(screen.getTextContent()).not.toContain('third-party/');
   expect(screen.getTextContent()).not.toContain('claude-fable-5');
 });
 

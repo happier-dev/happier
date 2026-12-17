@@ -26,8 +26,21 @@ describe('model labels', () => {
             });
         }
         expect(usageModelLabel('research/model-snapshot')).toEqual({
-            kind: 'named', label: 'research/model-snapshot',
+            kind: 'named', label: 'model-snapshot',
         });
+    });
+    // First Open design governance U-1 (2026-12-15): one list never mixes provider paths with model names.
+    it('names an uncatalogued model without its provider path, and a catalogued one the same with or without it', () => {
+        expect(usageModelLabel('openai/gpt-5-mini').label).toBe('gpt-5-mini');
+        expect(usageModelLabel('openrouter/openai/gpt-5-mini').label).toBe('gpt-5-mini');
+        // The stored id and its canonical form are one model, whichever of them the row carries as its label.
+        for (const [key, label] of [['meta/muse-spark-1.3-contributor'], ['muse-spark-1.3-contributor'],
+            ['muse-spark-1.3-contributor', 'meta/muse-spark-1.3-contributor']] as const)
+            expect(usageModelLabel(key, label).label).toBe('muse-spark-1.3-contributor');
+        expect(usageModelLabel('anthropic/claude-sonnet-4-5').label).toBe(usageModelLabel('claude-sonnet-4-5').label);
+        // A contributed title keeps its own words, and a path with no last part stays whole.
+        expect(usageModelLabel('vendor/model', 'Research / Preview').label).toBe('Research / Preview');
+        expect(usageModelLabel('vendor/').label).toBe('vendor/');
     });
 });
 

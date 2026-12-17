@@ -329,7 +329,7 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
   const [expanded, setExpanded] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const disclosure = useCurrentUiContextLocalCommands([{ key: 'toggle',
-    title: `${modelId}: ${t(expanded ? 'usage.showLess' : 'common.details')}`,
+    title: `${usageDimensionLabel('model', modelId)}: ${t(expanded ? 'usage.showLess' : 'common.details')}`,
     invoke: () => { setExpanded(value => !value); return true; } }], { foregroundOverlay: true });
   const write = async (override: UsageModelPriceOverridesV1[string] | null, invocation?: CurrentUiContextCommandInvocation) => {
     setBusy(true);
@@ -458,13 +458,13 @@ function UsageModelPriceFields(
     parsed.input !== undefined &&
     parsed.output !== undefined;
   const commands = useCurrentUiContextLocalCommands(props.active ? [
-    ...RATE_FIELDS.map(field => ({ key: field, title: `${props.modelId}: ${t(RATE_TITLE[field])}`,
+    ...RATE_FIELDS.map(field => ({ key: field, title: `${usageDimensionLabel('model', props.modelId)}: ${t(RATE_TITLE[field])}`,
       invoke: (next: unknown) => {
         if (typeof next !== 'string') return false;
         setValues(current => ({ ...current, [field]: next }));
         return true;
       } })),
-    ...(!props.busy ? [{ key: 'cancel', title: `${props.modelId}: ${t('usage.board.page.priceCancel')}`,
+    ...(!props.busy ? [{ key: 'cancel', title: `${usageDimensionLabel('model', props.modelId)}: ${t('usage.board.page.priceCancel')}`,
       invoke: () => { props.onCancel(); return true; } }] : []),
   ] : [], { foregroundOverlay: true });
   return (
@@ -484,7 +484,8 @@ function UsageModelPriceFields(
         ))}
       </View>
       <Text style={[styles.quiet, text.detail]}>
-        {t('usage.board.page.priceUnit')}
+        {/* The price belongs to this exact id; two providers can serve a model of the same name. */}
+        {[t('usage.board.page.priceUnit'), usageDimensionLabel('model', props.modelId) === props.modelId ? null : props.modelId].filter(Boolean).join(' · ')}
       </Text>
       <View style={styles.footer}>
         <UsageModelPriceMapChip

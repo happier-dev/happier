@@ -55,6 +55,7 @@ import {
   useUsagePluginTheme,
   type UsageBodyProps,
   joinUsageCaption, useUsageCardCaptionFacts,
+  usageDimensionLabel,
 } from './usageBodyKit';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import { formatUsageDuration, formatUsageDurationExact, formatUsageLookbackPeriod } from './usageHowYouWorkPresentation';
@@ -691,10 +692,10 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     () => setOptionsOpen(value => !value), controller !== null);
   const comparison = finding.modelComparison;
   const qualifiedModel = comparison ? [t('usage.board.coach.modelQualified', {
-    model: comparison.modelId, candidate: comparison.candidateModelId,
+    model: usageDimensionLabel('model', comparison.modelId), candidate: usageDimensionLabel('model', comparison.candidateModelId),
     cost: formatUsageCost(comparison.modelCost, comparison.currency),
     candidateCost: formatUsageCost(comparison.candidateCost, comparison.currency),
-    provider: `${comparison.modelId}: ${formatModelResponseSource(comparison.modelResponseSource)}; ${comparison.candidateModelId}: ${formatModelResponseSource(comparison.candidateResponseSource)}`,
+    provider: `${usageDimensionLabel('model', comparison.modelId)}: ${formatModelResponseSource(comparison.modelResponseSource)}; ${usageDimensionLabel('model', comparison.candidateModelId)}: ${formatModelResponseSource(comparison.candidateResponseSource)}`,
   }), t('usage.board.coach.modelN1Cache')].join(' ') : null;
   // The finding's line is what was measured (lab d2coach-A: kind, headline, one line, value, action). How it
   // was established (observation count, coverage, an older reading's time) is method, said under Why.
@@ -733,7 +734,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const withModelDetail = (visual: React.ReactNode) => comparison && [comparison.modelCost, comparison.candidateCost].some(value =>
     !formatUsageCost(value, comparison.currency).includes(formatHappierDataExactValue(value, getPreferredLanguage())))
     ? <ChartDatum testID={`${props.testID}.model.detail`} datum={{ label: title,
-      value: `${comparison.modelId}: ${formatExactCoachValue(comparison.modelCost, 'currency', comparison.currency)} · ${comparison.candidateModelId}: ${formatExactCoachValue(comparison.candidateCost, 'currency', comparison.currency)}`,
+      value: `${usageDimensionLabel('model', comparison.modelId)}: ${formatExactCoachValue(comparison.modelCost, 'currency', comparison.currency)} · ${usageDimensionLabel('model', comparison.candidateModelId)}: ${formatExactCoachValue(comparison.candidateCost, 'currency', comparison.currency)}`,
       subtitle: qualifiedModel ?? undefined }}>{visual}</ChartDatum> : visual;
   const canApply =
     finding.action !== null &&

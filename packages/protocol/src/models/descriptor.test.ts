@@ -35,6 +35,9 @@ describe('catalog model display names', () => {
     expect(resolveModelDisplayName({ id: 'vendor-model-snapshot', name: 'vendor-model-snapshot' }, catalog)).toBe('Vendor Model');
     expect(resolveModelDisplayName({ id: 'vendor-model' }, catalog)).toBe('Vendor Model');
     expect(resolveModelDisplayName({ id: 'vendor-model-20990101' }, catalog)).toBe('vendor-model-20990101');
+    expect(resolveModelDisplayName({ id: 'openai/gpt-5-mini' }, catalog)).toBe('gpt-5-mini');
+    expect(resolveModelDisplayName({ id: 'gateway/vendor-model' }, catalog)).toBe('Vendor Model');
+    expect(resolveModelDisplayName({ id: 'gateway/vendor-model', name: 'External deployment' }, catalog)).toBe('External deployment');
     expect(resolveModelDisplayName({ id: 'vendor-model-snapshot', name: 'My deployment' }, catalog)).toBe('My deployment');
     expect(resolveModelDisplayName({ id: 'vendor-model-snapshot' }, [
       ...catalog, { id: 'other-model', name: 'Another model', aliases: ['vendor-model-snapshot'] },

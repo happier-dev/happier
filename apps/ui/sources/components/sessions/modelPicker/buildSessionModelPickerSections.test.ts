@@ -16,6 +16,9 @@ import {
 } from './buildSessionModelPickerSections';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
+import { usageModelLabel } from '@/sync/domains/usage/usageLabels';
+import { getModelOptionsForSession } from '@/sync/domains/models/modelOptions';
+import { resolveRunAnsweringEngine } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
@@ -68,6 +71,22 @@ function providerGroup(input: Readonly<{
 }
 
 describe('buildSessionModelPickerSections', () => {
+    it('names the same uncatalogued id in Usage, the picker trigger, and a Run', () => {
+        const modelId = 'openai/gpt-5-mini';
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const selected = { agentTargetKey, providerConnectionId: null, modelId };
+        const nativeModels = getModelOptionsForSession('codex', null, { selectedModelId: modelId });
+        const picker = buildSessionModelSelectedTriggerPresentation({
+            agentTargetKey, selected, nativeModels, declarationContext: { kind: 'account' },
+            providerGroups: [], hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true,
+            fallbackLabel: 'Automatic', fieldLabel: 'Model',
+        });
+        expect(usageModelLabel(modelId).label).toBe('gpt-5-mini');
+        expect.soft(picker.subtitle).toBe(usageModelLabel(modelId).label);
+        expect.soft(resolveRunAnsweringEngine({ modelId, backendTarget: null })?.label).toBe(picker.subtitle);
+        expect(nativeModels.find(option => option.value === modelId)?.value).toBe(modelId);
+    });
+
     it('retains native Connected Account catalog rows when a runner supports no Provider transport', () => {
         const group = providerGroup({ connectionId: 'connected-source:codex', modelId: 'gpt-5' });
         const row = group.rows[0]!;

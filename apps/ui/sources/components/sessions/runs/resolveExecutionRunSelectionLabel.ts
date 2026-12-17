@@ -4,6 +4,8 @@ import type { ExecutionRunResolvedSelection } from '@happier-dev/protocol/execut
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ScmDiffSummaryCatalogProfile } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 
+import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
+
 import { isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
@@ -36,12 +38,11 @@ export function resolveExecutionRunSelectionLabel(
   const nativeModelId = connectionId || selection.teamCredentialModel
     ? null
     : selection.modelSelection?.modelId ?? selection.modelId ?? null;
-  const model =
-    (nativeModelId ? nativeModelLabel?.(nativeModelId) : null) ??
-    selection.modelSelection?.modelId ??
-    selection.teamCredentialModel?.modelId ??
-    selection.modelId ??
-    null;
+  const modelId = selection.modelSelection?.modelId ?? selection.teamCredentialModel?.modelId ?? selection.modelId;
+  const model = modelId ? resolveModelDisplayName({
+    id: modelId,
+    name: nativeModelId ? nativeModelLabel?.(nativeModelId) ?? undefined : undefined,
+  }, []) : null;
   return [
     t(PROVENANCE_KEY[selection.source]),
     connectionId ? connectionLabel(connectionId) : resolvedSourceLabel,
@@ -92,7 +93,9 @@ export function resolveRunAnsweringEngine(params: Readonly<{
     agentId = undefined;
   }
   return {
-    label: resolveRunNativeModelLabel(params.backendTarget, params.catalogProfiles, params.selection, params.sessionModels)(modelId) ?? modelId,
+    label: resolveModelDisplayName({ id: modelId,
+      name: resolveRunNativeModelLabel(params.backendTarget, params.catalogProfiles, params.selection, params.sessionModels)(modelId) ?? undefined,
+    }, []),
     agentId,
   };
 }

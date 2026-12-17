@@ -1,6 +1,7 @@
 import type { UsageAnalyticsBreakdownDimension } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { getAgentStaticModels, resolveAgentRoutingId } from '@happier-dev/agents';
+import { resolveAgentRoutingId } from '@happier-dev/agents';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { isUnattributedUsageAgentId } from '@happier-dev/protocol/usage/usageFormatting';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -10,6 +11,7 @@ import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCata
 import { listProjectedAgentUiBehaviorIds } from '@/agents/registry/agentUiBehaviorProjection';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { formatUsageDimensionLabel } from '@/sync/api/account/formatUsageDimensionLabel';
+import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/modelOptions';
 import { getTranslationValue, t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
@@ -127,13 +129,12 @@ export function usageModelLabel(key: string, label?: string): Readonly<{ kind: '
     if (key === 'unknown') return { kind: 'unattributed', label: t('usage.board.plans.cellUnknown') };
     const modelId = canonicalUsageModelPriceId(key);
     if (modelId === null) return { kind: 'unattributed', label: t('usage.board.page.unattributed') };
-    for (const agentId of AGENT_IDS) {
-        const model = getAgentStaticModels(agentId, { catalogOnly: true }).find(model => model.id === modelId || model.extendedContextModelId === modelId);
-        if (model) return { kind: 'named', label: model.name };
-    }
+    const fromCatalog = resolveBundledStaticModelDisplayName(modelId);
     const display = label?.trim();
-    // An uncatalogued model id is its exact fallback, not a name invented by title casing.
-    return { kind: 'named', label: display && display !== key && display !== formatUsageDimensionLabel('source', key) ? display : key };
+    const name = display && display !== key && display !== modelId
+        && display !== formatUsageDimensionLabel('source', key) && fromCatalog === resolveModelDisplayName({ id: modelId }, [])
+        ? display : fromCatalog;
+    return { kind: 'named', label: name };
 }
 
 /** Shared label projection for accounting dimensions; identity remains the unchanged key. */

@@ -237,20 +237,26 @@ export type AgentModelDescriptor = ProviderModelDescriptorV1 & Readonly<{
   searchRank?: number;
 }>;
 
-/** Display-only lookup over contributed facts; never rewrites a request id or infers an alias. */
+/** Display-only lookup over contributed facts and provider-qualified ids; the request id stays exact. */
 export function resolveModelDisplayName(
   model: Readonly<{ id: string; name?: string }>,
   catalog: readonly Pick<ProviderModelDescriptorV1, 'id' | 'name' | 'aliases'>[],
 ): string {
   const supplied = model.name?.trim();
   if (supplied && supplied !== model.id) return supplied;
-  let name: string | undefined;
-  for (const candidate of catalog) {
-    if (candidate.id !== model.id && !candidate.aliases?.includes(model.id)) continue;
-    if (name !== undefined && name !== candidate.name) return model.id;
-    name = candidate.name;
-  }
-  return name ?? model.id;
+  const leaf = model.id.slice(model.id.lastIndexOf('/') + 1) || model.id;
+  const lookup = (id: string): string | null | undefined => {
+    let name: string | undefined;
+    for (const candidate of catalog) {
+      if (candidate.id !== id && !candidate.aliases?.includes(id)) continue;
+      if (name !== undefined && name !== candidate.name) return null;
+      name = candidate.name;
+    }
+    return name;
+  };
+  const exact = lookup(model.id);
+  if (exact !== undefined) return exact ?? model.id;
+  return (leaf === model.id ? undefined : lookup(leaf)) ?? leaf;
 }
 
 /** Catalog membership and the exact Agent's declared JSON contract establish support.

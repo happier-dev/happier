@@ -1,9 +1,9 @@
 import type { ModelMode } from '../permissions/permissionTypes';
-import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import { resolveModelDisplayName, type ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { CLOUD_MODEL_CATALOG_NOT_PUBLISHED, type AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import { getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
 import { t } from '@/text';
-import { isBundledAgentId } from '@/agents/catalog/catalog';
+import { AGENT_IDS, isBundledAgentId } from '@/agents/catalog/catalog';
 import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { applySessionConfigOptionOverrideRules, computeSessionConfigOptionControls, computeSessionConfigOptionControlsFromOverride, normalizeAcpConfigOptionsArray, resolveSessionConfigOptionOverridesFromMetadata, type AcpConfigOption, type SessionConfigOptionControl } from '@/sync/domains/sessionControl/configOptionsControl';
@@ -140,7 +140,9 @@ function mergeModelOptionsWithCatalog(params: Readonly<{
 
 function appendRequestedModelOption(options: readonly ModelOption[], selectedModelId: string): readonly ModelOption[] {
     if (!selectedModelId || findModelOptionForEffectiveModelId(options, selectedModelId)) return options;
-    return [...options, { value: selectedModelId, label: selectedModelId, description: '' }];
+    const label = resolveModelDisplayName({ id: selectedModelId }, options.map(option => ({ id: option.value, name: option.label,
+        aliases: option.extendedContextModelId ? [option.extendedContextModelId] : undefined })));
+    return [...options, { value: selectedModelId, label, description: '' }];
 }
 
 function readSelectedModelOverrideId(agentType: AgentType, metadata: ComposerOptionsInputV1 | null | undefined): string {
@@ -280,6 +282,16 @@ export function getModelOptionsForModes(modes: readonly ModelMode[]): readonly M
         label: getModelLabel(mode),
         description: getModelDescription(mode),
     }));
+}
+
+let bundledModelNames: ReadonlyArray<Readonly<{ id: string; name: string; aliases?: readonly string[] }>> | undefined;
+
+/** Usage records can retain a model id without the Agent that declared it. */
+export function resolveBundledStaticModelDisplayName(modelId: string): string {
+    bundledModelNames ??= AGENT_IDS.flatMap(agentId => getAgentStaticModels(agentId, { catalogOnly: true }).map(model => ({
+        id: model.id, name: model.name, aliases: model.extendedContextModelId ? [model.extendedContextModelId] : undefined,
+    })));
+    return resolveModelDisplayName({ id: modelId }, bundledModelNames);
 }
 
 function getStaticModelOptionsForAgentType(

@@ -2161,8 +2161,9 @@ describe('Work and Coach widget bodies', () => {
         modelId: 'third-party/model-snapshot', machineId: 'unknown-machine-uuid' }], evidence: [] });
       await screen.update(<UsageSessionValueWidget {...props} query={sessionQuery}
         slice={withFixtureWorkAccounting({ ...slice, shownQuery: sessionQuery, work: unknownWork })} id="usage_session_value" testID="value" />);
-      expect(screen.getTextContent()).toContain('third-party/model-snapshot');
-      expect(screen.getTextContent()).not.toContain('Third Party Model Snapshot');
+      expect(screen.getTextContent()).toContain('model-snapshot');
+      expect(screen.getTextContent()).not.toContain('third-party/');
+      expect(screen.getTextContent()).not.toContain('Model Snapshot');
       expect(screen.getTextContent()).not.toContain('unknown-machine-uuid');
     } finally { await act(async () => { storage.setState({ machineDisplayById: previous }); }); }
   });

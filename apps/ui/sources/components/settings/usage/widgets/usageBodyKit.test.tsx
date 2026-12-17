@@ -190,9 +190,10 @@ describe('shared Usage identity and dependent coverage', () => {
     it('labels unattributed models as not reported and preserves unfamiliar model ids', () => {
         expect(usageDimensionLabel('model', 'unknown', 'unknown')).toBe(t('usage.board.plans.cellUnknown'));
         expect(usageDimensionLabel('model', '<synthetic>')).toBe(t('usage.board.page.unattributed'));
-        for (const id of ['claude-haiku-6-1', 'gpt-6.1-sol', 'third-party/MODEL-snapshot']) {
-            expect(usageDimensionLabel('model', id)).toBe(id);
-            expect(usageDimensionLabel('model', id, id)).toBe(id);
+        // The id is kept exactly, case included; only a provider path before it is left off (U-1).
+        for (const [id, name] of [['claude-haiku-6-1', 'claude-haiku-6-1'], ['gpt-6.1-sol', 'gpt-6.1-sol'], ['third-party/MODEL-snapshot', 'MODEL-snapshot']]) {
+            expect(usageDimensionLabel('model', id)).toBe(name);
+            expect(usageDimensionLabel('model', id, id)).toBe(name);
         }
     });
     it('holds an unanswered usage read as loading, never as "No usage in this period"', async () => {
@@ -868,9 +869,9 @@ describe('shared Usage identity and dependent coverage', () => {
         expect(usageDimensionLabel('machine', 'machine-uuid', 'machine-uuid', new Map([['machine-uuid', 'Build Mac']]))).toBe('Build Mac');
         expect(usageDimensionLabel('machine', 'missing-uuid', undefined, new Map())).toBe(t('machine.unlistedMachine'));
     });
-    it('preserves genuine contributed model and source titles and raw unknown model ids', () => {
+    it('preserves genuine contributed model and source titles, and names an unknown model without its provider path (U-1)', () => {
         expect(usageDimensionLabel('model', 'third-party/model-snapshot', 'Research-Lab Model / Preview')).toBe('Research-Lab Model / Preview');
-        expect(usageDimensionLabel('model', 'third-party/model-snapshot', 'third-party/model-snapshot')).toBe('third-party/model-snapshot');
+        expect(usageDimensionLabel('model', 'third-party/model-snapshot', 'third-party/model-snapshot')).toBe('model-snapshot');
         expect(usageSourceTitle('native:third.party/research:remote', 'Research-Lab Capture / Preview')).toBe('Research-Lab Capture / Preview');
     });
     it('keeps the date of historical coverage instead of presenting an old observation as today', () => {

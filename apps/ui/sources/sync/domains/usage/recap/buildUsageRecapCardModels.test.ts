@@ -184,6 +184,15 @@ describe('buildUsageRecapCardModels', () => {
             .toBe(t('usage.board.page.unattributed'));
     });
 
+    it('names an uncatalogued go-to model as the Models list does (U-1)', () => {
+        const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
+        const key = 'meta/muse-spark-1.3-contributor';
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            insights: { ...response.insights!, favoriteModel: { key, label: key } },
+            leaders: { ...response.leaders!, models: [{ key, eventCount: 4 }] } }, filters);
+        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'model')?.value).toBe('muse-spark-1.3-contributor');
+    });
+
     it('uses canonical leaders when the query omits model breakdowns and keeps missing money unavailable', () => {
         const filters = { period: '30days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
         const viewModel = buildUsageAnalyticsViewModel({
