@@ -4,6 +4,11 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import cliDistBuildManifest from '../../../../../packages/cli-common/cliDistBuildManifest.cjs';
 import { collectInternalWorkspaceDependencyNames } from '../../../../../scripts/workspaces/workspacePackageDependencies.mjs';
 
+export function nativeTestPreparationDeclaration(path, source) {
+  return /\.test\.mjs$/.test(path)
+    ? /^\/\/ @happier-test-preparation (source|source-condition)\r?\n/.exec(source)?.[1] : undefined;
+}
+
 /** Discover native test inputs before component-wide workspace preparation.
  * Installed third-party modules need dependency admission, not workspace dist.
  * An entry declaration can establish source preparation for suites whose graph
@@ -34,8 +39,7 @@ export function readNativeTestPreparationDemand(repoDir, entryPath, { sourceCond
     catch { return null; }
     // The suite owns its preparation declaration. `source-condition` holds only
     // when the run selects authored exports (--conditions=happier-source).
-    const declared = entries.has(path) && /\.test\.mjs$/.test(path)
-      ? /^\/\/ @happier-test-preparation (source|source-condition)\r?\n/.exec(source)?.[1] : undefined;
+    const declared = entries.has(path) ? nativeTestPreparationDeclaration(path, source) : undefined;
     if (declared === 'source-condition' && !sourceCondition) return null;
     // A loader or NODE_OPTIONS can change module loading, so only the suite's
     // own declaration (never graph discovery) decides preparation then.

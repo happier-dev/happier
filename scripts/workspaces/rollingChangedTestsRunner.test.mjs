@@ -7,6 +7,49 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+function runFixture(checkout, worktree, files, installDir = process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? checkout) {
+  const runner = new URL('./rollingChangedTestsRunner.mjs', import.meta.url);
+  const request = { worktree, installDir, tree: 'fixture', files };
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runChangedTests } from ${JSON.stringify(runner.href)};
+    const report = await runChangedTests(${JSON.stringify(request)});
+    console.log('RESULT ' + JSON.stringify(report));
+  `], { cwd: checkout, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout.split('\n').find(line => line.startsWith('RESULT ')).slice(7));
+  return { report, output: result.stdout + result.stderr };
+}
+
+test('changed Node tests load authored TypeScript only for the source-condition suite', async t => {
+  const checkout = fileURLToPath(new URL('../..', import.meta.url));
+  const worktree = await mkdtemp(join(tmpdir(), 'happier-changed-node-'));
+  t.after(() => rm(worktree, { recursive: true, force: true }));
+  const root = join(worktree, 'apps/stack');
+  await mkdir(root, { recursive: true });
+  await mkdir(join(worktree, 'packages'));
+  await symlink(join(checkout, 'packages/cli-common'), join(worktree, 'packages/cli-common'), 'junction');
+  await writeFile(join(root, 'package.json'), JSON.stringify({
+    name: '@fixture/stack', type: 'module', exports: { '.': { 'happier-source': './source.ts', default: './published.js' } },
+  }));
+  await writeFile(join(root, 'source.ts'), 'export { value } from "./authored.js";');
+  await writeFile(join(root, 'authored.ts'), 'export const value: string = "authored";');
+  await writeFile(join(root, 'published.js'), 'export const value = "published";');
+  const files = [];
+  for (const [mode, expected] of [['source-condition', 'authored'], ['source', 'published']]) {
+    const file = 'apps/stack/' + mode + '.test.mjs';
+    await writeFile(join(worktree, file), `// @happier-test-preparation ${mode}
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { value } from '@fixture/stack';
+test('uses the requested export', () => assert.equal(value, '${expected}'));`);
+    files.push(file);
+  }
+  const { report, output } = runFixture(checkout, worktree, files, worktree);
+  assert.deepEqual(report.rows, files.map(file => ({ file, status: 'pass' })), output);
+});
+
 test('the exact-tree runner uses the owning projects and separates assertion and collection failures', async t => {
   const checkout = fileURLToPath(new URL('../..', import.meta.url));
   const worktree = await mkdtemp(join(tmpdir(), 'happier-changed-vitest-'));
@@ -116,23 +159,12 @@ test('rejects on the first run only', async () => {
   }
   await mkdir(join(worktree, 'apps/stack'));
   await symlink(join(checkout, 'apps/stack/scripts'), join(worktree, 'apps/stack/scripts'), 'junction');
-  const runner = new URL('./rollingChangedTestsRunner.mjs', import.meta.url);
-  const installDir = process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? checkout;
-  const request = { worktree, installDir, tree: 'fixture', files };
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { runChangedTests } from ${JSON.stringify(runner.href)};
-    const report = await runChangedTests(${JSON.stringify(request)});
-    console.log('RESULT ' + JSON.stringify(report));
-  `], { cwd: checkout, env, encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-  const report = JSON.parse(result.stdout.split('\n').find(line => line.startsWith('RESULT ')).slice(7));
+  const { report, output } = runFixture(checkout, worktree, files);
   assert.deepEqual(report.rows.map(({ file, status }) => [relative(worktree, join(worktree, file)).replaceAll('\\', '/'), status]),
     [[files[0], 'pass'], [files[1], 'fail'], [files[2], 'unavailable'], [files[3], 'pass'], [files[4], 'unavailable'], [files[5], 'unavailable'],
       [files[6], 'pass'], [files[7], 'pass'], [files[8], 'fail'], [files[9], 'unavailable'],
       [files[10], 'pass'], [files[11], 'unavailable'], [files[12], 'pass'], [files[13], 'pass'],
-      ...ambiguous.map(file => [file, 'unavailable']), [confirmed, 'fail']], result.stdout);
+      ...ambiguous.map(file => [file, 'unavailable']), [confirmed, 'fail']], output);
   for (const row of report.rows.filter(row => ambiguous.includes(row.file))) {
     assert.match(row.detail, /unattributed worker rejection/u);
   }

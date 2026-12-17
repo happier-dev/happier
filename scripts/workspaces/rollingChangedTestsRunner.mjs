@@ -4,6 +4,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { nativeTestPreparationDeclaration } from '../../apps/stack/scripts/utils/fs/nativeTestInputs.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../apps/ui/scripts/sourceUiAssetPaths.mjs';
 import { readWorkspacePackages } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -15,11 +16,14 @@ const JOURNEY_LANES = new Set(['test:e2e:core:fast', 'test:e2e:core:slow', 'test
 const UNIT_LANES = new Set(['test', 'workspace:test', 'test:plugin-workspaces', 'website:test']);
 const INTEGRATION_SCRIPTS = new Map([['test:integration', 'test:integration'], ['cli:test:slow', 'test:slow']]);
 
-async function nodeTest(cwd, path) {
+async function nodeTest(worktree, cwd, path, source) {
+  const runtime = nativeTestPreparationDeclaration(path, source) === 'source-condition'
+    ? ['--conditions=happier-source', '--import', pathToFileURL(join(worktree, 'packages/cli-common/registerSourceRuntime.mjs')).href]
+    : ['--conditions=source'];
   return await new Promise((resolve, reject) => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
-    const child = spawn(process.execPath, ['--conditions=source', '--test', '--test-reporter=tap', `./${path}`], { cwd, env, stdio: ['ignore', 2, 2] });
+    const child = spawn(process.execPath, [...runtime, '--test', '--test-reporter=tap', `./${path}`], { cwd, env, stdio: ['ignore', 2, 2] });
     child.once('error', reject);
     child.once('close', (status, signal) => {
       if (signal || ![0, 1].includes(status)) reject(new Error(`Node test exited ${signal ?? status}`));
@@ -169,7 +173,7 @@ async function runFiles(worktree, dirs, files, tree) {
     const ownerDir = dirs.filter(dir => file.startsWith(`${dir}/`)).sort((left, right) => right.length - left.length)[0] ?? '';
     if (NODE_TEST_IMPORT.test(source) && !file.includes('.real.integration.')) {
       const cwd = join(worktree, ownerDir);
-      const passed = await nodeTest(cwd, relative(cwd, join(worktree, file)));
+      const passed = await nodeTest(worktree, cwd, relative(cwd, join(worktree, file)), source);
       rows.push({ file, status: passed ? 'pass' : 'fail', ...(passed ? {} : { detail: 'Node test failed on the checked tree.' }) });
       continue;
     }
