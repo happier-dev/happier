@@ -358,6 +358,7 @@ describe('activated Supabase managed data target', () => {
     try {
       await expect(runner.invokeAction('probe', {})).resolves.toEqual({
         connectionString: 'postgresql://aws-1-eu.pooler.supabase.com:5432/postgres', trust: 'verified', loginUsernameSuffix: '.parent-ref',
+        ca: expect.stringContaining('-----BEGIN CERTIFICATE-----'),
       });
       user = 'postgres.other-ref';
       await expect(runner.invokeAction('probe', {})).rejects.toMatchObject({ code: 'database_connection_unavailable' });

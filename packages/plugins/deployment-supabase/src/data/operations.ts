@@ -7,6 +7,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { HttpMethod, HttpResponse } from '@happier-dev/plugin-sdk/http';
 import type { SharedSecretSaveResult } from '@happier-dev/plugin-sdk/secrets';
+import { SUPABASE_DATABASE_ROOT_CA } from './databaseRootCa.js';
 import { parseInput } from './schemas.js';
 import type { Operands, Operation, Scope } from './schemas.js';
 
@@ -200,7 +201,8 @@ export async function readSupabaseSessionPooler(input: Scope, database: string, 
   const endpoint = sessionPooler(available.filter(value => value.database === database), branchRef);
   if (!endpoint) throw new PluginError({ code: 'database_connection_unavailable',
     message: 'Supabase did not provide a session pooler for this database. Check the linked project and its session pooler in Supabase, then try again.' });
-  return { connectionString: poolerAddress(endpoint).href, loginUsernameSuffix: `.${branchRef}`, trust: 'verified' as const };
+  return { connectionString: poolerAddress(endpoint).href, loginUsernameSuffix: `.${branchRef}`,
+    trust: 'verified' as const, ca: SUPABASE_DATABASE_ROOT_CA };
 }
 function uri(endpoint: Pooler, password: string) {
   const url = poolerAddress(endpoint);
