@@ -4559,6 +4559,9 @@ export const en = {
             codebuddy: {
                 title: "CodeBuddy"
             },
+            goose: {
+                title: "goose"
+            },
             grok: {
                 title: "Grok Build"
             },
@@ -6769,6 +6772,7 @@ export const en = {
         browseNoSearchResults: 'No sessions match this search yet.',
         browseLoadMore: 'Load more sessions',
         browseFailedToLoad: 'Failed to load provider sessions.',
+        browseRequiresDaemonUpgrade: 'Update Happier on this machine to browse provider sessions.',
         browseLinkFailed: 'Failed to link the selected provider session.',
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `More actions for ${title}`,
         deleteCandidateConfirmTitle: 'Delete provider session?',
@@ -6829,8 +6833,10 @@ export const en = {
         fxSessionIdCopied: 'FX Session ID copied to clipboard',
         droidSessionId: 'Factory Droid Session ID',
         codebuddySessionId: 'CodeBuddy Session ID',
+        gooseSessionId: 'goose Session ID',
         droidSessionIdCopied: 'Factory Droid Session ID copied to clipboard',
         codebuddySessionIdCopied: 'CodeBuddy Session ID copied to clipboard',
+        gooseSessionIdCopied: 'goose Session ID copied to clipboard',
         customAcpSessionId: 'Custom ACP Session ID',
         grokSessionId: "Grok Session ID",
         grokSessionIdCopied: "Grok Session ID copied to clipboard",
@@ -7058,8 +7064,19 @@ export const en = {
         },
         permissionMode: {
             title: 'PERMISSION MODE',
+            approvalPresets: {
+                manualApproval: {
+                    label: "Ask for approval",
+                    description: "The agent asks before tool calls that require approval. Its own tool rules still apply.",
+                },
+                smartApproval: {
+                    label: "Smart approval",
+                    description: "The agent assesses which tool calls need approval. Its own tool rules still apply.",
+                },
+            },
             effectiveLabel: ({ label }: { label: string }) => `Effective: ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `Agent Mode ${mode} overrides this permission setting. Clear the Mode override to use the permission setting.`,
+            planModeGuidance: "Use the separate “Mode” control to switch to Plan when the provider offers it.",
             agentDefaultPermissions: ({ agent }: { agent: string }) => `Default uses the approval settings for ${agent}.`,
             default: 'Default',
             readOnly: 'Read Only',
@@ -7091,6 +7108,7 @@ export const en = {
             fx: 'FX',
             droid: 'Factory Droid',
             codebuddy: 'CodeBuddy',
+            goose: 'goose',
             customAcp: 'Custom ACP',
             pi: 'Pi',
             copilot: 'Copilot',
@@ -11344,6 +11362,7 @@ settingsSession: {
             fxSubtitleExperimental: 'FX CLI (experimental)',
             droidSubtitleExperimental: 'Factory Droid CLI (experimental)',
             codebuddySubtitleExperimental: 'CodeBuddy Code CLI (experimental)',
+            gooseSubtitleExperimental: 'goose CLI (experimental)',
             customAcpSubtitleExperimental: 'Custom ACP CLI (experimental)',
             grokSubtitleExperimental: "Grok Build CLI (experimental)",
             piSubtitleExperimental: 'Pi CLI (experimental)',

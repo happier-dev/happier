@@ -6148,6 +6148,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         browseNoSearchResults: "目前沒有工作階段符合此搜尋。",
         browseLoadMore: "載入更多工作階段",
         browseFailedToLoad: "載入提供者工作階段失敗。",
+        browseRequiresDaemonUpgrade: "請更新這部裝置上的 Happier，以瀏覽提供者的工作階段。",
         browseLinkFailed: "連結所選提供者工作階段失敗。",
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `${title} 的更多操作`,
         deleteCandidateConfirmTitle: "刪除提供者工作階段？",
@@ -6203,6 +6204,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         cursorSessionIdCopied: 'Cursor 工作階段 ID 已複製到剪貼簿',
         grokSessionId: "Grok 工作階段 ID",
         grokSessionIdCopied: "Grok 工作階段 ID 已複製到剪貼簿",
+        gooseSessionId: 'goose 工作階段 ID',
+        gooseSessionIdCopied: 'goose 工作階段 ID 已複製到剪貼簿',
         metadataCopied: '中繼資料已複製到剪貼簿',
         failedToCopyMetadata: '複製中繼資料失敗',
         failedToKillSession: '終止工作階段失敗',
@@ -6350,8 +6353,19 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         permissionMode: {
             nativeModeOverrides: ({ mode }: { mode: string }) => `代理程式模式 ${mode} 優先於此權限設定。清除模式覆寫後即可使用權限設定。`,
+            planModeGuidance: "如果供應商支援規劃模式，請使用獨立的「模式」控制項切換。",
             agentDefaultPermissions: ({ agent }: { agent: string }) => `預設模式使用 ${agent} 的核准設定。`,
             title: '權限模式',
+            approvalPresets: {
+                manualApproval: {
+                    label: '要求核准',
+                    description: '需要核准時，代理程式會在呼叫工具前詢問。代理程式本身的工具規則仍然適用。',
+                },
+                smartApproval: {
+                    label: '智慧核准',
+                    description: '代理程式會判斷哪些工具呼叫需要核准。代理程式本身的工具規則仍然適用。',
+                },
+            },
             default: '預設',
             acceptEdits: '接受編輯',
             safeYolo: '自動',
@@ -9740,6 +9754,7 @@ settingsSession: {
             copilotSubtitleExperimental: 'GitHub Copilot CLI（實驗）',
             cursorSubtitleExperimental: 'Cursor Agent CLI（實驗）',
             grokSubtitleExperimental: "Grok Build CLI（實驗）",
+            gooseSubtitleExperimental: 'goose 命令列（實驗）',
         },
     },
 };

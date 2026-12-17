@@ -18,6 +18,8 @@ export type AcpToolCallSnapshot = Readonly<{
   _meta?: Record<string, unknown> | null;
   /** The agent's own auto-review verdict (`TransportHandler.readToolCallAutoReview`). */
   autoReview?: AcpToolCallAutoReview;
+  /** The agent's own name for the call (`TransportHandler.readToolCallName`). */
+  providerToolName?: string;
   [key: string]: unknown;
 }>;
 

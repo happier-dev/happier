@@ -4540,6 +4540,7 @@ export const fr: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -6725,6 +6726,7 @@ export const fr: TranslationStructure = {
         browseNoSearchResults: 'Aucune session ne correspond à cette recherche.',
         browseLoadMore: 'Charger plus de sessions',
         browseFailedToLoad: 'Échec du chargement des sessions provider.',
+        browseRequiresDaemonUpgrade: 'Mettez Happier à jour sur cette machine pour parcourir les sessions du fournisseur.',
         browseLinkFailed: 'Échec de la liaison de la session provider sélectionnée.',
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Plus d’actions pour ${title}`,
         deleteCandidateConfirmTitle: 'Supprimer la session du provider ?',
@@ -6785,8 +6787,10 @@ export const fr: TranslationStructure = {
         fxSessionIdCopied: "ID de session FX copié dans le presse-papiers",
         droidSessionId: "ID de session Factory Droid",
         codebuddySessionId: "ID de session CodeBuddy",
+        gooseSessionId: "ID de session goose",
         droidSessionIdCopied: "ID de session Factory Droid copié dans le presse-papiers",
         codebuddySessionIdCopied: "ID de session CodeBuddy copié dans le presse-papiers",
+        gooseSessionIdCopied: "ID de session goose copié dans le presse-papiers",
         customAcpSessionId: 'ID de session Custom ACP',
         grokSessionId: "ID de session Grok",
         grokSessionIdCopied: "ID de session Grok copié dans le presse-papiers",
@@ -7014,8 +7018,19 @@ export const fr: TranslationStructure = {
         },
         permissionMode: {
             title: 'MODE DE PERMISSION',
+            approvalPresets: {
+                manualApproval: {
+                    label: "Demander l’autorisation",
+                    description: "L’agent te demande avant d’utiliser un outil qui nécessite une autorisation. Ses propres règles d’outils s’appliquent toujours.",
+                },
+                smartApproval: {
+                    label: "Approbation intelligente",
+                    description: "L’agent évalue quels outils nécessitent ton autorisation. Ses propres règles d’outils s’appliquent toujours.",
+                },
+            },
             effectiveLabel: ({ label }: { label: string }) => `Effectif : ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `Le mode de l’agent ${mode} a priorité sur ce réglage de permissions. Effacez la sélection de Mode pour utiliser ce réglage.`,
+            planModeGuidance: "Utilisez la commande distincte « Mode » pour passer à Plan lorsque le fournisseur le propose.",
             agentDefaultPermissions: ({ agent }: { agent: string }) => `Le mode par défaut utilise les paramètres d’approbation de ${agent}.`,
             default: 'Défaut',
             readOnly: 'Lecture seule',
@@ -7048,6 +7063,7 @@ export const fr: TranslationStructure = {
             fx: "FX",
             droid: "Factory Droid",
             codebuddy: "CodeBuddy",
+            goose: "goose",
             customAcp: 'Custom ACP',
             pi: 'Pi',
             copilot: 'Copilot',
@@ -11300,6 +11316,7 @@ settingsSession: {
             fxSubtitleExperimental: "FX CLI (expérimental)",
             droidSubtitleExperimental: "Factory Droid CLI (expérimental)",
             codebuddySubtitleExperimental: "CodeBuddy Code CLI (expérimental)",
+            gooseSubtitleExperimental: "goose CLI (expérimental)",
             customAcpSubtitleExperimental: 'CLI ACP personnalisé (expérimental)',
             grokSubtitleExperimental: "Grok Build CLI (expérimental)",
             piSubtitleExperimental: 'Pi CLI (expérimental)',

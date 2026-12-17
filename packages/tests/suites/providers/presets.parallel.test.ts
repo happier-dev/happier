@@ -22,6 +22,7 @@ describe('providers: parallel preset helpers', () => {
       'cursor',
       'copilot',
       'grok',
+      'goose',
     ]);
   });
 
@@ -62,6 +63,7 @@ describe('providers: parallel preset helpers', () => {
       'cursor',
       'copilot',
       'grok',
+      'goose',
     ]);
   });
 

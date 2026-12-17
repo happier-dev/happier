@@ -573,9 +573,12 @@ capability method and its direct-session source schema rejects `{ kind: 'acpSess
 Updated UIs therefore probe `daemon.directSessions.acpSessionList.capability.get` through
 the canonical machine direct-sessions operation before sending that source. A missing method
 degrades only ACP candidate listing to `provider_unavailable`; legacy direct-session listing
-continues unchanged. Updated daemons advertise protocol version 1 with `resumeOnly: true`.
-That capability authorizes candidate listing for resume and nothing else: it does not imply
-transcript import, following, takeover, terminal identity, linking, or writer safety.
+continues unchanged. Updated daemons advertise protocol version 1 with `resumeOnly: true`
+for the source kind. The released `cli-v0.2.27` and `cli-v0.2.27-preview.1` daemons
+advertise that capability and reject Goose at candidate-request schema validation because
+their provider ID enum predates Goose. If a locally validated ACP candidate request receives
+that bare `invalid_request` response, the app shows that the machine needs an update. The
+capability applies to candidate listing for resume only.
 
 The probe can be removed only when daemons predating this method are no longer supported.
 Directory validation remains daemon-owned after successful negotiation, and a relative `cwd`

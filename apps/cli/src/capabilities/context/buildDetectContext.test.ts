@@ -29,6 +29,7 @@ function makeDetectCliSnapshot(): DetectCliSnapshot {
       fx: makeUnavailableCliEntry(),
       droid: makeUnavailableCliEntry(),
       codebuddy: makeUnavailableCliEntry(),
+      goose: makeUnavailableCliEntry(),
     },
     tmux: { available: false },
     windowsTerminal: { available: false },

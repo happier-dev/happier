@@ -4867,6 +4867,7 @@ export const pl: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -7122,6 +7123,7 @@ export const pl: TranslationStructure = {
         browseNoSearchResults: "Żadna sesja nie pasuje jeszcze do tego wyszukiwania.",
     browseLoadMore: "Wczytaj więcej sesji",
     browseFailedToLoad: "Nie udało się wczytać sesji dostawcy.",
+    browseRequiresDaemonUpgrade: "Zaktualizuj Happier na tym komputerze, aby przeglądać sesje dostawcy.",
     browseLinkFailed: "Nie udało się połączyć wybranej sesji dostawcy.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Więcej działań dla ${title}`,
     deleteCandidateConfirmTitle: "Usunąć sesję dostawcy?",
@@ -7198,8 +7200,10 @@ export const pl: TranslationStructure = {
     fxSessionIdCopied: "ID sesji FX skopiowane do schowka",
     droidSessionId: "ID sesji Factory Droid",
     codebuddySessionId: "ID sesji CodeBuddy",
+    gooseSessionId: "ID sesji goose",
     droidSessionIdCopied: "ID sesji Factory Droid skopiowane do schowka",
     codebuddySessionIdCopied: "ID sesji CodeBuddy skopiowane do schowka",
+    gooseSessionIdCopied: "ID sesji goose skopiowane do schowka",
     customAcpSessionId: "ID sesji niestandardowego ACP",
     grokSessionId: "ID sesji Grok",
     grokSessionIdCopied: "ID sesji Grok skopiowane do schowka",
@@ -7435,8 +7439,19 @@ export const pl: TranslationStructure = {
     },
     permissionMode: {
       title: "TRYB UPRAWNIEŃ",
+      approvalPresets: {
+        manualApproval: {
+          label: "Zapytaj o zgodę",
+          description: "Agent pyta przed użyciem narzędzi wymagających zgody. Nadal obowiązują jego reguły dotyczące narzędzi.",
+        },
+        smartApproval: {
+          label: "Inteligentna zgoda",
+          description: "Agent ocenia, które użycia narzędzi wymagają zgody. Nadal obowiązują jego reguły dotyczące narzędzi.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Obowiązuje: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Tryb agenta ${mode} ma pierwszeństwo przed tym ustawieniem uprawnień. Usuń wybór trybu, aby użyć ustawienia uprawnień.`,
+      planModeGuidance: "Użyj osobnego ustawienia „Tryb”, aby przełączyć się na Plan, jeśli dostawca go udostępnia.",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `Tryb domyślny używa ustawień zatwierdzania dla ${agent}.`,
       default: "Domyślny",
       readOnly: "Tylko do odczytu",
@@ -7469,6 +7484,7 @@ export const pl: TranslationStructure = {
       fx: "FX",
       droid: "Factory Droid",
       codebuddy: "CodeBuddy",
+      goose: "goose",
       customAcp: "Custom ACP",
       pi: "Pi",
       copilot: "Copilot",
@@ -11998,6 +12014,7 @@ settingsSession: {
       fxSubtitleExperimental: "FX CLI (eksperymentalne)",
       droidSubtitleExperimental: "Factory Droid CLI (eksperymentalne)",
       codebuddySubtitleExperimental: "CodeBuddy Code CLI (eksperymentalne)",
+      gooseSubtitleExperimental: "goose CLI (eksperymentalne)",
       customAcpSubtitleExperimental: "Niestandardowy ACP CLI (eksperymentalne)",
       grokSubtitleExperimental: "Grok Build CLI (eksperymentalne)",
       piSubtitleExperimental: "Pi CLI (eksperymentalne)",

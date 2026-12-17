@@ -4830,6 +4830,7 @@ export const es: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -7100,6 +7101,7 @@ export const es: TranslationStructure = {
         browseNoSearchResults: "Ninguna sesión coincide todavía con esta búsqueda.",
     browseLoadMore: "Cargar más sesiones",
     browseFailedToLoad: "No se pudieron cargar las sesiones del proveedor.",
+    browseRequiresDaemonUpgrade: "Actualiza Happier en esta máquina para explorar las sesiones del proveedor.",
     browseLinkFailed: "No se pudo vincular la sesión del proveedor seleccionada.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Más acciones para ${title}`,
     deleteCandidateConfirmTitle: "¿Eliminar la sesión del proveedor?",
@@ -7177,8 +7179,10 @@ export const es: TranslationStructure = {
     fxSessionIdCopied: "ID de sesión de FX copiado al portapapeles",
     droidSessionId: "ID de sesión de Factory Droid",
     codebuddySessionId: "ID de sesión de CodeBuddy",
+    gooseSessionId: "ID de sesión de goose",
     droidSessionIdCopied: "ID de sesión de Factory Droid copiado al portapapeles",
     codebuddySessionIdCopied: "ID de sesión de CodeBuddy copiado al portapapeles",
+    gooseSessionIdCopied: "ID de sesión de goose copiado al portapapeles",
     customAcpSessionId: "ID de sesión de ACP personalizado",
     grokSessionId: "ID de sesión de Grok",
     grokSessionIdCopied: "ID de sesión de Grok copiado al portapapeles",
@@ -7413,8 +7417,19 @@ export const es: TranslationStructure = {
     },
     permissionMode: {
       title: "MODO DE PERMISOS",
+      approvalPresets: {
+        manualApproval: {
+          label: "Pedir aprobación",
+          description: "El agente pregunta antes de usar herramientas que requieren aprobación. Sus propias reglas siguen vigentes.",
+        },
+        smartApproval: {
+          label: "Aprobación inteligente",
+          description: "El agente evalúa qué usos de herramientas necesitan aprobación. Sus propias reglas siguen vigentes.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Efectivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `El modo del agente ${mode} tiene prioridad sobre este permiso. Borra la selección de Modo para usar el permiso.`,
+      planModeGuidance: "Usa el control independiente «Modo» para cambiar a Plan cuando el proveedor lo ofrezca.",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `El modo predeterminado usa la configuración de aprobación de ${agent}.`,
       default: "Por defecto",
       readOnly: "Solo lectura",
@@ -7447,6 +7462,7 @@ export const es: TranslationStructure = {
       fx: "FX",
       droid: "Factory Droid",
       codebuddy: "CodeBuddy",
+      goose: "goose",
       customAcp: "ACP personalizado",
       pi: "Pi",
       copilot: "Copilot",
@@ -11992,6 +12008,7 @@ settingsSession: {
       fxSubtitleExperimental: "CLI de FX (experimental)",
       droidSubtitleExperimental: "CLI de Factory Droid (experimental)",
       codebuddySubtitleExperimental: "CLI de CodeBuddy Code (experimental)",
+      gooseSubtitleExperimental: "CLI de goose (experimental)",
       customAcpSubtitleExperimental: "CLI de ACP personalizado (experimental)",
       grokSubtitleExperimental: "CLI de Grok Build (experimental)",
       piSubtitleExperimental: "CLI de Pi (experimental)",

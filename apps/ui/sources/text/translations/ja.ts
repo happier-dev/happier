@@ -1852,6 +1852,7 @@ export const ja: TranslationStructure = {
       fxSubtitleExperimental: "FX CLI（実験）",
       droidSubtitleExperimental: "Factory Droid CLI（実験）",
       codebuddySubtitleExperimental: "CodeBuddy Code CLI（実験）",
+      gooseSubtitleExperimental: "goose CLI（実験）",
       customAcpSubtitleExperimental: "カスタム ACP CLI（実験）",
       grokSubtitleExperimental: "Grok Build CLI（実験）",
       piSubtitleExperimental: "Pi CLI（実験）",
@@ -5130,6 +5131,7 @@ localTailscale: {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -7372,6 +7374,7 @@ localTailscale: {
         browseNoSearchResults: "この検索に一致する読み込み済みセッションはまだありません。",
     browseLoadMore: "さらにセッションを読み込む",
     browseFailedToLoad: "プロバイダー セッションの読み込みに失敗しました。",
+    browseRequiresDaemonUpgrade: "プロバイダーのセッションを表示するには、このマシンの Happier を更新してください。",
     browseLinkFailed: "選択したプロバイダー セッションのリンクに失敗しました。",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `${title} のその他の操作`,
     deleteCandidateConfirmTitle: "プロバイダー セッションを削除しますか？",
@@ -7455,8 +7458,10 @@ localTailscale: {
     fxSessionIdCopied: "FX セッション ID をクリップボードにコピーしました",
     droidSessionId: "Factory Droid セッション ID",
     codebuddySessionId: "CodeBuddy セッション ID",
+    gooseSessionId: "goose セッション ID",
     droidSessionIdCopied: "Factory Droid セッション ID をクリップボードにコピーしました",
     codebuddySessionIdCopied: "CodeBuddy セッション ID をクリップボードにコピーしました",
+    gooseSessionIdCopied: "goose セッション ID をクリップボードにコピーしました",
     customAcpSessionId: "カスタム ACP セッション ID",
     grokSessionId: "Grok セッション ID",
     grokSessionIdCopied: "Grok セッション ID をクリップボードにコピーしました",
@@ -7691,8 +7696,19 @@ localTailscale: {
     },
     permissionMode: {
       title: "権限モード",
+      approvalPresets: {
+        manualApproval: {
+          label: "承認を求める",
+          description: "エージェントは承認が必要なツールを呼び出す前に確認します。エージェント固有のツールルールも適用されます。",
+        },
+        smartApproval: {
+          label: "スマート承認",
+          description: "エージェントはどのツール呼び出しに承認が必要かを判断します。エージェント固有のツールルールも適用されます。",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `適用中: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `エージェントモード ${mode} がこの権限設定より優先されます。権限設定を使うにはモードの上書きを解除してください。`,
+      planModeGuidance: "プロバイダーがプランを提供している場合は、別の「モード」コントロールで切り替えてください。",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `デフォルトでは ${agent} の承認設定が使われます。`,
       default: "デフォルト",
       readOnly: "読み取り専用",
@@ -7725,6 +7741,7 @@ localTailscale: {
       fx: "FX",
       droid: "Factory Droid",
       codebuddy: "CodeBuddy",
+      goose: "goose",
       customAcp: "カスタム ACP",
       pi: "Pi",
       copilot: "Copilot",

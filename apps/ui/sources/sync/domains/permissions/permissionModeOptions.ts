@@ -5,7 +5,7 @@ import type { PermissionMode } from './permissionTypes';
 import type { Metadata } from '../state/storageTypes';
 import { CLAUDE_PERMISSION_MODES, CODEX_LIKE_PERMISSION_MODES, normalizePermissionModeForGroup } from './permissionTypes';
 import { DEFAULT_AGENT_ID, getAgentCore, resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
-import { parsePermissionIntentAlias } from '@happier-dev/agents';
+import { getBuiltInAcpConfig, parsePermissionIntentAlias } from '@happier-dev/agents';
 
 export type PermissionModeOption = Readonly<{
     value: PermissionMode;
@@ -24,17 +24,22 @@ const PERMISSION_MODE_KEY_SEGMENT: Record<PermissionMode, string> = {
     yolo: 'yolo',
 };
 
-const BADGE_KEY_SEGMENT_CLAUDE: Partial<Record<PermissionMode, string>> = {
+const BADGE_KEY_SEGMENT: Partial<Record<PermissionMode, string>> = {
     'read-only': 'badgeReadOnly',
     'safe-yolo': 'badgeSafeYolo',
     yolo: 'badgeYolo',
 };
 
-const BADGE_KEY_SEGMENT_CODEX_LIKE: Partial<Record<PermissionMode, string>> = {
-    'read-only': 'badgeReadOnly',
-    'safe-yolo': 'badgeSafeYolo',
-    yolo: 'badgeYolo',
+const PERMISSION_MODE_ICONS: Partial<Record<PermissionMode, string>> = {
+    'read-only': 'eye',
+    'safe-yolo': 'shield-check',
+    yolo: 'lightning',
 };
+
+function getApprovalPresetPresentation(agentType: AgentType, mode: PermissionMode) {
+    const agentId = resolveAgentIdFromFlavor(agentType) ?? DEFAULT_AGENT_ID;
+    return getBuiltInAcpConfig(agentId)?.approvalPresetPresentation?.[mode];
+}
 
 function getAgentPermissionModeI18nPrefix(agentType: AgentType): string {
     const agentId = resolveAgentIdFromFlavor(agentType) ?? DEFAULT_AGENT_ID;
@@ -47,12 +52,8 @@ export function getPermissionModeTitleForAgentType(agentType: AgentType): string
 }
 
 export function getPermissionModeLabelForAgentType(agentType: AgentType, mode: PermissionMode): string {
-    const prefix = getAgentPermissionModeI18nPrefix(agentType);
-    const seg = PERMISSION_MODE_KEY_SEGMENT[mode] ?? 'default';
-    return t(`${prefix}.${seg}` as TranslationKey);
-}
-
-function getPermissionModeDescriptionForAgentType(agentType: AgentType, mode: PermissionMode): string {
+    const preset = getApprovalPresetPresentation(agentType, mode);
+    if (preset) return t(`agentInput.permissionMode.approvalPresets.${preset}.label`);
     const prefix = getAgentPermissionModeI18nPrefix(agentType);
     const seg = PERMISSION_MODE_KEY_SEGMENT[mode] ?? 'default';
     return t(`${prefix}.${seg}` as TranslationKey);
@@ -65,23 +66,16 @@ export function getPermissionModesForAgentType(agentType: AgentType): readonly P
 }
 
 export function getPermissionModeOptionsForAgentType(agentType: AgentType): readonly PermissionModeOption[] {
-    const agentId = resolveAgentIdFromFlavor(agentType) ?? DEFAULT_AGENT_ID;
-    const group = getAgentCore(agentId).permissions.modeGroup;
-    if (group === 'codexLike') {
-        return [
-            { value: 'default', label: getPermissionModeLabelForAgentType(agentType, 'default'), description: getPermissionModeDescriptionForAgentType(agentType, 'default'), icon: 'shield' },
-            { value: 'read-only', label: getPermissionModeLabelForAgentType(agentType, 'read-only'), description: getPermissionModeDescriptionForAgentType(agentType, 'read-only'), icon: 'eye' },
-            { value: 'safe-yolo', label: getPermissionModeLabelForAgentType(agentType, 'safe-yolo'), description: getPermissionModeDescriptionForAgentType(agentType, 'safe-yolo'), icon: 'shield-check' },
-            { value: 'yolo', label: getPermissionModeLabelForAgentType(agentType, 'yolo'), description: getPermissionModeDescriptionForAgentType(agentType, 'yolo'), icon: 'lightning' },
-        ];
-    }
-
-    return [
-        { value: 'default', label: getPermissionModeLabelForAgentType(agentType, 'default'), description: getPermissionModeDescriptionForAgentType(agentType, 'default'), icon: 'shield' },
-        { value: 'read-only', label: getPermissionModeLabelForAgentType(agentType, 'read-only'), description: getPermissionModeDescriptionForAgentType(agentType, 'read-only'), icon: 'eye' },
-        { value: 'safe-yolo', label: getPermissionModeLabelForAgentType(agentType, 'safe-yolo'), description: getPermissionModeDescriptionForAgentType(agentType, 'safe-yolo'), icon: 'shield-check' },
-        { value: 'yolo', label: getPermissionModeLabelForAgentType(agentType, 'yolo'), description: getPermissionModeDescriptionForAgentType(agentType, 'yolo'), icon: 'lightning' },
-    ];
+    return getPermissionModesForAgentType(agentType).map((value) => {
+        const preset = getApprovalPresetPresentation(agentType, value);
+        const label = getPermissionModeLabelForAgentType(agentType, value);
+        return {
+            value,
+            label,
+            description: preset ? t(`agentInput.permissionMode.approvalPresets.${preset}.description`) : label,
+            icon: preset === 'manualApproval' ? 'hand-left' : PERMISSION_MODE_ICONS[value] ?? 'shield',
+        };
+    });
 }
 
 export function getPermissionModeOptionsForSession(agentType: AgentType, metadata: Metadata | null): readonly PermissionModeOption[] {
@@ -100,13 +94,11 @@ export function normalizePermissionModeForAgentType(mode: PermissionMode, agentT
 export function getPermissionModeBadgeLabelForAgentType(agentType: AgentType, mode: PermissionMode): string {
     const agentId = resolveAgentIdFromFlavor(agentType) ?? DEFAULT_AGENT_ID;
     const core = getAgentCore(agentId);
-    const group = core.permissions.modeGroup;
     const normalized = normalizePermissionModeForAgentType(mode, agentType);
     if (normalized === 'default') return '';
+    if (getApprovalPresetPresentation(agentType, normalized)) return getPermissionModeLabelForAgentType(agentType, normalized);
 
-    const seg = group === 'codexLike'
-        ? BADGE_KEY_SEGMENT_CODEX_LIKE[normalized]
-        : BADGE_KEY_SEGMENT_CLAUDE[normalized];
+    const seg = BADGE_KEY_SEGMENT[normalized];
     if (!seg) return '';
 
     return t(`${core.permissionModeI18nPrefix}.${seg}` as TranslationKey);

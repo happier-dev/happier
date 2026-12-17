@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { DirectSessionActivityV1, DirectSessionsProviderId, DirectSessionsSource } from '@happier-dev/protocol';
 
-import { machineDirectSessionsCandidatesList } from '@/sync/ops/machineDirectSessions';
+import { ACP_SESSION_LIST_REQUIRES_DAEMON_UPGRADE, machineDirectSessionsCandidatesList } from '@/sync/ops/machineDirectSessions';
 import { t } from '@/text';
 
 export type DirectBrowseCandidate = Readonly<{
@@ -117,7 +117,9 @@ export function useDirectBrowseCandidates(params: Readonly<{
                 if (mode === 'merge') {
                     return false;
                 }
-                setError(result.error);
+                setError(result.error === ACP_SESSION_LIST_REQUIRES_DAEMON_UPGRADE
+                    ? t('directSessions.browseRequiresDaemonUpgrade')
+                    : result.error);
                 if (!append) {
                     setCandidates([]);
                     setNextCursor(null);

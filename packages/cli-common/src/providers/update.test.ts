@@ -47,6 +47,39 @@ describe.skipIf(process.platform === 'win32')('classifyProviderCliInstall', () =
     });
   });
 
+  it('attributes a Goose release binary inside the canonical home', () => {
+    const linkedHome = join(root, 'linked-home');
+    symlinkSync(home, linkedHome, 'dir');
+    writeExecutable(join(home, '.local', 'bin', 'goose'));
+    const command = join(linkedHome, '.local', 'bin', 'goose');
+
+    expect(classifyProviderCliInstall({ providerId: 'goose', command, source: 'system', platform: 'linux', env: { HOME: linkedHome } }))
+      .toMatchObject({ installSource: 'native', updateSupported: true, nativeUpdateArgs: ['update'] });
+  });
+
+  it.each([
+    ['missing', 'other'], ['outside the vendor location', 'other'], ['in a Homebrew keg', 'brew'],
+  ] as const)('does not offer goose update for a launcher whose target is %s', (target, installSource) => {
+    const command = join(home, '.local', 'bin', 'goose');
+    mkdirSync(join(command, '..'), { recursive: true });
+    if (target !== 'missing') {
+      const binary = target === 'in a Homebrew keg'
+        ? join(root, 'homebrew', 'Cellar', 'block-goose-cli', '1.63.0', 'bin', 'goose')
+        : join(home, '.local', 'bin-extra', 'goose');
+      symlinkSync(writeExecutable(binary), command);
+    }
+
+    expect(classifyProviderCliInstall({ providerId: 'goose', command, source: 'system', platform: 'linux', env: { HOME: home } }))
+      .toMatchObject({ installSource, updateSupported: false, nativeUpdateArgs: null });
+  });
+
+  it('preserves npm ownership when the package is inside a vendor install directory', () => {
+    const command = writeExecutable(join(home, '.opencode', 'bin', 'node_modules', 'opencode-ai', 'bin', 'opencode'));
+
+    expect(classifyProviderCliInstall({ providerId: 'opencode', command, source: 'system', platform: 'linux', env: { HOME: home } }))
+      .toMatchObject({ installSource: 'npm', updateSupported: false, updateCommand: 'npm install -g opencode-ai@latest' });
+  });
+
   it.each([
     { platform: 'linux' as const, relativePath: ['.local', 'bin', 'agy'] },
     { platform: 'win32' as const, relativePath: ['AppData', 'Local', 'agy', 'bin', 'agy.exe'] },

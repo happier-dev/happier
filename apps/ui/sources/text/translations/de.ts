@@ -4540,6 +4540,7 @@ export const de: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -6738,6 +6739,7 @@ export const de: TranslationStructure = {
         browseNoSearchResults: 'Noch passt keine Session zu dieser Suche.',
         browseLoadMore: 'Mehr Sessions laden',
         browseFailedToLoad: 'Die Provider-Sessions ließen sich nicht laden.',
+        browseRequiresDaemonUpgrade: 'Aktualisiere Happier auf diesem Gerät, um Provider-Sessions zu durchsuchen.',
         browseLinkFailed: 'Die gewählte Provider-Session ließ sich nicht verknüpfen.',
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Weitere Aktionen für ${title}`,
         deleteCandidateConfirmTitle: 'Provider-Session löschen?',
@@ -6798,8 +6800,10 @@ export const de: TranslationStructure = {
         fxSessionIdCopied: "FX-Session-ID in die Zwischenablage kopiert",
         droidSessionId: "Factory-Droid-Session-ID",
         codebuddySessionId: "CodeBuddy-Session-ID",
+        gooseSessionId: "goose-Session-ID",
         droidSessionIdCopied: "Factory-Droid-Session-ID in die Zwischenablage kopiert",
         codebuddySessionIdCopied: "CodeBuddy-Session-ID in die Zwischenablage kopiert",
+        gooseSessionIdCopied: "goose-Session-ID in die Zwischenablage kopiert",
         customAcpSessionId: 'Session-ID des eigenen ACP',
         grokSessionId: "Grok-Session-ID",
         grokSessionIdCopied: "Grok-Session-ID in die Zwischenablage kopiert",
@@ -7027,8 +7031,19 @@ export const de: TranslationStructure = {
         },
         permissionMode: {
             title: 'BERECHTIGUNGSMODUS',
+            approvalPresets: {
+                manualApproval: {
+                    label: "Um Freigabe bitten",
+                    description: "Der Agent fragt vor freigabepflichtigen Werkzeugaufrufen nach. Seine eigenen Werkzeugregeln gelten weiterhin.",
+                },
+                smartApproval: {
+                    label: "Intelligente Freigabe",
+                    description: "Der Agent beurteilt, welche Werkzeugaufrufe eine Freigabe brauchen. Seine eigenen Werkzeugregeln gelten weiterhin.",
+                },
+            },
             effectiveLabel: ({ label }: { label: string }) => `Effektiv: ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `Der Agent-Modus ${mode} hat Vorrang vor dieser Berechtigungseinstellung. Entferne die Modus-Auswahl, um die Berechtigungseinstellung zu verwenden.`,
+            planModeGuidance: "Verwende das separate Steuerelement „Modus“, um zu Plan zu wechseln, falls der Anbieter diesen Modus unterstützt.",
             agentDefaultPermissions: ({ agent }: { agent: string }) => `Standard verwendet die Freigabeeinstellungen für ${agent}.`,
             default: 'Standard',
             readOnly: 'Nur Lesen',
@@ -7061,6 +7076,7 @@ export const de: TranslationStructure = {
             fx: "FX",
             droid: "Factory Droid",
             codebuddy: "CodeBuddy",
+            goose: "goose",
             customAcp: 'Eigenes ACP',
             pi: 'Pi',
             copilot: 'Copilot',
@@ -11313,6 +11329,7 @@ settingsSession: {
             fxSubtitleExperimental: "FX CLI (experimentell)",
             droidSubtitleExperimental: "Factory Droid CLI (experimentell)",
             codebuddySubtitleExperimental: "CodeBuddy Code CLI (experimentell)",
+            gooseSubtitleExperimental: "goose CLI (experimentell)",
             customAcpSubtitleExperimental: 'Eigene ACP-CLI (experimentell)',
             grokSubtitleExperimental: "Grok Build CLI (experimentell)",
             piSubtitleExperimental: 'Pi CLI (experimentell)',

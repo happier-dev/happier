@@ -1,0 +1,93 @@
+---
+title: goose CLI (experimental)
+description: Run goose through Happier with ACP sessions, dynamic providers and models, approval modes, resume, and experimental image prompts and MCP tools.
+---
+
+Happier runs your locally installed [goose](https://goose-docs.ai/) CLI through
+`goose acp`, so you can start, approve and resume goose sessions from any
+device. goose is the open-source agent of the Agentic AI Foundation (AAIF) at the
+Linux Foundation. The interactive `goose session` command is a separate terminal
+surface; Happier does not claim that an interactive goose session and an ACP
+session share identity.
+
+<Callout type="warn">
+  goose is an experimental agent in current development source. It is not part
+  of a released stable Happier CLI yet, and it may change without a deprecation
+  window.
+</Callout>
+
+## What you need first
+
+Install goose with the
+[official installation guide](https://goose-docs.ai/docs/getting-started/installation):
+
+```bash
+curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash
+```
+
+Then choose a model provider on the machine where Happier runs:
+
+```bash
+goose configure
+```
+
+goose stores the provider, model and credentials itself. Happier does not read
+or copy them, and it has no automatic sign-in check for goose.
+
+## Start and resume sessions
+
+```bash
+happier goose
+```
+
+Happier supports fresh and resumed goose sessions, cancellation, and the models
+goose advertises through ACP for your configured provider. Image prompts and
+Happier MCP tools are experimental for goose. Happier does not keep a static
+goose model list; the choices shown in the app come from ACP.
+
+goose is not available for Happier-managed review, plan or delegate runs. Those
+runs depend on Happier enforcing the run's permission limit, and goose applies
+its own always-allow rules and configured mode before it asks Happier. See
+[Subagents](/extending/subagents).
+
+goose's provider selector is a separate configuration control. The model picker
+shows the models of the selected provider.
+
+goose's session modes are all approval levels, so Happier sets them from the
+permission picker and shows no mode picker for goose sessions:
+
+- **CLI Settings** keeps the mode goose is configured with (`GOOSE_MODE`).
+- **Ask for approval** uses `approve`. goose asks before tool calls unless a
+  rule in its own permission settings already allows or denies them.
+- **Smart approval** uses `smart_approve`. goose assesses which tool calls need
+  approval and applies the same per-tool rules.
+- **YOLO** uses `auto`: goose runs every tool call without asking.
+
+goose advertises no planning mode over ACP, so **Plan** leaves goose on its
+current mode. See [Session modes](/sessions/session-modes).
+
+When creating a new session, the **Resume** field can browse session IDs that
+`goose acp` reports through ACP `session/list` for the selected directory and
+pick one to resume. These entries are resume-only. Happier does not provide live
+takeover, transcript following or import, or terminal attachment for sessions
+started in the goose terminal or desktop app.
+
+## When it goes wrong
+
+- If the **Resume** picker asks for an update, update Happier on the machine
+  where goose runs. If you started the daemon yourself, restart it after the update.
+  Browsing requires a Happier daemon with goose support. See [Updates](/releases/updates).
+- Run `goose --version` in the same environment as the Happier daemon. Happier
+  checks `PATH`, `GOOSE_BIN_DIR`, and then `~/.local/bin`. To select a specific
+  binary, set `HAPPIER_GOOSE_PATH` to its path in the daemon's environment.
+  If you installed Goose in a custom `GOOSE_BIN_DIR`, use the original
+  installation method to update that binary.
+- Run `goose configure` again if sessions fail with a provider or credential
+  error, and confirm `goose session` works on its own.
+- If a model is missing, confirm that goose lists it for your provider.
+
+## Related
+
+- [Agent capabilities](/agents/capabilities)
+- [Provider authentication](/agents/provider-authentication)
+- [Session modes](/sessions/session-modes)

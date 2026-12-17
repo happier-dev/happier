@@ -22,6 +22,8 @@ export type BuiltInAcpConfig = Readonly<{
   formElicitation?: boolean;
   /** A mode id, or ordered candidates resolved against advertised modes. Null means no override. */
   permissionModeMapping?: Readonly<Partial<Record<PermissionMode, string | readonly string[] | null>>>;
+  /** Interactive copy for native approval policies with different semantics from Happier's intent label. */
+  approvalPresetPresentation?: Readonly<Partial<Record<PermissionMode, 'manualApproval' | 'smartApproval'>>>;
   /**
    * Native modes that change what kind of turn runs (for example `plan`), declared when every other
    * advertised mode is an approval level owned by `permissionModeMapping`. Mode then offers Build
@@ -73,6 +75,7 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     promptImageSupport: 'yes',
     // Devin 3000.10.31 ignores standard ACP MCP descriptors; the CLI adapter materializes its native config instead.
     mcpServers: 'drop',
+    approvalPresetPresentation: { 'read-only': 'manualApproval' },
     permissionModeMapping: {
       // Preserve the user's configured Devin permission mode unless Happier explicitly overrides it.
       default: null,
@@ -100,6 +103,7 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     // agy 1.5.18 always advertises default, accept-edits and plan; auto only on eligible accounts.
     // It has no read-only or bypass mode: read-only keeps its asking mode, and yolo takes the most
     // permissive advertised mode while the provider-enforced handler approves the remaining prompts.
+    approvalPresetPresentation: { 'read-only': 'manualApproval' },
     permissionModeMapping: {
       default: null,
       'read-only': 'default',
@@ -119,6 +123,7 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     supportsModels: 'yes',
     promptImageSupport: 'yes',
     mcpServers: 'pass',
+    approvalPresetPresentation: { 'read-only': 'manualApproval' },
     permissionModeMapping: {
       default: null,
       'read-only': 'ask',
@@ -146,6 +151,7 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     transportProfile: 'generic',
     supportsLoadSession: true,
     supportsModes: 'yes',
+    approvalPresetPresentation: { 'read-only': 'manualApproval' },
     permissionModeMapping: {
       default: 'default',
       'read-only': 'default',
@@ -182,6 +188,31 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     // Its default/acceptEdits/auto/dontAsk/bypassPermissions modes are approval levels (acceptEdits has
     // no Happier permission mode, as for Claude); Plan is the one agent mode.
     agentModeIds: ['plan'],
+  },
+  goose: {
+    agentId: 'goose',
+    launcher: { command: providerLauncherCommand('goose'), args: ['acp'] },
+    transportProfile: 'generic',
+    supportsLoadSession: true,
+    supportsModes: 'yes',
+    supportsModels: 'yes',
+    promptImageSupport: 'yes',
+    mcpServers: 'pass',
+    // Mode ids advertised by goose 1.63.0 `session/new`: auto, approve, smart_approve.
+    approvalPresetPresentation: { 'read-only': 'manualApproval', 'safe-yolo': 'smartApproval' },
+    permissionModeMapping: {
+      // Keep the user's configured GOOSE_MODE unless Happier explicitly overrides it.
+      default: null,
+      // goose has no deny-writes mode; `approve` asks before every tool call that has no
+      // explicit per-tool rule in the user's goose permission config.
+      'read-only': 'approve',
+      'safe-yolo': 'smart_approve',
+      yolo: 'auto',
+      // goose advertises no planning mode over ACP; do not send an invalid mode id.
+      plan: null,
+    },
+    // Its auto/approve/smart_approve modes are all approval levels: Mode is hidden.
+    agentModeIds: [],
   },
 });
 

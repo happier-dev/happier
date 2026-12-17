@@ -4787,6 +4787,7 @@ export const ru: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -6043,6 +6044,7 @@ export const ru: TranslationStructure = {
         browseNoSearchResults: "Ни одна сессия пока не соответствует этому поиску.",
     browseLoadMore: "Загрузить ещё сессии",
     browseFailedToLoad: "Не удалось загрузить сессии провайдера.",
+    browseRequiresDaemonUpgrade: "Обновите Happier на этом компьютере, чтобы просматривать сессии провайдера.",
     browseLinkFailed: "Не удалось привязать выбранную сессию провайдера.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Другие действия для ${title}`,
     deleteCandidateConfirmTitle: "Удалить сессию провайдера?",
@@ -6120,8 +6122,10 @@ export const ru: TranslationStructure = {
     fxSessionIdCopied: "ID сессии FX скопирован в буфер обмена",
     droidSessionId: "ID сессии Factory Droid",
     codebuddySessionId: "ID сессии CodeBuddy",
+    gooseSessionId: "ID сессии goose",
     droidSessionIdCopied: "ID сессии Factory Droid скопирован в буфер обмена",
     codebuddySessionIdCopied: "ID сессии CodeBuddy скопирован в буфер обмена",
+    gooseSessionIdCopied: "ID сессии goose скопирован в буфер обмена",
     customAcpSessionId: "ID пользовательской ACP-сессии",
     grokSessionId: "ID сессии Grok",
     grokSessionIdCopied: "ID сессии Grok скопирован в буфер обмена",
@@ -7418,8 +7422,19 @@ export const ru: TranslationStructure = {
     },
     permissionMode: {
       title: "РЕЖИМ РАЗРЕШЕНИЙ",
+      approvalPresets: {
+        manualApproval: {
+          label: "Запрашивать разрешение",
+          description: "Агент спрашивает разрешение перед вызовом инструментов, если оно требуется. Собственные правила агента остаются в силе.",
+        },
+        smartApproval: {
+          label: "Умное одобрение",
+          description: "Агент оценивает, какие вызовы инструментов требуют разрешения. Собственные правила агента остаются в силе.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Эффективно: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Режим агента ${mode} имеет приоритет над этой настройкой разрешений. Сбросьте выбор режима, чтобы использовать настройку разрешений.`,
+      planModeGuidance: "Если провайдер поддерживает режим планирования, выберите его в отдельном меню «Режим».",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `В режиме по умолчанию используются настройки подтверждения ${agent}.`,
       default: "По умолчанию",
       readOnly: "Только чтение",
@@ -7452,6 +7467,7 @@ export const ru: TranslationStructure = {
       fx: "FX",
       droid: "Factory Droid",
       codebuddy: "CodeBuddy",
+      goose: "goose",
       customAcp: "Пользовательский АКП",
       pi: "Pi",
       copilot: "Copilot",
@@ -11908,6 +11924,7 @@ settingsSession: {
       fxSubtitleExperimental: "FX CLI (экспериментально)",
       droidSubtitleExperimental: "Factory Droid CLI (экспериментально)",
       codebuddySubtitleExperimental: "CodeBuddy Code CLI (экспериментально)",
+      gooseSubtitleExperimental: "goose CLI (экспериментально)",
       customAcpSubtitleExperimental: "Пользовательский ACP CLI (экспериментально)",
       grokSubtitleExperimental: "Grok Build CLI (экспериментально)",
       piSubtitleExperimental: "Pi CLI (экспериментально)",

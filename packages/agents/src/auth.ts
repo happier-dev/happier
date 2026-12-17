@@ -214,6 +214,15 @@ export const AGENT_AUTH_PROBE_CONFIG: Readonly<Record<AgentId, AgentAuthProbeCon
     backgroundChecks: 'manual_only',
     envVars: ['CODEBUDDY_API_KEY'],
   },
+  goose: {
+    agentId: 'goose',
+    binaryNames: [getProviderCliRuntimeSpec('goose').binaryName],
+    // goose stores its provider choice and credentials through `goose configure`
+    // (config file plus keyring); it has no non-interactive status command.
+    statusCommand: null,
+    parser: 'unknown',
+    backgroundChecks: 'manual_only',
+  },
 });
 
 export function getAgentAuthProbeConfig(

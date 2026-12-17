@@ -14,7 +14,7 @@ rather than the state of things whenever someone last updated a wiki page. A
 dash means the agent does not support that capability, not that Happier has not
 got to it yet.
 
-3 of the 19 agents are marked Stable: Claude, Codex, OpenCode.
+3 of the 20 agents are marked Stable: Claude, Codex, OpenCode.
 The rest are Experimental — they work, and people use them daily, but their
 integration is younger and more likely to change. Availability of an agent is
 separate from availability of a feature; see
@@ -43,6 +43,7 @@ separate from availability of a feature; see
 | **FX** | `happier fx` | Experimental | Queried from the agent | Vendor recipe |
 | **Factory Droid** | `happier droid` | Experimental | Queried from the agent | Vendor recipe |
 | **CodeBuddy** | `happier codebuddy` | Experimental | Queried from the agent | `@tencent-ai/codebuddy-code` |
+| **goose** | `happier goose` | Experimental | Queried from the agent | Vendor recipe |
 
 Where the managed-install column names a package, Happier can install the agent
 for you from the machine's detail screen. Where it says the vendor's own
@@ -81,6 +82,7 @@ work everywhere. They do not.
 | **FX** | Yes | — | — | — | Yes |
 | **Factory Droid** | Yes | — | — | — | — |
 | **CodeBuddy** | Yes | — | — | — | — |
+| **goose** | Yes | — | — | — | Yes |
 
 "Resume by agent session ID" means Happier can pass a saved agent-owned ID back
 to that agent. It does not establish that the interactive terminal and ACP use
@@ -90,7 +92,7 @@ is Happier's own mechanism rather than the agent's. See
 [Session forking](/sessions/session-forking).
 
 The last column means Happier offers a browser for the agent's resume
-candidates. FX and Kimi use the shared ACP `session/list` source; agents with
+candidates. Auggie, Qwen Code, Kimi, Kilo, Devin, Copilot, Antigravity, FX and goose use the shared ACP `session/list` source; agents with
 dedicated session integrations use their own established sources. An ACP-listed
 result only starts a Happier-controlled resume, and the live handshake still
 decides whether the installed agent can list sessions. Listing does not
@@ -112,16 +114,17 @@ continuation paths.
 | **Kimi** | — | Agent modes, from the agent | Runtime-dependent | — |
 | **Kilo** | — | Agent modes, from the agent | Runtime-dependent | — |
 | **Kiro** | — | Agent modes, from the agent | Runtime-dependent | — |
-| **Devin** | — | Agent modes, from the agent | Runtime-dependent | — |
+| **Devin** | — | Approval levels, set through permissions | — | — |
 | **Custom ACP** | — | Agent modes, from the agent | Runtime-dependent | — |
 | **Pi** | Yes | — | — | — |
 | **Copilot** | — | Agent modes, from the agent | Runtime-dependent | — |
 | **Cursor** | — | Agent modes, from the agent | Runtime-dependent | — |
 | **Grok** | Yes | — | — | — |
 | **Antigravity** | Yes | Agent modes, from the agent | Runtime-dependent | — |
-| **FX** | — | Agent modes, from the agent | Runtime-dependent | — |
+| **FX** | — | Approval levels, set through permissions | — | — |
 | **Factory Droid** | — | Agent modes, from the agent | Runtime-dependent | — |
 | **CodeBuddy** | — | Agent modes, from the agent | Runtime-dependent | — |
+| **goose** | — | Approval levels, set through permissions | — | — |
 
 Steering is what lets you add a correction to a turn already in flight instead
 of interrupting it. Where an agent cannot steer, Happier interrupts and resends,
@@ -130,7 +133,10 @@ which is slower and loses less than it sounds — see [Steering](/sessions/steer
 **Session modes are not permission modes.** Where the list comes *from the
 agent*, Happier shows whichever modes that build advertises for the session, so
 the choices can differ between versions and the Mode control is hidden when the
-runtime offers none. "Runtime-dependent" under "Dedicated plan control" means
+runtime offers none. "Approval levels, set through permissions" means every mode
+the agent advertises is an approval level: Happier selects it from the
+[permission mode](/sessions/permissions) and shows no Mode control.
+"Runtime-dependent" under "Dedicated plan control" means
 Plan is available only when the session advertises a `plan` mode or policy
 preset. Codex, for instance, reaches `plan` through the Mode control. A dash
 means Happier declares no plan-specific affordance for that agent.
@@ -158,6 +164,7 @@ means Happier declares no plan-specific affordance for that agent.
 | **FX** | Yes | Yes | — | Yes (`native_mcp`) | — |
 | **Factory Droid** | Yes | Experimental | — | Yes (`native_mcp`) | — |
 | **CodeBuddy** | Yes | Experimental | — | Experimental (`native_mcp`) | — |
+| **goose** | Yes | Experimental | — | Experimental (`native_mcp`) | — |
 
 Two of these columns describe what an integration **declares**, not what Happier
 enforces, and the distinction matters if you are deciding whether to attach a
@@ -198,6 +205,7 @@ some declarations to lag the runtime.
 | **FX** | `VERCEL_OIDC_TOKEN`, `AI_GATEWAY_API_KEY` | Manual only |
 | **Factory Droid** | `FACTORY_API_KEY` | Manual only |
 | **CodeBuddy** | `CODEBUDDY_API_KEY` | Manual only |
+| **goose** | Agent-managed | Manual only |
 
 Agents whose background checks are manual only are not re-probed on a timer.
 Whether a manual refresh can resolve a status depends on the agent's configured

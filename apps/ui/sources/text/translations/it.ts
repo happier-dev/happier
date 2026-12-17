@@ -1870,6 +1870,7 @@ export const it: TranslationStructure = {
       fxSubtitleExperimental: "FX CLI (sperimentale)",
       droidSubtitleExperimental: "Factory Droid CLI (sperimentale)",
       codebuddySubtitleExperimental: "CodeBuddy Code CLI (sperimentale)",
+      gooseSubtitleExperimental: "goose CLI (sperimentale)",
       customAcpSubtitleExperimental: "CLI ACP personalizzata (sperimentale)",
       grokSubtitleExperimental: "Grok Build CLI (sperimentale)",
       piSubtitleExperimental: "Pi CLI (sperimentale)",
@@ -5183,6 +5184,7 @@ export const it: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -7452,6 +7454,7 @@ export const it: TranslationStructure = {
         browseNoSearchResults: "Nessuna sessione corrisponde ancora a questa ricerca.",
     browseLoadMore: "Carica altre sessioni",
     browseFailedToLoad: "Impossibile caricare le sessioni del provider.",
+    browseRequiresDaemonUpgrade: "Aggiorna Happier su questa macchina per sfogliare le sessioni del provider.",
     browseLinkFailed: "Impossibile collegare la sessione del provider selezionata.",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Altre azioni per ${title}`,
     deleteCandidateConfirmTitle: "Eliminare la sessione del provider?",
@@ -7528,8 +7531,10 @@ export const it: TranslationStructure = {
     fxSessionIdCopied: "ID sessione FX copiato negli appunti",
     droidSessionId: "ID sessione Factory Droid",
     codebuddySessionId: "ID sessione CodeBuddy",
+    gooseSessionId: "ID sessione goose",
     droidSessionIdCopied: "ID sessione Factory Droid copiato negli appunti",
     codebuddySessionIdCopied: "ID sessione CodeBuddy copiato negli appunti",
+    gooseSessionIdCopied: "ID sessione goose copiato negli appunti",
     customAcpSessionId: "ID sessione ACP personalizzata",
     grokSessionId: "ID sessione Grok",
     grokSessionIdCopied: "ID sessione Grok copiato negli appunti",
@@ -7762,8 +7767,19 @@ export const it: TranslationStructure = {
     },
     permissionMode: {
       title: "MODALITÀ PERMESSI",
+      approvalPresets: {
+        manualApproval: {
+          label: "Chiedi approvazione",
+          description: "L’agente chiede prima di usare gli strumenti che richiedono approvazione. Le sue regole restano valide.",
+        },
+        smartApproval: {
+          label: "Approvazione intelligente",
+          description: "L’agente valuta quali usi degli strumenti richiedono approvazione. Le sue regole restano valide.",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `Effettivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `La modalità agente ${mode} ha priorità su questa impostazione dei permessi. Cancella la selezione di Modalità per usare i permessi.`,
+      planModeGuidance: "Usa il controllo separato «Modalità» per passare a Plan quando il provider lo offre.",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `La modalità predefinita usa le impostazioni di approvazione di ${agent}.`,
       default: "Predefinito",
       readOnly: "Sola lettura",
@@ -7796,6 +7812,7 @@ export const it: TranslationStructure = {
       fx: "FX",
       droid: "Factory Droid",
       codebuddy: "CodeBuddy",
+      goose: "goose",
       customAcp: "ACP personalizzato",
       pi: "Pi",
       copilot: "Copilot",

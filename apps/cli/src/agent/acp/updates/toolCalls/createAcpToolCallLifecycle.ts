@@ -25,6 +25,7 @@ export function createAcpToolCallLifecycle(params: Readonly<{
     determineToolName: ({ callId, currentName, snapshot }) => {
       const snapshotKind = typeof snapshot.kind === 'string' ? snapshot.kind.trim() : '';
       const baseName = params.transport.extractToolNameFromId?.(callId)
+        ?? snapshot.providerToolName
         ?? (snapshotKind && !isGenericToolCallIdentity(snapshotKind) ? snapshotKind : currentName);
       return params.transport.determineToolName?.(
         baseName,

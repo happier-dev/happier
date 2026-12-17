@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { applyEnvValues } from "@/testkit/env";
-import { initDbPglite, shutdownDbPglite } from "./prisma";
+import { db, initDbPglite, shutdownDbPglite } from "./prisma";
 import { acquirePgliteDirLock } from "./locks/pgliteLock";
 
 const createdDirs: string[] = [];
@@ -74,6 +74,20 @@ describe("storage/prisma initDbPglite", () => {
 
         await expect(initDbPglite()).resolves.toBeUndefined();
         await expect(shutdownDbPglite()).resolves.toBeUndefined();
+    }, 30_000);
+
+    it("keeps serving queries after a statement larger than one socket chunk", async () => {
+        const root = await createHarnessDir();
+        applyEnvValues({ HAPPY_SERVER_LIGHT_DATA_DIR: root });
+        await initDbPglite();
+
+        // Loopback delivers at most ~64KB per read, so this wire message always spans several chunks.
+        const payload = "x".repeat(1_000_000);
+        const rows = await db.$queryRawUnsafe<Array<{ length: number }>>("select length($1::text)::int as length", payload);
+        expect(rows).toEqual([{ length: payload.length }]);
+
+        const after = await db.$queryRawUnsafe<Array<{ ok: number }>>("select 1::int as ok");
+        expect(after).toEqual([{ ok: 1 }]);
     }, 30_000);
 
     it("accepts HAPPIER_ prefixed light data dir env var", async () => {

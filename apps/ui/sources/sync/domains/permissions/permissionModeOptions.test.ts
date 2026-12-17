@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setPreferredLanguageFromSettings } from '@/text';
 import type { PermissionMode } from './permissionTypes';
 import type { Metadata } from '../state/storageTypes';
 
@@ -10,6 +11,9 @@ import {
 } from './permissionModeOptions';
 
 describe('permissionModeOptions', () => {
+    beforeEach(() => setPreferredLanguageFromSettings('en'));
+    afterEach(() => setPreferredLanguageFromSettings(null));
+
     it('exposes canonical intents in option lists', () => {
         const claude = getPermissionModeOptionsForAgentType('claude').map((o) => o.value);
         expect(claude).toContain('safe-yolo');
@@ -61,6 +65,26 @@ describe('permissionModeOptions', () => {
         expect(getPermissionModeBadgeLabelForAgentType('claude', 'safe-yolo' as PermissionMode)).not.toBe('');
         expect(getPermissionModeBadgeLabelForAgentType('codex', 'read-only' as PermissionMode)).not.toBe('');
         expect(getPermissionModeBadgeLabelForAgentType('gemini', 'safe-yolo' as PermissionMode)).not.toBe('');
+    });
+
+    it('labels Goose approval policies consistently in the picker and session badge', () => {
+        const options = getPermissionModeOptionsForAgentType('goose');
+        const manual = options.find((option) => option.value === 'read-only');
+        expect(manual?.label).toBe('Ask for approval');
+        expect(manual?.description).toContain('tool rules');
+        expect(getPermissionModeBadgeLabelForAgentType('goose', 'read-only')).toBe(manual?.label);
+
+        const smart = options.find((option) => option.value === 'safe-yolo');
+        expect(smart?.label).toBe('Smart approval');
+        expect(getPermissionModeBadgeLabelForAgentType('goose', 'safe-yolo')).toBe(smart?.label);
+    });
+
+    it.each(['devin', 'fx', 'agy', 'kimi'] as const)('labels the %s approval preset as asking for approval', (agentType) => {
+        expect(getPermissionModeOptionsForAgentType(agentType).find((option) => option.value === 'read-only')?.label).toBe('Ask for approval');
+    });
+
+    it('keeps the read-only label for CodeBuddy native deny mode', () => {
+        expect(getPermissionModeOptionsForAgentType('codebuddy').find((option) => option.value === 'read-only')?.label).toBe(getPermissionModeOptionsForAgentType('codex').find((option) => option.value === 'read-only')?.label);
     });
 
     it('maps legacy plan badge to the read-only badge', () => {

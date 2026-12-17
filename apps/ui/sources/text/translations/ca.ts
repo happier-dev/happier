@@ -4629,6 +4629,7 @@ export const ca: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -6739,6 +6740,7 @@ deps: {
         browseNoSearchResults: "Cap sessió coincideix encara amb aquesta cerca.",
         browseLoadMore: "Carrega més sessions",
         browseFailedToLoad: "No s'han pogut carregar les sessions del proveïdor.",
+        browseRequiresDaemonUpgrade: "Actualitza Happier en aquesta màquina per explorar les sessions del proveïdor.",
         browseLinkFailed: "No s'ha pogut enllaçar la sessió del proveïdor seleccionada.",
         deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `Més accions per a ${title}`,
         deleteCandidateConfirmTitle: "Vols suprimir la sessió del proveïdor?",
@@ -6814,8 +6816,10 @@ deps: {
         fxSessionIdCopied: "ID de la sessió de FX copiat al porta-retalls",
         droidSessionId: "ID de la sessió de Factory Droid",
         codebuddySessionId: "ID de la sessió de CodeBuddy",
+        gooseSessionId: "ID de la sessió de goose",
         droidSessionIdCopied: "ID de la sessió de Factory Droid copiat al porta-retalls",
         codebuddySessionIdCopied: "ID de la sessió de CodeBuddy copiat al porta-retalls",
+        gooseSessionIdCopied: "ID de la sessió de goose copiat al porta-retalls",
         customAcpSessionId: 'ID de la sessió d’ACP personalitzat',
         grokSessionId: "ID de la sessió de Grok",
         grokSessionIdCopied: "ID de la sessió de Grok copiat al porta-retalls",
@@ -7026,8 +7030,19 @@ deps: {
         },
         permissionMode: {
             title: 'MODE DE PERMISOS',
+            approvalPresets: {
+                manualApproval: {
+                    label: "Demana aprovació",
+                    description: "L’agent demana permís abans de fer servir les eines que requereixen aprovació. Les seves pròpies regles continuen vigents.",
+                },
+                smartApproval: {
+                    label: "Aprovació intel·ligent",
+                    description: "L’agent avalua quins usos d’eines necessiten aprovació. Les seves pròpies regles continuen vigents.",
+                },
+            },
             effectiveLabel: ({ label }: { label: string }) => `Efectiu: ${label}`,
             nativeModeOverrides: ({ mode }: { mode: string }) => `El mode de l’agent ${mode} té prioritat sobre aquest permís. Esborra la selecció de Mode per utilitzar el permís.`,
+            planModeGuidance: "Fes servir el control separat «Mode» per canviar a Plan quan el proveïdor l’ofereixi.",
             agentDefaultPermissions: ({ agent }: { agent: string }) => `El mode per defect utilitza la configuració d’aprovació de ${agent}.`,
             default: 'Per defecte',
             readOnly: 'Només lectura',
@@ -7060,6 +7075,7 @@ deps: {
             fx: "FX",
             droid: "Factory Droid",
             codebuddy: "CodeBuddy",
+            goose: "goose",
         customAcp: 'ACP personalitzat',
             pi: 'Pi',
             copilot: 'Copilot',
@@ -11165,6 +11181,7 @@ settingsSession: {
             fxSubtitleExperimental: "CLI de FX (experimental)",
             droidSubtitleExperimental: "CLI de Factory Droid (experimental)",
             codebuddySubtitleExperimental: "CLI de CodeBuddy Code (experimental)",
+            gooseSubtitleExperimental: "CLI de goose (experimental)",
             customAcpSubtitleExperimental: 'CLI d’ACP personalitzat (experimental)',
             grokSubtitleExperimental: "CLI de Grok Build (experimental)",
             piSubtitleExperimental: 'CLI de Pi (experimental)',

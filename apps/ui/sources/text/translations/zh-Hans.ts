@@ -4721,6 +4721,7 @@ export const zhHans: TranslationStructure = {
             fx: { title: "FX" },
             droid: { title: "Factory Droid" },
             codebuddy: { title: "CodeBuddy" },
+            goose: { title: "goose" },
             grok: {
                 title: "Grok Build"
             },
@@ -6900,6 +6901,7 @@ export const zhHans: TranslationStructure = {
         browseNoSearchResults: "当前没有会话匹配此搜索。",
     browseLoadMore: "加载更多会话",
     browseFailedToLoad: "加载提供方会话失败。",
+    browseRequiresDaemonUpgrade: "请更新此设备上的 Happier 以浏览提供方会话。",
     browseLinkFailed: "关联所选提供方会话失败。",
     deleteCandidateActionsAccessibilityLabel: ({ title }: { title: string }) => `${title} 的更多操作`,
     deleteCandidateConfirmTitle: "删除提供方会话？",
@@ -6975,8 +6977,10 @@ export const zhHans: TranslationStructure = {
     fxSessionIdCopied: "FX 会话 ID 已复制到剪贴板",
     droidSessionId: "Factory Droid 会话 ID",
     codebuddySessionId: "CodeBuddy 会话 ID",
+    gooseSessionId: "goose 会话 ID",
     droidSessionIdCopied: "Factory Droid 会话 ID 已复制到剪贴板",
     codebuddySessionIdCopied: "CodeBuddy 会话 ID 已复制到剪贴板",
+    gooseSessionIdCopied: "goose 会话 ID 已复制到剪贴板",
     customAcpSessionId: "自定义 ACP 会话 ID",
     grokSessionId: "Grok 会话 ID",
     grokSessionIdCopied: "Grok 会话 ID 已复制到剪贴板",
@@ -7206,8 +7210,19 @@ export const zhHans: TranslationStructure = {
     },
     permissionMode: {
       title: "权限模式",
+      approvalPresets: {
+        manualApproval: {
+          label: "请求批准",
+          description: "需要批准时，代理会在调用工具前询问。代理自身的工具规则仍然适用。",
+        },
+        smartApproval: {
+          label: "智能批准",
+          description: "代理会判断哪些工具调用需要批准。代理自身的工具规则仍然适用。",
+        },
+      },
       effectiveLabel: ({ label }: { label: string }) => `生效：${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `智能体模式 ${mode} 优先于此权限设置。清除模式覆盖后即可使用权限设置。`,
+      planModeGuidance: "如果提供商支持规划模式，请使用单独的“模式”控件切换。",
       agentDefaultPermissions: ({ agent }: { agent: string }) => `默认模式使用 ${agent} 的审批设置。`,
       default: "默认",
       readOnly: "只读",
@@ -7240,6 +7255,7 @@ export const zhHans: TranslationStructure = {
       fx: "FX",
       droid: "Factory Droid",
       codebuddy: "CodeBuddy",
+      goose: "goose",
       customAcp: "Custom ACP",
       pi: "Pi",
       copilot: "Copilot",
@@ -11528,6 +11544,7 @@ settingsSession: {
       fxSubtitleExperimental: "FX 命令行（实验）",
       droidSubtitleExperimental: "Factory Droid 命令行（实验）",
       codebuddySubtitleExperimental: "CodeBuddy Code 命令行（实验）",
+      gooseSubtitleExperimental: "goose 命令行（实验）",
       customAcpSubtitleExperimental: "自定义 ACP 命令行（实验）",
       grokSubtitleExperimental: "Grok Build 命令行（实验）",
       piSubtitleExperimental: "Pi 命令行（实验）",
