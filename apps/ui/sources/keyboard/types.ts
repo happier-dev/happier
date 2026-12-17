@@ -1,5 +1,5 @@
 import type { TranslationKeyNoParams } from '@/text';
-import type { ActionTitleKey } from '@/text/actionTitles';
+import type { ActionTitleKey } from '@/text/translations/actionTitleKeys';
 import type { DerivedKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import type { SESSION_ACTION_METADATA } from '@happier-dev/protocol/sessions/actions/sessionActionMetadata';
 import type { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
