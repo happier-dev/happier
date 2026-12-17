@@ -2045,6 +2045,7 @@ Declaration: `dist/index.d.ts`
 - value `usePluginHostReadiness` from `dist/index.d.ts`
 - value `usePluginResource` from `dist/index.d.ts`
 - value `usePluginSurfaceActivity` from `dist/index.d.ts`
+- value `usePluginSurfaceVisible` from `dist/index.d.ts`
 - value `usePluginTheme` from `dist/index.d.ts`
 - value `usePluginTranslation` from `dist/index.d.ts`
 - value `usePluginUiDataClient` from `dist/index.d.ts`
@@ -4297,6 +4298,7 @@ Declaration: `dist/hostApi/index.d.ts`
 - value `usePluginHostReadiness` from `dist/hostApi/index.d.ts`
 - value `usePluginResource` from `dist/hostApi/index.d.ts`
 - value `usePluginSurfaceActivity` from `dist/hostApi/index.d.ts`
+- value `usePluginSurfaceVisible` from `dist/hostApi/index.d.ts`
 - value `usePluginUiEphemeralSharedScope` from `dist/hostApi/index.d.ts`
 - value `useProjectRepositoryCatalogChanges` from `dist/hostApi/index.d.ts`
 - value `usePublishCurrentUiContext` from `dist/hostApi/index.d.ts`

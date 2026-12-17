@@ -20,7 +20,7 @@ type ConditionalReadResult = Readonly<{ validator?: string } & (
 export async function withGithubReadCadence<T>(
   client: GithubApiClientV1,
   nowMs: number,
-  demand: GithubReadDemand,
+  demand: GithubReadDemand | undefined,
   read: (client: GithubApiClientV1, refreshAfterMs: (result?: ConditionalReadResult) => number | undefined) => Promise<T>,
 ): Promise<T> {
   let firstRequest: Parameters<GithubApiClientV1['request']>[0] | undefined;
@@ -41,7 +41,8 @@ export async function withGithubReadCadence<T>(
       return response;
     },
   };
-  const complete = beginGithubConditionalRead(client, cadenceClient, demand);
+  // Some reads can share the timing policy without a conditional representation.
+  const complete = demand === undefined ? undefined : beginGithubConditionalRead(client, cadenceClient, demand);
   const result = await read(cadenceClient, (readResult) => {
     if (!acquired) return undefined;
     if (readResult !== undefined && firstRequest !== undefined) {
@@ -60,7 +61,7 @@ export async function withGithubReadCadence<T>(
     }
     return providerDelayMs ?? 60_000;
   });
-  complete();
+  complete?.();
   return result;
 }
 

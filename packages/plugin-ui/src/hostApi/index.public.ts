@@ -45,6 +45,7 @@ export { resolveCollectionShownFields } from '../components/collectionColumnChoi
 export {
   usePluginHostApi,
   usePluginSurfaceActivity,
+  usePluginSurfaceVisible,
   usePluginUiEphemeralSharedScope,
 } from './context.js';
 export {

@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { HappierUiAnimationActivityProviderInternal } from '../environment/context.js';
+import { HappierUiAnimationActivityProviderInternal, useHappierUiAnimationActivityInternal } from '../environment/context.js';
 
 import {
   createPluginUiHostApiResourceClient,
@@ -193,6 +193,11 @@ export function usePluginSurfaceActivity(): Readonly<{ active: boolean }> {
     throw new Error('PluginHostApiProvider is required before reading plugin surface activity.');
   }
   return useMemo(() => Object.freeze({ active: context.surfaceActive ?? false }), [context.surfaceActive]);
+}
+
+/** Whether this mounted surface is visible in the host and enclosing presentation. */
+export function usePluginSurfaceVisible(): boolean {
+  return useHappierUiAnimationActivityInternal();
 }
 
 /**

@@ -218,7 +218,7 @@ import {
 import {
   GithubDetailChecksFromOverview,
   GithubDetailResourcesProvider,
-  useGithubChecksDemanded,
+  useGithubChecksDemand,
   useGithubChangedFiles,
   useGithubChecks,
   useGithubFeedbackComments,
@@ -2964,8 +2964,6 @@ function ChecksPanel({
   signal: AbortSignal;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const controller = useGithubChecks();
-  const checks: GithubReadStateV1<GithubChecksViewV1> = controller.state;
   // The run a check opened (lab a8); Back returns to the checks, which re-render from the retained read.
   const [drill, setDrill] = React.useState<GithubCheckActionsTargetV1 | null>(null);
   if (drill !== null) {
@@ -2979,6 +2977,22 @@ function ChecksPanel({
     );
   }
 
+  return <ChecksRollup locale={locale} nowMs={nowMs} signal={signal} onOpenRun={setDrill} />;
+}
+
+function ChecksRollup({
+  locale,
+  nowMs,
+  signal,
+  onOpenRun,
+}: Readonly<{
+  locale: string;
+  nowMs: number;
+  signal: AbortSignal;
+  onOpenRun: (target: GithubCheckActionsTargetV1) => void;
+}>): React.ReactElement {
+  const controller = useGithubChecks(true);
+  const checks: GithubReadStateV1<GithubChecksViewV1> = controller.state;
   if (checks.kind === 'loading') {
     return <LoadingState title="Reading the checks from GitHub" titleKey="plugins.github.ui.readingChecks" />;
   }
@@ -2993,15 +3007,25 @@ function ChecksPanel({
     );
   }
   return (
-    <ChecksBody
-      view={checks.value}
-      locale={locale}
-      nowMs={nowMs}
-      pending={controller.pending}
-      onRefresh={controller.refresh}
-      onOpenRun={setDrill}
-      signal={signal}
-    />
+    <Stack gap="small">
+      {controller.failure === null ? null : (
+        <GithubReadFailure
+          title="The checks could not be refreshed"
+          titleKey="plugins.github.ui.checksUnavailable"
+          failures={[controller.failure]}
+          refresh={controller.refresh}
+        />
+      )}
+      <ChecksBody
+        view={checks.value}
+        locale={locale}
+        nowMs={nowMs}
+        pending={controller.pending}
+        onRefresh={controller.refresh}
+        onOpenRun={onOpenRun}
+        signal={signal}
+      />
+    </Stack>
   );
 }
 
@@ -4588,7 +4612,7 @@ function GithubDetailBody({
   const readWhenActive = input.panel === 'overview' || publishesPrimaryWrite
     || (kindId === 'pull-request' && (input.panel === 'files' || (input.panel === undefined && selected === 'files')));
   // A shown checks consumer reads the checks this Overview read states.
-  const checksDemanded = useGithubChecksDemanded();
+  const checksDemand = useGithubChecksDemand();
   const propertiesDemanded = kindId === 'pull-request' && input.panel === 'actions';
   const entryIdentity = `${input.observation.entryRef.kindId}:${input.observation.entryRef.collisionScope}:${input.observation.entryRef.entryId}`;
   const [propertyChoicesDemandedFor, setPropertyChoicesDemandedFor] = React.useState<string | null>(null);
@@ -4596,7 +4620,8 @@ function GithubDetailBody({
   const demandPropertyChoices = React.useCallback(() => {
     setPropertyChoicesDemandedFor(entryIdentity);
   }, [entryIdentity]);
-  const overview = useGithubOverview(input, { readWhenActive: readWhenActive || checksDemanded || propertiesDemanded,
+  const overview = useGithubOverview(input, { readWhenActive: readWhenActive || checksDemand.read || propertiesDemanded,
+    refreshRunningChecks: checksDemand.refresh,
     includePropertyChoices: propertiesDemanded && propertyChoicesDemanded, activity, initialOverview: openingDetail?.overview });
   const capabilities = useGithubCapabilities(input, activity, kindId === 'pull-request' && (readWhenActive || propertiesDemanded) ? overview : undefined,
     openingDetail?.capabilities);

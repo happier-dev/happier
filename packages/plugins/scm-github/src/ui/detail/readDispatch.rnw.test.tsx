@@ -279,6 +279,282 @@ async function mountRegisteredFiles(
   return { detail, transport, producerResults, release, readSignals };
 }
 
+describe('mounted GitHub Checks refresh', () => {
+  const openingHead = GITHUB_PULL_REQUEST_RESPONSE.head.sha;
+  const nextHead = 'e'.repeat(40);
+
+  async function mountChecks(pollInterval?: string) {
+    const scope = createTriageEphemeralSharedScopeFixture();
+    let head = openingHead;
+    let inProgress = true;
+    let rateLimited = false;
+    let refuseNextHead = false;
+    let body = 'Initial pull request description.';
+    let foreground = true;
+    const transport = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/pulls/1284')) {
+        if (head === nextHead && refuseNextHead) {
+          return { status: 429, headers: { 'retry-after': '90', 'x-github-request-id': 'next-head-429' }, body: { message: 'Rate limited' } };
+        }
+        return { status: 200, body: {
+          ...GITHUB_PULL_REQUEST_RESPONSE, body, head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: head },
+        } };
+      }
+      if (path.endsWith('/actions/runs/81/attempts/2')) return { status: 200, body: {
+        id: 81, run_attempt: 2, run_number: 8, workflow_id: 12, head_sha: head, head_branch: 'topic',
+        status: 'completed', conclusion: 'success', event: 'pull_request', path: '.github/workflows/ci.yml',
+        display_title: 'CI run for this check', repository: { id: 4210, full_name: 'octo-org/example-app' },
+        head_repository: { id: 4210, full_name: 'octo-org/example-app' }, actor: { login: 'octo' },
+        html_url: 'https://github.com/octo-org/example-app/actions/runs/81',
+      } };
+      if (path.endsWith('/actions/runs/81/attempts/2/jobs')) return { status: 200, body: { total_count: 0, jobs: [] } };
+      if (path !== '/graphql') return undefined;
+      const { query } = readRecordedJsonBody(request) as { query: string };
+      if (!query.includes('query Checks')) {
+        const empty = { nodes: [], pageInfo: { hasPreviousPage: false, hasNextPage: false } };
+        return { status: 200, body: { data: { repository: {
+          databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID),
+          pullRequest: { comments: empty, reviewThreads: empty, reviews: empty, reviewRequests: empty },
+        } } } };
+      }
+      if (rateLimited) return { status: 429, headers: {
+        'retry-after': '90', 'x-github-request-id': 'checks-429',
+      }, body: { message: 'Rate limited' } };
+      const node = {
+        __typename: 'CheckRun', id: `check-${head}`, name: head === openingHead ? 'First build' : 'Next build',
+        status: inProgress ? 'IN_PROGRESS' : 'COMPLETED', conclusion: inProgress ? null : 'SUCCESS',
+        isRequired: true, startedAt: '2026-08-31T10:00:00Z', detailsUrl: null, title: null, summary: null, text: null,
+        databaseId: 123, checkSuite: {
+          createdAt: '2026-08-31T10:00:00Z', app: { slug: 'github-actions' }, commit: { oid: head },
+          repository: { nameWithOwner: 'octo-org/example-app' }, workflowRun: { databaseId: 81, runAttempt: 2 },
+        },
+      };
+      return { status: 200, headers: pollInterval === undefined ? {} : { 'x-poll-interval': pollInterval }, body: { data: { repository: {
+        databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID),
+        pullRequest: { id: GITHUB_PULL_REQUEST_RESPONSE.node_id, headRefOid: head,
+          commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: {
+            nodes: [node], pageInfo: { hasNextPage: false, endCursor: null },
+          } } } }] },
+        },
+      } } } };
+    } });
+    const plugin = await createPluginTestkit({
+      manifest: PLUGIN_MANIFEST,
+      module: { activate, activateAccount },
+      services: { http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts },
+    });
+    plugins.push(plugin);
+    function launch(panel: 'checks' | 'activity' | 'overview') {
+      const input = launchInput();
+      return { ...input, panel, observation: { ...input.observation, snapshot: { ...input.observation.snapshot,
+        reviewRevision: { headSha: head, baseSha: GITHUB_PULL_REQUEST_RESPONSE.base.sha, nativeRevision: head },
+      } } } as const;
+    }
+    let overviewSettled: (() => void) | undefined;
+    function expectOverview() {
+      return new Promise<void>(resolve => { overviewSettled = resolve; });
+    }
+    const opened = expectOverview();
+    let detail!: PluginUiTestkit;
+    await act(async () => {
+      detail = await createPluginUiTestkit({
+        identity: { instanceId: 'live-github-checks', mountNonce: 'live-github-checks' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: context => {
+          const entry = renderSurface(context);
+          // Physical host boundary: PluginSurfaceHost passes this fact to the same entry provider.
+          if (!React.isValidElement<{ presentationActive: boolean }>(entry)) throw new Error('Expected the surface entry');
+          return React.cloneElement(entry, { presentationActive: foreground });
+        },
+        launchInput: launch('checks'),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope }),
+        handlers: { watchResource: async () => ({}), executeAction: async ({ action, input, signal }) => {
+          if (typeof action === 'string') return invokeSourcePanelFixtureAction(scope, action, input, detail.context, signal);
+          if (action.pluginId !== GITHUB_PLUGIN_ID || input === undefined) throw new Error('Expected a registered GitHub read');
+          try {
+            return await plugin.invokeAction(action.localId, input, { surface: 'ui', signal });
+          } finally {
+            if (action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+              const complete = overviewSettled;
+              overviewSettled = undefined;
+              complete?.();
+            }
+          }
+        } },
+      });
+    });
+    mounted.push(detail);
+    const readCounts = () => ({
+      overview: transport.requests.filter(request => new URL(request.url).pathname.endsWith('/pulls/1284')).length,
+      checks: transport.requests.filter(request => new URL(request.url).pathname === '/graphql'
+        && (readRecordedJsonBody(request) as { query: string }).query.includes('query Checks')).length,
+    });
+    await act(async () => { await opened; });
+    expect(document.body.textContent).toContain('1 running');
+    expect(readCounts()).toEqual({ overview: 1, checks: 1 });
+    return {
+      readCounts,
+      detail,
+      replaceDescription: (description: string) => { body = description; },
+      refuseOpeningNextHead: () => { refuseNextHead = true; },
+      runReadCount: () => transport.requests.filter(request =>
+        new URL(request.url).pathname.endsWith('/actions/runs/81/attempts/2')).length,
+      finishCheck: () => { inProgress = false; },
+      reopenWithNextHead: async () => {
+        head = nextHead;
+        inProgress = true;
+        const openedNewHead = expectOverview();
+        await act(async () => { await detail.updateLaunchInput(launch('checks')); });
+        await act(async () => { await openedNewHead; });
+      },
+      rateLimit: (limited: boolean) => { rateLimited = limited; },
+      show: async (panel: 'checks' | 'activity' | 'overview') => act(async () => { await detail.updateLaunchInput(launch(panel)); }),
+      setForeground: async (visible: boolean) => {
+        foreground = visible;
+        await act(async () => { await detail.updateLaunchInput(launch('checks')); });
+      },
+      close: async () => {
+        mounted.splice(mounted.indexOf(detail), 1);
+        await act(async () => { await detail.dispose(); });
+      },
+    };
+  }
+
+  async function advance(ms: number): Promise<void> {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  }
+
+  it('updates a running check at the same head and stops reading after it passes', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks();
+      await checks.setForeground(false);
+      checks.finishCheck();
+      await advance(120_000);
+      expect(document.body.textContent).toContain('1 running');
+      expect(checks.readCounts()).toEqual({ overview: 1, checks: 1 });
+      await checks.setForeground(true);
+      await advance(59_999);
+      expect(checks.readCounts()).toEqual({ overview: 1, checks: 1 });
+      await advance(1);
+      expect(checks.readCounts(), 'same-head deadline must refresh Overview once').toEqual({ overview: 2, checks: 2 });
+      expect(document.body.textContent).toContain('1 passed on the latest commit');
+      await advance(180_000);
+      expect(checks.readCounts()).toEqual({ overview: 2, checks: 2 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stops when hidden or closed and reads only the new head when the Checks tab returns', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks('120');
+      await checks.show('activity');
+      expect(checks.readCounts(), 'Activity can reuse the retained Overview').toEqual({ overview: 1, checks: 1 });
+      await advance(120_000);
+      expect(checks.readCounts(), 'Activity must not continue the Checks panel refresh').toEqual({ overview: 1, checks: 1 });
+
+      await checks.reopenWithNextHead();
+      expect(document.body.textContent).toContain('Next build');
+      expect(document.body.textContent).not.toContain('First build');
+      expect(checks.readCounts()).toEqual({ overview: 2, checks: 2 });
+
+      await advance(119_999);
+      expect(checks.readCounts()).toEqual({ overview: 2, checks: 2 });
+      await advance(1);
+      expect(checks.readCounts(), 'new-head provider deadline must refresh Overview once').toEqual({ overview: 3, checks: 3 });
+      expect(document.body.textContent).toContain('1 running');
+      await checks.close();
+      await advance(120_000);
+      expect(checks.readCounts()).toEqual({ overview: 3, checks: 3 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('suspends rollup reads during Actions drilldown and resumes after Back', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks();
+      const row = await checks.detail.getByRole('button', { name: 'First build' });
+      await act(async () => { await checks.detail.press(row); });
+      const back = await checks.detail.getByRole('button', { name: 'Checks' });
+      expect(checks.runReadCount(), 'the real Actions attempt opened').toBe(1);
+      await advance(60_000);
+      expect(checks.readCounts(), 'the Actions drilldown does not keep PR rollup demand').toEqual({ overview: 1, checks: 1 });
+      await act(async () => { await checks.detail.press(back); });
+      checks.finishCheck();
+      await advance(60_000);
+      expect(checks.readCounts(), 'Back makes the PR rollup eligible again').toEqual({ overview: 2, checks: 2 });
+      expect(document.body.textContent).toContain('1 passed on the latest commit');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps head A checks out of a refused opening read for head B', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks();
+      checks.refuseOpeningNextHead();
+      await checks.reopenWithNextHead();
+      expect(document.body.textContent, 'head B cannot show the checks from head A').not.toContain('First build');
+      const details = await checks.detail.getByRole('button', { name: 'Details' });
+      await act(async () => { await checks.detail.press(details); });
+      expect(document.body.textContent).toContain('github_rate_limited');
+      expect(document.body.textContent).toContain('GitHub request ID: next-head-429');
+      expect(checks.readCounts(), 'the opening Overview starts one REST read and one parallel rollup read per head')
+        .toEqual({ overview: 2, checks: 2 });
+      await advance(180_000);
+      expect(checks.readCounts(), 'head B has no known running checks to schedule').toEqual({ overview: 2, checks: 2 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows a Checks refusal beside retained same-head results', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks();
+      checks.rateLimit(true);
+      await advance(60_000);
+      expect(document.body.textContent).toContain('First build');
+      const details = await checks.detail.queryByRole('button', { name: 'Details' });
+      expect(details, 'a retained Checks result must expose the typed rate-limit details').toBeDefined();
+      await act(async () => { await checks.detail.press(details!); });
+      expect(document.body.textContent).toContain('github_rate_limited');
+      expect(document.body.textContent).toContain('GitHub request ID: checks-429');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps fresh PR content when only the same-head rollup is rate limited', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks();
+      checks.replaceDescription('Description saved before the limited rollup.');
+      checks.rateLimit(true);
+      await advance(60_000);
+      expect(document.body.textContent).toContain('First build');
+      await checks.show('overview');
+      expect(document.body.textContent, 'a Checks-only refusal must preserve fresh native PR content')
+        .toContain('Description saved before the limited rollup.');
+      expect(checks.readCounts()).toEqual({ overview: 2, checks: 2 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('defers visible retries to the GitHub rate-limit deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks();
+      checks.rateLimit(true);
+      await advance(60_000);
+      expect(checks.readCounts(), 'first Overview refresh must reach GitHub and see the rate limit').toEqual({ overview: 2, checks: 2 });
+      checks.rateLimit(false);
+      checks.finishCheck();
+      await advance(89_999);
+      expect(checks.readCounts()).toEqual({ overview: 2, checks: 2 });
+      await advance(1);
+      expect(document.body.textContent).toContain('1 passed on the latest commit');
+      expect(checks.readCounts()).toEqual({ overview: 3, checks: 3 });
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe('registered GitHub detail read dispatch', () => {
   it.each([
     ['status', 'github_forbidden'],

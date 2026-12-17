@@ -9798,6 +9798,14 @@ outage; missing targets and failed reads do not imply pending. A retained select
 source also stays pending while its Home's live Machine census is loading; a
 failed or signed-out census is settled. Selection does not prove execution readiness.
 
+In unreleased 0.3, the Plugin UI `usePluginSurfaceVisible()` hook reads the
+host's existing foreground and enclosing presentation fact. A mounted GitHub
+Checks view uses this fact while its Overview refreshes an observed running
+rollup. The same Overview settles the read, retains its last answer during
+GitHub rate limiting, and stops its timer when the view is hidden or the
+rollup settles. This hook has no effect on mount or Action authority, and
+changes no serialized host contract.
+
 The host-private UI union also carries each known, enabled and trusted Account
 installation's establishing Machine target before its first runtime description
 or contribution supply arrives. Administration consumes that fact for the exact

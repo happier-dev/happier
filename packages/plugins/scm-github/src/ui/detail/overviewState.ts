@@ -23,7 +23,18 @@ export function settleGithubOverviewReadV1(previous: GithubOverviewReadStateV1, 
   const prior = previous.value?.kindId === 'pull-request' ? previous.value.pullRequestStatus : undefined;
   const head = value.pullRequestStatus.branch?.headRevision;
   const baseline = head !== undefined && head === prior?.branch?.headRevision ? prior ?? null : null;
-  const reconciled = reconcileTriagePullRequestStatusV1(baseline, value.pullRequestStatus);
-  return { value: { ...value, pullRequestStatus: reconciled.value }, checkedAtMs: reconciled.checkedAtMs,
+  const checkFailure = value.pullRequestStatus.checks?.failure;
+  const retainedChecks = baseline?.refreshAfterMs !== undefined && checkFailure?.class === 'rateLimit'
+    && previous.value?.kindId === 'pull-request' ? previous.value.checks : undefined;
+  const status = retainedChecks !== undefined && baseline?.refreshAfterMs !== undefined && checkFailure !== undefined
+    ? {
+      ...value.pullRequestStatus,
+      checks: baseline.checks === null ? value.pullRequestStatus.checks : { ...baseline.checks, failure: checkFailure },
+      refreshAfterMs: baseline.refreshAfterMs,
+    }
+    : value.pullRequestStatus;
+  const reconciled = reconcileTriagePullRequestStatusV1(baseline, status);
+  return { value: { ...value, ...(retainedChecks === undefined ? {} : { checks: retainedChecks }),
+    pullRequestStatus: reconciled.value }, checkedAtMs: reconciled.checkedAtMs,
     refreshing: false, failure: null };
 }

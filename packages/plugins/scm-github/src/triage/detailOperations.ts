@@ -10,6 +10,7 @@ import {
   TriagePullRequestStatusResultV1Schema,
   type TriagePullRequestStatusResultV1,
   type TriagePullRequestStatusV1,
+  type TriageEntryStateV1,
   type TriageSourceFailureV1,
   type TriageConfiguredSourceCredentialInstanceV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -347,7 +348,7 @@ async function resolveOverlappedPullRequestChecks(
   }
 }
 
-/** One explicit exact entity reread; the launched observation remains the initial view. */
+/** One exact entity read. A running PR rollup carries the cadence for its mounted reader. */
 export async function readGithubOverview(
   input: unknown,
   context: GithubTriageInvocationContext,
@@ -374,16 +375,19 @@ export async function readGithubOverview(
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
 
-  const dependencies = Object.freeze({
-    client: admitted.client,
+  const readDependencies = (client: typeof admitted.client) => Object.freeze({
+    client,
     now: Date.now,
     signal: admitted.signal,
-    repositories: createGithubRepositoryReader({ client: admitted.client, now: Date.now }),
+    repositories: createGithubRepositoryReader({ client, now: Date.now }),
   });
-  if (admitted.kindId === 'pull-request') {
+  // The GraphQL rollup is a fresh read. Reuse its response hints without adding REST witness requests.
+  if (admitted.kindId === 'pull-request') return withGithubReadCadence(admitted.client, Date.now(), undefined, async (client, refreshAfterMs) => {
+    const pullRequest = { ...admitted, client };
+    const dependencies = readDependencies(client);
     const propertyChoicesRead = request.includePropertyChoices === true
       ? readGithubPropertyChoices({ route: admitted.route,
-        repositoryId: readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope) }, admitted.client)
+        repositoryId: readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope) }, client)
       : undefined;
     propertyChoicesRead?.catch(() => undefined);
     const pullRequestRead = readGithubPullRequest(
@@ -392,7 +396,7 @@ export async function readGithubOverview(
       dependencies.repositories,
       dependencies,
     );
-    const prefetchedChecks = startPrefetchedPullRequestChecks(admitted, {
+    const prefetchedChecks = startPrefetchedPullRequestChecks(pullRequest, {
       includeStatus: true,
       includeOutput: true,
     });
@@ -465,9 +469,15 @@ export async function readGithubOverview(
     // One fitting walk measures the real outer response, including its exact
     // Markdown. Its required subset still comes from provider-labelled rows.
     const [acquired, propertyChoices] = await Promise.all([
-      readGithubPullRequestStatusEvidenceForAdmittedEntry(admitted, read, {
+      readGithubPullRequestStatusEvidenceForAdmittedEntry(pullRequest, read, {
         instance: request.instance,
         includeBranchRules: request.includeBranchRules === true, includeCheckOutput: true, projectEnvelope: projectOverview,
+        readRefreshAfterMs: (_state, checks) => {
+          const running = checks !== null && (checks.runningCount === null
+            ? checks.observations.some(row => readGithubCheckOutcomeV1(row) === 'pending')
+            : checks.runningCount > 0);
+          return running ? refreshAfterMs() : undefined;
+        },
         prefetchedChecks,
       }),
       propertyChoicesRead,
@@ -475,8 +485,9 @@ export async function readGithubOverview(
     if (acquired.status.kind === 'unavailable') return acquired.status;
     const result = projectOverview(acquired.status, acquired.capabilities, acquired.surface);
     return propertyChoices === undefined ? result : fitGithubPropertyChoices(result, propertyChoices);
-  }
+  });
 
+  const dependencies = readDependencies(admitted.client);
   const read = await readGithubIssue(
     admitted.localRef,
     admitted.route,
@@ -1158,7 +1169,7 @@ export async function readGithubPullRequestStatus(
   if (!admitted.ok) return unavailable(admitted.failure);
   return withGithubReadCadence(admitted.client, Date.now(), 'pullRequestStatus', (client, readRefreshAfterMs) =>
     readGithubPullRequestStatusForAdmittedEntry({ ...admitted, client }, undefined, {
-      instance: request.instance, readRefreshAfterMs,
+      instance: request.instance, readRefreshAfterMs: state => state.presentation === 'active' ? readRefreshAfterMs() : undefined,
     }));
 }
 
@@ -1238,7 +1249,7 @@ type GithubPullRequestStatusReadOptionsV1 = Readonly<{ instance?: TriageConfigur
   includeBranchRules?: boolean;
   /** The Overview's checks view needs each check's own output; status-only reads do not. */
   includeCheckOutput?: boolean;
-  readRefreshAfterMs?: () => number | undefined;
+  readRefreshAfterMs?: (state: TriageEntryStateV1, checks: GithubChecksSurface | null) => number | undefined;
   projectEnvelope?: (status: TriagePullRequestStatusV1, capabilities?: Extract<GithubCapabilitiesResultV1, { kind: 'capabilities' }>,
     surface?: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null) => unknown;
   /** Checks read already started in parallel with `readGithubPullRequest` by the caller. */
@@ -1475,7 +1486,7 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   const threadRows = fixSnapshot.threads.rows;
   const observedAtMs = Date.now();
   const entryState = read.observation.snapshot.state;
-  const refreshAfterMs = entryState.presentation === 'active' ? options.readRefreshAfterMs?.() : undefined;
+  const refreshAfterMs = options.readRefreshAfterMs?.(entryState, surface);
   const overview = read.overview;
   const headRevision = read.facts.headRevision ?? undefined;
   const repositoryKey = buildGithubRepositoryKey(admitted.route);

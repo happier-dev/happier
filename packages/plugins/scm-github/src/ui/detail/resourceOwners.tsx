@@ -34,17 +34,19 @@ import {
  * Checks are not a separate read: the Overview's canonical pull-request read already
  * acquires the head's whole check rollup, so `GithubDetailChecksFromOverview` serves
  * every checks consumer from that one answer; a shown checks consumer is Overview read
- * demand (`useGithubChecksDemanded`), so the Overview owner reads once when it must.
+ * demand (`useGithubChecksDemand`), so the Overview owner reads once when it must.
  *
  * Demand, not mount, starts a read: a reader is active only while some consumer
  * that needs it is inside its own active tab interval, so a resource no visible
  * panel uses is never requested. Leaving cancels in-flight work; the settled
  * answer stays for the detail's lifetime and is replaced only by a real change
  * signal: an explicit refresh, a new head revision (checks, files) or GitHub's
- * own update time for the entry (timeline, feedback). There is no timer.
+ * own update time for the entry (timeline, feedback). While the Checks rollup
+ * is mounted and checks are running, the same Overview reader also follows
+ * GitHub's refresh cadence.
  */
 
-type GithubDetailResourceIdV1 = 'checks' | 'files' | 'timeline' | 'comments' | 'threads' | 'reviews' | 'requests';
+type GithubDetailResourceIdV1 = 'checks' | 'checksRollup' | 'files' | 'timeline' | 'comments' | 'threads' | 'reviews' | 'requests';
 
 type GithubReviewDecisionV1 = 'approved' | 'changes-requested' | 'review-required' | null;
 type GithubFeedbackConnectionControllerV1<TRow> = GithubPagedControllerV1<TRow> & Readonly<{
@@ -64,7 +66,7 @@ const FeedbackContext = React.createContext<Readonly<{
 }> | null>(null);
 
 type Demand = Readonly<Record<GithubDetailResourceIdV1, number>>;
-const NO_DEMAND: Demand = Object.freeze({ checks: 0, files: 0, timeline: 0, comments: 0, threads: 0, reviews: 0, requests: 0 });
+const NO_DEMAND: Demand = Object.freeze({ checks: 0, checksRollup: 0, files: 0, timeline: 0, comments: 0, threads: 0, reviews: 0, requests: 0 });
 
 function useDemandedActivity(detail: GithubReaderActivityV1, demanded: boolean): GithubReaderActivityV1 {
   const active = detail.active && demanded;
@@ -154,8 +156,10 @@ export function GithubDetailResourcesProvider({ input, activity, children }: Rea
 const CHECKS_NOT_READ: TriageSourceFailureV1 = Object.freeze({ class: 'unknown', code: 'github_checks_unavailable' });
 
 /** True while some checks consumer is inside its active tab interval: Overview read demand. */
-export function useGithubChecksDemanded(): boolean {
-  return (React.useContext(DemandStateContext)?.checks ?? 0) > 0;
+export function useGithubChecksDemand(): Readonly<{ read: boolean; refresh: boolean }> {
+  const demand = React.useContext(DemandStateContext);
+  const refresh = (demand?.checksRollup ?? 0) > 0;
+  return { read: refresh || (demand?.checks ?? 0) > 0, refresh };
 }
 
 /**
@@ -175,7 +179,7 @@ export function GithubDetailChecksFromOverview({ overview, children }: Readonly<
         : pullRequest !== null && !refreshing
           ? { kind: 'unavailable', failure: pullRequest.pullRequestStatus?.checks?.failure ?? CHECKS_NOT_READ }
           : { kind: 'loading' },
-    failure: view === null ? null : failure,
+    failure: view === null ? null : failure ?? pullRequest?.pullRequestStatus?.checks?.failure ?? null,
     pending: refreshing,
     overviewFailure: view === null && failure !== null && !refreshing,
     refresh: () => { void refresh(); },
@@ -195,8 +199,8 @@ function required<T>(value: T | null, name: string): T {
   return value;
 }
 
-export function useGithubChecks(): GithubChecksControllerV1 {
-  useResourceDemand('checks');
+export function useGithubChecks(rollup = false): GithubChecksControllerV1 {
+  useResourceDemand(rollup ? 'checksRollup' : 'checks');
   return required(React.useContext(ChecksContext), 'GitHub checks');
 }
 

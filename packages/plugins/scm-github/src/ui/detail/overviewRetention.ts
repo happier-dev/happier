@@ -38,7 +38,9 @@ export function useGithubOverviewRetention(key: string, initial?: SettledOvervie
         settle(next) {
           // The shared exact-target value is the baseline, including choices
           // acquired by a sibling before this reader mounted or became active.
-          const previous = settled?.state ?? next.state;
+          const previous = settled?.head === next.head && settled !== null
+            ? settled.state
+            : { value: null, checkedAtMs: null, refreshing: false, failure: null };
           const state = next.state.failure !== null || next.state.value === null
             ? { ...previous, refreshing: false, failure: next.state.failure }
             : settleGithubOverviewReadV1(previous, next.state.value);

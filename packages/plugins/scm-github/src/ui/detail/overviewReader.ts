@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useExecutePluginAction, useTabPanelActivity } from '@happier-dev/plugin-ui';
+import { useExecutePluginAction, usePluginSurfaceVisible, useTabPanelActivity } from '@happier-dev/plugin-ui';
 import { useTriageDetailRequest } from '@happier-dev/triage-sources/ui';
 import type { TriageDetailSurfaceInputV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
@@ -32,8 +32,8 @@ export type GithubOverviewControllerV1 = Readonly<{
  *
  * By default no effect invokes it: the launch observation is useful immediately
  * and only pressing Refresh spends a provider call. The story rail (`readWhenActive`)
- * has no Refresh control, so it reads once when it becomes active and again only
- * when the aggregate supplies a fresh native observation. A completed membership
+ * acquires a new native observation once. An active checks consumer can keep that
+ * same read current until the provider's checks settle. A completed membership
  * write need not change GitHub's timestamp or head. The host's presentation scope retains a
  * settled Overview across entry mounts; active-interval cancellation and pending
  * work remain with the mounted reader.
@@ -41,7 +41,7 @@ export type GithubOverviewControllerV1 = Readonly<{
 export function useGithubOverview(
   input: TriageDetailSurfaceInputV1,
   options: Readonly<{ readWhenActive?: boolean; includePropertyChoices?: boolean; activity?: ReturnType<typeof useTabPanelActivity>;
-    initialOverview?: GithubOverviewResultV1 }> = {},
+    initialOverview?: GithubOverviewResultV1; refreshRunningChecks?: boolean }> = {},
 ): GithubOverviewControllerV1 {
   const action = useMemo(() => ({
     pluginId: GITHUB_PLUGIN_ID,
@@ -53,6 +53,8 @@ export function useGithubOverview(
   const routingToken = useGithubRoutingToken(input);
   const tabActivity = useTabPanelActivity();
   const { active, activeSignal } = options.activity ?? tabActivity;
+  const surfaceVisible = usePluginSurfaceVisible();
+  const refreshRunningChecks = options.refreshRunningChecks === true && active && surfaceVisible;
   const includePropertyChoices = options.includePropertyChoices === true;
   const head = input.observation.snapshot.reviewRevision?.headSha;
   // The existing native get completion publishes this observation. Its read
@@ -87,6 +89,7 @@ export function useGithubOverview(
   const readNow = useRef(visibleState);
   readNow.current = visibleState;
   const readLifetime = useRef<Readonly<{ scope: typeof scope; activeSignal: AbortSignal; signal: AbortSignal }> | null>(null);
+  const checksLifetime = useRef<AbortSignal | null>(null);
   const readFor = useRef<{ scope: typeof scope; signal: AbortSignal; revision: string; settled: boolean; propertyChoices: boolean } | null>(null);
 
   useEffect(() => {
@@ -103,6 +106,16 @@ export function useGithubOverview(
       controller.abort();
     };
   }, [active, activeSignal, scope]);
+
+  useEffect(() => {
+    if (!refreshRunningChecks) return undefined;
+    const controller = new AbortController();
+    checksLifetime.current = controller.signal;
+    return () => {
+      checksLifetime.current = null;
+      controller.abort();
+    };
+  }, [refreshRunningChecks, revision, scope]);
 
   useEffect(() => {
     if (active) return undefined;
@@ -125,7 +138,7 @@ export function useGithubOverview(
     setState(settled.state);
   }, [active, activeSignal, head, revision, scope, settled, visibleState.refreshing]);
 
-  const refresh = useCallback(async (includeBranchRules = false): Promise<boolean> => {
+  const refreshOverview = useCallback(async (includeBranchRules: boolean, checksSignal?: AbortSignal): Promise<boolean> => {
     if (!active || activeSignal.aborted || retained === null || scopeNow.current !== scope || readNow.current.refreshing) return false;
     const lifetime = readLifetime.current;
     if (lifetime === null || lifetime.scope !== scope || lifetime.activeSignal !== activeSignal || lifetime.signal.aborted) return false;
@@ -142,13 +155,23 @@ export function useGithubOverview(
       }));
       return false;
     }
-    setState((current) => Object.freeze({ ...current, refreshing: true }));
+    const signal = checksSignal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, checksSignal]);
+    if (signal.aborted) return false;
+    const pending = Object.freeze({ ...readNow.current, refreshing: true });
+    readNow.current = pending;
+    setState(pending);
     const execution = await execute(
       { v: 1, instance, localRef, routingToken, ...(includeBranchRules ? { includeBranchRules: true } : {}),
         ...(includePropertyChoices ? { includePropertyChoices: true } : {}) },
-      { signal: lifetime.signal },
+      { signal },
     );
     if (lifetime.signal.aborted || scopeNow.current !== scope) return false;
+    if (signal.aborted) {
+      const stopped = Object.freeze({ ...pending, refreshing: false });
+      if (readNow.current === pending) readNow.current = stopped;
+      setState(current => current === pending ? stopped : current);
+      return false;
+    }
     if (execution.status !== 'success') {
       settle(Object.freeze({
         ...readNow.current,
@@ -185,7 +208,8 @@ export function useGithubOverview(
     }
     return false;
   }, [active, activeSignal, execute, head, includePropertyChoices, instance, localRef, retained, revision, routingToken, scope]);
-  const readRequirements = useCallback(() => refresh(true), [refresh]);
+  const refresh = useCallback(() => refreshOverview(false), [refreshOverview]);
+  const readRequirements = useCallback(() => refreshOverview(true), [refreshOverview]);
 
   const readWhenActive = options.readWhenActive === true;
   useEffect(() => {
@@ -199,6 +223,22 @@ export function useGithubOverview(
     readFor.current = acquisition;
     void refresh().then(() => { if (!signal.aborted) acquisition.settled = true; });
   }, [active, activeSignal, includePropertyChoices, readWhenActive, refresh, retained, revision, scope, visibleState.refreshing]);
+
+  useEffect(() => {
+    const signal = checksLifetime.current;
+    if (!refreshRunningChecks || !signal || signal.aborted || visibleState.refreshing
+      || !settled || settled.head !== head || settled.revision !== revision) return undefined;
+    const value = settled.state.value;
+    const hint = value?.kindId === 'pull-request' ? value.pullRequestStatus?.refreshAfterMs : undefined;
+    if (hint === undefined) return undefined;
+    const checksFailure = value?.kindId === 'pull-request' ? value.pullRequestStatus?.checks?.failure : undefined;
+    const failure = settled.state.failure ?? checksFailure ?? null;
+    const retryNotBeforeMs = failure?.retryNotBeforeMs;
+    if (failure !== null && (failure.class !== 'rateLimit' || retryNotBeforeMs === undefined)) return undefined;
+    const delay = retryNotBeforeMs === undefined ? hint : Math.max(0, retryNotBeforeMs - Date.now());
+    const timer = setTimeout(() => { void refreshOverview(false, signal); }, delay);
+    return () => clearTimeout(timer);
+  }, [head, refreshOverview, refreshRunningChecks, revision, settled, visibleState.refreshing]);
 
   return useMemo(() => ({ ...visibleState,
     ...(retention.kind === 'unavailable' ? { refreshing: false, failure: retention.failure } : {}),
