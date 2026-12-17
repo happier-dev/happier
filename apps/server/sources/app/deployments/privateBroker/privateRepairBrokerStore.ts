@@ -221,25 +221,25 @@ export async function connectPrivateRepairBrokerStore(pool: Pool) {
             [input.bindingId, input.credentialRevision]);
             return activated.rowCount === 1;
         },
-        async beginWithdrawal(input: Readonly<{ bindingId: string; keyRemovalCheckId: string }>): Promise<Readonly<{
+        async beginWithdrawal(input: Readonly<{ bindingId: string; credentialRevision: number; keyRemovalCheckId: string }>): Promise<Readonly<{
             binding: PrivateRepairBrokerStoredBinding;
             began: boolean;
         }> | undefined> {
             const { rows } = await pool.query<BindingRow>(`UPDATE broker_repair_binding
                 SET withdrawn = true, cleanup_result = '{"kind":"pending"}'::jsonb, cleanup_check_id = $2
-                WHERE binding_id = $1 AND NOT withdrawn
-                RETURNING ${bindingColumns}`, [input.bindingId, input.keyRemovalCheckId]);
+                WHERE binding_id = $1 AND credential_revision = $3 AND NOT withdrawn
+                RETURNING ${bindingColumns}`, [input.bindingId, input.keyRemovalCheckId, input.credentialRevision]);
             if (rows[0]) return { binding: fromBindingRow(rows[0]), began: true };
             // A fresh owner-signed retry replaces only a still-pending check. A
             // delayed receipt for the prior check then cannot settle this binding.
             const retried = await pool.query<BindingRow>(`UPDATE broker_repair_binding
                 SET cleanup_check_id = $2
-                WHERE binding_id = $1 AND withdrawn AND cleanup_result ->> 'kind' = 'pending'
+                WHERE binding_id = $1 AND credential_revision = $3 AND withdrawn AND cleanup_result ->> 'kind' = 'pending'
                     AND cleanup_check_id IS DISTINCT FROM $2
-                RETURNING ${bindingColumns}`, [input.bindingId, input.keyRemovalCheckId]);
+                RETURNING ${bindingColumns}`, [input.bindingId, input.keyRemovalCheckId, input.credentialRevision]);
             if (retried.rows[0]) return { binding: fromBindingRow(retried.rows[0]), began: false };
             const binding = await read(input.bindingId);
-            return binding ? { binding, began: false } : undefined;
+            return binding?.credentialRevision === input.credentialRevision ? { binding, began: false } : undefined;
         },
         async setCleanupResult(input: Readonly<{
             bindingId: string;

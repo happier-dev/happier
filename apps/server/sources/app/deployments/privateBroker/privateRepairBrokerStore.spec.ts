@@ -108,12 +108,34 @@ describe('private repair broker occurrence store', () => {
             .resolves.toEqual({ kind: 'uncertain' });
 
         const keyRemovalCheckId = randomUUID();
-        await store.beginWithdrawal({ bindingId, keyRemovalCheckId });
+        await store.beginWithdrawal({ bindingId, credentialRevision: 1, keyRemovalCheckId });
         await store.setCleanupResult({ bindingId, keyRemovalCheckId, result: { kind: 'removed' } });
         await expect(store.enroll(binding({ bindingId, credentialRevision: 2,
             hostKey: 'ssh-ed25519 Zml4dHVyZS1yb3RhdGVkLWhvc3Qta2V5' }))).resolves.toBe('rotated');
         await expect(store.consume({ bindingId, credentialRevision: 1, occurrenceStartDate: '2026-12-18', operationId: randomUUID(), digest: 'old-pin' }))
             .resolves.toEqual({ kind: 'unavailable' });
+    });
+
+    it('refuses a delayed withdrawal after rotation and preserves the current removal check', async () => {
+        const store = await createStore();
+        const bindingId = randomUUID();
+        const staleWithdrawal = { bindingId, credentialRevision: 1, keyRemovalCheckId: randomUUID() };
+        await store.pin(binding({ bindingId }));
+        await store.beginWithdrawal(staleWithdrawal);
+        await store.setCleanupResult({ bindingId, keyRemovalCheckId: staleWithdrawal.keyRemovalCheckId,
+            result: { kind: 'removed' } });
+        await expect(store.enroll(binding({ bindingId, credentialRevision: 2 }))).resolves.toBe('rotated');
+        await expect(store.activate({ bindingId, credentialRevision: 2 })).resolves.toBe(true);
+
+        await expect(store.beginWithdrawal(staleWithdrawal)).resolves.toBeUndefined();
+        await expect(store.consume({ bindingId, credentialRevision: 2, occurrenceStartDate: '2026-12-18',
+            operationId: randomUUID(), digest: 'current-pin' })).resolves.toMatchObject({ kind: 'consumed' });
+
+        const currentWithdrawal = { bindingId, credentialRevision: 2, keyRemovalCheckId: randomUUID() };
+        await expect(store.beginWithdrawal(currentWithdrawal)).resolves.toMatchObject({ began: true });
+        await expect(store.beginWithdrawal(staleWithdrawal)).resolves.toBeUndefined();
+        await expect(store.read(bindingId)).resolves.toMatchObject({ credentialRevision: 2,
+            cleanupCheckId: currentWithdrawal.keyRemovalCheckId, cleanupResult: { kind: 'pending' } });
     });
 
     it('never overwrites a possibly installed repair key until owner withdrawal has a signed removal result', async () => {
@@ -137,7 +159,7 @@ describe('private repair broker occurrence store', () => {
         });
 
         const keyRemovalCheckId = randomUUID();
-        await store.beginWithdrawal({ bindingId, keyRemovalCheckId });
+        await store.beginWithdrawal({ bindingId, credentialRevision: 1, keyRemovalCheckId });
         await expect(store.enroll(replacement)).resolves.toBe('conflict');
         await store.setCleanupResult({ bindingId, keyRemovalCheckId, result: { kind: 'removed' } });
         await expect(store.read(bindingId)).resolves.toMatchObject({
@@ -170,7 +192,7 @@ describe('private repair broker occurrence store', () => {
             occurrenceStartDate, operationId: randomUUID(), digest: 'first-occurrence' });
         expect(first).toMatchObject({ kind: 'consumed' });
         const keyRemovalCheckId = randomUUID();
-        await store.beginWithdrawal({ bindingId, keyRemovalCheckId });
+        await store.beginWithdrawal({ bindingId, credentialRevision: 1, keyRemovalCheckId });
         await store.setCleanupResult({ bindingId, keyRemovalCheckId, result: { kind: 'removed' } });
         await expect(store.enroll(binding({ bindingId, credentialRevision: 2,
             hostKey: 'ssh-ed25519 Zml4dHVyZS1yb3RhdGVkLWhvc3Qta2V5' }))).resolves.toBe('rotated');
@@ -189,13 +211,13 @@ describe('private repair broker occurrence store', () => {
 
         await expect(store.activate({ bindingId, credentialRevision: 1 })).resolves.toBe(true);
         const keyRemovalCheckId = randomUUID();
-        const withdrawn = await store.beginWithdrawal({ bindingId, keyRemovalCheckId });
+        const withdrawn = await store.beginWithdrawal({ bindingId, credentialRevision: 1, keyRemovalCheckId });
         expect(withdrawn).toMatchObject({ began: true, binding: {
             withdrawn: true, cleanupResult: { kind: 'pending' }, cleanupCheckId: keyRemovalCheckId,
         } });
         await expect(store.consume({ bindingId, credentialRevision: 1, occurrenceStartDate: '2026-12-11',
             operationId: randomUUID(), digest: 'after-withdrawal' })).resolves.toEqual({ kind: 'unavailable' });
-        await expect(store.beginWithdrawal({ bindingId, keyRemovalCheckId })).resolves.toMatchObject({ began: false,
+        await expect(store.beginWithdrawal({ bindingId, credentialRevision: 1, keyRemovalCheckId })).resolves.toMatchObject({ began: false,
             binding: { withdrawn: true, cleanupResult: { kind: 'pending' } } });
     });
 
@@ -210,7 +232,7 @@ describe('private repair broker occurrence store', () => {
             operationId, digest: 'in-flight-before-withdrawal' });
         expect(consumed).toMatchObject({ kind: 'consumed' });
         await store.settle({ bindingId, occurrenceStartDate, result: { ok: true, path: 'daemon_reboot' } });
-        await store.beginWithdrawal({ bindingId, keyRemovalCheckId: randomUUID() });
+        await store.beginWithdrawal({ bindingId, credentialRevision: 1, keyRemovalCheckId: randomUUID() });
 
         await expect(store.pin(binding({ bindingId: randomUUID() }))).resolves.toBe('conflict');
         await expect(store.consume({ bindingId, credentialRevision: 1, occurrenceStartDate,
@@ -226,8 +248,8 @@ describe('private repair broker occurrence store', () => {
         const currentCheckId = randomUUID();
         await store.pin(binding({ bindingId }));
 
-        await store.beginWithdrawal({ bindingId, keyRemovalCheckId: firstCheckId });
-        await store.beginWithdrawal({ bindingId, keyRemovalCheckId: currentCheckId });
+        await store.beginWithdrawal({ bindingId, credentialRevision: 1, keyRemovalCheckId: firstCheckId });
+        await store.beginWithdrawal({ bindingId, credentialRevision: 1, keyRemovalCheckId: currentCheckId });
 
         await expect(store.setCleanupResult({ bindingId, keyRemovalCheckId: firstCheckId,
             result: { kind: 'removed', receipt: { from: 'stale-check' } } })).resolves.toBeUndefined();

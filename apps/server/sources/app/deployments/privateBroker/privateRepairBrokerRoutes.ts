@@ -339,7 +339,7 @@ export function registerPrivateRepairBrokerRoutes(app: FastifyInstance, settings
         }
         try {
             const changed = await settings.store.beginWithdrawal({ bindingId: binding.bindingId,
-                keyRemovalCheckId: scope.operationId });
+                credentialRevision: scope.credentialRevision, keyRemovalCheckId: scope.operationId });
             if (!changed) return reply.code(403).send(brokerUnavailable());
             const controller = new AbortController();
             const abort = () => controller.abort();
