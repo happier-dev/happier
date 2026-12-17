@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { createWorkspaceSyncHandoffAdapter, materializeWorkspaceSyncForOpen, type PrepareWorkspaceSyncHandoffInput } from './workspaceSyncHandoffAdapter';
+import { createWorkspaceSyncHandoffAdapter, materializeWorkspaceSyncForOpen, type PrepareWorkspaceSyncHandoffInput, type WorkspaceSyncPrivateWorkspaceResolution } from './workspaceSyncHandoffAdapter';
 import { createWorkspaceSyncRelationshipOwner, WorkspaceSyncPreparationRefusal } from './workspaceSyncRelationshipOwner';
 import { WorkspaceSyncController } from './workspaceSyncController';
 import { createWorkspaceSyncMutagenAdapter } from './workspaceSyncMutagenAdapter';
@@ -15,6 +15,54 @@ import { deriveWorkspaceSyncEndpointId, type MutagenControlCommandV1, type Mutag
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 
 describe('native Workspace Sync handoff', () => {
+  it('resolves SOURCE rows only in their retained operation and refuses missing rows in that Account', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'workspace-sync-source-scope-'));
+    const controller = new WorkspaceSyncController({
+      adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef: () => null, send: async () => {
+        throw new Error('Resolving captured rows must not start the native process');
+      } }), lifecycle: { start: async () => undefined, stop: async () => undefined },
+      localMachineId: 'controller', localServerId: 'home', resolveWorkspaceRef: () => null,
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(directory, 'locks') }),
+    });
+    const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller, bootstrap: async () => {
+      throw new Error('Resolving captured rows must not bootstrap a checkout');
+    } });
+    const resolveSource: (workspaceRefId: string, serverId: string, operationId?: string) =>
+      WorkspaceSyncPrivateWorkspaceResolution = adapter.resolvePrivateWorkspaceRef!;
+    const source = { id: 'same-row', serverId: 'home', machineId: 'controller', rootPath: join(directory, 'source'), createdAtMs: 1 };
+    const other = { ...source, rootPath: join(directory, 'other-account') };
+    const otherOnly = { ...other, id: 'other-account-only' };
+    for (const [operationId, accountId, workspace] of [['source-copy', 'source-owner', source],
+      ['other-copy', 'other-owner', other]] as const) {
+      const workspaceRefs = accountId === 'other-owner' ? [workspace, otherOnly] : [workspace];
+      const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs, relationships: [],
+        organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 1, scopeKey: accountId });
+      adapter.retainPrivateExecution!({ input: { operationId, action: { kind: 'none' }, sourceMachineId: 'controller',
+        sourceRootPath: workspace.rootPath, targetMachineId: 'controller', targetRootPath: workspace.rootPath }, execution: {
+        credentials: { token: accountId, encryption: null }, accountRowsCustody: { serverId: 'home', accountId,
+          serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true }, getSnapshot: () => snapshot,
+        assertTransferCurrent: async () => undefined, release: async () => undefined,
+      } });
+    }
+    try {
+      expect(resolveSource('same-row', 'home')).toEqual({ kind: 'unavailable' });
+      expect(resolveSource('same-row', 'home', 'source-copy')).toEqual({ kind: 'resolved', workspace: source });
+      expect(resolveSource('same-row', 'home', 'other-copy')).toEqual({ kind: 'resolved', workspace: other });
+      expect(resolveSource('missing-row', 'home', 'source-copy')).toEqual({ kind: 'unavailable' });
+      expect(resolveSource('other-account-only', 'home', 'source-copy')).toEqual({ kind: 'unavailable' });
+      expect(resolveSource('other-account-only', 'home', 'other-copy')).toEqual({ kind: 'resolved', workspace: otherOnly });
+      expect(resolveSource('same-row', 'home', 'unknown-operation')).toEqual({ kind: 'unowned' });
+      await adapter.bindPrivateExecutionRelationship!('source-copy', 'retained-link');
+      expect(resolveSource('same-row', 'home', 'retained-link')).toEqual({ kind: 'resolved', workspace: source });
+      await adapter.bindPrivateExecutionRelationship!('other-copy', 'retained-link');
+      expect(resolveSource('same-row', 'home', 'retained-link')).toEqual({ kind: 'unavailable' });
+      expect(resolveSource('other-account-only', 'home', 'retained-link')).toEqual({ kind: 'unavailable' });
+    } finally {
+      await adapter.releaseAllPrivateExecutions!();
+      await controller.shutdown();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
   it('preserves the link refusal when releasing the retained private execution also fails', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'workspace-sync-refused-release-'));
     const sourceRootPath = join(directory, 'source');
@@ -112,7 +160,9 @@ describe('native Workspace Sync handoff', () => {
       localMachineId: 'controller', localServerId: 'home', resolveWorkspaceRef: () => null,
       rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(directory, 'locks') }),
     });
-    const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller });
+    const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller, bootstrap: async () => {
+      throw new Error('Resolving retained Workspace identity must not bootstrap a checkout');
+    } });
     const workspace = { v: 2 as const, kind: 'managed' as const, id: 'native', serverId: 'home', managedId: 'guest',
       controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/same/root', createdAtMs: 1 };
     const retain = (operationId: string, ref: typeof workspace) => {

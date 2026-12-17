@@ -176,7 +176,7 @@ export interface WorkspaceSyncHandoffAdapter {
   bindPrivateExecutionRelationship?(operationId: string, relationshipId: string, settledPhase?: 'relationship'): Promise<void>;
   resolvePrivateExecution?(input: Readonly<{ operationId?: string; relationshipId?: string }>): RetainedWorkspaceSyncPrivateExecution | null;
   listPrivateExecutions?(): readonly RetainedWorkspaceSyncPrivateExecution[];
-  resolvePrivateWorkspaceRef?(workspaceRefId: string, serverId: string): WorkspaceSyncPrivateWorkspaceResolution;
+  resolvePrivateWorkspaceRef?(workspaceRefId: string, serverId: string, operationId?: string): WorkspaceSyncPrivateWorkspaceResolution;
   releasePrivateExecution?(operationId: string): Promise<void>;
   releaseAllPrivateExecutions?(): Promise<void>;
   resolvePreparedCopyTarget?(operationId: string, workspaceRefId: string): WorkspaceRefV1 | null;
@@ -362,7 +362,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       registry.bindRelationship(operationId, relationshipId, settledPhase),
     resolvePrivateExecution: request => registry.resolve(request),
     listPrivateExecutions: () => registry.list(),
-    resolvePrivateWorkspaceRef: (workspaceRefId, serverId) => registry.resolveWorkspaceRef(workspaceRefId, serverId),
+    resolvePrivateWorkspaceRef: registry.resolveWorkspaceRef,
     releasePrivateExecution: operationId => registry.release(operationId),
     releaseAllPrivateExecutions: () => registry.releaseAll(),
     resolvePreparedManagedCopySource(operationId, workspaceRefId) {

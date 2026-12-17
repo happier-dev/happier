@@ -2387,7 +2387,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     resolveWorkspaceRef: async (workspaceRefId, copyOperationId) => {
       const copySource = copyOperationId ? runtime?.handoffAdapter.resolvePreparedManagedCopySource?.(copyOperationId, workspaceRefId) : null;
       if (copySource) return copySource.workspace;
-      const privateResolution = executionRegistry()?.resolveWorkspaceRef(workspaceRefId, semanticServerId);
+      const privateResolution = executionRegistry()?.resolveWorkspaceRef(workspaceRefId, semanticServerId, copyOperationId);
       const ref = (copyOperationId ? runtime?.handoffAdapter.resolvePreparedCopyTarget?.(copyOperationId, workspaceRefId) : null)
         ?? (privateResolution && privateResolution.kind !== 'unowned'
           ? privateResolution.kind === 'resolved' ? privateResolution.workspace : null

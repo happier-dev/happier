@@ -52,7 +52,7 @@ export interface WorkspaceSyncExecutionRegistry {
   bindRelationship(operationId: string, relationshipId: string, settledPhase?: 'relationship'): Promise<void>;
   resolve(request: Readonly<{ operationId?: string; relationshipId?: string }>): RetainedWorkspaceSyncPrivateExecution | null;
   list(): readonly RetainedWorkspaceSyncPrivateExecution[];
-  resolveWorkspaceRef(workspaceRefId: string, serverId: string): WorkspaceSyncPrivateWorkspaceResolution;
+  resolveWorkspaceRef(workspaceRefId: string, serverId: string, operationId?: string): WorkspaceSyncPrivateWorkspaceResolution;
   release(operationId: string): Promise<void>;
   releaseAll(): Promise<void>;
 }
@@ -190,19 +190,35 @@ export function createWorkspaceSyncExecutionRegistry(): WorkspaceSyncExecutionRe
       return withBinder(entry);
     },
     list: () => [...byOperationId.values()].map(withBinder),
-    resolveWorkspaceRef(workspaceRefId, serverId) {
+    resolveWorkspaceRef(workspaceRefId, serverId, operationId) {
+      const operation = operationId === undefined ? undefined : byOperationId.get(operationId);
+      const relationshipOperations = operationId === undefined || operation ? undefined : byRelationshipId.get(operationId);
+      if (operationId !== undefined && !operation && !relationshipOperations) return { kind: 'unowned' };
+
+      const captures = operation ? [operation]
+        : relationshipOperations ? Array.from(relationshipOperations, id => byOperationId.get(id))
+          : byOperationId.values();
       const endpoints = new Set<string>();
       const unique: WorkspaceRefV1[] = [];
-      for (const { execution } of byOperationId.values()) {
+      let relationshipAccountId: string | undefined;
+      for (const capture of captures) {
+        if (!capture) continue;
+        const { execution } = capture;
+        const { accountId } = execution.accountRowsCustody;
+        if (relationshipOperations) {
+          // A relationship id shared by conflicting captures proves no single Account custody.
+          if (relationshipAccountId !== undefined && relationshipAccountId !== accountId) return { kind: 'unavailable' };
+          relationshipAccountId = accountId;
+        }
         for (const workspace of execution.getSnapshot?.()?.workspaceRefs ?? []) {
           if (workspace.id !== workspaceRefId) continue;
-          const key = JSON.stringify([execution.accountRowsCustody.accountId, workspace.serverId, workspace.id, workspace.machineId, workspace.rootPath]);
+          const key = JSON.stringify([accountId, workspaceAddressFromRefV2(workspace)]);
           if (endpoints.has(key)) continue;
           endpoints.add(key);
           unique.push(workspace);
         }
       }
-      if (!unique.length) return { kind: 'unowned' };
+      if (!unique.length) return { kind: operationId === undefined ? 'unowned' : 'unavailable' };
       const workspace: WorkspaceRefV1 | null = resolveWorkspaceRefById(unique, workspaceRefId, serverId);
       return workspace ? { kind: 'resolved', workspace } : { kind: 'unavailable' };
     },
