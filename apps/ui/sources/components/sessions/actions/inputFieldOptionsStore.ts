@@ -22,6 +22,10 @@ export type InputFieldOptionsState = Readonly<Pick<PublicActionResultById['actio
     requiredDraftPath?: string;
     machineRecipeDetails?: PublicActionResultById['action.options.resolve']['machineRecipeDetails'];
 }>;
+export function readInputOptionsDependencyPath(state: InputFieldOptionsState | undefined): string | undefined {
+    return state?.status === 'failed' ? state.requiredDraftPath : undefined;
+}
+
 export const EMPTY_INPUT_OPTIONS: readonly ActionFieldOption[] = Object.freeze([]);
 export const INPUT_OPTIONS_LOADING: InputFieldOptionsState = Object.freeze({ options: EMPTY_INPUT_OPTIONS, status: 'loading' });
 export type InputOptionsRead = Readonly<{

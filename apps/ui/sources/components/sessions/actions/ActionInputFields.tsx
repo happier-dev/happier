@@ -39,7 +39,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import type { InputFieldOptionsState } from './inputFieldOptionsStore';
+import { readInputOptionsDependencyPath, type InputFieldOptionsState } from './inputFieldOptionsStore';
 import { ActionInputOptionsNotice } from './ActionInputOptionsNotice';
 import { t } from '@/text';
 import type { ResolveSessionActionFieldOptions } from './sessionActionFieldOptions';
@@ -214,8 +214,8 @@ export function ActionInputFields(props: Readonly<{
                 const inputTypePluginId = field.inputType && 'pluginId' in field.inputType ? field.inputType.pluginId : undefined;
                 // Choices that read another field's answer wait for it: the field stays closed and says what to choose
                 // first, rather than reporting the owner's dependency refusal as a failed read.
-                const waitsOn = optionState?.status === 'failed' && optionState.errorCode === 'missing_option_dependency'
-                    ? props.fields.find(candidate => candidate.path === optionState.requiredDraftPath) : undefined;
+                const dependencyPath = readInputOptionsDependencyPath(optionState);
+                const waitsOn = dependencyPath === undefined ? undefined : props.fields.find(candidate => candidate.path === dependencyPath);
                 const waitsOnHost = props.resolveFieldWaitsOn?.(field);
                 const waitsOnLabel = typeof waitsOnHost === 'string' ? waitsOnHost
                     : waitsOnHost === undefined && waitsOn ? (typeof waitsOn.title === 'string' ? waitsOn.title : waitsOn.path) : undefined;

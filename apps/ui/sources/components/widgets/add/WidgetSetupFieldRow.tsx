@@ -80,7 +80,8 @@ export function WidgetSetupFieldRow(props: Readonly<{
     /** Pinnable values from the one options resolver (static or dynamic). */
     options: readonly WidgetSetupValue[];
     /** The choices read's state; a failure is said once for the whole form (`WidgetSetupOptionsNotice`). */
-    optionsStatus: 'loading' | 'ready' | 'failed';
+    optionsStatus: 'loading' | 'ready' | 'failed' | undefined;
+    waitingReading?: string;
     choiceFooterAction?: React.ComponentProps<typeof HappierInputField<JsonValue>>['choiceFooterAction'];
     /** A primitive value currently pinned (text, number, boolean) for the plain controls. */
     plainValue: JsonValue | undefined;
@@ -319,11 +320,12 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
     // control, anything else one compact choice field); the row only places them: beside the title when
     // there is room, and multi-line text beneath it.
     // A value the choices cannot name (a period) is read from the row's own label.
-    const valueLabel = row.kind === 'pinned' ? row.label : row.kind === 'invalid' ? row.label ?? undefined : undefined;
+    const valueLabel = props.waitingReading ?? (row.kind === 'pinned' ? row.label : row.kind === 'invalid' ? row.label ?? undefined : undefined);
     const stacked = props.phone || presentation.kind === 'structured' || (presentation.kind === 'text' && presentation.multiline);
     // A source that settled with nothing to offer and nothing chosen: no choice field that cannot succeed, but what is
     // missing and, where the source names one, the place to make the first choice (DESIGN-1118-B M6).
-    if (inherited === undefined && field.optionsSourceId !== undefined && isNothingToChoose({ field, optionsStatus: props.optionsStatus,
+    if (inherited === undefined && field.optionsSourceId !== undefined && props.optionsStatus !== undefined
+        && isNothingToChoose({ field, optionsStatus: props.optionsStatus,
         optionCount: choicesOptions.length, hasNextPage: props.choiceFooterAction !== undefined,
         value, follows: binding.kind === 'group' || binding.kind === 'page' })) {
         return <NothingToChooseRow title={field.prompt ?? field.title} optionsSourceId={field.optionsSourceId}
@@ -379,7 +381,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
                     controlRef={registerControl}
                     {...(accessibilityReading === undefined ? {} : { accessibilityReading })}
                     optionsStatus={props.optionsStatus}
-                    disabled={props.disabled === true}
+                    disabled={props.disabled === true || props.waitingReading !== undefined}
                     isEqual={sameStrictJsonValue}
                     keyForOption={(_option, index) => String(index)}
                     controlTestID={`${props.testID}.input`}

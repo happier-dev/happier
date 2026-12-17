@@ -36,7 +36,7 @@ vi.mock('socket.io-client', async importOriginal =>
 // Only network transports are replaced: Account admission, the catalog, executor,
 // draft binding and options demand all remain real.
 const discovery = vi.hoisted(() => ({ requests: [] as PublicActionInputById['action.options.resolve'][], wait: null as (() => Promise<void>) | null,
-    unrelatedMachine: false, fail: false }));
+    unrelatedMachine: false, fail: false, requirePeriodForResult: false }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: async (args: { method: string; machineId?: string; payload: unknown }) => {
         if (args.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)
@@ -79,11 +79,16 @@ beforeEach(async () => {
     homes.answer(serverId, '/v1/account/profile', { body: profile });
     const external = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://setup-home.test', serverIdentityId,
         accountId: 'me', machineId: 'machine_1', actionId: 'action.options.resolve', tokenEpoch: 0,
+        failure: result => result === 'result-needs-period' ? { errorCode: 'missing_option_dependency',
+            error: 'Result options require a Period', details: { requiredDraftPath: 'period' } } : null,
         execute: async payload => {
             const input = (await import('@happier-dev/protocol/actions')).PUBLIC_ACTION_INPUT_SCHEMAS['action.options.resolve'].parse(payload);
             discovery.requests.push(input);
             await discovery.wait?.();
             if (discovery.fail) throw new Error('options read failed');
+            if (discovery.requirePeriodForResult && input.fieldPath === 'result' && input.draftInput?.period === undefined) {
+                return 'result-needs-period';
+            }
             const selected = input.consumer?.kind === 'widget' ? input.consumer.selectedSession?.sessionId : undefined;
             return { actionId: 'widgets.item.add', fieldPath: input.fieldPath ?? null, optionsSourceId: null,
                 options: [{ value: 'choice', label: `${selected ?? 'ambient'}:${input.draftInput?.filter ?? 'none'}` }] };
@@ -136,7 +141,7 @@ beforeEach(async () => {
     releaseLoader = await installRealActionExecutorModuleLoader();
 });
 afterEach(async () => {
-    standardCleanup(); discovery.requests = []; discovery.wait = null; discovery.unrelatedMachine = false; discovery.fail = false; pickerProjections.clear(); releaseLoader?.(); releaseLoader = undefined;
+    standardCleanup(); discovery.requests = []; discovery.wait = null; discovery.unrelatedMachine = false; discovery.fail = false; discovery.requirePeriodForResult = false; pickerProjections.clear(); releaseLoader?.(); releaseLoader = undefined;
     clearDaemonMergedProjectionCacheForTests(); await connection?.dispose(); connection = undefined;
 });
 function renderScreen(element: React.ReactElement, union = false) {
@@ -382,6 +387,35 @@ describe('WidgetSetupStep discovery', () => {
             expect(screen.findAllByType(WidgetSetupFieldRow).some(row => row.props.entry.field.path === 'session')).toBe(expected);
             expect(setup.initial.bindings.session).toEqual({ kind: 'value', value: ['retained-pin'] });
         });
+    it('waits for the choice dependency without showing Widget Setup Retry', async () => {
+        discovery.requirePeriodForResult = true;
+        const first: WidgetCandidate = { ...candidate, target: 'app', sessionInputPath: undefined,
+            surface: { pluginId: 'acme.options', localId: 'first' },
+            inputs: { fields: [
+                { path: 'period', title: 'Period', widget: 'select', inputType: { pluginId: 'acme.options', localId: 'choice' } },
+                { path: 'result', title: 'Result', widget: 'select', inputType: { pluginId: 'acme.options', localId: 'choice' } },
+            ] } };
+        const setup = buildWidgetCandidateSetup({ candidate: first, scope, audience: 'personal', context: {},
+            mode: { kind: 'add', submitLabel: 'Add' }, submit: async () => ({ ok: true }) });
+        const screen = await renderScreen(<WidgetSetupStep setup={setup} phone={false} serverId={scope.serverId}
+            onDone={() => {}} testID="dependency-options" />);
+        const field = (path: string) => screen.findAllByType(WidgetSetupFieldRow).find(row => row.props.entry.field.path === path)!;
+        const resultControl = () => screen.findAllByType(HappierInputField).find(control => control.props.field.path === 'result')!;
+        await vi.waitFor(() => {
+            expect(field('period').props.options).toContainEqual(expect.objectContaining({ value: 'choice' }));
+            expect(discovery.requests.some(request => request.fieldPath === 'result')).toBe(true);
+        });
+        await flushHookEffects({ cycles: 4 });
+        expect(screen.findByTestId('dependency-options.optionsFailed')).toBeNull();
+        expect(resultControl().props.valueLabel).toBe('workflows.start.choicesNeedField(field=Period)');
+
+        await act(async () => { field('period').props.onChange({ kind: 'pin', value: 'choice' }); });
+        await vi.waitFor(() => expect(resultControl().props.options).toContainEqual(expect.objectContaining({ value: 'choice' })));
+        expect(discovery.requests.filter(request => request.fieldPath === 'result').at(-1)?.draftInput).toMatchObject({ period: 'choice' });
+        expect(screen.findByTestId('dependency-options.optionsFailed')).toBeNull();
+        await screen.unmount();
+    });
+
     it('says a failed choices read once for the whole form, and its one Retry reads every input again', async () => {
         discovery.fail = true;
         const first: WidgetCandidate = { ...candidate, target: 'app', sessionInputPath: undefined,

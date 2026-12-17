@@ -8,6 +8,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs';
 
+import { readInputOptionsDependencyPath } from '@/components/sessions/actions/inputFieldOptionsStore';
 import { useInputFieldOptions, type InputFieldOptionsRequest } from '@/components/sessions/actions/useInputFieldOptions';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -283,11 +284,15 @@ export function WidgetSetupStep(props: Readonly<{
             } }] : []),
     ], { unbound: 'local' });
 
-    // The inputs share one choices read: a failure is said once, above them, with the one Retry.
-    const optionsFailed = fields.some(({ index }) => {
-        const request = requests[index]!;
-        return options.state(request.field, request).status === 'failed';
+    const fieldsWithOptions = fields.map(field => {
+        const request = requests[field.index]!;
+        const state = options.state(request.field, request);
+        const dependencyPath = readInputOptionsDependencyPath(state);
+        const dependency = dependencyPath === undefined ? undefined : setup.fields.find(entry => entry.field.path === dependencyPath);
+        return { ...field, request, state, dependency };
     });
+    // Genuine read failures share one Retry. A dependency names the prerequisite in its own row.
+    const optionsFailed = fieldsWithOptions.some(({ state, dependency }) => state.status === 'failed' && dependency === undefined);
     const inputs = (
         <InputTypePickerHostProvider enabled={setup.fields.some(({ field }) => field.inputType !== undefined)}
             {...options.resolveOptions.pickerContext}
@@ -298,9 +303,7 @@ export function WidgetSetupStep(props: Readonly<{
                 testID={`${props.testID}.optionsFailed`} /> : null}
             {/* In the Add pane the inputs' sheet shares the title's and the preview's edges (lab A2/A2p). */}
             <ItemGroup surface={pane ? 'sheet' : 'none'} density="compact" {...(pane ? { style: PANE_SHEET_FLUSH } : {})}>
-                {fields.map(({ entry, index, facts }) => {
-                    const request = requests[index]!;
-                    const state = options.state(request.field, request);
+                {fieldsWithOptions.map(({ entry, facts, request, state, dependency }) => {
                     const values = state.options.length === 0 ? NO_OPTIONS : state.options.map((option): WidgetSetupValue => ({
                         value: option.value as JsonValue,
                         label: option.label,
@@ -319,8 +322,9 @@ export function WidgetSetupStep(props: Readonly<{
                             entry={setupField}
                             row={row}
                             options={values}
-                            optionsStatus={state.status}
-                            choiceFooterAction={state.nextCursor === undefined ? undefined : {
+                            optionsStatus={dependency ? undefined : state.status}
+                            waitingReading={dependency ? t('workflows.start.choicesNeedField', { field: dependency.field.title }) : undefined}
+                            choiceFooterAction={dependency || state.nextCursor === undefined ? undefined : {
                                 label: t(state.loadingMore ? 'common.loading' : state.errorCode ? 'common.retry' : 'common.loadMore'),
                                 disabled: state.loadingMore,
                                 keepOpen: true,
