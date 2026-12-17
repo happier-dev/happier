@@ -99,6 +99,34 @@ describe('useConnectedServiceQuotaSummaries', () => {
         ]);
     });
 
+    it('keeps cache-only plan labels scoped to the requested qualified accounts', async () => {
+        advertiseQualifiedAccounts();
+        const refs = [
+            { service: { pluginId: 'acme.connected.accounts', localId: 'gateway' }, accountId: 'selected' },
+            { service: { pluginId: 'acme.connected.accounts', localId: 'gateway' }, accountId: 'next' },
+            { service: { pluginId: 'acme.connected.accounts', localId: 'gateway' }, accountId: 'unrelated' },
+        ];
+        setProfile({ connectedServicesV2: [], connectedAccountsV4: refs.map(ref => ({
+            ref, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+            credentialRevision: 'revision-1', configurationReady: true, configurationRevision: null, scopes: [],
+        })) });
+        const quotaCache = await import('@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore');
+        const subscribe = vi.spyOn(quotaCache, 'subscribeQualifiedQuotaSnapshotEntry');
+        const { useConnectedServiceQuotaSummaries } = await import('./useConnectedServiceQuotaSummaries');
+        const request = { fetchPolicy: 'cache_only', accountRefs: refs.slice(0, 2) } as const;
+        const hook = await renderHook(() => useConnectedServiceQuotaSummaries(request), { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().accountIdentities.length).toBeGreaterThan(0));
+            const subscribedAccountIds = new Set(subscribe.mock.calls.flatMap(([key]) => {
+                if (!key) return [];
+                const [, , , , , accountId] = JSON.parse(key);
+                return [accountId];
+            }));
+            expect([...subscribedAccountIds].sort()).toEqual(['next', 'selected']);
+            expect(boundary.read).not.toHaveBeenCalled();
+        } finally { await hook.unmount(); }
+    });
+
     it('projects popover usage and account facts from one real quota reader per render', async () => {
         const quota = await import('./useConnectedServiceQuotaSummaries');
         const read = vi.spyOn(quota, 'useConnectedServiceQuotaSummaries');

@@ -54,6 +54,7 @@ import {
     type PluginLocalizedTextResolver,
 } from '@/sync/domains/plugins/ui/i18n';
 
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
 
 export { buildSummaryMeters, type ConnectedServiceQuotaSummaryMeter } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
@@ -323,6 +324,8 @@ export function useConnectedServiceAccountIdentityPresentation(includePoolLabels
 export function useConnectedServiceQuotaSummaries(options?: Readonly<{
     /** `cache_only`: summarise what this launch already read; never start a read (a hub). */
     fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy;
+    /** When supplied, observe quota only for these exact Accounts. Identity labels remain available. */
+    accountRefs?: readonly QualifiedConnectedAccountRef[];
 }>): Readonly<{
     summaries: ReadonlyArray<ConnectedServiceQuotaSummary>;
     /** Profile and last-known catalog identity, independent of whether any quota meters have arrived. */
@@ -356,6 +359,21 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
 }> {
     const { profile, quotasEnabled, accountTransport, quotaProfileInputs, accountRows, accountIdentities,
         labelsByKey, connectedServicesRegistrySnapshot, localizePluginText } = useConnectedServiceQuotaAccountModel();
+    const requestedAccountRefs = options?.accountRefs;
+    const scopedQuotaInputs = React.useMemo(() => {
+        if (!requestedAccountRefs) return quotaProfileInputs;
+        const keyOf = (ref: QualifiedConnectedAccountRef) => connectedServiceProfileKey({
+            serviceId: buildQualifiedPluginContributionKey(ref.service),
+            profileId: ref.accountId,
+        });
+        const requestedKeys = new Set(requestedAccountRefs.map(keyOf));
+        return quotaProfileInputs.filter(input => {
+            if ('ref' in input) return requestedKeys.has(keyOf(input.ref));
+            const service = getLegacyConnectedServiceRegistryEntry(input.serviceId)?.service;
+            return service !== undefined && service !== null
+                && requestedKeys.has(keyOf({ service, accountId: input.profileId }));
+        });
+    }, [quotaProfileInputs, requestedAccountRefs]);
     const groups = useProfile(profile => profile.connectedAccountGroupsV4, ['connectedAccountGroupsV4']);
     const quotaSettings = useSettingsValues([
         'connectedServicesQuotaPinnedMeterIdsByKey',
@@ -372,7 +390,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         errorsByKey,
         backoffRetryAtByKey,
         refresh,
-    } = useConnectedServiceQuotaSnapshots(quotaProfileInputs, { fetchPolicy: options?.fetchPolicy });
+    } = useConnectedServiceQuotaSnapshots(scopedQuotaInputs, { fetchPolicy: options?.fetchPolicy });
     const readsAccounts = (options?.fetchPolicy ?? 'poll') !== 'cache_only';
     const { summaries, accountsWithoutUsage, keysWithoutLimits } = React.useMemo(() => {
         const next: ConnectedServiceQuotaSummary[] = [];

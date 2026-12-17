@@ -158,8 +158,14 @@ type RoutingHintPresentationProps = Readonly<{
 }>;
 
 function RoutingHintWithQuotaLabels(props: RoutingHintPresentationProps) {
-  // Pool plan labels come from the account-scoped quota snapshots already in the cache.
-  const { accountIdentities, summaries } = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only' });
+  const accountRefs = React.useMemo(() => props.hint.pools.flatMap(pool => {
+    if (pool.state !== 'ready') return [];
+    return [...(pool.selected ? [pool.selected] : []), ...pool.next].map(candidate => ({
+      service: pool.group.service,
+      accountId: candidate.accountId,
+    }));
+  }), [props.hint.pools]);
+  const { accountIdentities, summaries } = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only', accountRefs });
   return <RoutingHintBody {...props} accountIdentities={accountIdentities} summaries={summaries} />;
 }
 
