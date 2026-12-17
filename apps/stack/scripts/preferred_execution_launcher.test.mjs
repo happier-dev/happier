@@ -688,6 +688,12 @@ esac
     'the missing-Bun worker must never receive bootstrap or payload dispatch');
 });
 
+// The native launcher uses pwd -P. A symlinked TMPDIR must name the same checkout in the projection.
+async function physicalLauncherRoot(t, prefix) {
+  const fixture = await createTempFixture(t, { prefix });
+  return realpath(fixture.root);
+}
+
 async function writeNativeProjectionFixture(path, contents) {
   const runtime = nativeFixtureRuntime(dirname(path));
   // Even hand-authored external-process fixtures consume the shared-owner
@@ -6119,7 +6125,7 @@ test('native launcher keeps Git commands on the authoritative checkout without p
       HOME: root,
       HAPPIER_EXEC_CONFIG_PATH: configPath,
       HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
-      PATH: `${binDir}:/usr/bin:/bin`,
+      PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
       TMPDIR: root,
     },
     encoding: 'utf8',
@@ -6131,8 +6137,7 @@ test('native launcher keeps Git commands on the authoritative checkout without p
 });
 
 test('native launcher keeps bundled-plugin publication on the authoritative checkout', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-plugin-writer-authority-'));
-  t.after(async () => await rm(root, { recursive: true, force: true }));
+  const root = await physicalLauncherRoot(t, 'happier-preferred-launcher-plugin-writer-authority-');
   const checkout = join(root, 'native-owner');
   const pluginUi = join(checkout, 'packages/plugin-ui');
   // Keep the real script graph while the independent fixture owns its tools
@@ -6171,7 +6176,7 @@ test('native launcher keeps bundled-plugin publication on the authoritative chec
     "target_1_remote_path='/usr/bin:/bin'",
     '',
   ].join('\n'));
-  await executable(join(binDir, 'node'), `#!/bin/sh\ncase "$1" in */remote_commands.mjs) exec '${process.execPath}' "$@" ;; esac\nprintf "local-writer:%s\\n" "$*"\n`);
+  await executable(join(binDir, 'node'), `#!/bin/sh\ncase "$1" in */native_execution_projection.mjs) exit 97 ;; */remote_commands.mjs) exec '${process.execPath}' "$@" ;; esac\nprintf "local-writer:%s\\n" "$*"\n`);
   await executable(join(binDir, 'pnpm'), '#!/bin/sh\nprintf "local-script:%s\\n" "$*"\n');
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Darwin\\n"\n');
   await executable(join(binDir, 'awk'), '#!/bin/sh\ncase "$*" in\n  */proc/meminfo*) printf "73400320 73400320\\n" ;;\n  */proc/pressure/memory*) printf "0\\n" ;;\n  *) exec /usr/bin/awk "$@" ;;\nesac\n');
@@ -6468,8 +6473,7 @@ test('native launcher preserves the canonical repository cwd boundary', async ()
 });
 
 test('a linked worktree launcher hands its own --repo dispatch to the primary checkout executor', { skip: process.platform === 'win32' }, async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-worktree-launcher-' });
-  const root = await realpath(fixture.root);
+  const root = await physicalLauncherRoot(t, 'hstack-worktree-launcher-');
   const primary = join(root, 'primary');
   const worktree = join(root, 'basis');
   await mkdir(join(primary, '.git', 'worktrees', 'basis'), { recursive: true });
@@ -6491,8 +6495,7 @@ test('a linked worktree launcher hands its own --repo dispatch to the primary ch
 });
 
 test('remote heavyweight admission starts from the configured repository when SSH login cwd is external', async (t) => {
-  const fixture = await createTempFixture(t, { prefix: 'happier-preferred-launcher-remote-cwd-' });
-  const root = await realpath(fixture.root);
+  const root = await physicalLauncherRoot(t, 'happier-preferred-launcher-remote-cwd-');
   const { launcher } = await installNativeAdmissionFixture({ root, prepareDependencies: true });
   const repoRoot = join(root, 'native-owner');
   const binDir = join(root, 'bin');
