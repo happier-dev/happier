@@ -40,6 +40,8 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
   resolveTurnId?(toolCallId: string): string | null;
   /** Returns only the current active turn's host-stamped admitted-input authority. */
   resolveCausalPermissionAuthority?(toolCallId: string): SessionInputCausalPermissionAuthorityV1 | null;
+  /** Whether the current active turn is the user's own Session turn, which follows the Session's permission mode. */
+  resolveFollowsSessionPolicy?(toolCallId: string): boolean;
   /** Whether native approvals are delegated to the provider's current mode. */
   preservesProviderApproval?(): boolean;
 }>): AcpPermissionHandler {
@@ -64,6 +66,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
           turnId?: string;
           causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 | null;
           requireExplicitApproval?: AcpPermissionCallContext['requireExplicitApproval'];
+          followsSessionPolicy?: true;
         }>;
       }>
     | Readonly<{ ok: false; rationale: string }> => {
@@ -103,6 +106,8 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
     if (hasCausalPermissionAuthorityResolver && !causalPermissionAuthority) {
       return { ok: false, rationale: 'ACP permission request causal authority is unavailable' };
     }
+    const followsSessionPolicy = causalPermissionAuthority !== null
+      && params.resolveFollowsSessionPolicy?.(toolCallId) === true;
     const asksExplicitly = context?.requireExplicitApproval === 'provider' || context?.nativePlanReview === true
       || (context?.nativeChoices !== undefined && params.preservesProviderApproval?.() === true);
     const permissionContext = context?.origin || causalPermissionAuthority || turnId || asksExplicitly
@@ -110,6 +115,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
           ...(context?.origin ? { origin: context.origin } : {}),
           ...(turnId ? { turnId } : {}),
           ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+          ...(followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
           ...(asksExplicitly ? { requireExplicitApproval: 'provider' as const } : {}),
         })
       : undefined;
