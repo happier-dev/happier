@@ -128,7 +128,7 @@ const CloudPage = React.memo(function CloudPage(props: Readonly<{ context: HomeA
                     kind="error"
                     title={t('homeGovernance.features.loadFailed')}
                     reason={homeGovernanceFailureNotice(home.failure, { effect: 'read' }).body}
-                    action={home.failure.retryable ? { testID: 'home-cloud-retry', label: t('homeGovernance.retry'), onPress: home.reload } : undefined}
+                    action={home.failure.retryable ? { testID: 'home-cloud-retry', label: t('homeGovernance.retry'), onPress: () => home.reload() } : undefined}
                 />
             );
         }
