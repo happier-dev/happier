@@ -2876,6 +2876,15 @@ test('rolling changed tests keep flock fixtures off Mac and retry the unchanged 
   const retried = run('mac-host linux1');
   assert.equal(retried.status, 0, retried.stderr);
   assert.match(ledger(), new RegExp(`CHANGED-TESTS-GREEN .*head=${head} base=${portable} .*worker=linux1 .*coalesced=true`, 'u'));
+
+  // Concurrent CLI publications also need flock when this is the only changed suite.
+  const publication = await add('scripts/git/commitFromPrivateIndex.test.mjs');
+  const macOnly = run('mac-host');
+  assert.equal(macOnly.status, 75, macOnly.stderr);
+  assert.equal(readFileSync(join(state, 'rolling-head-changed-tests'), 'utf8'), head);
+  const single = run('mac-host linux1');
+  assert.equal(single.status, 0, single.stderr);
+  assert.match(ledger(), new RegExp(`CHANGED-TESTS-GREEN .*head=${publication} base=${head} .*worker=linux1 .*coalesced=false`, 'u'));
 });
 
 test('rolling changed tests judge committed source even when the dirty checkout passes', { skip: process.platform === 'win32' }, async t => {

@@ -91,6 +91,7 @@ const FLOCK_TESTS = new Set([
   'apps/stack/scripts/utils/dev_targets/controller_coalescing.test.mjs',
   'apps/stack/scripts/utils/dev_targets/dispatch_reservation_custody.test.mjs',
   'apps/stack/scripts/utils/proc/admission_broker.test.mjs',
+  'scripts/git/commitFromPrivateIndex.test.mjs',
   'scripts/testing/runExactTree.test.mjs',
   'scripts/workspaces/commitPackageTypecheck.test.mjs',
 ]);
