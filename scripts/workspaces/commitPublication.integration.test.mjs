@@ -986,6 +986,11 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     });
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
+    if (shared) {
+      git('symbolic-ref', 'HEAD', ref);
+      const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+      assert.equal(await rollingGenerated(repo), 0);
+    }
     const contribution = packetImportsCli
       ? 'export { suffix as packetSuffix } from "../../../../' + packetInput + '";\n' + source('after')
       : source('after');
@@ -1053,6 +1058,13 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       }
       assert.equal(git('show', result.commit + ':' + entry), entrySource(
         viewerReplay || importedCliSource || scenario === 'rerender bundle' ? 'after latest' : 'after'));
+      if (shared) {
+        const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+        assert.equal(await rollingGenerated(repo), 0);
+        assert.equal(git('rev-parse', ref), result.commit);
+        assert.deepEqual(readFileSync(renderLog, 'utf8').trim().split('\n'), ['render'],
+          'rolling must not rebuild a runtime bundle already published with shared source');
+      }
       if (retry) {
         assert.equal(result.head, parent);
         const runs = readFileSync(renderLog, 'utf8').trim().split('\n');

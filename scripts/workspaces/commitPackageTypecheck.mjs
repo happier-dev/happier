@@ -53,7 +53,7 @@ import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageC
 import { generatedOutputDriftRepair, affectsBundledPluginCompile, readCommitTreeWorkspacePackages,
   selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT,
   reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, isRollingGeneratedOutput,
-  isRollingDeferredProductOutput, renderBundledProductOutputs, rollingApiInputsChanged } from './commitTreeEntryLoads.mjs';
+  isRollingDeferredProductOutput, rollingApiInputsChanged } from './commitTreeEntryLoads.mjs';
 import { SDK_API_CENSUS } from './actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW, waitForCommitGateDisk } from './commitGateScratch.mjs';
@@ -3854,7 +3854,6 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   let attempted;
   let publishedApi;
   const run = async () => {
-    let previousBundle;
     for (;;) {
       const revision = attempted = head();
       const recorded = existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8').trim() : '';
@@ -3881,24 +3880,6 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         };
         const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths });
         if (sdk?.length) tree = treeWithGeneratedOutputs(git, tree, sdk);
-        let repairedPlugins = false;
-        if (hasBaseline) {
-          const sharedPaths = paths.filter(path => path.startsWith('packages/') && !path.startsWith('packages/plugins/'));
-          if (sharedPaths.length) try {
-            const bundled = await renderBundledProductOutputs({ repo, base: recorded, tree, paths: sharedPaths, env,
-              previous: previousBundle });
-            if (bundled?.findings?.length) throw new Error(bundled.findings.join('\n'));
-            previousBundle = bundled;
-            if (bundled) {
-              recordInputs(bundled.inputs);
-              tree = treeWithGeneratedOutputs(git, tree, bundled.files.map(([path, content]) => [path,
-                content === null ? null : { mode: '100644', content }]));
-              repairedPlugins = true;
-            }
-          } catch (error) {
-            onFailure(error);
-          }
-        }
         let parent = revision;
         if (tree !== sourceTree && sdk?.some(([path]) => path === SDK_API_CENSUS) && !failures.length) {
           const current = head();
@@ -3953,9 +3934,8 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         }
         writeFileSync(`${checkpoint}.tmp`, checked);
         renameSync(`${checkpoint}.tmp`, checkpoint);
-        previousBundle = undefined;
         const status = landed ? `LANDED head=${revision} commit=${landed}` : `GREEN head=${revision}`;
-        if (sdk || catalog || repairedPlugins) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
+        if (sdk || catalog) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
         else if (lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ')) {
           appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-RECOVERED head=${revision}\n`);
         }

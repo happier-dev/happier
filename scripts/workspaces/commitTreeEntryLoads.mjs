@@ -721,8 +721,6 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
       if (generatorChanged || manifestAffects(generatorPackages)) {
         affected = bundled.keys();
       } else if (sharedSources.length) {
-        // The rolling writer compares shared sources across a checkpoint and
-        // omits intervening manifest writes. Keep its full reachability check.
         affected = await bundledPluginsReadingSharedSource({
           repo, git, base, tree, paths: sharedSources, bundled, mixedPacket: selected.size > 0,
         });
@@ -1474,9 +1472,7 @@ export function rollingApiInputsChanged(repo, tree, paths) {
       paths.filter(path => !path.startsWith('packages/protocol/src/') || !TEST_FILE_RE.test(path)));
 }
 
-const isActionDeclaration = path => isActionDtoOutput(path) && !isRuntimeGeneratedOutput(path);
-// The rolling writer also repairs manifests from the last shared-source backlog.
-export const isRollingDeferredProductOutput = path => isPluginProductOutput(path) || isActionDeclaration(path);
+export const isRollingDeferredProductOutput = path => isActionDtoOutput(path) && !isRuntimeGeneratedOutput(path);
 
 export async function publicationRenderScope({ repo, base, tree, paths }) {
   const git = gitAt(repo);
@@ -1807,7 +1803,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       }
     }
     return render ? [...rendered].filter(([path]) => !rollingFamilies || isRollingGeneratedOutput(path)
-      || (dto && isActionDeclaration(path))) : findings;
+      || (dto && isRollingDeferredProductOutput(path))) : findings;
   };
   return { context, run };
 }
