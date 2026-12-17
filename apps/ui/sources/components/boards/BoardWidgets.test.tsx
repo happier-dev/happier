@@ -156,13 +156,18 @@ describe('WorkBoard widgets', () => {
         const setup = (popover!.props as React.ComponentProps<typeof WidgetSetupPopover>).setup();
         expect(setup.resolve(setup.initial)).toMatchObject({ status: 'ready', input: { branch: 'release' } });
     });
-    it('saves a Board filter through the Board Action writer without rewriting its widget', async () => {
-        const placed = placement({ ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } });
+    it.each([
+        { scenario: 'using its own Branch', instance: copy('own-branch', CHECKS, 'main') },
+        { scenario: 'following Board Branch', instance: { ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } } satisfies WidgetInstanceV1 },
+    ])('saves the first Board Branch through its chip with a widget $scenario', async ({ instance }) => {
+        const placed = placement(instance);
         const b = boardStore(boardWith([placed]));
         await b.store.refresh();
         const screen = await renderScreen(<BoardWidgetFilters board={b.board()} scope={surface} candidates={[CHECKS]}
             dispatch={b.store.queue.dispatch} />, { wrapper: Wrapper });
-        await screen.pressByTestIdAsync('board-filters:b1.edit');
+        const chip = screen.findHostByTestId('board-filters:b1.branch');
+        expect(chip?.props.accessibilityLabel).toBe('Branch');
+        await screen.pressByTestIdAsync('board-filters:b1.branch');
         const popover = screen.tree.findAll(node => node.type === WidgetSetupPopover).at(-1);
         expect(popover).toBeDefined();
         const setup = (popover!.props as React.ComponentProps<typeof WidgetSetupPopover>).setup();

@@ -139,7 +139,7 @@ export function useWidgetGroupInputsEditor(
 ): Readonly<{
   anchorRef: React.RefObject<View | null>;
   editInputs:
-    | Readonly<{ onPress: () => void; binding: string | null }>
+    | Readonly<{ onPress: () => void; binding: string | null; fields: readonly InputFieldHint[] }>
     | undefined;
   popover: React.ReactElement | null;
   readings: WidgetGroupInputReadings;
@@ -198,8 +198,8 @@ export function useWidgetGroupInputsEditor(
   // The Inputs… row names what is bound before its value (lab wgmenu M "Project: happier").
   const binding = React.useMemo(() => describeWidgetGroupInputsBinding(group.context, readings), [group.context, readings]);
   const editInputs = React.useMemo(
-    () => (editable ? { onPress: show, binding } : undefined),
-    [binding, editable, show],
+    () => (editable ? { onPress: show, binding, fields: candidate.inputs?.fields ?? NO_FIELDS } : undefined),
+    [binding, candidate, editable, show],
   );
   const childTitle = input.childTitle;
   // Preserve the opening page, while letting the existing label owner withdraw a name during the edit.

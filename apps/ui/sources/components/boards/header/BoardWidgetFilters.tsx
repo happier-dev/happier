@@ -39,36 +39,38 @@ export function BoardWidgetFilters(props: Readonly<{
         group, candidates: props.candidates, title: props.board.name, scope: props.scope,
         context: EMPTY_CONTEXT, setInputs, testID: `board-filters:${props.board.id}`,
     });
-    if (!editor.editInputs) return null;
-    const pins = Object.entries(props.board.context ?? {}).flatMap(([slot, binding]) => {
-        if (binding.kind !== 'value') return [];
-        const title = readWidgetBindingFieldTitle(slot, editor.readings.fields.filter(field => field.slot === slot));
-        const label = editor.readings.labels[slot];
-        return [{ slot, text: label ? `${title}: ${label}` : title }];
+    const { editInputs, readings } = editor;
+    if (!editInputs) return null;
+    const eligibleBySlot = new Map(editInputs.fields.map(field => [field.path, field.title]));
+    const slots = new Set([
+        ...readings.fields.map(field => field.slot),
+        ...Object.keys(props.board.context ?? {}),
+    ]);
+    // The editor can set a Board value before any widget follows it.
+    for (const { path } of editInputs.fields) {
+        if (!readings.fields.some(({ field }) => field.path === path)) slots.add(path);
+    }
+    const pins = [...slots].map(slot => {
+        const title = readWidgetBindingFieldTitle(eligibleBySlot.get(slot) ?? slot, readings.fields.filter(field => field.slot === slot));
+        const label = readings.labels[slot];
+        return { slot, text: label ? `${title}: ${label}` : title };
     });
-    const title = t('widgetFrame.groupInputsTitle', { group: props.board.name });
     return <View testID={`board-filters:${props.board.id}`} style={styles.bar}>
-        <View ref={editor.anchorRef} collapsable={false}>
-            <Pressable testID={`board-filters:${props.board.id}.edit`} accessibilityRole="button" accessibilityLabel={title}
-                onPress={editor.editInputs.onPress} style={styles.button}>
-                <Icon name="funnel-simple" size={14} color={theme.colors.text.secondary} />
-                <Text style={styles.label}>{title}</Text>
+        <View ref={editor.anchorRef} collapsable={false} style={styles.pins}>
+            {pins.map(pin => <Pressable key={pin.slot} testID={`board-filters:${props.board.id}.${pin.slot}`}
+                accessibilityRole="button" accessibilityLabel={pin.text} onPress={editInputs.onPress} style={styles.pin}>
+                <Text style={styles.label}>{pin.text}</Text>
                 <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
-            </Pressable>
+            </Pressable>)}
         </View>
-        {pins.map(pin => <Pressable key={pin.slot} testID={`board-filters:${props.board.id}.${pin.slot}`}
-            accessibilityRole="button" accessibilityLabel={pin.text} onPress={editor.editInputs?.onPress} style={styles.pin}>
-            <Text style={styles.label}>{pin.text}</Text>
-        </Pressable>)}
         {editor.popover}
     </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
-    bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6,
-        paddingHorizontal: theme.space.s24, paddingBottom: theme.space.s8 },
-    button: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    pin: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.space.s8,
+    bar: { paddingHorizontal: theme.space.s24, paddingBottom: theme.space.s8 },
+    pins: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6 },
+    pin: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, paddingHorizontal: theme.space.s8,
         borderWidth: 1, borderColor: theme.colors.border.default, borderRadius: theme.borderRadius.md },
     label: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
 }));
