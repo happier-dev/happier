@@ -3,11 +3,10 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import type { SessionReadStateActionIdV1 } from '@happier-dev/protocol/sessions/readState/actionIds';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { createServerRequestForResolvedServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
+import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
 export type SessionReadStateApiResult<T> =
     | Readonly<{ kind: 'ok'; value: T }>
@@ -31,60 +30,51 @@ async function executeSessionReadStateAction<TActionId extends SessionReadStateA
     signal?: AbortSignal,
 ): Promise<SessionReadStateApiResult<unknown>> {
     if (!serverId.trim() || signal?.aborted) return UNAVAILABLE;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!lifetime?.isCurrent()) return UNAVAILABLE;
+    return runWithServerAccountScopeRequestGuard<SessionReadStateApiResult<unknown>>({
+        scope: { serverId }, signal,
+        staleError: () => new Error('Read state request retired'),
+    }, async ({ activeScope, signal, isCurrent, check }) => {
+        if (!activeScope || !isCurrent()) return UNAVAILABLE;
+        let context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>> | undefined;
+        try {
+            const request = resolveSessionReadStateActionRequest(actionId, input);
+            context = await resolveServerAccountRequestContext({ serverId, preferScoped: true });
+            check();
+            if (context.scope !== 'scoped') return UNAVAILABLE;
+            if (areServerProfileIdentifiersEquivalent(context.targetServerId, activeScope.serverId)
+                && context.targetAccountId !== activeScope.accountId) return UNAVAILABLE;
 
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    const retirement = lifetime.onRetire(abort);
-    const unsubscribeCredentials = subscribeHomeCredentialMutations((event) => {
-        if (areServerProfileIdentifiersEquivalent(event.serverId, serverId)) abort();
-    });
-    signal?.addEventListener('abort', abort, { once: true });
-    if (signal?.aborted) abort();
-    const isCurrent = () => lifetime.isCurrent() && !controller.signal.aborted;
-    let context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>> | undefined;
-
-    try {
-        const request = resolveSessionReadStateActionRequest(actionId, input);
-        context = await resolveServerAccountRequestContext({ serverId, preferScoped: true });
-        if (!isCurrent() || context.scope !== 'scoped') return UNAVAILABLE;
-        if (areServerProfileIdentifiersEquivalent(context.targetServerId, lifetime.scope.serverId)
-            && context.targetAccountId !== lifetime.scope.accountId) return UNAVAILABLE;
-
-        const send = createServerRequestForResolvedServerScope({
-            context,
-            activeRequest: async () => { throw new Error('Read state requires an explicit Home'); },
-        });
-        const response = await send(request.path, {
-            method: request.method,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(request.body),
-            signal: controller.signal,
-        });
-        if (!isCurrent()) return UNAVAILABLE;
-        const payload: unknown = await response.json().catch(() => null);
-        if (!isCurrent()) return UNAVAILABLE;
-        if (!response.ok) {
-            const failure = projectSessionReadStateActionTransportFailure(response.status, payload);
-            return {
-                kind: 'failed',
-                error: failure.errorCode,
-                ...(failure.viewer ? { viewer: failure.viewer } : {}),
-            };
+            const send = createServerRequestForResolvedServerScope({
+                context,
+                activeRequest: async () => { throw new Error('Read state requires an explicit Home'); },
+            });
+            const response = await send(request.path, {
+                method: request.method,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(request.body),
+                signal,
+            });
+            if (!isCurrent()) return UNAVAILABLE;
+            const payload: unknown = await response.json().catch(() => null);
+            if (!isCurrent()) return UNAVAILABLE;
+            if (!response.ok) {
+                const failure = projectSessionReadStateActionTransportFailure(response.status, payload);
+                return {
+                    kind: 'failed',
+                    error: failure.errorCode,
+                    ...(failure.viewer ? { viewer: failure.viewer } : {}),
+                };
+            }
+            // The shared Protocol executor is the sole Action response interpreter.
+            // Keep this host adapter transport-only so route and Action projections
+            // cannot drift or be applied twice.
+            return { kind: 'ok', value: payload };
+        } catch {
+            return UNAVAILABLE;
+        } finally {
+            if (context?.scope === 'scoped') await context.release?.();
         }
-        // The shared Protocol executor is the sole Action response interpreter.
-        // Keep this host adapter transport-only so route and Action projections
-        // cannot drift or be applied twice.
-        return { kind: 'ok', value: payload };
-    } catch {
-        return UNAVAILABLE;
-    } finally {
-        retirement.dispose();
-        unsubscribeCredentials();
-        signal?.removeEventListener('abort', abort);
-        if (context?.scope === 'scoped') await context.release?.();
-    }
+    });
 }
 
 export const sessionReadStateAction: NonNullable<ActionExecutorDeps['sessionReadStateAction']> = async (args) => {

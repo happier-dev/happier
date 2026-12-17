@@ -7,6 +7,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
+import { SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { SessionAutoFollowPreferencesV1Schema } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -955,6 +957,60 @@ describe('Follow exact Home Action transport', () => {
         await expect(api.sessionFollowGet(address)).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
     });
 
+    it.each([
+        {
+            name: 'settles a Follow write when its inactive target Home renews the same sign-in',
+            method: 'DELETE',
+            path: SESSION_FOLLOW_HTTP_PATHS_V1.follow.replace(':sessionId', 'same'),
+            response: { changed: true },
+            result: { kind: 'ok', value: { changed: true } },
+            nextAccountId: 'follow-target',
+        },
+        {
+            name: 'cancels a delayed Voice inclusion replacement when the target Home changes Account',
+            method: 'PUT',
+            path: SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions,
+            response: { changed: true, sessionIds: ['same'] },
+            result: { kind: 'failed', error: 'unavailable' },
+            nextAccountId: 'replacement-account',
+        },
+    ])('$name', async ({ method, path, response, result, nextAccountId }) => {
+        const homes = createHomeGovernanceHarness();
+        await homes.reset();
+        installHomeGovernanceBoundaries(homes);
+        const serverUrl = 'https://follow-active.test';
+        const targetUrl = 'https://follow-target.test';
+        const targetAccountId = 'follow-target';
+        const targetCredential = (accountId: string, expiresAtSeconds: number) => ({
+            token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'follow-sign-in', expiresAtSeconds }),
+        });
+        const credentials = { token: createAccountTokenForTests('follow-active', { currentAccount: true }) };
+        let restored: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+        try {
+            await homes.addHome({ name: 'Active', serverUrl, accountId: 'follow-active', credentials });
+            const targetServerId = await homes.addHome({ name: 'Target', serverUrl: targetUrl, active: false,
+                accountId: targetAccountId, followingEnabled: true,
+                credentials: targetCredential(targetAccountId, ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS - 1),
+            });
+            restored = await restoreServerAccountForTest({ serverUrl, accountId: 'follow-active', credentials,
+                additionalRequestOrigins: [targetUrl], request: homes.request,
+                configureSocket: configureConnectedServerSocketBoundary,
+            });
+            homes.answer(targetServerId, `${method} ${path}`, { select: async () => {
+                await homes.switchAccount(targetServerId, nextAccountId, targetCredential(nextAccountId, ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS));
+                return { body: response };
+            } });
+            const api = await import('./sessionFollowApi');
+            const operation = method === 'DELETE'
+                ? api.sessionFollowRemove({ serverId: targetServerId, sessionId: 'same' })
+                : api.replaceSessionVoiceInclusions(targetServerId, ['same']);
+            await expect(operation).resolves.toEqual(result);
+            expect(homes.requestsFor(path)).toEqual([expect.objectContaining({ serverId: targetServerId, method })]);
+        } finally {
+            try { await restored?.dispose(); } finally { await homes.reset(); }
+        }
+    });
+
     it('cancels on a credential change at an inactive target Home', async () => {
         const env = await setup();
         const api = await import('./sessionFollowApi');
@@ -963,25 +1019,6 @@ describe('Follow exact Home Action transport', () => {
             return new Response(JSON.stringify({ changed: true }), { status: 200 });
         });
         await expect(api.sessionFollowRemove({ serverId: env.target.id, sessionId: 'same' })).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
-    });
-
-    it('cancels a delayed Voice inclusion replacement when the target Home credential changes', async () => {
-        const env = await setup();
-        const api = await import('./sessionFollowApi');
-        let releaseResponse!: (response: Response) => void;
-        const responseReady = new Promise<Response>((resolve) => { releaseResponse = resolve; });
-        env.request.mockImplementation(async () => responseReady);
-
-        const operation = api.replaceSessionVoiceInclusions(env.target.id, ['same']);
-        await Promise.resolve();
-        await env.TokenStorage.setCredentialsForServerUrl(
-            'https://target.example',
-            { serverId: env.target.id },
-            { token: env.token('new-target-account') },
-        );
-        releaseResponse(new Response(JSON.stringify({ changed: true, sessionIds: ['same'] }), { status: 200 }));
-
-        await expect(operation).resolves.toEqual({ kind: 'failed', error: 'unavailable' });
     });
 
     it('rejects a saved projection for a different Session', async () => {

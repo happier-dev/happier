@@ -276,6 +276,32 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         expect(headers.get('Content-Type')).toBe('application/json');
     });
 
+    it('settles an exact Read State write when its background Home renews the same sign-in', async () => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const { id: serverId, serverUrl, accountId } = otherHome;
+        const credential = (expiresAtSeconds: number) => ({ token: createAccountTokenForTests(accountId, {
+            currentAccount: true, signInId: 'read-state-sign-in', expiresAtSeconds,
+        }) });
+        const initial = credential(ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS - 1);
+        const renewed = credential(ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS);
+        const fixture = await TokenStorage.setCredentialsForServerUrlWithRollback(serverUrl, { serverId }, initial);
+        if (!fixture) throw new Error('Read State fixture could not install credentials');
+        try {
+            reply = async () => {
+                const stored = await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId, expectedCredentials: initial }, renewed);
+                if (!stored) throw new Error('Read State fixture could not renew credentials');
+                return Response.json({ success: true, state: 'read', lastViewedSessionSeq: 7, didChange: true });
+            };
+            await expect(setReadState('sid-2', 'read', { serverId }))
+                .resolves.toEqual({ success: true, readState: 'read', lastViewedSessionSeq: 7, didChange: true });
+            expect(mutations.map(request => request.url)).toEqual([`${serverUrl}/v2/sessions/sid-2/read-state`]);
+        } finally {
+            await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId, expectedCredentials: renewed }, initial);
+            await fixture.rollback();
+        }
+    });
+
     it('keeps a nullable cursor without maintaining legacy metadata after success', async () => {
         const metadata = { path: '', host: '', readStateV1: { v: 1 as const, sessionSeq: 7, pendingActivityAt: 0, updatedAt: 100 } };
         seedSession({ metadata, lastViewedSessionSeq: null });

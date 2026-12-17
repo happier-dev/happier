@@ -33,6 +33,8 @@ export async function runWithHomeCredentialRequestSignal<TResult>(
 export type ServerAccountScopeRequestGuard = Readonly<{
     /** Aborts as soon as the captured authority stops being current. */
     signal: AbortSignal;
+    /** The focused Account whose retirement is already observed by this guard. */
+    activeScope: ServerAccountScope | null;
     /** Whether the captured Home/Account authority still holds. */
     isCurrent: () => boolean;
     /** Throws the owner's stale-scope error the moment it no longer holds. */
@@ -41,7 +43,7 @@ export type ServerAccountScopeRequestGuard = Readonly<{
 
 export async function runWithServerAccountScopeRequestGuard<TResult>(
     params: Readonly<{
-        scope: ServerAccountScope;
+        scope: Pick<ServerAccountScope, 'serverId'>;
         isCurrent?: (() => boolean) | undefined;
         signal?: AbortSignal | undefined;
         /** The calling transport's own stale-scope failure; this owner has no error vocabulary. */
@@ -65,7 +67,7 @@ export async function runWithServerAccountScopeRequestGuard<TResult>(
             if (!isCurrent()) throw params.staleError();
         };
         try {
-            return await operation({ signal: controller.signal, isCurrent, check });
+            return await operation({ signal: controller.signal, activeScope: lifetime?.scope ?? null, isCurrent, check });
         } finally {
             retirement?.dispose();
             credentialSignal.removeEventListener('abort', abort);

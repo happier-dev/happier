@@ -22,8 +22,6 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import type { FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { FollowReceiverRefV1Schema, FollowSourceRefV1Schema, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
-import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -39,6 +37,7 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { createServerRequestForResolvedServerScope, runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
+import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
@@ -77,36 +76,26 @@ async function withCurrentFollowRequest<T>(params: Readonly<{
     }>) => Promise<T>;
 }>): Promise<T | typeof UNAVAILABLE> {
     if (!params.serverId.trim() || params.signal?.aborted) return UNAVAILABLE;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!lifetime?.isCurrent()) return UNAVAILABLE;
-
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    const retirement = lifetime.onRetire(abort);
-    // An inactive Home can change credentials without retiring the focused Home.
-    const unsubscribeCredentials = subscribeHomeCredentialMutations((event) => {
-        if (areServerProfileIdentifiersEquivalent(event.serverId, params.serverId)) abort();
+    return runWithServerAccountScopeRequestGuard<T | typeof UNAVAILABLE>({
+        scope: { serverId: params.serverId }, signal: params.signal,
+        staleError: () => new Error('Follow request retired'),
+    }, async ({ activeScope, signal, isCurrent, check }) => {
+        if (!activeScope || !isCurrent()) return UNAVAILABLE;
+        let context: ResolvedFollowRequestContext | undefined;
+        try {
+            context = await resolveServerAccountRequestContext({ serverId: params.serverId, preferScoped: true });
+            check();
+            if (context.scope !== 'scoped') return UNAVAILABLE;
+            if (params.expectedAccountId !== undefined && context.targetAccountId !== params.expectedAccountId) return UNAVAILABLE;
+            if (areServerProfileIdentifiersEquivalent(context.targetServerId, activeScope.serverId)
+                && context.targetAccountId !== activeScope.accountId) return UNAVAILABLE;
+            return await params.operation({ context, signal, isCurrent });
+        } catch {
+            return UNAVAILABLE;
+        } finally {
+            if (context?.scope === 'scoped') await context.release?.();
+        }
     });
-    params.signal?.addEventListener('abort', abort, { once: true });
-    if (params.signal?.aborted) abort();
-    const isCurrent = () => lifetime.isCurrent() && !controller.signal.aborted;
-    let context: ResolvedFollowRequestContext | undefined;
-
-    try {
-        context = await resolveServerAccountRequestContext({ serverId: params.serverId, preferScoped: true });
-        if (!isCurrent() || context.scope !== 'scoped') return UNAVAILABLE;
-        if (params.expectedAccountId !== undefined && context.targetAccountId !== params.expectedAccountId) return UNAVAILABLE;
-        if (areServerProfileIdentifiersEquivalent(context.targetServerId, lifetime.scope.serverId)
-            && context.targetAccountId !== lifetime.scope.accountId) return UNAVAILABLE;
-        return await params.operation({ context, signal: controller.signal, isCurrent });
-    } catch {
-        return UNAVAILABLE;
-    } finally {
-        retirement.dispose();
-        unsubscribeCredentials();
-        params.signal?.removeEventListener('abort', abort);
-        if (context?.scope === 'scoped') await context.release?.();
-    }
 }
 
 /** Shared physical transport and refusal mapping for Follow Actions and narrow relation reads. */
