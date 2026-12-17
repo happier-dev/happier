@@ -159,7 +159,11 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         if (signal.aborted || !endpoint || admission.expiresAtMs <= Date.now()) {
           const outcome = signal.aborted ? { kind: 'aborted' as const }
             : { kind: 'declined' as const, code: endpoint ? admission.deadlineCause ?? 'voice_lease_expired' : 'provider_response_invalid' };
-          await hostedConversation.abort();
+          try {
+            await hostedConversation.abort();
+          } catch {
+            // The Hosted service reports release failure separately from the Start result.
+          }
           return outcome;
         }
         preparedAdmission = { kind: 'hosted',

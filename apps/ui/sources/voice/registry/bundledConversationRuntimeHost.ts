@@ -11,6 +11,8 @@ import type {
 } from './bundledConversationRuntimeContract';
 import { AgentSessionRealtimeInspectResultV1Schema } from '@happier-dev/protocol/voice/realtime/agentSession';
 import { defaultHappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
+import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
 import { resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
 import { isVoiceSdkSafeActionSpec, isVoicePromptHotPathSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -258,6 +260,12 @@ export function createBundledHostedConversationService(input: Readonly<{
     if (!admittedCredentials || !admittedRequest) throw hostedConversationUnavailable('hosted_conversation_authentication_required');
     settlementPromise = releaseHappierVoiceSession(admittedCredentials, { leaseId: releasingLeaseId }, { request: admittedRequest })
       .then(markSettled)
+      .catch(error => {
+        if (input.purpose !== 'dictation') {
+          recordVoiceRuntimeFailure(HAPPIER_HOSTED_VOICE_PROVIDER_ID, 'provider_error', 'provider_error', 'hosted_conversation_release_failed');
+        }
+        throw error;
+      })
       .finally(() => { settlementPromise = null; });
     await settlementPromise;
   };

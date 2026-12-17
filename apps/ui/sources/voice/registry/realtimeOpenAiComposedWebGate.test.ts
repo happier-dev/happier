@@ -594,6 +594,52 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it.each([200, 503])('preserves the final Hosted balance decline when lease release returns %s', async releaseStatus => {
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    XaiVoiceWebSocket.instances.length = 0;
+    const now = Date.now;
+    let elapsedMs = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsedMs);
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/voice/token') {
+        const expiresAtMs = Date.now() + 1_000;
+        elapsedMs += 1_001;
+        return Response.json({ allowed: true, token: 'hosted-test-token', leaseId: 'hosted-final-lease',
+          bindingNonce: 'hosted-test-binding', expiresAtMs, endpointUrl: 'wss://hosted.example.test/v1/realtime',
+          reservedSeconds: 1, deadlineCause: 'voice_balance_depleted', purpose: 'conversation' });
+      }
+      if (path === '/v1/voice/session/release') {
+        return Response.json(releaseStatus === 200 ? { ok: true } : { error: 'unavailable' }, { status: releaseStatus });
+      }
+    });
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
+    try {
+      composed = await environment.createRuntime(browser);
+      const logStart = log.getLogs().length;
+      const start = composed.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+      const outcome = await start.then(() => ({ kind: 'settled' }), (error: unknown) => ({ kind: 'rejected', error }));
+      expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/token')).toHaveLength(1);
+      expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/session/release')).toHaveLength(1);
+      expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/session/complete');
+      expect(browser.captures).toHaveLength(0);
+      expect(XaiVoiceWebSocket.instances).toHaveLength(0);
+      expect(composed.adapter.getSnapshot()).toMatchObject({ status: 'error', errorMessage: 'voice_balance_depleted' });
+      expect(outcome).toEqual({ kind: 'settled' });
+      const releaseFailures = log.getLogs().slice(logStart)
+        .filter(line => line.includes('"reason":"hosted_conversation_release_failed"'));
+      expect(releaseFailures).toHaveLength(releaseStatus === 503 ? 1 : 0);
+    } finally {
+      await composed?.runtime.dispose();
+      composed?.hostLease.revoke();
+      clock.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['playback only', 'spoken overlap', 'unconfirmed overlap', 'acoustic false start'] as const)(
     'keeps Hosted playback and transport consistent during %s', async mode => {
       const context = new TestVoiceAudioContext();
