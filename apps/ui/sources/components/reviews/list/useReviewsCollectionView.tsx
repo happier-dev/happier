@@ -76,6 +76,16 @@ export function reviewSpaceTakesMembers(
   return Boolean(space?.membership);
 }
 
+/** A smart match can still be added as a manual member of the space being viewed. */
+export function resolveReviewSpaceAddEligibility(
+  space: ReviewSpace,
+  activeSpaceId: string | null,
+): 'allowed' | 'unavailable' | 'already-placed' {
+  if (!reviewSpaceTakesMembers(space)) return 'unavailable';
+  if (space.membership.mode === 'manual_only' && space.id === activeSpaceId) return 'already-placed';
+  return 'allowed';
+}
+
 /** Search the loaded row's opened title and its server-readable metadata. */
 export function reviewRowWords(item: ReviewListItemV1, title: string | null | undefined): string {
   return [
@@ -183,7 +193,7 @@ export function useReviewSpaceMembership() {
 
 /**
  * Whether a carried item can join a Review space, and the membership Action that does it. Only a loaded Review of
- * this Account, onto a space that keeps manual members and is not the one being viewed.
+ * this Account, onto a space that can take a manual association.
  */
 export function resolveReviewSpaceDrop(input: Readonly<{
   item: EntityDropResolveContext['item'];
@@ -199,9 +209,9 @@ export function resolveReviewSpaceDrop(input: Readonly<{
   const reviewId = input.item.artifactId;
   if (!input.loadedReviewIds.has(reviewId)) return refuse('source-missing');
   const target = input.spaces.find((space) => space.id === input.spaceId);
-  if (!reviewSpaceTakesMembers(target)) return refuse('unavailable');
-  // Dropping onto the space being viewed changes nothing: the row is already listed there.
-  if (input.spaceId === input.activeSpaceId) return refuse('already-placed');
+  if (!target) return refuse('unavailable');
+  const eligibility = resolveReviewSpaceAddEligibility(target, input.activeSpaceId);
+  if (eligibility !== 'allowed') return refuse(eligibility);
   const mutation: ResourceSpaceMembershipMutationV1 = { resourceKind: 'artifact', resourceId: reviewId, operation: 'add', spaceId: input.spaceId };
   return { status: 'allowed', effect: { actionId: MEMBERSHIP_ACTION, input: mutation,
     preview: describeSessionListDropPreview({ kind: 'space-membership', spaceName: target.name, operation: 'add' }) } };

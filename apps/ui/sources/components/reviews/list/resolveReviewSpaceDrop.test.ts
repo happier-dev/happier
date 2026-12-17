@@ -25,6 +25,7 @@ const space = (
 const spaces = [
   all,
   space('release', { mode: 'filter_or_manual' }),
+  space('pinned', { mode: 'manual_only' }),
   space('smart'),
 ];
 const item = (artifactId: string, accountId = 'alice') => ({
@@ -40,9 +41,10 @@ const base = {
 };
 
 describe('resolveReviewSpaceDrop', () => {
-  it('adds a loaded Review to a space that keeps members through the canonical membership Action', () => {
+  it('adds a loaded smart match to the hybrid space already being viewed', () => {
     const admission = resolveReviewSpaceDrop({
       ...base,
+      activeSpaceId: 'release',
       item: item('r1'),
       spaceId: 'release',
     });
@@ -59,7 +61,7 @@ describe('resolveReviewSpaceDrop', () => {
     });
   });
 
-  it('refuses another Account, an unloaded item, a filter-only space and the space being viewed', () => {
+  it('refuses another Account, an unloaded item and filter-only spaces', () => {
     const code = (input: Parameters<typeof resolveReviewSpaceDrop>[0]) => {
       const admission = resolveReviewSpaceDrop(input);
       return admission.status === 'refused' ? admission.reason.code : 'allowed';
@@ -73,16 +75,9 @@ describe('resolveReviewSpaceDrop', () => {
     expect(code({ ...base, item: item('r1'), spaceId: 'smart' })).toBe(
       'unavailable',
     );
+    expect(code({ ...base, activeSpaceId: 'pinned', item: item('r1'), spaceId: 'pinned' })).toBe('already-placed');
     expect(code({ ...base, item: item('r1'), spaceId: all.id })).toBe(
       'unavailable',
     );
-    expect(
-      code({
-        ...base,
-        activeSpaceId: 'release',
-        item: item('r1'),
-        spaceId: 'release',
-      }),
-    ).toBe('already-placed');
   });
 });

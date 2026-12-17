@@ -127,11 +127,11 @@ vi.mock('@/components/ui/layout/PageHeader', () => ({
 vi.mock('@/components/ui/lists/collection/CollectionList', () => ({
     CollectionSearchToggle: () => null,
 }));
-vi.mock('./list/useReviewsCollectionView', () => ({
+vi.mock('./list/useReviewsCollectionView', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./list/useReviewsCollectionView')>(),
     useReviewsCollectionView: () => hostCollectionState.mockView,
     useReviewsSpaceHeader: () => ({ titleControl: null, strip: null, filterButton: null, conditionRow: null, overlays: null }),
     useReviewSpaceMembership: () => vi.fn(async () => ({ ok: true })),
-    reviewSpaceTakesMembers: (space: { kind?: string } | null | undefined) => space?.kind === 'custom',
     reviewSubjectLabel: () => 'Repo',
 }));
 vi.mock('@happier-dev/plugin-ui', () => {
@@ -314,8 +314,8 @@ describe('W34-F UI Reviews, Findings & SCM Diff Projections Pass 4 Cost Contract
         })) as ReviewListResponseV1['items'];
         const spaces = [
             { id: 'all', name: 'All', kind: 'builtin' },
-            { id: 'space-1', name: 'Frontend', kind: 'custom' },
-            { id: 'space-2', name: 'Backend', kind: 'custom' },
+            { id: 'space-1', name: 'Frontend', kind: 'custom', membership: { mode: 'manual_only' } },
+            { id: 'space-2', name: 'Backend', kind: 'custom', membership: { mode: 'manual_only' } },
         ];
         const titles = new Map(rows.map((r) => [r.reviewId, `Title ${r.reviewId}`]));
         const list = { items: rows, status: 'ready', cursor: null, error: null, loadMore: vi.fn(), refresh: vi.fn() };

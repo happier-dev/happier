@@ -41,6 +41,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { t } from '@/text';
 import { reviewStateLabel } from './list/reviewStateLabel';
 import {
+    resolveReviewSpaceAddEligibility,
     reviewSpaceTakesMembers,
     reviewSubjectLabel,
     useReviewSpaceMembership,
@@ -195,7 +196,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     }, [narrowRows, reviewLabel, scope, surface, titles]);
     const rowSecondaryActions = React.useMemo((): readonly ReviewRowSecondaryAction[] => {
         const actions: ReviewRowSecondaryAction[] = [
-            ...view.spaces.filter(space => reviewSpaceTakesMembers(space) && space.id !== view.activeSpace?.id).map(space => ({
+            ...view.spaces.filter(space => resolveReviewSpaceAddEligibility(space, view.activeSpace?.id ?? null) === 'allowed').map(space => ({
                 id: `add:${space.id}`, label: t('reviewWalkthrough.collection.addToSpace', { space: space.name }),
             })),
             ...(reviewSpaceTakesMembers(view.activeSpace) ? [{ id: `remove:${view.activeSpace.id}`,

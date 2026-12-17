@@ -772,8 +772,8 @@ describe('/reviews live host', () => {
         }
     });
 
-    it('retains a phone menu association across saved views and remount without Session tag writes', async () => {
-        const serverUrl = 'https://reviews-retained-spaces.example';
+    it.each(['manual_only', 'filter_or_manual'] as const)('retains a phone menu association across saved views and remount (%s)', async mode => {
+        const serverUrl = `https://reviews-retained-${mode.replaceAll('_', '-')}.example`;
         const serverId = await homes.addHome({ serverUrl, name: 'Reviews', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });
         const previous = storage.getState();
@@ -787,7 +787,8 @@ describe('/reviews live host', () => {
         storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: 1,
             settings: settingsParse({ collectionSpacesEnabled: true, [COLLECTION_SPACE_ENABLEMENT_SETTING_KEYS_V1.review]: true,
                 collectionSpacesV1: { v: 1, spaces: [
-                    { ...base, id: 'release', name: 'Release', membership: { mode: 'manual_only' } },
+                    { ...base, id: 'release', name: 'Release', membership: { mode },
+                        ...(mode === 'filter_or_manual' ? { filter: { state: 'completed' } } : {}) },
                     { ...base, id: 'other-view', name: 'Other view', filter: { state: 'running' } },
                 ] } }) });
         const definitions = storage.getState().settings.collectionSpacesV1;
@@ -801,6 +802,7 @@ describe('/reviews live host', () => {
         // HTTP is the boundary. The retained response models the server's personal association;
         // mounted selection, Action admission, serialization and the Review store remain real.
         let member = false;
+        let currentState: 'completed' | 'partial' = 'completed';
         const changes: boolean[] = [];
         homes.answer(serverId, 'POST /v2/session-organization/resource-space-memberships', { select: input => {
             const request = ResourceSpaceMembershipMutationV1Schema.parse(input);
@@ -814,8 +816,10 @@ describe('/reviews live host', () => {
         homes.answer(serverId, 'POST /v1/reviews/list', { select: input => {
             const request = ReviewListRequestV1Schema.parse(input);
             queries.push(request);
-            return { body: { items: request.spaceId === 'release' ? member ? [items[0]] : []
-                : request.state === 'running' ? [items[1]] : items, cursor: null } };
+            const current = { ...items[0]!, state: currentState };
+            const matches = request.spaceMembershipMode === 'filter_or_manual' && request.state === current.state;
+            return { body: { items: request.spaceId === 'release' ? (member || matches ? [current] : [])
+                : request.state === 'running' ? [items[1]] : [current, items[1]], cursor: null } };
         } });
         const restorePopoverGlobals = withPopoverWebGlobals();
         const page = () => <PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>;
@@ -825,20 +829,30 @@ describe('/reviews live host', () => {
             const row = () => screen.findAll(node => node.props.testID === 'reviews:row:shared-review'
                 && Array.isArray(node.props.secondaryActions))[0];
             await waitForHomeGovernance(() => expect(row()).toBeDefined());
-            // Repeating Add from All is idempotent at the HTTP owner, without changing another view.
+            const openRelease = async () => {
+                await screen.pressByTestIdAsync('reviews-space-strip:release');
+                await waitForHomeGovernance(() => expect(queries.at(-1)).toMatchObject({ spaceId: 'release', spaceMembershipMode: mode }));
+                await waitForHomeGovernance(() => expect(row()).toBeDefined());
+            };
+            if (mode === 'filter_or_manual') {
+                await openRelease();
+                expect(member).toBe(false);
+                expect(queries.at(-1)).toMatchObject({ state: 'completed' });
+            }
+            expect(row()!.props.secondaryActions).toContainEqual(expect.objectContaining({ id: 'add:release' }));
+            // The same Add through the same Action is idempotent at the HTTP owner.
             for (let index = 0; index < 2; index++) {
                 await act(async () => { row()!.findByType(ContextMenu).props.onSelect('add:release'); });
                 await waitForHomeGovernance(() => expect(changes).toHaveLength(index + 1));
             }
             expect(changes).toEqual([true, false]);
-            await screen.pressByTestIdAsync('reviews-space-strip:release');
-            await waitForHomeGovernance(() => expect(queries.at(-1)).toMatchObject({ spaceId: 'release', spaceMembershipMode: 'manual_only' }));
-            await waitForHomeGovernance(() => expect(row()).toBeDefined());
+            if (mode === 'manual_only') await openRelease();
             expect(screen.findHostByTestId('reviews:row:neighbor')).toBeNull();
             const releaseQuery = queries.at(-1)!;
             const beforeReload = queries.length;
             await screen.unmount();
-            // A reload loses the volatile list snapshot; the remount must read the persisted association.
+            // The Review no longer matches the Release filter when the person reopens the saved view.
+            currentState = 'partial';
             retireReviewList(reviewListKey(scope, releaseQuery));
             screen = await renderScreen(page());
             await waitForHomeGovernance(() => expect(queries.length).toBeGreaterThan(beforeReload));

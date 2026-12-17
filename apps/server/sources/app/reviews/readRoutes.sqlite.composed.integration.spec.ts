@@ -36,6 +36,7 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/acc
 import { createCliActionDeps } from '../../../../cli/src/session/actions/createCliActionDeps';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { registerSessionOrganizationRoutes } from '@/app/api/routes/session/registerSessionOrganizationRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -130,6 +131,7 @@ describe('Review read Actions through authenticated HTTP', () => {
         registerAccountEncryptionRoutes(app);
         registerProjectAccountRowRoutes(app);
         registerSessionListingRoutes(app);
+        registerSessionOrganizationRoutes(app);
         registerReviewHumanRoutes(app);
         registerWorkflowRunStorageRoutes(app);
         registerAutomationActionIndexRoutes(app);
@@ -141,6 +143,43 @@ describe('Review read Actions through authenticated HTTP', () => {
         origin = `http://127.0.0.1:${address.port}`;
     }, 180_000);
     afterAll(async () => { await app?.close(); await harness?.close(); });
+
+    it('reopens a pinned smart match from a hybrid Review space after the Reviews stop matching', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}` };
+        const spaceId = randomUUID();
+        const listRunning = async (space?: { spaceId: string; spaceMembershipMode: 'filter_or_manual' }) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers,
+                payload: { state: 'running', ...space } });
+            expect(response.statusCode).toBe(200);
+            return ReviewListResponseV1Schema.parse(response.json()).items.map(review => review.reviewId);
+        };
+        const hybridSpace = { spaceId, spaceMembershipMode: 'filter_or_manual' } as const;
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                createCredentialedAccountArtifactStore({ token, encryption: null })));
+            const start = (title: string) => records.start({ reviewId: randomUUID(), title, subjectKind: 'repository',
+                sourceKind: 'direct', reviewerIds: ['reviewer'], startedAt: Date.now() });
+            const pinned = await start('Pinned review');
+            const unpinned = await start('Unpinned review');
+            const reviewId = pinned.reviewRound.reviewId;
+            expect(new Set(await listRunning(hybridSpace))).toEqual(new Set([reviewId, unpinned.reviewRound.reviewId]));
+            const pin = () => app.inject({ method: 'POST', url: '/v2/session-organization/resource-space-memberships', headers,
+                payload: { resourceKind: 'artifact', resourceId: reviewId, operation: 'add', spaceId } });
+            const first = await pin();
+            expect(first.statusCode).toBe(200);
+            expect(first.json()).toMatchObject({ changed: true });
+            const repeated = await pin();
+            expect(repeated.statusCode).toBe(200);
+            expect(repeated.json()).toMatchObject({ changed: false });
+            for (const { reviewRound, updateHandle } of [pinned, unpinned]) {
+                await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: Date.now(), runs: [], updateHandle });
+            }
+            expect(await listRunning()).toEqual([]);
+            expect(await listRunning(hybridSpace)).toEqual([reviewId]);
+        });
+    });
 
     it('serves a full Review page and its continuation through authenticated HTTP', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
