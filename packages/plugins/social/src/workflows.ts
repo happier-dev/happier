@@ -3,7 +3,8 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { input } from '@happier-dev/plugin-sdk/automations';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
 import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, scheduledProject, text } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
@@ -18,9 +19,12 @@ export const autoPlugInput = defineProtocolObject({
     scheduledPostId: text, part, delayMinutes: defineProtocolNumber({ minimum: 1, integer: true }).optional(),
     project: scheduledProject,
 }, closed);
-export const evergreenInput = defineProtocolObject({
+const reviewedEvergreenInput = defineProtocolObject({
     scheduledPostId: text, revisedParts: parts.optional(), ...draftOverrideFields, publicToken: text.optional(),
 }, closed);
+export const evergreenInput = defineProtocolUnion([reviewedEvergreenInput, defineProtocolObject({
+    scheduledPostIds: defineProtocolArray(text),
+}, closed)]);
 export const learningInput = defineProtocolObject({
     campaign: text.optional(),
     lookbackDays: defineProtocolNumber({ integer: true, minimum: 14, maximum: 30 }).optional(),
@@ -47,7 +51,7 @@ export const creatorWorkflows = {
         required('scheduledPostId', 'string'), required('part', 'json'), required('project', 'json'),
     ]),
     'social-evergreen': actionWorkflow('Review and republish an evergreen draft', SOCIAL_ACTIONS.evergreen, [
-        required('scheduledPostId', 'string'),
+        required('scheduledPostIds', 'json'),
     ]),
     'social-weekly-learning': actionWorkflow('Write weekly Social takeaways', SOCIAL_ACTIONS.weeklyLearning, []),
 };
@@ -74,9 +78,10 @@ export async function scheduleAutoPlug(request: ReturnType<typeof autoPlugInput.
     return { automationId: added.set.automationId, scheduledAt };
 }
 
-export async function queueEvergreen(request: ReturnType<typeof evergreenInput.parse>, context: PluginInvocationContext) {
-    const { value } = await savedPost(request.scheduledPostId, context);
-    if (asObject(value.outcome).status !== 'published') return { status: 'skipped', reason: 'publication_unavailable' } as const;
+const evergreenUnavailable = { status: 'skipped', reason: 'publication_unavailable' } as const;
+
+async function reviewEvergreenPost(value: Awaited<ReturnType<typeof savedPost>>['value'],
+    request: Partial<ReturnType<typeof reviewedEvergreenInput.parse>>, context: PluginInvocationContext) {
     const accountInput = value.account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
     const draft = resolveDraft(request.revisedParts ?? draftInput(value.parts), request, value.account);
     const unchanged = request.revisedParts === undefined && request.overridesByAccount === undefined && request.overridesByNetwork === undefined &&
@@ -89,6 +94,38 @@ export async function queueEvergreen(request: ReturnType<typeof evergreenInput.p
         ...(value.campaign ? { campaign: value.campaign } : {}),
         ...(value.keywordListIds ? { keywordListIds: value.keywordListIds } : {}),
     }, { signal: context.signal });
+}
+
+export async function queueEvergreen(request: ReturnType<typeof evergreenInput.parse>, context: PluginInvocationContext) {
+    if ('scheduledPostId' in request) {
+        const { value } = await savedPost(request.scheduledPostId, context);
+        return asObject(value.outcome).status === 'published' ? reviewEvergreenPost(value, request, context) : evergreenUnavailable;
+    }
+    const { scheduledPostIds } = request;
+    if (scheduledPostIds.length === 0) return evergreenUnavailable;
+    const { caller, signal } = context;
+    if (caller?.kind !== 'automationRun') throw refusal('scheduled_automation_required');
+    const { kv } = requireAccountStorage(context, { code: 'social_storage_unavailable', message: 'Social post history is unavailable.' });
+    const key = `evergreen:${caller.automationId}`;
+    const cursor = await kv.get(key, { signal });
+    const previous = cursor && 'value' in cursor && typeof cursor.value === 'string' ? scheduledPostIds.indexOf(cursor.value) : -1;
+
+    for (let offset = 1; offset <= scheduledPostIds.length; offset++) {
+        signal.throwIfAborted();
+        const postId = scheduledPostIds[(previous + offset) % scheduledPostIds.length]!;
+        let publication;
+        try {
+            publication = await savedPost(postId, context);
+        } catch (error) {
+            if (isPluginError(error) && error.code === 'scheduled_post_not_found') continue;
+            throw error;
+        }
+        if (asObject(publication.value.outcome).status !== 'published') continue;
+        // Claim the position before dispatch. A simultaneous run that read the same cursor cannot dispatch it again.
+        await kv.set(key, postId, { expectedVersion: cursor?.version ?? 'absent', signal });
+        return reviewEvergreenPost(publication.value, {}, context);
+    }
+    return evergreenUnavailable;
 }
 
 async function feedbackMetrics(account: QualifiedConnectedAccountRef, postId: string, context: PluginInvocationContext) {

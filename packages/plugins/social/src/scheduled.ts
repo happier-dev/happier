@@ -308,16 +308,20 @@ export async function schedule(request: SingleScheduleInput | ComposeScheduleInp
     if (accounts.some((account, index) => accounts.slice(0, index).some(previous => sameQualifiedConnectedAccountRef(previous, account)))) {
         throw refusal('invalid_input');
     }
-    const preparedRows = [];
-    for (const [index, target] of requested.entries()) {
-        context.signal.throwIfAborted();
-        preparedRows.push(await prepareScheduleTarget({ ...shared, ...target }, accounts[index]!, teamId, context));
-    }
-    const saved: SavedPost[] = [];
-    try {
-        for (const target of preparedRows) saved.push(await savePreparedSchedule(target, teamId, context));
-    } catch (error) {
-        if (context.signal.aborted || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
+    context.signal.throwIfAborted();
+    const preparations = await Promise.allSettled(requested.map((target, index) =>
+        prepareScheduleTarget({ ...shared, ...target }, accounts[index]!, teamId, context)));
+    const preparedRows = preparations.map(result => {
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
+    });
+    const writes = await Promise.allSettled(preparedRows.map(target => savePreparedSchedule(target, teamId, context)));
+    const saved = writes.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    const refused = writes.filter(result => result.status === 'rejected');
+    if (refused.length) {
+        const uncertain = refused.find(({ reason }) => !isPluginError(reason) || isActionOutcomeUnknownErrorCodeV1(reason.code));
+        const error = (uncertain ?? refused[0]!).reason;
+        if (context.signal.aborted || uncertain) throw error;
         const cleaned = await Promise.allSettled(saved.map(row => postStore(context, row.value).delete(row.rowId, row.revision)));
         const failed = cleaned.find(row => row.status === 'rejected');
         throw failed ? withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(failed.reason)) : error;
@@ -735,7 +739,7 @@ export async function listScheduled({ cursor, campaign, summary, calendar }: {
     if (isPluginActionApprovalRequestCreated(page)) return page;
     const { rows: publications, nextCursor } = page;
     const rows = campaign === undefined ? publications : publications.filter(({ value }) => value.campaign === campaign);
-    const projection = rows.some(({ value }) => value.automationId !== null)
+    const projection = !calendar && rows.some(({ value }) => value.automationId !== null)
         ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal }) : { sets: [] };
     if (!('sets' in projection)) return projection;
     const automations = new Map(projection.sets.map(set => [set.automationId, set]));

@@ -96,6 +96,7 @@ function imageKey({ artifactId, revision }: ImageReceipt): string {
 export type SocialComposerIntents = Readonly<{
   /** Submit through the Social Actions under the person's Approval settings. */
   submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
+  requestScheduledSites?: () => void;
   requestCloudCredentials?: () => void;
   nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], localTime: string) => Promise<number | null>;
   /** Open Happier Design to make this post's image; its Send to Social opens a new post with the image attached. */
@@ -693,6 +694,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             disabled={busy}
             onPress={() => {
               setWhen('schedule');
+              props.intents.requestScheduledSites?.();
               setSendFrom('cloud');
               props.intents.requestCloudCredentials?.();
             }}
@@ -750,6 +752,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           ]}
           value={when}
           onChange={(value) => {
+            if (value === 'schedule') props.intents.requestScheduledSites?.();
             if (value === 'now' || value === 'schedule') setWhen(value);
           }}
           testID="social.compose.when"

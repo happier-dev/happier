@@ -5,7 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
-import { attachment, type ScheduledCalendarRange } from '../postRecords.js';
+import { attachment } from '../postRecords.js';
 import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
@@ -47,14 +47,13 @@ export type HistoryRow = Readonly<{
   keywordListIds?: readonly string[];
 }>;
 
-async function readHistory(host: PluginUiHostApi, signal: AbortSignal, calendar?: ScheduledCalendarRange) {
+async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
   const rows: HistoryRow[] = [];
   let cursor: string | null = null;
   do {
     signal.throwIfAborted();
     const pageInput: Record<string, JsonValue> = {};
     if (cursor) pageInput.cursor = cursor;
-    if (calendar) pageInput.calendar = calendar;
     const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), pageInput, { signal });
     if (!result || typeof result !== 'object' || !('items' in result) || !('nextCursor' in result) || !Array.isArray(result.items)
       || (result.nextCursor !== null && typeof result.nextCursor !== 'string')) {
@@ -209,7 +208,7 @@ export function useOptionalPlugins(host: PluginUiHostApi) {
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
-export function useSocialData(host: PluginUiHostApi, withPostingFacts = false, calendar?: ScheduledCalendarRange | null) {
+export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
   const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
   const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
   const hasAccounts = qualifiedAccounts !== null && qualifiedAccounts.length > 0;
@@ -221,20 +220,11 @@ export function useSocialData(host: PluginUiHostApi, withPostingFacts = false, c
     });
   }, [qualifiedAccounts, withPostingFacts]);
   const [profilesRead] = useSocialRead(host, readProfiles);
-  const [historyRead, reloadQueue] = useSocialRead(host, hasAccounts ? readHistory : null);
-  const calendarRequest = useMemo(() => hasAccounts && calendar
-    ? (target: PluginUiHostApi, signal: AbortSignal) => readHistory(target, signal, calendar)
-    : null, [calendar, hasAccounts]);
-  const [calendarRead, reloadCalendar] = useSocialRead(host, calendarRequest);
-  const reloadHistory = useCallback(() => {
-    reloadQueue();
-    if (calendarRequest) reloadCalendar();
-  }, [calendarRequest, reloadCalendar, reloadQueue]);
+  const [historyRead, reloadHistory] = useSocialRead(host, hasAccounts ? readHistory : null);
   const retryFailedReads = useCallback(() => {
-    if (historyRead?.status === 'rejected') reloadQueue();
-    if (calendarRead?.status === 'rejected') reloadCalendar();
+    if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();
-  }, [accountsRead, calendarRead, historyRead, reloadAccounts, reloadCalendar, reloadQueue]);
+  }, [accountsRead, historyRead, reloadAccounts, reloadHistory]);
   const data = useMemo(() => {
     const accounts = profilesRead?.status === 'fulfilled' && profilesRead.value.accounts === qualifiedAccounts
       ? profilesRead.value.profiles : qualifiedAccounts ?? [];
@@ -252,7 +242,7 @@ export function useSocialData(host: PluginUiHostApi, withPostingFacts = false, c
     }) });
     return { accounts, rows, queue, now, timeZone };
   }, [qualifiedAccounts, profilesRead, historyRead]);
-  return { ...data, accountsRead, historyRead, calendarRead, retryFailedReads, reloadAccounts, reloadHistory };
+  return { ...data, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory };
 }
 
 /** A row's Automation project as `post-schedule` and `social-auto-plug-schedule` take it (no Session placement). */

@@ -80,6 +80,8 @@ export const actions = {
     },
     [ids.evergreen]: {
         ...effect, hostAccess: [storage], title: 'Review an evergreen publication', inputSchema: evergreenInput, run: queueEvergreen,
+        // An Automation chooses a retained receipt; the delegated Publish Action reviews the actual copy.
+        confirmationWhen: { op: 'truthy' as const, path: 'scheduledPostId' },
         confirmation: { title: 'Review this evergreen publication?', inputFields: [
             { path: 'scheduledPostId', title: 'Original post' }, { path: 'revisedParts', title: 'Revised posts', preview: { kind: 'postThread' as const } },
             ...overrideFields,

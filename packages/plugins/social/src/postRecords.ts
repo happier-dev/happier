@@ -129,6 +129,13 @@ const calendarDay = defineProtocolString({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
 export const scheduledCalendarRange = defineProtocolObject({ fromDay: calendarDay, throughDay: calendarDay, timeZone: text }, closed);
 export type ScheduledCalendarRange = ReturnType<typeof scheduledCalendarRange.parse>;
 
+/** Calendar placement comes from a dated receipt, including partially sent posts. */
+export function recordedPublicationTime(outcome: unknown): number | undefined {
+    const { posts, publishedAt } = asObject(outcome);
+    return Array.isArray(posts) && posts.length > 0 && typeof publishedAt === 'number' && Number.isFinite(publishedAt)
+        ? publishedAt : undefined;
+}
+
 export async function readScheduledCalendar(range: ScheduledCalendarRange, context: PluginInvocationContext) {
     const { fromDay, throughDay, timeZone } = range;
     const validDay = (day: string) => {
@@ -148,10 +155,8 @@ export async function readScheduledCalendar(range: ScheduledCalendarRange, conte
         if (isPluginActionApprovalRequestCreated(page)) return page;
         let earlierPublication = false;
         for (const row of page.rows) {
-            const receipt = asObject(row.value.outcome);
-            const publishedDay = Array.isArray(receipt.posts) && receipt.posts.length > 0 &&
-                typeof receipt.publishedAt === 'number' && Number.isFinite(receipt.publishedAt)
-                ? socialCalendarDate(receipt.publishedAt, timeZone) : undefined;
+            const publishedAt = recordedPublicationTime(row.value.outcome);
+            const publishedDay = publishedAt === undefined ? undefined : socialCalendarDate(publishedAt, timeZone);
             if (publishedDay !== undefined && publishedDay < fromDay) earlierPublication = true;
             if (publishedDay !== undefined && matches(publishedDay)) rows.push(row);
         }

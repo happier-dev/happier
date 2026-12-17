@@ -8,7 +8,7 @@ import {
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
 import { nextSlotResult, publishComposeResult, scheduleComposeResult } from '../composePublication.js';
-import type { ScheduledCalendarRange } from '../postRecords.js';
+import { recordedPublicationTime } from '../postRecords.js';
 import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
@@ -20,11 +20,9 @@ import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts
 import { scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
   DESIGN_HOME_SURFACE, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
-  type HistoryRow, type HostedCredentialChoice, type SocialSeoSite,
+  type HistoryRow, type HostedCredentialChoice,
 } from './surfaceData.js';
 
-/** Stand-ins while there is nothing to read: no SEO site to name an environment, or no hosted credentials requested. */
-const NO_SITES = async (): Promise<readonly SocialSeoSite[]> => [];
 const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
 const EMPTY_CLOUD_CREDENTIALS: Readonly<Record<string, readonly HostedCredentialChoice[]>> = Object.freeze({});
 const INITIAL_INBOX_STATE = {
@@ -103,11 +101,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const { locale, accountScope } = useSurfaceContext();
   const initialTab = launchTab(launchInput);
   const [activeTab, setActiveTab] = useState(initialTab);
-  const [calendarRange, setCalendarRange] = useState<ScheduledCalendarRange | null>(null);
-  const readCalendarRange = useCallback((range: ScheduledCalendarRange) => setCalendarRange(current =>
-    current?.fromDay === range.fromDay && current.throughDay === range.throughDay && current.timeZone === range.timeZone ? current : range), []);
-  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, calendarRead, retryFailedReads, reloadAccounts, reloadHistory } =
-    useSocialData(hostApi, true, activeTab === 'calendar' ? calendarRange : undefined);
+  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
+    useSocialData(hostApi, true);
   const plugins = useOptionalPlugins(hostApi);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
   const handoff = useComposeHandoff(hostApi, launchInput);
@@ -164,19 +159,20 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     else loadInboxPage(null, false);
   }, [hasPublished, inbox.loaded, inbox.nextCursor, loadInboxPage]);
 
-  const measured = analytics === 'available' && plugins?.seo === 'available';
-  const [sitesRead] = useSocialRead(hostApi, plugins?.seo === 'available' ? readSeoSites : NO_SITES);
+  const [scheduleSitesRequested, setScheduleSitesRequested] = useState(false);
+  const metricsNeedSites = plugins?.seo === 'available' && analytics === 'available' && hasPublished
+    && (activeTab === 'published' || activeTab === 'calendar' || activeTab === 'replies');
+  const needSites = plugins?.seo === 'available' && (metricsNeedSites || scheduleSitesRequested);
+  const [sitesRead] = useSocialRead(hostApi, needSites ? readSeoSites : null);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
   const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
   const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
   const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
   const replies = inbox.loaded ? inbox.items : undefined;
-  const publishedRows = activeTab === 'calendar'
-    ? calendarRead?.status === 'fulfilled' ? calendarRead.value : null
-    : rows;
   const published = useMemo(() => projectSocialPublished({
-    posts: publishedRows ?? [], accounts, analytics, ...(replies ? { replies } : {}),
-  }), [publishedRows, accounts, analytics, replies]);
+    posts: activeTab === 'calendar' ? rows.filter(row => recordedPublicationTime(row.outcome) !== undefined) : rows,
+    accounts, analytics, ...(replies ? { replies } : {}),
+  }), [activeTab, rows, accounts, analytics, replies]);
   const projects = useMemo(() => scheduleProjects(rows), [rows]);
   const rowsById = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const clock = useMemo(() => ({ now, timeZone, locale }), [now, timeZone, locale]);
@@ -329,9 +325,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   if (!accountsRead || handoff === 'preparing') {
     return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   }
-  const historyFailed = historyRead?.status === 'rejected' || calendarRead?.status === 'rejected';
-  const historyReady = historyRead?.status === 'fulfilled' &&
-    (activeTab !== 'calendar' || calendarRead?.status === 'fulfilled');
+  const historyFailed = historyRead?.status === 'rejected';
+  const historyReady = historyRead?.status === 'fulfilled';
   const historyState = accounts.length === 0 || historyReady ? null
     : historyFailed
       ? <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />
@@ -349,10 +344,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     {...(initialTab ? { initialTab } : {})}
     onTabChange={next => {
       setActiveTab(next);
-      if (next !== 'calendar') setCalendarRange(null);
       if (next === 'replies') setRepliesOpened(true);
     }}
-    onCalendarRangeChange={readCalendarRange}
     historyState={historyState}
     repliesPaging={{ hasMore: inbox.nextCursor !== null, loading: inbox.loading, loadMore: loadMoreInbox }}
     renderScheduledContext={post => {
@@ -369,6 +362,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           return !isPluginActionApprovalRequestCreated(result.result);
         }} />;
     }}
+    onComposerClose={() => setScheduleSitesRequested(false)}
     scheduleProjects={projects}
     cloudSites={cloudSites}
     cloudCredentials={cloudCredentials}
@@ -378,6 +372,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     composer={{
       submit: submitDraft,
       nextSlot: readNextSlot,
+      requestScheduledSites: () => setScheduleSitesRequested(true),
       requestCloudCredentials: () => setCloudCredentialsRequested(true),
       prepareMedia,
       previewImage: async (target, signal) => {
@@ -453,10 +448,14 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       verifyOnProfile: post => post.attention?.kind === 'notConfirmed' && post.attention.profileUrl && hostApi.openExternalLink(post.attention.profileUrl),
       openLink: url => hostApi.openExternalLink(url),
       replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${post.id} for my review.`),
-      renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`${post.account.network}:${post.account.id}:${post.id}`}
-        host={hostApi} post={post} clock={clock} narrow={narrow}
-        {...(telemetryFor(post) ? { telemetry: telemetryFor(post)! } : {})}
-        {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />,
+      renderPublishedMetrics: (post, narrow) => {
+        if (metricsNeedSites && !sitesRead) return <LoadingState title={t('plugins.social.detail.performance', 'Performance')} layout="line" />;
+        const telemetry = telemetryFor(post);
+        return <PublishedMetrics key={`${post.account.network}:${post.account.id}:${post.id}`}
+          host={hostApi} post={post} clock={clock} narrow={narrow}
+          {...(telemetry ? { telemetry } : {})}
+          {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />;
+      },
       addAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.'),
       scheduleAutoPlug: async (post, plug) => {
         // The follow-up is an Automation on a project: the post's own, else the one the queue last scheduled from.

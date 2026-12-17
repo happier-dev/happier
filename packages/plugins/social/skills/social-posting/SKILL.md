@@ -53,6 +53,9 @@ Convert a Design image to JPEG before attaching it to an Instagram post. Social
 rejects PNG for Instagram rather than silently changing the published image.
 
 Use Happier Automations for timed follow-up replies and recurring evergreen
-drafts. Each rewritten evergreen draft goes through the normal publish or
-schedule Action with its revised content. LinkedIn Company Pages and YouTube
-publishing are deferred.
+drafts. Give the evergreen starter an ordered `scheduledPostIds` list of Social
+history IDs. Each occurrence advances to the next available published receipt and
+uses Social's normal Publish review. An empty list or a list with no available
+publication skips the occurrence. To rewrite an evergreen draft before sending,
+use the normal publish or schedule Action with the revised content. LinkedIn
+Company Pages and YouTube publishing are deferred.

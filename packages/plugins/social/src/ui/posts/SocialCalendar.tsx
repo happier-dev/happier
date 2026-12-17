@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import {
   Button,
   Heading,
@@ -36,7 +36,6 @@ import {
   type SocialQueuedPost,
 } from '../model.js';
 import type { SocialNetworkMark } from './PostDetail.js';
-import type { ScheduledCalendarRange } from '../../postRecords.js';
 import {
   networkLabelForAccounts,
   networkName,
@@ -56,7 +55,6 @@ export type SocialCalendarProps = Readonly<{
   selectedKey: string | null;
   onOpen: (entry: SocialCalendarEntry) => void;
   onProposeDate?: (entry: SocialCalendarEntry, day: string) => void;
-  onRangeChange?: (range: ScheduledCalendarRange) => void;
   historyState?: ReactNode;
   initialView?: SocialCalendarView;
 }>;
@@ -424,11 +422,6 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
     () => socialCalendarRange(view, anchor, clock.timeZone, clock.now),
     [anchor, clock.now, clock.timeZone, view],
   );
-  const { onRangeChange } = props;
-  const fromDay = range.days[0]!.date;
-  const throughDay = range.days[range.days.length - 1]!.date;
-  useEffect(() => onRangeChange?.({ fromDay, throughDay, timeZone: clock.timeZone }),
-    [clock.timeZone, fromDay, onRangeChange, throughDay]);
   const entries = useMemo(
     () =>
       projectSocialCalendar({

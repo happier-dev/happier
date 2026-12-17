@@ -88,7 +88,6 @@ export type SocialPostsPageProps = Readonly<{
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
   onTabChange?: (tab: SocialPostsTab) => void;
-  onCalendarRangeChange?: import('./SocialCalendar.js').SocialCalendarProps['onRangeChange'];
   historyState?: ReactNode;
   repliesPaging?: Readonly<{
     hasMore: boolean;
@@ -100,6 +99,7 @@ export type SocialPostsPageProps = Readonly<{
   plugins?: SocialOptionalPlugins;
   /** Present when the page can publish and schedule a new post itself: the header then offers New post. */
   composer?: Omit<SocialComposerIntents, 'close'>;
+  onComposerClose?: () => void;
   campaignIntents?: SocialCampaignIntents;
   /** Open the composer first (a Session journey that asks for a new post). */
   initialCompose?: boolean;
@@ -791,7 +791,6 @@ function CalendarTab(props: TabProps): ReactElement {
         selectedKey={open?.key ?? null}
         onOpen={(entry) => setSelection((current) => current?.entry.key === entry.key ? null : { entry })}
         onProposeDate={props.intents.saveScheduled ? (entry, proposedDay) => setSelection({ entry, proposedDay }) : undefined}
-        onRangeChange={props.onCalendarRangeChange}
         historyState={props.historyState}
       />
       {queued || published ? (
@@ -1090,7 +1089,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           narrow={narrow}
           design={plugins.design}
           seo={plugins.seo}
-          intents={{ ...composer, close: () => setComposing(false) }}
+          intents={{ ...composer, close: () => { setComposing(false); props.onComposerClose?.(); } }}
           {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}
           {...(props.initialComposeText ? { initialText: props.initialComposeText } : {})}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}

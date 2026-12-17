@@ -938,10 +938,9 @@ describe('Growth → Social → Calendar', () => {
     expect(saveScheduled).toHaveBeenCalledWith(expect.objectContaining({ id: 'launch-thread' }), { scheduledAt: suggested });
   });
 
-  it('reads Queue once on Calendar open and shows its scheduled cards alongside the displayed publications', async () => {
+  it('reuses the paged Queue history for Calendar month and week without rereading publications', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const reads: unknown[] = [];
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-23T12:00:00Z'));
     const queued = (id: string, scheduledAt: number) => ({
       id, account: nativeAccount, scheduledAt, parts: [{ text: id }], automationId: id,
@@ -953,6 +952,9 @@ describe('Growth → Social → Calendar', () => {
       outcome: { status: 'published', publishedAt: Date.parse('2026-12-22T12:00:00Z'),
         posts: [{ id: 'published-fixture', url: 'https://social.example/1' }] },
     };
+    const undated = { ...queued('Legacy publication without a receipt date', Date.parse('2026-12-24T12:00:00Z')),
+      outcome: { status: 'published', posts: [{ id: 'legacy-fixture', url: 'https://social.example/legacy' }] },
+    };
     try {
       const page = await mountNative(surface, {
         executeAction: ({ action, input }) => {
@@ -960,10 +962,12 @@ describe('Growth → Social → Calendar', () => {
           if (id === 'connectedServices.accounts.list') return nativeAccounts;
           if (id !== 'scheduled-list') return null;
           reads.push(input);
-          if (!input || typeof input !== 'object' || !('calendar' in input)) {
-            return { items: [outOfWeek, inWeek], nextCursor: null };
+          if (input && typeof input === 'object' && 'calendar' in input) {
+            return { items: [published], nextCursor: null };
           }
-          return { items: [published], nextCursor: null };
+          return input && typeof input === 'object' && 'cursor' in input
+            ? { items: [published, undated], nextCursor: null }
+            : { items: [outOfWeek, inWeek], nextCursor: 'publications' };
         },
       }, { view: 'calendar' });
       await page.findByRole('button', { name: 'Next month' });
@@ -973,15 +977,12 @@ describe('Growth → Social → Calendar', () => {
       expect(week?.textContent).toContain('Queue-only December fixture');
       expect(week?.textContent).toContain('Published December fixture');
       expect(week?.textContent).not.toContain('Queue-only November fixture');
+      expect(week?.textContent).not.toContain('Legacy publication without a receipt date');
       await page.press(await page.getByRole('radio', { name: 'Month' }));
       await page.press(await page.getByRole('button', { name: 'Next month' }));
-      expect(reads.filter(read => read && typeof read === 'object' && !('calendar' in read))).toEqual([{}]);
-      expect(reads.filter(read => read && typeof read === 'object' && 'calendar' in read)).toEqual([
-        { calendar: { fromDay: '2026-11-30', throughDay: '2027-01-03', timeZone } },
-        { calendar: { fromDay: '2026-12-21', throughDay: '2026-12-27', timeZone } },
-        { calendar: { fromDay: '2026-11-30', throughDay: '2027-01-03', timeZone } },
-        { calendar: { fromDay: '2026-12-28', throughDay: '2027-01-31', timeZone } },
-      ]);
+      await page.press(await page.getByRole('tab', { name: 'Published' }));
+      await buttonNamed(page, 'Legacy publication without a receipt date');
+      expect(reads).toEqual([{}, { cursor: 'publications' }]);
     } finally { clock.mockRestore(); }
   });
 
@@ -1118,6 +1119,26 @@ describe('Growth → Social → New post', () => {
     await enterText('Post text', 'Lumen ships today.');
     return page;
   }
+
+  it('reads eligible Sites once when Composer first schedules and none just to write a post', async () => {
+    const locations = vi.fn(() => ({ items: [{ id: 'release-site', displayName: 'Release Site', baseUrl: 'https://release.example', serverId: 'home' }], nextCursor: null }));
+    const capable = vi.fn(({ id }: { id: string }) => {
+      if (id.startsWith('happier.seo/')) return {};
+      throw new Error('unknown_action');
+    });
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'action.spec.get': input => capable(input as { id: string }),
+      'sites/list': locations,
+    });
+    expect(capable.mock.calls.some(([{ id }]) => id.startsWith('happier.seo/'))).toBe(true);
+    expect(locations).toHaveBeenCalledTimes(0);
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await vi.waitFor(() => expect(byTestId('social.compose.delivery')).not.toBeNull());
+    expect(locations).toHaveBeenCalledOnce();
+    await page.press(await page.getByRole('radio', { name: 'Post now' }));
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    expect(locations).toHaveBeenCalledOnce();
+  });
 
   it('explains why Instagram and DEV Community cannot publish a text-only draft', async () => {
     const sends: string[] = [];
@@ -1671,14 +1692,45 @@ describe('Growth: Social live published posts', () => {
     expect(byTestId('social.replies.loadMore')).toBeNull();
   });
 
+  it('reads Sites once for Replies and waits to request site-scoped metrics for the selected post', async () => {
+    const sitePage = { items: [{ baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' }], nextCursor: null };
+    const pendingSites = Promise.withResolvers<typeof sitePage>();
+    const sites = vi.fn(() => pendingSites.promise);
+    const metrics = vi.fn((_input: unknown) => ({ status: 'unsupported', siteVisits: { status: 'available', count: 42 } }));
+    try {
+      const page = await livePublished({
+        'happier.seo/sites/list': sites,
+        'replies/inbox': () => ({
+          items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
+            status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
+          nextCursor: null,
+        }),
+        'published-metrics': metrics,
+      }, true);
+      expect(sites).toHaveBeenCalledTimes(0);
+      await page.press(await page.getByRole('tab', { name: 'Replies' }));
+      await page.press(await vi.waitFor(() => buttonNamed(page, 'Morgan')));
+      expect(metrics).toHaveBeenCalledTimes(0);
+      expect(sites).toHaveBeenCalledTimes(1);
+      pendingSites.resolve(sitePage);
+      await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
+      expect(metrics.mock.calls).toEqual([[{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent',
+        telemetry: { serverId: 'server-1', environmentId: 'marketing' } }]]);
+      expect(sites).toHaveBeenCalledTimes(1);
+    } finally { pendingSites.resolve(sitePage); }
+  });
+
   it('shows the site visits published-metrics measured for the site the post links to, and not measured otherwise', async () => {
     const metrics: unknown[] = [];
+    const sites = vi.fn(() => ({ items: [{ baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' }], nextCursor: null }));
     const page = await livePublished({
-      'happier.seo/sites/list': () => ({ items: [{ baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' }], nextCursor: null }),
+      'happier.seo/sites/list': sites,
       'published-metrics': (input) => { metrics.push(input); return { status: 'unsupported', siteVisits: { status: 'available', count: 42 } }; },
     }, true);
+    expect(sites).toHaveBeenCalledTimes(0);
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     await page.press(await buttonNamed(page, 'Shipped release'));
+    expect(sites).toHaveBeenCalledOnce();
     expect(metrics).toEqual([{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent',
       telemetry: { serverId: 'server-1', environmentId: 'marketing' } }]);
     expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42');
@@ -1867,13 +1919,15 @@ describe('Social surface: Send to Social', () => {
 });
 
 describe('Social surface: optional plugins', () => {
-  it('opens the connection prompt without reading scheduled history', async () => {
+  it('opens the connection prompt without reading scheduled history or Sites', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
+    const siteReads = vi.fn(() => ({ items: [], nextCursor: null }));
     let historyReads = 0;
     await mountNative(surface, {
       executeAction: ({ action }) => {
         const id = typeof action === 'string' ? action : action.localId;
-        if (id === 'action.spec.get') throw new Error('unknown_action');
+        if (id === 'action.spec.get') return {};
+        if (id === 'sites/list') return siteReads();
         if (id === 'scheduled-list') historyReads += 1;
         if (id === 'connectedServices.accounts.list') return { accounts: [] };
         return { items: [], nextCursor: null };
@@ -1881,6 +1935,7 @@ describe('Social surface: optional plugins', () => {
     });
     expect(byTestId('social.noAccount')).not.toBeNull();
     expect(historyReads).toBe(0);
+    expect(siteReads).toHaveBeenCalledTimes(0);
   });
 
   it('never crashes or shows a fake 0 when Design, SEO and Analytics are absent', async () => {
