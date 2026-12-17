@@ -425,6 +425,7 @@
   "plugins.database.export.scopeSelected": "Zaznaczone",
   "plugins.database.export.selectedAction": "Eksportuj zaznaczone…",
   "plugins.database.export.selectedLine": "Zaznaczone wiersze: {count} · wszystkie kolumny",
+  "plugins.database.export.sheetTitle": "Eksport wierszy",
   "plugins.database.export.title": "Eksportuj…",
   "plugins.database.export.titleSelected": "Eksportuj zaznaczone wiersze ({count})…",
   "plugins.database.file.backToTables": "Wróć do tabel",

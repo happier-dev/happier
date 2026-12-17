@@ -1949,6 +1949,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.scopeSelected": "已選取",
   "plugins.database.export.selectedAction": "匯出選取項目…",
   "plugins.database.export.selectedLine": "已選取 {count} 筆資料列 · 包含所有欄位",
+  "plugins.database.export.sheetTitle": "匯出資料列",
   "plugins.database.export.title": "匯出…",
   "plugins.database.export.titleSelected": "匯出選取的 {count} 筆…",
   "plugins.database.failure.database_cancelled": "資料庫要求已取消，如仍需要，請重新發起。",

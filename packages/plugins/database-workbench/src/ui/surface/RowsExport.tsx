@@ -115,10 +115,40 @@ export function RowsExportTrigger(
           ? translate('plugins.database.export.partialOf', '{count} loaded rows · not the whole table: ~{total} rows match', { count, total: countLabel(total) })
           : translate('plugins.database.export.partialOfTable', '{count} loaded rows · not the whole table of ~{total}', { count, total: countLabel(total) })
         : translate('plugins.database.export.partial', '{count} loaded rows · not the whole table', { count });
+  // The file is the outcome, so Save file leads; Copy puts the same text on the clipboard (lab p7AddNow/export).
+  // They are the sheet's footer: the phone sheet pins them under the choices, and the anchored surface ends with them.
+  const footer = exported && (
+    <Row gap="small" justify="flex-end" align="center">
+      <Action.Copy
+        value={exported.content}
+        variant="plain"
+        title={translate('plugins.database.export.copy', 'Copy')}
+      />
+      <Action.Control
+        action="files.save"
+        variant="primary"
+        title={translate('plugins.database.export.save', 'Save file…')}
+        controller={{
+          prepare() {
+            controller.setExecution({ status: 'pending' });
+            return { input: { fileName: `database-rows.${exported.format}`,
+              source: { kind: 'text', text: exported.content } } };
+          },
+          onSettled(result) {
+            const settled = projectPluginActionControlExecutionV1(result, translate);
+            controller.setExecution(settled.status === 'success' || isPluginActionConfirmationDeclined(settled)
+              ? { status: 'idle' } : settled);
+          },
+        }}
+        onUnavailable={error => controller.setExecution(projectPluginActionRejectionV1(error, translate))}
+      />
+    </Row>
+  );
   return (
     <Popover open={ui.open} onOpenChange={controller.setOpen} trigger={label}
       triggerHidden={props.folded === true || (chosen.isSelectionMode && chosen.count > 0)}
-      triggerAccessibilityLabel={label} triggerAppearance="control" triggerSize="small">
+      triggerAccessibilityLabel={label} triggerAppearance="control" triggerSize="small"
+      sheet={{ title: translate('plugins.database.export.sheetTitle', 'Export rows'), footer }}>
       <Stack gap="small">
         <Select
           label={translate('plugins.database.export.format', 'Format')}
@@ -152,34 +182,6 @@ export function RowsExportTrigger(
           />
         ) : null}
         <Action.Failure execution={ui.execution} />
-        {/* The file is the outcome, so Save file leads; Copy puts the same text on the clipboard (lab p7AddNow/export). */}
-        <Row gap="small" justify="flex-end" align="center">
-          {exported ? <>
-            <Action.Copy
-              value={exported.content}
-              variant="plain"
-              title={translate('plugins.database.export.copy', 'Copy')}
-            />
-            <Action.Control
-              action="files.save"
-              variant="primary"
-              title={translate('plugins.database.export.save', 'Save file…')}
-              controller={{
-                prepare() {
-                  controller.setExecution({ status: 'pending' });
-                  return { input: { fileName: `database-rows.${exported.format}`,
-                    source: { kind: 'text', text: exported.content } } };
-                },
-                onSettled(result) {
-                  const settled = projectPluginActionControlExecutionV1(result, translate);
-                  controller.setExecution(settled.status === 'success' || isPluginActionConfirmationDeclined(settled)
-                    ? { status: 'idle' } : settled);
-                },
-              }}
-              onUnavailable={error => controller.setExecution(projectPluginActionRejectionV1(error, translate))}
-            />
-          </> : null}
-        </Row>
       </Stack>
     </Popover>
   );

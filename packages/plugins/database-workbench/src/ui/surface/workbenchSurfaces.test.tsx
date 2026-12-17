@@ -99,8 +99,16 @@ import { PLUGIN_MANIFEST, plugin } from '../../manifest.js';
 function phoneSheet(input: Parameters<PluginUiPresentationHost['renderPopover']>[0], maxHeight: number) {
   return <>
     {input.content({ presentation: 'sheet', maxHeight, requestClose: input.onRequestClose })}
-    {input.sheet?.footer ?? null}
+    {input.sheet?.footer == null ? null
+      : <div role="group" aria-label={`${input.sheet.title} footer`}>{input.sheet.footer}</div>}
   </>;
+}
+
+/** The controls the phone sheet titled `title` pins under its content, in reading order. */
+function sheetFooterButtons(title: string) {
+  const footer = document.querySelector(`[role="group"][aria-label="${title} footer"]`);
+  return Array.from(footer?.querySelectorAll('button, [role="button"]') ?? [],
+    button => button.getAttribute('aria-label') ?? button.textContent);
 }
 
 (
@@ -685,6 +693,7 @@ describe('Database workbench surfaces', () => {
       expect(exportSelected).toBeTruthy();
       await act(async () => { exportSelected?.click(); });
       expect(await fixture.getByText('1 selected rows · every column')).toBeTruthy();
+      expect(sheetFooterButtons('Export rows')).toEqual(['Copy', 'Save file…']);
       await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
       await settle(20);
       const selectionActionBusy = toolbar.querySelector('[aria-label="Export selected…"]')?.getAttribute('aria-busy');
@@ -4013,15 +4022,24 @@ describe('Database workbench surfaces', () => {
     // A phone stack header shows the title and draws the page's actions in its own band (the host folds them).
     const phoneChrome = { showsTitle: true, publishTitle: () => {},
       renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
+    // The app host offers host-owned controls, so the sheet's Save file… is drawn; this test never presses it.
+    const control = createPluginUiActionControlTestHost(async () => { throw new Error('No file is saved here'); });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'phone-row-actions', mountNonce: 'phone-row-actions' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: context => <HappierPageChromeProvider chrome={phoneChrome}>{renderPage(context)}</HappierPageChromeProvider>,
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+          renderPopover: input => input.open ? phoneSheet(input, 240) : null,
+          renderActionControl: ({ presentation }) => <Button title={presentation.title} onPress={() => {}} />,
+        }}><HappierPageChromeProvider chrome={phoneChrome}>{renderPage(context)}</HappierPageChromeProvider></PluginUiHostPresentationScope>,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected], true) },
+      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected], true),
+        actionControl: control.handler },
     });
     try {
       const newRow = await fixture.findByRole('button', { name: 'New row' });
@@ -4032,6 +4050,10 @@ describe('Database workbench surfaces', () => {
       expect((await fixture.getAllByRole('button')).filter(button => button.name === 'New row')).toHaveLength(1);
       await fixture.press(newRow);
       expect(await fixture.getByRole('button', { name: 'Stage row' })).toBeTruthy();
+      // The header's "…" opens the same Export sheet as the selection bar, its actions pinned under the choices.
+      await fixture.press(await fixture.findByRole('button', { name: 'Export…' }));
+      expect(await fixture.getByRole('radio', { name: 'CSV' })).toBeTruthy();
+      expect(sheetFooterButtons('Export rows')).toEqual(['Copy', 'Save file…']);
     } finally { await fixture.dispose(); }
   });
   it('keeps the staged row and reads the table before another Apply when settlement is unknown', async () => {

@@ -1949,6 +1949,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.scopeSelected": "已选",
   "plugins.database.export.selectedAction": "导出选中行…",
   "plugins.database.export.selectedLine": "已选 {count} 行 · 包含所有列",
+  "plugins.database.export.sheetTitle": "导出行",
   "plugins.database.export.title": "导出…",
   "plugins.database.export.titleSelected": "导出选中的 {count} 行…",
   "plugins.database.failure.database_cancelled": "数据库请求已取消，如仍需要，请重新发起。",

@@ -1949,6 +1949,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.scopeSelected": "Selecionadas",
   "plugins.database.export.selectedAction": "Exportar selecionadas…",
   "plugins.database.export.selectedLine": "{count} linhas selecionadas · todas as colunas",
+  "plugins.database.export.sheetTitle": "Exportar linhas",
   "plugins.database.export.title": "Exportar…",
   "plugins.database.export.titleSelected": "Exportar {count} selecionadas…",
   "plugins.database.failure.database_cancelled": "A solicitação foi cancelada, então inicie-a novamente se ainda precisar dela.",

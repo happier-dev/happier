@@ -1949,6 +1949,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.scopeSelected": "選択済み",
   "plugins.database.export.selectedAction": "選択した行をエクスポート…",
   "plugins.database.export.selectedLine": "選択した {count} 行 · すべての列",
+  "plugins.database.export.sheetTitle": "行をエクスポート",
   "plugins.database.export.title": "エクスポート…",
   "plugins.database.export.titleSelected": "選択した {count} 行をエクスポート…",
   "plugins.database.failure.database_cancelled": "データベースへのリクエストはキャンセルされたため、必要であれば再度実行してください。",

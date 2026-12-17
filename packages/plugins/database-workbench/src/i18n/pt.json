@@ -425,6 +425,7 @@
   "plugins.database.export.scopeSelected": "Selecionadas",
   "plugins.database.export.selectedAction": "Exportar selecionadas…",
   "plugins.database.export.selectedLine": "{count} linhas selecionadas · todas as colunas",
+  "plugins.database.export.sheetTitle": "Exportar linhas",
   "plugins.database.export.title": "Exportar…",
   "plugins.database.export.titleSelected": "Exportar {count} selecionadas…",
   "plugins.database.file.backToTables": "Voltar às tabelas",
