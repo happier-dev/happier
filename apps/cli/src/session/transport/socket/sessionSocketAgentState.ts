@@ -253,8 +253,8 @@ export function openSessionEventSource(opts: {
         if (!parsed.success) return;
         const event = parsed.data;
         if (opts.executionRun) {
-            if (event.type === 'execution-run-updated' && event.sessionId === opts.sessionId
-                && event.run.runId === opts.executionRun.runId) changed();
+            if (event.type === 'execution-run-updated' && 'sessionId' in event
+                && event.sessionId === opts.sessionId && event.run.runId === opts.executionRun.runId) changed();
             return;
         }
         if (matchesEphemeral(event)) changed();

@@ -1345,6 +1345,39 @@ describe('waitForIdleViaSocket', () => {
   });
 });
 
+describe('Run activity on openSessionEventSource', () => {
+  afterEach(() => {
+    vi.doUnmock('@/api/session/sockets');
+    vi.resetModules();
+  });
+
+  it('wakes a Run watch only for the matching Session Run activity', async () => {
+    const socket = createSocketStub();
+    const connect = vi.fn(() => ({ socket, transport: createSocketTransportAdapter({ ...socket, connected: true }) }));
+    vi.doMock('@/api/session/sockets', () => ({ createSessionScopedSocketConnection: connect }));
+    const { openSessionEventSource } = await import('./sessionSocketAgentState');
+    const source = openSessionEventSource({ token: 'token', sessionId: 'session-a',
+      executionRun: { runId: 'run-a', sidechainId: 'sidechain-a' } });
+    try {
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+      const revision = source.currentRevision();
+      const run = {
+        runId: 'run-a', callId: 'call-a', sidechainId: 'sidechain-a', intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+      };
+      socket.emit('ephemeral', { type: 'execution-run-updated', machineId: 'machine-a', runId: run.runId });
+      socket.emit('ephemeral', { type: 'execution-run-updated', sessionId: 'session-b', run });
+      socket.emit('ephemeral', { type: 'execution-run-updated', sessionId: 'session-a', run: { ...run, runId: 'run-b' } });
+      expect(source.currentRevision()).toBe(revision);
+      socket.emit('ephemeral', { type: 'execution-run-updated', sessionId: 'session-a', run });
+      expect(source.currentRevision()).toBe(revision + 1);
+    } finally {
+      await source.close();
+    }
+  });
+});
+
 describe('openSessionEventSource deadlines', () => {
   afterEach(() => {
     vi.resetModules();
