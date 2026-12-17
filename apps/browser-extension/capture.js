@@ -97,16 +97,21 @@ export function runActiveTabCapture(mode, requestId) {
       if (trimmed !== val) values.add(trimmed);
     };
     try {
-      const elements = document.querySelectorAll('*');
-      for (const el of elements) {
-        if (!isSensitiveElement(el)) continue;
-        const tag = el.tagName?.toLowerCase();
-        if (tag === 'input' || tag === 'textarea') {
-          addValue(el.value);
-          addValue(el.getAttribute?.('value'));
-        } else {
-          addValue(el.textContent);
-          addValue(el.getAttribute?.('value'));
+      const roots = [document];
+      while (roots.length > 0) {
+        const root = roots.pop();
+        for (const el of root.querySelectorAll('*')) {
+          const shadowRoot = el.shadowRoot;
+          if (shadowRoot) roots.push(shadowRoot);
+          if (!isSensitiveElement(el)) continue;
+          const tag = el.tagName?.toLowerCase();
+          if (tag === 'input' || tag === 'textarea') {
+            addValue(el.value);
+            addValue(el.getAttribute?.('value'));
+          } else {
+            addValue(el.textContent);
+            addValue(el.getAttribute?.('value'));
+          }
         }
       }
     } catch {

@@ -538,6 +538,41 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(result.errors[1]?.text).toContain('500');
   });
 
+  it('redacts open and nested shadow password values from the captured page text', async () => {
+    const vm = await import('node:vm');
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
+    class FixtureElement {
+      constructor(
+        readonly tagName: string,
+        readonly value = '',
+        readonly shadowRoot?: { querySelectorAll: () => FixtureElement[] },
+      ) {}
+
+      getAttribute(name: string) {
+        return name === 'type' && this.tagName === 'INPUT' ? 'password' : null;
+      }
+    }
+    const host = new FixtureElement('DIV', '', {
+      querySelectorAll: () => [
+        new FixtureElement('INPUT', 'outer fixture value'),
+        new FixtureElement('DIV', '', {
+          querySelectorAll: () => [new FixtureElement('INPUT', 'nested fixture value')],
+        }),
+      ],
+    });
+    const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, {
+      Element: FixtureElement,
+      window: {},
+      document: {
+        body: { innerText: 'Visible text: outer fixture value; nested fixture value' },
+        querySelectorAll: () => [host],
+      },
+      location: { href: 'https://example.test/' },
+    }) as (mode: string) => { textExcerpt: string };
+
+    expect(runCapture('tab').textExcerpt).toBe('Visible text: [REDACTED]; [REDACTED]');
+  });
+
   it('captures on the first click and subsequent clicks with one script execution each', async () => {
     const mock = createMockChrome();
     mock.tabs.set(25, { id: 25, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 });
