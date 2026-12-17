@@ -112,7 +112,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   // One qualifier, said once: when every fact is partial the band says so once, not under each figure (R9).
   const partialOnce = facts.length > 1 && facts.every((fact) => !fact.complete);
   // On a page the header already says "Partial history" once, with its Details.
-  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const coverageSummarized = useUsageWidgetPageHasCoverageDetail() || props.coveragePresentation === 'summary';
+  const showSharedPartial = partialOnce && !coverageSummarized;
   if (!props.slice.accounting)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   // How far the lead can be claimed, from the accounting coverage owner: a lower bound says "at least", a total that may
@@ -212,9 +213,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
                   ? formatTokenCount
                   : (value) => formatUsageCost(value, fact.currency)
               }
-              // Off the page a partial fact keeps its qualifier in view, where the number would otherwise mislead; on
-              // the page the header says it once. Its token basis is read on press.
-              caption={fact.complete || partialOnce || pageHasDetail ? undefined : t('usage.board.page.factIncomplete')}
+              // The page header or summary footer supplies shared coverage when present.
+              caption={fact.complete || partialOnce || coverageSummarized ? undefined : t('usage.board.page.factIncomplete')}
             />;
           return <View key={`${factId}:${fact.currency}`} style={styles.cell}>
             {/* Whether recorded money still covers unpriced tokens is the basis chip's caveat when there is one (81 R10). */}
@@ -227,9 +227,9 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
       </View>
       {/* The figures count overlapping populations, so they never present as parts of one sum. */}
       {/* With a lead, "don't add them" is read under its basis chip; the band keeps only a shared "partial history". */}
-      {facts.length > 1 && (partialOnce && props.coveragePresentation !== 'summary' && !pageHasDetail || !basisChip) ? (
+      {facts.length > 1 && (showSharedPartial || !basisChip) ? (
         <UsageBodyNote testID={`${props.testID}.partial`}>
-          {[partialOnce && props.coveragePresentation !== 'summary' && !pageHasDetail ? usagePartialHistoryLabel() : null,
+          {[showSharedPartial ? usagePartialHistoryLabel() : null,
             basisChip ? null : t('usage.board.page.factsOverlap')].filter(Boolean).join(' · ')}
         </UsageBodyNote>
       ) : null}

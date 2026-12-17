@@ -1937,6 +1937,33 @@ describe('Environment Telemetry capability views', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('shows partial history once on the Cost card when the model has no price', async () => {
+    const standard = capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null });
+    const { invoke } = collector(read => {
+      const result = standard(read);
+      if (!read.actionId.endsWith('/capture/costs/read') || !('items' in result) || !result.items
+        || !('coverage' in result) || !result.coverage || !('reportedCostCallCount' in result.coverage)) return result;
+      const item = result.items[0];
+      if (!item || !('reportedCost' in item)) return result;
+      const modelId = 'custom-unpriced-model';
+      return { ...result, items: [{ ...item, modelId, requestedModel: modelId, reportedCost: null }],
+        coverage: { ...result.coverage, callCount: item.callCount, tokenCategoryCallCount: item.callCount, reportedCostCallCount: 0 } };
+    });
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { active: true, telemetryApplied: true, initialTelemetryTab: 'llmCalls' }, createTelemetryCaptureFixtureTransport(invoke)));
+    try {
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('project-deployments.telemetry.llm.costFacts.fact.unpriced')).not.toBeNull();
+      });
+      const prefix = 'project-deployments.telemetry.llm.costFacts';
+      expect(screen.findByTestId(`${prefix}.prices.open`)).not.toBeNull();
+      const card = screen.findByTestId(`${prefix}.frame`)!;
+      const text = card.findAll(node => typeof node.type === 'string').flatMap(node => [node.props.children].flat())
+        .filter((child): child is string => typeof child === 'string').join(' ').toLocaleLowerCase();
+      expect(text.split(t('usage.board.page.factIncomplete').toLocaleLowerCase())).toHaveLength(2);
+    } finally { await screen.unmount(); }
+  });
+
   it('reprices the open LLM tab when the viewer saves their model prices without rereading collector data', async () => {
     const viewer = { ...lifetime, scope: { ...lifetime.scope, accountId: 'pricing-preference-viewer' } };
     const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
