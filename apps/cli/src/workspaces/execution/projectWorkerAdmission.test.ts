@@ -20,16 +20,23 @@ const scope = { accountId: 'requester', machineId: 'target' };
 function harness(runAtMost: number | null = 1) {
   let policy = { accepting: true, runAtMost };
   let policyUnavailable = false;
+  let policyReads = 0;
+  let headMemoryReads = 0;
   let memory: { totalBytes: number; availableBytes: number } | null = { totalBytes: 100, availableBytes: 100 };
   const policyPort: MachineFinitePolicyMetadataPortV1 = {
-    read: async () => policyUnavailable ? { status: 'unavailable' } : {
-      status: 'ready', metadata: { finitePolicyV1: policy }, metadataVersion: 1,
+    read: async () => {
+      policyReads += 1;
+      return policyUnavailable ? { status: 'unavailable' } : {
+        status: 'ready', metadata: { finitePolicyV1: policy }, metadataVersion: 1,
+      };
     },
     compareAndSwap: async () => ({ status: 'unavailable' }),
   };
   const drain = createDaemonAdmissionDrain();
   const admission = createProjectWorkerAdmission({ machineId: scope.machineId, readPolicy: () => getMachineFinitePolicyV1(policyPort), admissionDrain: drain,
-    readMemory: () => memory });
+    readMemory: () => memory,
+    holdMemoryDemand: () => ({ release: () => {}, readFresh: () => { headMemoryReads += 1; return memory; } }),
+  });
   const store = createActionOperationStore();
   let sequence = 0;
   const runner = createActionOperationRunner({ store, generateOperationId: () => `op-${++sequence}`,
@@ -68,6 +75,8 @@ function harness(runAtMost: number | null = 1) {
     });
   }
   return { admission, runner, store, drain, started, gates, run, acceptedHandles, unknownOutcomes,
+    policyReads: () => policyReads,
+    headMemoryReads: () => headMemoryReads,
     setPolicy: (next: typeof policy) => { policy = next; },
     setPolicyUnavailable: (next: boolean) => { policyUnavailable = next; },
     setMemory: (next: typeof memory) => { memory = next; },
@@ -93,7 +102,8 @@ describe('finite target admission and real reservation custody', () => {
         }));
         await accepted.promise;
       }
-      await h.admission.notifyChanged();
+      await turn();
+      expect(h.policyReads()).toBe(controllers.length);
       expect(reports.reduce((sum, count) => sum + count, 0)).toBe(controllers.length);
       expect(positions.slice(1)).toEqual(controllers.slice(1).map((_, index) => index));
       const phase = await reserved.promise;
@@ -106,10 +116,79 @@ describe('finite target admission and real reservation custody', () => {
       expect(positions.slice(501)).toEqual(controllers.slice(501).map((_, index) => index + 499));
       const beforeTailRemoval = reports.reduce((sum, count) => sum + count, 0);
       controllers.at(-1)!.abort();
+      await turn();
+      expect(h.policyReads()).toBe(controllers.length);
       expect(reports.reduce((sum, count) => sum + count, 0)).toBe(beforeTailRemoval);
     } finally {
       for (let index = controllers.length - 1; index >= 0; index -= 1) controllers[index].abort();
       settled.resolve(success);
+      await Promise.all(results);
+    }
+  });
+
+  it('wakes the older accepted head when a later arrival observes recovered policy', async () => {
+    const h = harness();
+    try {
+      await h.run('first');
+      await h.run('waiting');
+      await turn();
+      expect(h.started).toEqual(['first']);
+
+      h.setPolicyUnavailable(true);
+      h.gates.get('first')!.resolve(success);
+      await turn();
+      expect(h.admission.dependencies()).toMatchObject([{ operationId: 'op-2', state: 'queued' }]);
+
+      h.setPolicyUnavailable(false);
+      await h.run('latest');
+      await turn();
+      expect(h.started).toEqual(['first', 'waiting']);
+
+      h.gates.get('waiting')!.resolve(success);
+      await turn();
+      expect(h.started).toEqual(['first', 'waiting', 'latest']);
+    } finally {
+      for (const entry of h.admission.dependencies()) h.runner.cancel(scope, entry.operationId);
+      for (const gate of h.gates.values()) gate.resolve(success);
+      await turn();
+    }
+  });
+
+  it('only revisits a blocked memory head on a change that can move it', async () => {
+    const h = harness(null);
+    h.setMemory({ totalBytes: 100, availableBytes: 10 });
+    const controllers = Array.from({ length: 1_001 }, () => new AbortController());
+    const started: Array<{ index: number; waitedInQueue: boolean | undefined }> = [];
+    const accepted = controllers.map(() => deferred<void>());
+    function enqueue(index: number) {
+      return h.admission.execute({ operationId: `memory-queue-${index}`, workspaceRefId: 'worker-copy',
+        signal: controllers[index].signal,
+        ...(index === 0 ? { memoryDemand: { bytes: 50, basis: { kind: 'declared' } } as const } : {}),
+        accept: () => accepted[index].resolve(),
+        run: async ({ waitedInQueue }) => { started.push({ index, waitedInQueue }); return success; },
+      });
+    }
+
+    const results = [enqueue(0)];
+    try {
+      await accepted[0].promise;
+      await turn();
+      expect(h.headMemoryReads()).toBe(1);
+      for (let index = 1; index < controllers.length; index += 1) {
+        results.push(enqueue(index));
+        await accepted[index].promise;
+      }
+      await turn();
+      expect(h.headMemoryReads()).toBe(1);
+      expect(started).toEqual([]);
+
+      h.setMemory({ totalBytes: 100, availableBytes: 100 });
+      await h.admission.notifyChanged();
+      await Promise.all(results);
+      expect(h.headMemoryReads()).toBe(2);
+      expect(started).toEqual(controllers.map((_, index) => ({ index, waitedInQueue: true })));
+    } finally {
+      for (let index = controllers.length - 1; index >= 0; index -= 1) controllers[index].abort();
       await Promise.all(results);
     }
   });
