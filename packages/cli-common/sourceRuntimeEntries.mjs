@@ -477,9 +477,16 @@ export function runtimePackageExports(value) {
  * persistence, Account auth) would otherwise inline most of Protocol into every
  * bundled sidecar: process_tree.cjs was 10.6 MB, and 2.5 MB without this edge.
  */
-const SIDECAR_CLI_LOGGER_STUB = 'const noop=()=>undefined;export const logger=new Proxy({}, {get:()=>noop});';
-const sidecarCliLoggerBoundary = {name:'sidecar-cli-logger-boundary', setup(builder) {
-  builder.onLoad({filter:/apps[\\/]cli[\\/]src[\\/]ui[\\/]logger\.ts$/}, () => ({contents:SIDECAR_CLI_LOGGER_STUB, loader:'js'}));
+const SIDECAR_CLI_LOGGER_VALUE_EXPORT = /^export\s+(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm;
+/** The stub keeps every runtime export of the logger, so CLI modules a sidecar reaches still resolve. */
+export function sidecarCliLoggerStub(source) {
+  const names = new Set([...source.matchAll(SIDECAR_CLI_LOGGER_VALUE_EXPORT)].map(([, name]) => name));
+  names.delete('logger');
+  return ['const noop=()=>undefined;', 'export const logger=new Proxy({}, {get:()=>noop});',
+    ...[...names].map((name) => `export const ${name}=function(){return new Proxy({}, {get:()=>noop});};`)].join('\n');
+}
+export const sidecarCliLoggerBoundary = {name:'sidecar-cli-logger-boundary', setup(builder) {
+  builder.onLoad({filter:/apps[\\/]cli[\\/]src[\\/]ui[\\/]logger\.ts$/}, async ({path}) => ({contents:sidecarCliLoggerStub(await readFile(path, 'utf8')), loader:'js'}));
 }};
 
 /** Executable sidecars own process-local source graphs, not npm package dist. */
