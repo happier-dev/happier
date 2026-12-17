@@ -4460,6 +4460,8 @@ const artifactsBrowserTranslations = { de: {
             compare: 'Vergleichen',
             cantEdit: 'Nur Personen, die dieses Dokument bearbeiten dürfen, können ihn annehmen.',
             failed: 'Deine Entscheidung konnte nicht gespeichert werden. Versuche es erneut.',
+            actionFailed: "Die Bearbeitung blieb unverändert. Versuch es noch einmal.",
+            approvalPending: "Wartet auf Freigabe. Prüfe die Anfrage unter Freigaben.",
             publicationUnknown: "Prüfe den Doc-Thread auf die vorgeschlagene Änderung, bevor du es erneut versuchst.",
             acceptedByYou: ({ n }) => `Du hast die Änderung angenommen · jetzt Version ${n}`,
             acceptedBy: ({ who, n }) => `${who} hat die Änderung angenommen · jetzt Version ${n}`,

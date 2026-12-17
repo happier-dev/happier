@@ -4371,6 +4371,8 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             compare: '比較',
             cantEdit: '只有能編輯此文件的人才能接受。',
             failed: '無法儲存你的決定。請重試。',
+            actionFailed: "編輯內容維持原樣。請再試一次。",
+            approvalPending: "等待核准。請在「核准」中查看請求。",
             publicationUnknown: "重試前，請在 Doc 討論串中查看建議的修改。",
             acceptedByYou: ({ n }) => `你接受了修改 · 現為版本 ${n}`,
             acceptedBy: ({ who, n }) => `${who} 接受了修改 · 現為版本 ${n}`,

@@ -4350,6 +4350,8 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             compare: '比较',
             cantEdit: '只有能编辑此文档的人才能接受。',
             failed: '无法保存你的决定。请重试。',
+            actionFailed: "编辑内容保持原样。请重试。",
+            approvalPending: "等待审批。请在「审批」中查看请求。",
             publicationUnknown: "重试前，请在 Doc 讨论串中查看建议的修改。",
             acceptedByYou: ({ n }) => `你接受了修改 · 现为版本 ${n}`,
             acceptedBy: ({ who, n }) => `${who} 接受了修改 · 现为版本 ${n}`,

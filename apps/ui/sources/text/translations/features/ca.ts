@@ -4447,6 +4447,8 @@ const artifactsBrowserTranslations = { ca: {
             compare: 'Compara',
             cantEdit: 'Només qui pot editar aquest document la pot acceptar.',
             failed: 'No s’ha pogut desar la decisió. Torna-ho a provar.',
+            actionFailed: "L’edició ha quedat igual. Torna-ho a provar.",
+            approvalPending: "Pendent d’aprovació. Revisa la sol·licitud a Aprovacions.",
             publicationUnknown: "Revisa l’edició suggerida al fil del Doc abans de tornar-ho a provar.",
             acceptedByYou: ({ n }) => `Has acceptat l’edició · ara versió ${n}`,
             acceptedBy: ({ who, n }) => `${who} ha acceptat l’edició · ara versió ${n}`,

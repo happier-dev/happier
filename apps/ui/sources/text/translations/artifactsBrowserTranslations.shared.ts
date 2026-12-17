@@ -395,6 +395,8 @@ export type ArtifactsBrowserTranslations = Readonly<{
         compare: string;
         cantEdit: string;
         failed: string;
+        actionFailed: string;
+        approvalPending: string;
         publicationUnknown?: string;
         acceptedByYou: (params: Readonly<{ n: number }>) => string;
         acceptedBy: (params: Readonly<{ who: string; n: number }>) => string;
@@ -808,6 +810,8 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             compare: 'Compare',
             cantEdit: 'Only people who can edit this document can accept it.',
             failed: 'Couldn’t save your decision. Try again.',
+            actionFailed: "The edit stayed as it was. Try again.",
+            approvalPending: "Waiting for approval. Review it in Approvals.",
             publicationUnknown: 'Check the Doc thread for the suggested edit before trying again.',
             acceptedByYou: ({ n }) => `You accepted the edit · now version ${n}`,
             acceptedBy: ({ who, n }) => `${who} accepted the edit · now version ${n}`,

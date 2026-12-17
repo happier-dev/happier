@@ -4405,6 +4405,8 @@ const artifactsBrowserTranslations = { ja: {
             compare: '比較',
             cantEdit: 'このドキュメントを編集できる人だけが承認できます。',
             failed: '決定を保存できませんでした。もう一度お試しください。',
+            actionFailed: "編集内容はそのままです。もう一度お試しください。",
+            approvalPending: "承認待ちです。「承認」でリクエストを確認してください。",
             publicationUnknown: "再試行する前に、Doc のスレッドで提案された編集を確認してください。",
             acceptedByYou: ({ n }) => `編集を承認しました · 現在バージョン ${n}`,
             acceptedBy: ({ who, n }) => `${who} が編集を承認しました · 現在バージョン ${n}`,

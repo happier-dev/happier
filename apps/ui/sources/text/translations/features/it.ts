@@ -4454,6 +4454,8 @@ const artifactsBrowserTranslations = { it: {
             compare: 'Confronta',
             cantEdit: 'Solo chi può modificare questo documento può accettarla.',
             failed: 'Impossibile salvare la decisione. Riprova.',
+            actionFailed: "La modifica è rimasta com’era. Riprova.",
+            approvalPending: "In attesa di approvazione. Controlla la richiesta in Approvazioni.",
             publicationUnknown: "Controlla la modifica suggerita nel thread del Doc prima di riprovare.",
             acceptedByYou: ({ n }) => `Hai accettato la modifica · ora versione ${n}`,
             acceptedBy: ({ who, n }) => `${who} ha accettato la modifica · ora versione ${n}`,

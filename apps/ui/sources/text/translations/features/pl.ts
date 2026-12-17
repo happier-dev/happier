@@ -4459,6 +4459,8 @@ const artifactsBrowserTranslations = { pl: {
             compare: 'Porównaj',
             cantEdit: 'Zaakceptować mogą tylko osoby, które mogą edytować ten dokument.',
             failed: 'Nie udało się zapisać decyzji. Spróbuj ponownie.',
+            actionFailed: "Zmiana pozostała w dotychczasowym stanie. Spróbuj ponownie.",
+            approvalPending: "Oczekuje na zatwierdzenie. Sprawdź prośbę w sekcji Zatwierdzenia.",
             publicationUnknown: "Sprawdź sugerowaną zmianę w wątku Doc, zanim spróbujesz ponownie.",
             acceptedByYou: ({ n }) => `Zaakceptowano zmianę · teraz wersja ${n}`,
             acceptedBy: ({ who, n }) => `${who} zaakceptował(a) zmianę · teraz wersja ${n}`,
