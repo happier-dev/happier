@@ -26,6 +26,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useBareContentInsetPx } from '@/components/ui/lists/bareRowBleed';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -534,6 +535,7 @@ function DomainAddForm(
     onAdd: (content: DeploymentDomainContentV1) => void | Promise<void>;
   }>,
 ) {
+  const sectionInset = useBareContentInsetPx();
   const [choice, setChoiceDraft] = useInlineAddDraftField<AddressChoice>(props.draftKey, 'addressChoice', 'own');
   const [temporaryMachine, setTemporaryMachine] = useInlineAddDraftField<string | null>(props.draftKey, 'temporaryMachine', null);
   const offerTemporaryAddress = props.offerTemporaryAddress;
@@ -697,6 +699,7 @@ function DomainAddForm(
       }}
       title={t('projects.deployments.editors.addAddress')}
       trigger={null}
+      expandedContainerStyle={{ paddingHorizontal: sectionInset }}
       onCancel={props.onCancel}
       onSave={() => {
         const content = draft();
@@ -713,7 +716,7 @@ function DomainAddForm(
         {offered.length > 1 ? audiences.filter(audience => audience.choices.length > 0).map(audience => (
           <FieldItem key={audience.id} label={t(AUDIENCE_TITLE[audience.id])}>
             <SelectionTiles<AddressChoice> testIdPrefix={CHOICE_AT} accessibilityLabel={t(AUDIENCE_TITLE[audience.id])}
-              density="compact" maximumColumns={1} descriptionPlacement="below"
+              density="compact" maximumColumns={1} subtitleLines={0}
               options={audience.choices.map(id => ({ id, ...describeAddressChoice(id), disabled: props.busy }))}
               value={audience.choices.includes(chosen) ? chosen : null} onChange={next => { if (next) setChoice(next); }} />
           </FieldItem>
