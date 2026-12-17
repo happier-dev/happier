@@ -1299,10 +1299,21 @@ for (const mode of ['source only', 'rolling declarations', 'stale copies', 'gene
         }
         for (const path of [dto, map, placement]) assert.equal(git('show', 'HEAD:' + path), source('before'));
         const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+        // Observe the real Git boundary. All three declarations belong to one SDK render.
+        const exec = childProcess.execFileSync;
+        let indexUpdates = 0;
+        const trace = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+          if (command === 'git' && args[0] === 'update-index' &&
+            options?.env?.GIT_INDEX_FILE?.includes('happier-rolling-generated-')) indexUpdates++;
+          return exec(command, args, options);
+        });
+        syncBuiltinESMExports();
+        t.after(() => { trace.mock.restore(); syncBuiltinESMExports(); });
         assert.equal(await rollingGenerated(repo), 0);
         assert.equal(git('rev-parse', 'HEAD^'), result.commit);
         assert.deepEqual(git('diff', '--name-only', 'HEAD^', 'HEAD').split('\n'), [map, dto, placement]);
         for (const path of [dto, map, placement]) assert.equal(git('show', 'HEAD:' + path), source('after'));
+        assert.equal(indexUpdates, 1, 'one private index update per SDK render, not per output');
         return;
       }
       const suffix = mode === 'workspace helper' ? ' /* updated */' : '';

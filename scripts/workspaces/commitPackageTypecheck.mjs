@@ -3848,14 +3848,13 @@ function treeWithGeneratedOutputs(git, tree, outputs) {
   try {
     const env = { ...gitEnv(), GIT_INDEX_FILE: join(dir, 'index') };
     git(['read-tree', tree], { env });
-    for (const [path, output] of outputs) {
+    const updates = outputs.map(([path, output]) => {
       if (!isRollingGeneratedOutput(path) && !isRollingDeferredProductOutput(path)) throw new Error(`Unexpected rolling output: ${path}`);
-      if (output === null) git(['update-index', '--force-remove', '--', path], { env });
-      else {
-        const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(output.content, 'base64') }).trim();
-        git(['update-index', '--add', '--cacheinfo', output.mode, blob, path], { env });
-      }
-    }
+      if (output === null) return `0 ${'0'.repeat(tree.length)}\t${path}\0`;
+      const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(output.content, 'base64') }).trim();
+      return `${output.mode} ${blob}\t${path}\0`;
+    });
+    git(['update-index', '-z', '--index-info'], { env, input: updates.join('') });
     return git(['write-tree'], { env }).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
