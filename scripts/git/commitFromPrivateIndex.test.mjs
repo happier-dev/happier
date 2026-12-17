@@ -462,7 +462,9 @@ test('removes its private index scratch on SIGTERM while preserving the foreign 
     })),
     closed.then(() => assert.fail(`commit exited before waiting for the shared index lock: ${stderr}`)),
   ]);
-  assert.match(fs.readdirSync(root, { recursive: true }).join('\n'), /(?:happier-commit|commit-scratch)-/u);
+  const scratch = fs.readdirSync(root, { recursive: true });
+  assert.match(scratch.join('\n'), /(?:happier-commit|commit-scratch)-/u);
+  assert.deepEqual(scratch.filter(name => path.basename(name) === 'index'), [], 'a frozen packet must release its private index before waiting');
   child.kill('SIGTERM');
   const [code, signal] = await closed;
   assert.ok(code === 143 || signal === 'SIGTERM');

@@ -513,6 +513,12 @@ export async function commitFromPrivateIndex({
     const packet = { base, tree: git('write-tree') };
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
+    // The gate consumes the candidate object. Reconciliation starts with an empty index.
+    try {
+      fs.unlinkSync(env.GIT_INDEX_FILE);
+    } catch (error) {
+      console.error(`WARNING HSTACK_COMMIT_SCRATCH_CLEANUP_FAILED: ${error.message}`);
+    }
     const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
     let tooling;
     const revision = partial ? gitAt(fileURLToPath(new URL('../..', import.meta.url)), process.env)('rev-parse', 'HEAD').trim() : undefined;
