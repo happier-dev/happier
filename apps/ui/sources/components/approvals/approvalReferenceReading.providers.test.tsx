@@ -129,7 +129,7 @@ describe('Provider approval reference reading', () => {
         });
         const { serverId: home } = await accountFixture.restore({ accountId: 'recipient',
             serverIdentityId: 'srv_approval', currentAccount: true, catalog });
-        const request = { actionId, actionArgs, status: 'open' as const };
+        const request = { actionId, actionArgs, status: 'open' } as const;
         const presentation = describeApprovalActionFields(request);
         const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId={home}
             request={request} presentation={presentation} />);
