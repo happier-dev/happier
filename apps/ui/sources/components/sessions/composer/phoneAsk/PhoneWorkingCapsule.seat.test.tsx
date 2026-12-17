@@ -36,9 +36,12 @@ function capsuleBottom(screen: Screen): number {
 }
 
 async function layout(screen: Screen, testID: string, height: number) {
-  const host = screen.findHostByTestId(testID);
+  let host = screen.findHostByTestId(testID);
+  while (host && typeof host.props.onLayout !== 'function') host = host.parent;
+  const onLayout = host?.props.onLayout;
+  expect(onLayout).toBeTypeOf('function');
   await act(async () => {
-    host?.props.onLayout?.({
+    onLayout({
       nativeEvent: { layout: { x: 0, y: 0, width: 390, height } },
     });
   });
