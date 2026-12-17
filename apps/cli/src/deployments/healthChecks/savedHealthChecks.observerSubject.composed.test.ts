@@ -917,7 +917,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         expect(probeRequests).toEqual([]);
     });
 
-    it('preserves the Agent Session marker when requester.invocation is absent and only approvalContext carries the Session caller', async () => {
+    it('refuses an Agent Session observer read on another Machine before sealing the requester sign-in', async () => {
         const home = await createSubjectHomeServer({
             homeId,
             subjectMachineId,
@@ -981,7 +981,8 @@ describe('saved health-check observer -> subject machines.services.detail reques
                 // initiatingActionCaller intentionally omitted; only approvalContext carries the Agent Session caller.
                 approvalContext: {
                     surface: 'agent',
-                    authority: 'present_user',
+                    // The executor gives every Agent Session caller Account automation authority.
+                    authority: 'account_automation',
                     actionCaller: { kind: 'session', sessionId: 'sess-bob-agent-fallback' },
                     serverId: homeId,
                     serverIdentityId: homeId,
@@ -989,25 +990,11 @@ describe('saved health-check observer -> subject machines.services.detail reques
                 },
             }, { actions, http })!;
 
-            const results = await service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] });
-            expect(results).toHaveLength(1);
-            expect(results[0]!.result.status).toBe('up');
-
-            const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(home.readDeliveredBody());
-            const openedCodec = openManagedControllerActionCodecV1({
-                authorization: delivered.executionAuthorization,
-                machineId: subjectMachineId,
-                installationId: home.subjectInstallationId,
-                serverIdentityId: homeId,
-                installationPrivateKey: home.privateKey,
-                includeInvocation: true,
-            });
-            expect(openedCodec?.invocation).toMatchObject({
-                caller: { kind: 'host' },
-                surface: 'agent',
-                authority: 'present_user',
-                defaultSessionId: 'sess-bob-agent-fallback',
-            });
+            // Account automation never carries the person's sign-in to another Machine,
+            // and the observer must not stand in as the Host for the Agent's request.
+            await expect(service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] }))
+                .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+            expect(home.readDeliveredBody()).toBeUndefined();
         } finally {
             await admitted?.dispose();
         }
