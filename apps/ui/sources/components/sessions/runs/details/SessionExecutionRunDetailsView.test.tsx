@@ -72,7 +72,7 @@ import type { SessionTranscriptSource } from '@/components/sessions/transcript/s
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
-import { resolveCompactAppDestinations, useDestinationInstanceTitles } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { resolveCompactAppDestinations, SESSIONS_DESTINATION_ID, useDestinationInstanceTitles } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { attachBrowserContextToComposer, createBrowserContextState, markBrowserContextViewNavigation } from '@/sync/domains/browser/context';
@@ -881,7 +881,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         const retargeted = screen.root.findByType('RunTabTitles').props;
         expect(retargeted.navigation.readDestinationTitles?.()[retargeted.tabId]).toMatchObject({ ref: retargeted.target, title: null });
         // Unnamed registered destinations use their catalog title after the old page withdraws its identity.
-        expect(titles()).toEqual(['tabs.sessions']);
+        expect(titles()).toEqual([catalog.find(destination => destination.id === SESSIONS_DESTINATION_ID)?.title]);
         if (!finishRetarget) throw new Error('Retarget must start a new exact Run read');
         runState = createRun({ runId: 'run_2', display: { title: 'New exact Run' } });
         await act(async () => { finishRetarget?.(wireResult()); });
