@@ -4,6 +4,7 @@ import type { InvalidateSync } from '@/utils/sessions/sync';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -162,6 +163,7 @@ it('releases a retired cold Account bootstrap while the web tab stays hidden', a
     const owner = sync as unknown as { bootstrapSync(): Promise<void> };
     const bootstrap = vi.spyOn(owner, 'bootstrapSync');
     const requests: string[] = [];
+    const cursorResponse = createDeferred<void>();
     const restore = (accountId: string) => restoreServerAccountForTest({
         serverUrl: 'https://web-bootstrap.example.test',
         accountId,
@@ -176,13 +178,17 @@ it('releases a retired cold Account bootstrap while the web tab stays hidden', a
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v2/cursor') return Response.json({ cursor: 17, changesFloor: 0 });
+            if (path === '/v2/cursor') {
+                await cursorResponse.promise;
+                return Response.json({ cursor: 17, changesFloor: 0 });
+            }
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
             return createEmptyAccountBootstrapHttpResponse(path, init);
         },
     });
     const corePaths = ['/v2/cursor', '/v2/account/settings', '/v1/account/profile'];
+    const coreRequests = () => requests.filter(path => corePaths.includes(path));
     const setVisible = (visible: boolean) => {
         document.visibilityState = visible ? 'visible' : 'hidden';
         document.dispatchEvent(new Event('visibilitychange'));
@@ -195,7 +201,7 @@ it('releases a retired cold Account bootstrap while the web tab stays hidden', a
         expect(storage.getState().profileScope?.accountId).toBe('retired-bootstrap');
         expect(requests).toContain('/v1/account/encryption/currentness');
         expect(storage.getState().isDataReady).toBe(false);
-        expect(requests.filter(path => corePaths.includes(path))).toEqual([]);
+        expect(coreRequests()).toEqual([]);
 
         const pausedBootstrap = bootstrap.mock.results[0].value;
         let settled = false;
@@ -203,16 +209,25 @@ it('releases a retired cold Account bootstrap while the web tab stays hidden', a
         await account.dispose();
         account = undefined;
         await vi.waitFor(() => expect(settled).toBe(true));
-        expect(requests.filter(path => corePaths.includes(path))).toEqual([]);
+        expect(coreRequests()).toEqual([]);
 
         account = await restore('foreground-bootstrap');
         expect(storage.getState().isDataReady).toBe(false);
+        expect(sync.readAppliedAccountChangesCursor(account.serverId, 'foreground-bootstrap')).toBeUndefined();
+        expect(coreRequests()).toEqual([]);
         setVisible(true);
+        // Keep the real HTTP cursor response outstanding while foreground recovery starts.
+        await vi.waitFor(() => expect(coreRequests().length).toBeGreaterThan(0));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(coreRequests()).toEqual(['/v2/cursor']);
+        expect(storage.getState().isDataReady).toBe(false);
+        cursorResponse.resolve();
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
-        expect(requests.filter(path => corePaths.includes(path)).slice(0, 1)).toEqual(['/v2/cursor']);
+        expect(coreRequests().slice(0, 1)).toEqual(['/v2/cursor']);
         expect(requests).toEqual(expect.arrayContaining(corePaths));
         expect(storage.getState().profile.id).toBe('foreground-bootstrap');
     } finally {
+        cursorResponse.resolve();
         await account?.dispose();
         setVisible(true);
         bootstrap.mockRestore();

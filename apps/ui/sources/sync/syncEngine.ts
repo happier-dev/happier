@@ -9579,21 +9579,19 @@ class Sync {
           const embedScope = this.embedSessionScope;
           const generation = this.serverScopeGeneration;
           const credentials = this.credentials;
+          if (!credentials || (!embedScope && isEmbedWindowContext())) return;
           this.bootstrapPauseWaitController?.abort();
           const waitController = new AbortController();
           this.bootstrapPauseWaitController = waitController;
-          await this.pauseController.waitUntilResumed(waitController.signal);
-          if (this.bootstrapPauseWaitController === waitController) this.bootstrapPauseWaitController = null;
-          if (waitController.signal.aborted || !credentials || this.credentials !== credentials || this.serverScopeGeneration !== generation) {
-              return;
-          }
-          if (!embedScope && isEmbedWindowContext()) return;
-          const isCurrent = () => this.serverScopeGeneration === generation && this.credentials === credentials
+          const isCurrent = () => !waitController.signal.aborted
+              && this.serverScopeGeneration === generation && this.credentials === credentials
               && (!embedScope || this.embedSessionScope === embedScope && embedScope.isCurrent());
-          // Both bootstrap scopes share the same base-before-snapshot step.
+          // Publish bootstrap readiness while paused so foreground recovery can join it.
           // A failed capture leaves the existing missing-cursor repair intact.
           const initialBaseReady = (async () => {
-              if (!credentials || !isCurrent()) return;
+              await this.pauseController.waitUntilResumed(waitController.signal);
+              if (this.bootstrapPauseWaitController === waitController) this.bootstrapPauseWaitController = null;
+              if (!isCurrent()) return;
               if (embedScope) {
                   const snapshot = await observePublicServerFeaturesFresh({ request: embedScope.request });
                   if (!isCurrent()) return;
