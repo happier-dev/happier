@@ -97,9 +97,10 @@ are met. This is an owner-authorized
 rollout control under Tier-0 #8. No Home advertises it enabled by default in this change.
 
 The Home-scoped canonical feature decision controls the cloud default selector,
-the sharing grant selector and Restricted for me. It controls choices only:
-existing Restricted classes, labels and enforcement remain intact, and Restricted
-writes remain accepted by their existing API and Action contracts. Missing or
+the sharing grant selector and Restricted for me. New Restricted grants and
+`restrictSelf: true` requests also fail closed at the server API and Action grant
+writer with `unsupported_operation` while the feature is disabled. Existing
+Restricted grants, classes, labels and enforcement remain intact. Missing or
 malformed support keeps the choice unavailable on older Homes. An existing
 Restricted for me choice always retains its reason and control to return to Full,
 including while the feature is disabled.

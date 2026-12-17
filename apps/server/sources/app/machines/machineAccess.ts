@@ -32,6 +32,7 @@ import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/a
 import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { withManagedWakeAvailabilityInTx } from './managed/managedWakeAvailability';
 import { persistentMachineWhere } from './machineSelection';
 import type { MachineSerializationRow } from './machineSerialization';
@@ -1495,6 +1496,8 @@ export async function acquireMachineAccessPublicationLocksInTx(
 }
 /** Idempotent per-principal grants; Manage can delegate Manage without replacing custody. */
 export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & MachineAccessGrantSetBodyV1): Promise<MachineAccessMutationResultV1> {
+    if ((input.accessClass === 'restricted' || input.restrictSelf === true)
+        && !await isServerFeatureEnabledForHome('machines.restrictedChoice', { tx })) return refusal('unsupported_operation');
     const locked = await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
     if (input.restrictSelf !== undefined) {
         const { principal, actorAccountId, machineId, restrictSelf } = input;

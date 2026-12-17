@@ -506,7 +506,72 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         });
     });
 
-    it('resolves Team Machine access class per member without changing their role', async () => {
+    it('refuses new Restricted grants while the choice is off and preserves retained restrictions and escape to Full', async () => {
+        const { owner, recipient, other, machine } = await fixture();
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const bearers = new Map(await Promise.all([owner, recipient, other, foreign].map(async ({ id }) =>
+            [id, await auth.createToken(id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })] as const)));
+        const principal = { kind: 'account' as const, accountId: recipient.id };
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const url = `/v1/machines/${machine.id}/access`;
+            const set = async (id: string, change: Record<string, unknown>) => {
+                const response = await app.inject({ method: 'PUT', url,
+                    headers: { ...headers(id), authorization: `Bearer ${bearers.get(id)}` },
+                    payload: { principal, ...change } });
+                expect(response.statusCode, response.body).toBe(200);
+                return MachineAccessMutationResultV1Schema.parse(response.json());
+            };
+            const read = async (id: string) => {
+                const response = await app.inject({ method: 'GET', url: url + '?includeAccessClass=1&includeGrantAccessClass=1',
+                    headers: { ...headers(id), authorization: `Bearer ${bearers.get(id)}` } });
+                expect(response.statusCode, response.body).toBe(200);
+                return MachineAccessGrantsListResponseV1Schema.parse(response.json());
+            };
+            // HEAD's real Home feature registry keeps machines.restrictedChoice off.
+            expect(await set(owner.id, { level: 'view', accessClass: 'restricted' }))
+                .toEqual({ kind: 'refused', code: 'unsupported_operation' });
+            expect(await set(recipient.id, { restrictSelf: true }))
+                .toEqual({ kind: 'refused', code: 'unsupported_operation' });
+            expect(await db.machineGrant.count({ where: { machineId: machine.id } })).toBe(0);
+            expect(await db.machineGrantMemberRestriction.count({ where: { machineGrant: { machineId: machine.id } } })).toBe(0);
+
+            // Seed predecessor data directly: new Restricted writes are unavailable.
+            const retained = await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id,
+                accountId: recipient.id, accessLevel: 'view', accessClass: 'restricted',
+                accountSelfRestricted: true, createdByAccountId: owner.id } });
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted', sessionStart: 'scoped' });
+            expect(await set(foreign.id, { restrictSelf: false })).toEqual({ kind: 'refused', code: 'access_denied' });
+            expect(await set(foreign.id, { level: 'admin', accessClass: 'full' }))
+                .toEqual({ kind: 'refused', code: 'access_denied' });
+            expect(await set(foreign.id, { level: 'admin', accessClass: 'restricted' }))
+                .toEqual({ kind: 'refused', code: 'unsupported_operation' });
+            expect(await db.machineGrant.findUniqueOrThrow({ where: { id: retained.id } })).toMatchObject({
+                accessLevel: 'view', accessClass: 'restricted', accountSelfRestricted: true,
+            });
+            expect(await set(recipient.id, { restrictSelf: false })).toMatchObject({ kind: 'saved' });
+            // Clearing the personal choice cannot weaken a retained Restricted grant.
+            expect((await read(recipient.id)).access.effectiveAccessClass).toBe('restricted');
+            expect(await set(owner.id, { level: 'view', accessClass: 'full' })).toMatchObject({ kind: 'saved' });
+            expect((await read(recipient.id)).access.effectiveAccessClass).toBe('full');
+            expect(await set(recipient.id, { restrictSelf: true }))
+                .toEqual({ kind: 'refused', code: 'unsupported_operation' });
+            expect(await db.machineGrant.findUniqueOrThrow({ where: { id: retained.id } })).toMatchObject({
+                accessClass: 'full', accountSelfRestricted: false,
+            });
+
+            const selfRetained = await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id,
+                accountId: other.id, accessLevel: 'view', accessClass: 'full',
+                accountSelfRestricted: true, createdByAccountId: owner.id } });
+            expect((await read(other.id)).access.effectiveAccessClass).toBe('restricted');
+            expect(await set(other.id, { principal: { kind: 'account', accountId: other.id }, restrictSelf: false }))
+                .toMatchObject({ kind: 'saved' });
+            expect((await read(other.id)).access.effectiveAccessClass).toBe('full');
+            expect(await db.machineGrant.findUniqueOrThrow({ where: { id: selfRetained.id } }))
+                .toMatchObject({ accountSelfRestricted: false });
+        }, { authentication: 'real' });
+    });
+
+    it('resolves retained Team Machine restrictions per member without changing their role', async () => {
         const { owner, recipient, other, machine } = await fixture();
         const team = await db.team.create({ data: { name: 'Team Machine credential access' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -534,16 +599,17 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect(created.statusCode, created.body).toBe(200);
             expect(created.json()).toMatchObject({ kind: 'saved', grant: { accessClass: 'full', level: 'view' } });
             expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'full' });
-            expect((await set(outsider.id, { restrictSelf: true })).json()).toEqual({ kind: 'refused', code: 'access_denied' });
+            const teamGrant = await db.machineGrant.findUniqueOrThrow({ where: { machineId_teamId: { machineId: machine.id, teamId: team.id } } });
+            const member = await db.teamMembership.findUniqueOrThrow({ where: { teamId_accountId: { teamId: team.id, accountId: recipient.id } } });
+            const restriction = { machineGrantId: teamGrant.id, teamMembershipId: member.id };
+            expect((await set(outsider.id, { restrictSelf: true })).json()).toEqual({ kind: 'refused', code: 'unsupported_operation' });
             expect((await set(recipient.id, { level: 'admin', accessClass: 'full' })).json()).toEqual({ kind: 'refused', code: 'access_denied' });
             const readMemberChange = () => db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
                 accountId: recipient.id, kind: 'machineRecipientAccess', entityId: machine.id,
             } } });
-            const previous = await readMemberChange();
-            expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            await db.machineGrantMemberRestriction.create({ data: restriction });
             const narrowed = await readMemberChange();
-            expect(narrowed.cursor).toBeGreaterThan(previous.cursor);
-            expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            expect((await set(recipient.id, { restrictSelf: true })).json()).toEqual({ kind: 'refused', code: 'unsupported_operation' });
             expect((await readMemberChange()).cursor).toBe(narrowed.cursor);
             expect((await read(recipient.id)).machineAccessClass).toBe('full');
             const effectiveRow = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}`,
@@ -566,15 +632,15 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect(clearedCursor).toBeGreaterThan(narrowed.cursor);
             expect((await set(recipient.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
             expect((await readMemberChange()).cursor).toBe(clearedCursor);
-            expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            await db.machineGrantMemberRestriction.create({ data: restriction });
             expect((await read(owner.id)).grants).toContainEqual(expect.objectContaining({ accessClass: 'full', principal }));
-            expect((await set(owner.id, { level: 'view', accessClass: 'restricted' })).json()).toMatchObject({ kind: 'saved' });
+            await db.machineGrant.update({ where: { id: teamGrant.id }, data: { accessClass: 'restricted' } });
             expect((await read(owner.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'full' });
             expect((await set(owner.id, { level: 'admin' })).json()).toMatchObject({ kind: 'saved' });
             expect((await read(other.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'restricted' });
             expect((await set(recipient.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
             expect((await read(recipient.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'restricted' });
-            expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            await db.machineGrantMemberRestriction.create({ data: restriction });
             expect((await set(owner.id, { level: 'view', accessClass: 'full' })).json()).toMatchObject({ kind: 'saved' });
             expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
             expect((await read(other.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'full' });
@@ -587,10 +653,8 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
                 principalKind: 'team', machineId: machine.id, teamId: overlap.id, accessLevel: 'view', createdByAccountId: owner.id,
             } });
             expect((await read(other.id)).access).toMatchObject({ effectiveAccessClass: 'full' });
-            expect((await set(owner.id, { principal: { kind: 'team', teamId: overlap.id }, level: 'view', accessClass: 'restricted' })).json())
-                .toMatchObject({ kind: 'saved' });
+            await db.machineGrant.update({ where: { machineId_teamId: { machineId: machine.id, teamId: overlap.id } }, data: { accessClass: 'restricted' } });
             expect((await read(other.id)).access).toMatchObject({ effectiveAccessClass: 'restricted' });
-            expect((await set(other.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
             expect((await set(other.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
             expect((await read(other.id)).access).toMatchObject({ effectiveAccessClass: 'restricted' });
             await db.teamMembership.update({
@@ -633,14 +697,14 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect(await sessionStart(recipient.id)).toBe('scoped');
             expect(await sessionStart(recipient.id, '')).toBeUndefined();
             expect(await sessionStart(other.id)).toBeUndefined();
-            await share(other.id, 'restricted');
+            await db.machineGrant.update({ where: { machineId_accountId: { machineId: machine.id, accountId: other.id } }, data: { accessClass: 'restricted' } });
             expect(await sessionStart(other.id)).toBe('scoped');
             await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee', accountScopedWriteV2At: new Date() } });
             expect(await sessionStart(owner.id)).toBeUndefined();
         }, { authentication: 'real' });
     });
 
-    it('resolves Group and direct Machine grant classes and keeps member choices scoped to their grants', async () => {
+    it('resolves retained Group and direct Machine restrictions and keeps escape to Full scoped to each grant', async () => {
         const { owner, recipient, other, machine } = await fixture();
         const team = await db.team.create({ data: { name: 'Machine sharing Team' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
@@ -678,7 +742,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect((await read(recipient.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'restricted' });
             expect((await read(other.id)).access.effectiveAccessClass).toBe('restricted');
             await save(owner.id, groupPrincipal, { level: 'view', accessClass: 'full' });
-            await save(owner.id, accountPrincipal, { level: 'admin', accessClass: 'restricted' });
+            await db.machineGrant.update({ where: { machineId_accountId: { machineId: machine.id, accountId: recipient.id } }, data: { accessClass: 'restricted' } });
             await save(owner.id, accountPrincipal, { level: 'view' });
             const legacy = await read(recipient.id, '?includeAccessClass=1');
             expect(legacy.access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
@@ -686,17 +750,18 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect((await read(recipient.id)).ownAccessSources).toContainEqual(expect.objectContaining({
                 principal: accountPrincipal, accessClass: 'restricted', selfRestricted: false,
             }));
-            expect((await write(other.id, accountPrincipal, { restrictSelf: true })).json()).toEqual({ kind: 'refused', code: 'access_denied' });
+            expect((await write(other.id, accountPrincipal, { restrictSelf: true })).json()).toEqual({ kind: 'refused', code: 'unsupported_operation' });
             expect((await write(other.id, { ...groupPrincipal, teamId: 'other-team' }, { restrictSelf: true })).json())
-                .toEqual({ kind: 'refused', code: 'access_denied' });
-            await save(recipient.id, accountPrincipal, { restrictSelf: true });
+                .toEqual({ kind: 'refused', code: 'unsupported_operation' });
+            await db.machineGrant.update({ where: { machineId_accountId: { machineId: machine.id, accountId: recipient.id } }, data: { accountSelfRestricted: true } });
             await save(owner.id, accountPrincipal, { level: 'view', accessClass: 'full' });
             expect((await read(recipient.id)).access.effectiveAccessClass).toBe('restricted');
             expect((await read(owner.id)).grants).toEqual(expect.arrayContaining([
                 expect.objectContaining({ principal: accountPrincipal, accessClass: 'full' }),
                 expect.objectContaining({ principal: groupPrincipal, accessClass: 'full' }),
             ]));
-            await save(recipient.id, groupPrincipal, { restrictSelf: true });
+            const retainedGroupGrant = await db.machineGrant.findUniqueOrThrow({ where: { machineId_teamGroupId: { machineId: machine.id, teamGroupId: group.id } } });
+            await db.machineGrantMemberRestriction.create({ data: { machineGrantId: retainedGroupGrant.id, teamMembershipId: member.id } });
             await save(recipient.id, accountPrincipal, { restrictSelf: false });
             expect((await read(recipient.id)).access.effectiveAccessClass).toBe('restricted');
             expect((await read(other.id)).access.effectiveAccessClass).toBe('full');
