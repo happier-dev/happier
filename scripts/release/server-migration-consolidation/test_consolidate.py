@@ -1,0 +1,138 @@
+"""Regression tests for the PostgreSQL D412 naming and transaction behavior."""
+
+from contextlib import ExitStack
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+GENERATOR = Path(__file__).with_name("consolidate.py")
+AUTOMATION_STAGING = "20260815110000_add_account_encryption_transition_automation_staging"
+
+# Prisma's native PostgreSQL output for the table that the authored chain renames.
+RETIRED_CUSTODY_DDL = """CREATE TABLE "public"."SessionSubagentCustodyRetiredSource" (
+    "id" TEXT NOT NULL,
+    "accountId" TEXT NOT NULL,
+    "pluginId" TEXT NOT NULL,
+    "capacitySlot" INTEGER NOT NULL,
+    "retiredAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "sourceCustodyKind" TEXT NOT NULL,
+    "sourceCustodyId" TEXT NOT NULL,
+
+    CONSTRAINT "SessionSubagentCustodyRetiredGeneration_pkey" PRIMARY KEY ("id")
+);"""
+
+UNRELATED_DDL = """CREATE TABLE "public"."Other" (
+    "id" TEXT NOT NULL
+);"""
+
+
+class ConstraintNamesTest(unittest.TestCase):
+    def load_generator(self, provider):
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            config_path = root / "config.json"
+            config_path.write_text(json.dumps({
+                "job": str(root), "ref": str(root), "tag": str(root), "inv": str(root),
+                "prisma": "prisma", "pg": {"container": "unused", "port": 1},
+                "mysql": {"container": "unused", "port": 1},
+                "names": {},
+            }))
+            Path(root, f"data-{provider}.tsv").write_text("name\tverdict\n")
+            spec = spec_from_file_location("d412_generator", GENERATOR)
+            generator = module_from_spec(spec)
+            with patch.object(sys, "argv", [str(GENERATOR), provider, str(config_path)]):
+                spec.loader.exec_module(generator)
+            stack.callback(generator.LOG.close)
+            self.addCleanup(stack.pop_all().close)
+            return generator
+
+    def test_postgres_replays_authored_automation_stage_creation_order(self):
+        postgres = self.load_generator("postgres")
+        sqlite = self.load_generator("sqlite")
+
+        self.assertIn(AUTOMATION_STAGING, postgres.kept_migration_names([AUTOMATION_STAGING]))
+        self.assertNotIn(AUTOMATION_STAGING, sqlite.kept_migration_names([AUTOMATION_STAGING]))
+
+    def test_postgres_prisma_delta_uses_the_retired_custody_names(self):
+        postgres = self.load_generator("postgres")
+        prisma_output = f"{RETIRED_CUSTODY_DDL}\n\n{UNRELATED_DDL}"
+        response = subprocess.CompletedProcess(["prisma"], 0, stdout=prisma_output)
+        with patch.object(postgres.subprocess, "run", return_value=response):
+            sql = postgres.prisma_diff("before", "after")
+
+        for column, column_type in (
+            ("id", "TEXT"), ("accountId", "TEXT"), ("pluginId", "TEXT"),
+            ("capacitySlot", "INTEGER"), ("retiredAt", "TIMESTAMP(3)"),
+        ):
+            name = f"SessionSubagentCustodyRetiredGeneration_{column}_not_null"
+            self.assertIn(f'"{column}" {column_type} CONSTRAINT "{name}" NOT NULL', sql)
+        self.assertIn("NOT NULL DEFAULT CURRENT_TIMESTAMP", sql)
+        self.assertIn('"sourceCustodyId" TEXT NOT NULL', sql)
+        self.assertTrue(sql.endswith(UNRELATED_DDL.replace('"public".', "")))
+
+    def test_postgres_prisma_delta_uses_the_deployment_search_path(self):
+        postgres = self.load_generator("postgres")
+        prisma_output = """-- Example reference: "public"."VoiceConversation"
+ALTER TABLE "public"."VoiceConversation" ADD COLUMN "providerConversationKey" TEXT;
+ALTER TYPE "public"."AutomationRunState" ADD VALUE 'pause_requested';
+ALTER TABLE "public"."Child" ADD FOREIGN KEY ("parentId") REFERENCES "public"."Parent" ("id");
+ALTER TABLE "public"."Child" ADD COLUMN "help" TEXT DEFAULT '"public"."Parent"';
+ALTER TABLE "public"."Child" ADD COLUMN "other" "extensions"."Other";
+ALTER TABLE "public"."Child" ADD COLUMN "quoted" TEXT DEFAULT $$"public"."Parent"$$;
+ALTER TABLE "public"."Child" ADD COLUMN "with""public" TEXT;
+"""
+        expected = """-- Example reference: "public"."VoiceConversation"
+ALTER TABLE "VoiceConversation" ADD COLUMN "providerConversationKey" TEXT;
+ALTER TYPE "AutomationRunState" ADD VALUE 'pause_requested';
+ALTER TABLE "Child" ADD FOREIGN KEY ("parentId") REFERENCES "Parent" ("id");
+ALTER TABLE "Child" ADD COLUMN "help" TEXT DEFAULT '"public"."Parent"';
+ALTER TABLE "Child" ADD COLUMN "other" "extensions"."Other";
+ALTER TABLE "Child" ADD COLUMN "quoted" TEXT DEFAULT $$"public"."Parent"$$;
+ALTER TABLE "Child" ADD COLUMN "with""public" TEXT;"""
+        response = subprocess.CompletedProcess(["prisma"], 0, stdout=prisma_output)
+        with patch.object(postgres.subprocess, "run", return_value=response):
+            self.assertEqual(postgres.prisma_diff("before", "after"), expected)
+
+    def test_joined_postgres_step_uses_the_folders_transaction(self):
+        postgres = self.load_generator("postgres")
+        body = "-- Keep the comment\nDO $body$\nBEGIN;\nEND;\n$body$;\nSELECT 'COMMIT;';\n"
+        self.assertEqual(postgres.postgres_joined_step(f"BEGIN;\n{body}COMMIT;\n"), body)
+        self.assertEqual(postgres.postgres_joined_step(body), body)
+        for control in (
+            "START /* comment */ TRANSACTION;", "COMMIT WORK;", "END;",
+            "ROLLBACK TO SAVEPOINT x;", "SAVEPOINT x;", "RELEASE SAVEPOINT x;",
+            "PREPARE TRANSACTION 'x';", "SET\nTRANSACTION READ ONLY;",
+            "SELECT 1;\nBEGIN;\nSELECT 2;\nCOMMIT;",
+        ):
+            with self.subTest(control=control):
+                with self.assertRaisesRegex(RuntimeError, "transaction control"):
+                    postgres.postgres_joined_step(control)
+
+    def test_mysql_preflight_copies_only_temporary_guard_and_cleans_up(self):
+        mysql = self.load_generator("mysql")
+        source = """-- A temporary lookup reused after the authored cut.
+DROP TEMPORARY TABLE IF EXISTS `lookup`;
+CREATE TEMPORARY TABLE `lookup` (`id` INT);
+DROP TEMPORARY TABLE IF EXISTS `guard`;
+CREATE TEMPORARY TABLE `guard` (`ok` INT PRIMARY KEY);
+INSERT INTO `guard` SELECT `id` FROM `Account`;
+DROP TEMPORARY TABLE `guard`;
+ALTER TABLE `Account` ADD COLUMN `newField` INT;
+"""
+        guarded = mysql.mysql_preflight_prefix(source, "guard")
+        self.assertIn("INSERT INTO `guard` SELECT `id` FROM `Account`;", guarded)
+        self.assertTrue(guarded.endswith("DROP TEMPORARY TABLE `lookup`;\n"))
+        self.assertNotIn("ALTER TABLE", guarded)
+        unsafe = source.replace("INSERT INTO `guard`", "INSERT INTO `Account`")
+        with self.assertRaisesRegex(RuntimeError, "temporary tables"):
+            mysql.mysql_preflight_prefix(unsafe, "guard")
+
+
+if __name__ == "__main__":
+    unittest.main()
