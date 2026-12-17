@@ -397,7 +397,7 @@ test('native execution projection contains all POSIX targets and marks automatic
     },
   });
 
-  assert.match(output, /^HSTACK_EXEC_PROJECTION_VERSION='2'$/m);
+  assert.match(output, /^HSTACK_EXEC_PROJECTION_VERSION='3'$/m);
   assert.match(output, /^command_mode='auto'$/m);
   assert.doesNotMatch(output, /package_manager_commands|primary_only_direct_commands|source_search_direct_commands|validation_direct_commands|validation_script_families|source_test_components/);
   assert.match(output, /^execution_provenance_schema_version='1'$/m);

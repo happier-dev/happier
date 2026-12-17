@@ -1505,6 +1505,11 @@ returns exit 124. Admission releases the reservation when the launcher closes
 its slot after payload completion. Missing history, missing scope measurements
 and older launchers leave only the diagnostic path.
 
+An exact run becomes eligible for terminal settlement after transfer delivers
+its launch. When the launcher's stdout or stderr is blocked, draining the
+output starts a fresh idle window. The broker still reports CPU idleness for
+the admitted scope during these waits.
+
 A new identity uses a median of related identities' typical working sets. Matching
 command entries with a containing project set come first, followed by the command
 family, the same project set, and the resource class. Each identity contributes
@@ -2411,7 +2416,39 @@ The check adds the 8.6 GB emergency reserve to the stated write budget. Exit 75
 means that filesystem has less space than the launch actually needs. Worker
 admission checks the worker filesystem independently.
 
-On Linux the standalone exact runner can recover once from SSH loss while
+During the worker upgrade, ordinary submissions keep their current route.
+For the scoped pilot only, set `HAPPIER_EXACT_TREE_PILOT=1` and restrict
+`HAPPIER_COMMIT_TYPECHECK_WORKERS` to the upgraded workers. A failed
+pilot reports its own outcome without resubmitting through the ordinary route.
+Remove this temporary opt-in once the resident controller and all eligible
+workers have demonstrated support for the scoped output protocol.
+
+On Linux, enrolled focused exact invocations wait in the coordinating
+checkout's controller. Pending phases share a carrier per compatible worker.
+The worker broker decides each actual no-wait offer and retains an achievable
+protected head on one carrier when needed. The controller sends offers when
+the running worker broker advertises head support. Each offer carries its
+configured host floors, including explicit zero. Omitted floors inherit
+worker policy. Another compatible worker can still grant the same phase.
+The admitted worker receives the phase's Git tree only
+after the broker grants it. A definitive pre-grant refusal can be reconsidered
+when the broker reports relevant capacity. A lost outcome after a possible
+grant is terminal.
+
+When first enabling scoped exact execution, let the existing v3 controller
+finish its ordinary dispatches and drain on the coordinating primary checkout.
+The `--status` command in `controller_coalescing.mjs` reports a resident PID
+and dispatch counts. Scoped-capable residents also report `pendingExact`,
+`exactWorkers`, and `exactAttempts`. A pre-upgrade resident returns
+`worker-controller-exact-unsupported` before an exact offer. After the old
+socket closes, the next caller starts the upgraded controller at the same
+address. Linked worktrees using the same primary share this transition.
+
+Paired UI source runs keep RED and GREEN together on the existing worker
+path. That worker compares the two tree layouts and can reuse UI preparation
+in one command scratch directory when the layouts allow it.
+
+Other Linux exact invocations, including these UI pairs, can recover once from SSH loss while
 waiting for admission. It spreads reconnects over one minute, keeping the
 original arrival, priority, worker and transferred trees. Recovery needs the
 worker's unconsumed waiting phase after the old job exits. A waiting GREEN

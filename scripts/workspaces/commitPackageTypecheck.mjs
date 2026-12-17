@@ -2101,7 +2101,7 @@ const completeTypecheckRows = (byTree, trees, packages) => trees.every(
 const APP_TYPECHECK_COMMAND = ['pnpm', 'run', 'typecheck'];
 
 // The executor owns the command pool, exclusions and connection addresses.
-async function typecheckWorkerConnections(primary, env, resourceClass, includeDiskFloor, rankingScope) {
+async function typecheckWorkerConnections(primary, env, resourceClass, includeDiskFloor, rankingScope, includeExecutorRepo = false) {
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   const connections = new Map();
   if (process.platform === 'win32' || !existsSync(launcher)) return { connections, resourceClass };
@@ -2113,21 +2113,23 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
     resourceClass = policy.placementHeavyClass || policy.heavyClass;
   }
   const resourceFloors = includeDiskFloor || resourceClass === 'gate-entry-loads';
-  const query = resourceFloors ? '--execution-workers-with-resource-floors' : '--execution-workers-with-memory-floor';
-  const output = execFileSync(launcher, [`${query}=${resourceClass}`], { cwd: primary, env, encoding: 'utf8' });
-  const fields = output.split('\0');
-  const fieldCount = resourceFloors ? 7 : 6;
-  for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
-    const [name, alias, config, cliHomeDir, remotePath, floor, diskFloor] = fields.slice(i, i + fieldCount);
-    const hostMemoryFloorKiB = Number(floor);
-    const hostDiskFloorBytes = Number(diskFloor);
-    if (resourceFloors && (!/^\d+$/u.test(diskFloor ?? '') || !Number.isSafeInteger(hostDiskFloorBytes))) continue;
-    if (name && alias && config && cliHomeDir && Number.isSafeInteger(hostMemoryFloorKiB) && hostMemoryFloorKiB >= 0) {
-      connections.set(name, { alias, config, cliHomeDir, hostMemoryFloorKiB,
-        ...(resourceFloors ? { hostDiskFloorBytes } : {}), remotePath: remotePath.split(':').filter(Boolean) });
+  const query = includeExecutorRepo ? '--execution-worker-endpoints'
+    : resourceFloors ? '--execution-workers-with-resource-floors' : '--execution-workers-with-memory-floor';
+  const queryArgument = `${query}=${resourceClass}`;
+  let output;
+  try {
+    output = execFileSync(launcher, [queryArgument], { cwd: primary, env, encoding: 'utf8' });
+  } catch (error) {
+    // Older primary launchers reject this option before dispatch. Other usage
+    // errors also use status 64, so require the refusal for this exact operand.
+    const unknownOption = `[preferred-execution] unknown executor option: ${queryArgument}; command arguments belong after --`;
+    if (includeExecutorRepo && error.status === 64 && error.stderr?.split('\n').includes(unknownOption)) {
+      return { connections, resourceClass };
     }
+    throw error;
   }
-  return { connections, resourceClass };
+  const { parseExecutionWorkerConnections } = await import('../../apps/stack/scripts/utils/dev_targets/native_execution_projection.mjs');
+  return { connections: parseExecutionWorkerConnections(output, { resourceFloors, endpoints: includeExecutorRepo }), resourceClass };
 }
 
 function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact, entry, projects, queueFirst) {
@@ -2657,6 +2659,31 @@ export async function stageExactTreePhase({ repo, toolingTree, request, id }, { 
     throw Object.assign(new Error(`Exact tree ${phase} Git transfer failed on ${worker}`), { code: result.code });
   }
   return result;
+}
+
+export async function prepareExactTreeSubmission({ repo, toolingTree, request, id, submittedAt, arrivedAt,
+  signal, env = process.env }) {
+  // During the worker upgrade the current route must still serve ordinary
+  // callers. Select before opening a carrier, never replay a possible grant.
+  if (env.HAPPIER_EXACT_TREE_PILOT !== '1') return null;
+  // The paired UI worker compares both tree layouts and owns one scratch
+  // directory for reusable preparation. Independent grants cannot share it.
+  if (request.red && request.preparationComponent === 'apps/ui' && request.validationKind !== 'typecheck') return null;
+  const { exactTreePhases } = await import('../testing/lib/exactTreeInput.mjs');
+  const { projectExactAdmission } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
+  const phaseRequests = Object.fromEntries(await Promise.all(exactTreePhases(request).map(async ({ name }) =>
+    [name, await projectExactAdmission({ repoDir: repo, request, phase: name })])));
+  if (Object.values(phaseRequests).includes(null)) return null;
+  signal?.throwIfAborted();
+
+  const git = gitAt(repo);
+  const primary = git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+  const { connections } = await typecheckWorkerConnections(primary, env, request.resourceClass, true, EXACT_TESTS_LANE, true);
+  const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u);
+  const workers = [...connections].filter(([name]) => LINUX_EXACT_GIT_WORKERS.includes(name) && (!configured || configured.includes(name)))
+    .map(([name, connection]) => ({ name, connection }));
+  if (!workers.length) return { code: 'worker-unavailable' };
+  return { repo, toolingTree, request, id, submittedAt, arrivedAt, selection: { repo: primary, workers }, phaseRequests };
 }
 
 /** Send judgment trees through the same worker object store as the commit gates. */

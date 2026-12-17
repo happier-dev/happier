@@ -80,7 +80,7 @@ linuxTest('agent-owned exact submission preserves the admission age, lane direct
     'env', 'FIXTURE_VALUE=${literal} %n', 'node', '-e', 'console.log(process.env.FIXTURE_VALUE)', '--', '--foreground'];
   for (const owner of [{ CODEX_TOOL_CALL_ID: 'agent-tool' }, { CLAUDECODE: '1' }]) {
     const result = launch(argv, { ...owner, HAPPIER_COMMIT_GATE_ARRIVED_AT: arrivedAt,
-      HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux-worker' });
+      HAPPIER_EXACT_TREE_PILOT: '1', HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux-worker' });
     assert.equal(result.status, 0, result.stderr);
     const { args, settings } = JSON.parse(result.stdout.split('\n').find(line => line.startsWith('{')));
     const separator = args.indexOf('--');
@@ -95,6 +95,7 @@ linuxTest('agent-owned exact submission preserves the admission age, lane direct
     assert.ok(result.stdout.includes(unit), result.stdout);
     assert.equal(settings.HAPPIER_COMMIT_GATE_ARRIVED_AT, arrivedAt);
     assert.equal(settings.HAPPIER_COMMIT_TYPECHECK_WORKERS, 'linux-worker');
+    assert.equal(settings.HAPPIER_EXACT_TREE_PILOT, '1');
     for (const name of ['INVOCATION_ID', 'HAPPIER_SESSION_ID', 'EXACT_TEST_SECRET']) {
       assert.equal(Object.hasOwn(settings, name), false);
     }

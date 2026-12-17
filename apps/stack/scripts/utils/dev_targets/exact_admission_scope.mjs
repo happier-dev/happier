@@ -1,19 +1,16 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { resolveNativeHostAdmissionContext, watchAdmissionSamples } from '../proc/admission_client.mjs';
-import { createOutputBackpressure } from '../proc/proc.mjs';
+import { receiveExactLaunch, resolveNativeHostAdmissionContext, watchAdmissionSamples } from '../proc/admission_client.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const custody = './apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh';
 const launcher = './apps/stack/bin/hstack-exec';
 
 function send(frame) {
-  if (process.stdout.destroyed) return true;
-  return process.stdout.write(`${JSON.stringify(frame)}\n`);
+  if (!process.stdout.destroyed) process.stdout.write(`${JSON.stringify(frame)}\n`);
 }
 
 async function observeCapacity(signal, watch) {
@@ -38,7 +35,7 @@ async function observeCapacity(signal, watch) {
         }
         advertisedHeadSupport = supportsHead;
         watch.id = capacityWatchId;
-        send({ kind: 'baseline', capacityWatchId, capacityWatchSequence, ...(supportsHead ? { offerVersion: 1 } : {}) });
+        send({ kind: 'baseline', capacityWatchId, capacityWatchSequence, ...(supportsHead ? { offerVersion: 2 } : {}) });
         watch.started.resolve(true);
       } else if (!watch.id) {
         send({ kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true });
@@ -60,22 +57,22 @@ async function observeCapacity(signal, watch) {
   }
 }
 
-function forwardAttemptOutput(readable, observe, isPayload, stream, attemptId) {
+async function forwardAttemptOutput(readable, observe, isPayload, forward) {
   let pending = Buffer.alloc(0);
-  const backpressure = createOutputBackpressure(readable);
-  const forward = chunk => backpressure(
-    process.stdout, send({ kind: 'stream', attemptId, stream, data: chunk.toString('base64') }),
-  );
-  readable.on('data', chunk => {
-    if (isPayload() && !pending.length) return forward(chunk);
+  for await (const chunk of readable) {
+    if (isPayload()) {
+      await forward(pending.length ? Buffer.concat([pending, chunk]) : chunk);
+      pending = Buffer.alloc(0);
+      continue;
+    }
     pending = Buffer.concat([pending, chunk]);
     for (let newline = pending.indexOf(10); newline !== -1; newline = pending.indexOf(10)) {
       const line = pending.subarray(0, newline + 1);
       pending = pending.subarray(newline + 1);
-      if (!observe(line.toString().trimEnd())) forward(line);
+      if (!observe(line.toString().trimEnd())) await forward(line);
     }
-  });
-  readable.once('end', () => { if (pending.length) forward(pending); });
+  }
+  if (pending.length) await forward(pending);
 }
 
 function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId,
@@ -107,10 +104,21 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
   let launchSent = false;
   let cancelled = false;
   let failure;
+  const outputs = new Map();
+  const forward = stream => async chunk => {
+    if (cancelled) return;
+    // Let each child pipe read one batch ahead. A full destination blocks
+    // only this stream; the shared carrier still receives offers and control.
+    const written = Promise.withResolvers();
+    outputs.set(stream, written.resolve);
+    send({ kind: 'stream', attemptId, stream, data: chunk.toString('base64') });
+    await written.promise;
+  };
+  const lostOutput = error => { failure ??= error.code; child.stdin.end(); };
   const requestPayload = () => {
     if (granted && requested) send({ kind: 'transfer', attemptId });
   };
-  forwardAttemptOutput(child.stderr, line => {
+  const stderr = forwardAttemptOutput(child.stderr, line => {
     if (line.startsWith(grant) && !granted) {
       const [slotId, stamp] = line.slice(grant.length).split(':');
       const admittedAt = Number(stamp);
@@ -142,16 +150,17 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
     }
     if (!granted && line === toolUnavailable) { ineligible = true; return true; }
     return false;
-  }, () => launchSent, 'stderr', attemptId);
-  forwardAttemptOutput(child.stdout, line => {
+  }, () => launchSent, forward('stderr')).catch(lostOutput);
+  const stdout = forwardAttemptOutput(child.stdout, line => {
     if (line !== transfer || requested) return false;
     requested = true;
     requestPayload();
     return true;
-  }, () => launchSent, 'stdout', attemptId);
+  }, () => launchSent, forward('stdout')).catch(lostOutput);
   child.stdin.on('error', () => {});
   child.once('error', error => { failure = error.code; });
-  const completion = new Promise(resolve => child.once('close', status => {
+  const closed = new Promise(resolve => child.once('close', resolve));
+  const completion = Promise.all([closed, stdout, stderr]).then(([status]) => {
     const retiredBeforeGrant = !cancelled && !granted && status > 0 && status !== 130;
     const completedWithoutPayload = status === 0 && !launchSent;
     send({ kind: 'settled', attemptId, status: cancelled ? 130 : completedWithoutPayload ? 1 : status ?? 1,
@@ -159,11 +168,20 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
         code: 'HSTACK_COMMAND_REQUIREMENTS_MISSING', ineligible: true,
       } : completedWithoutPayload ? { code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' } : failure ? { code: failure } : {}),
     });
-    resolve();
-  }));
+  });
   return {
     completion,
-    cancel() { cancelled = true; child.stdin.end(); },
+    outputWritten(stream) {
+      const written = outputs.get(stream);
+      outputs.delete(stream);
+      written?.();
+    },
+    cancel() {
+      cancelled = true;
+      for (const written of outputs.values()) written();
+      outputs.clear();
+      child.stdin.end();
+    },
     payload(launch) {
       if (!granted || !requested || launchSent || cancelled || typeof launch !== 'string') return;
       launchSent = true;
@@ -179,6 +197,7 @@ async function runScope(cliHomeDir, worker) {
   const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'];
   for (const signal of signals) process.once(signal, stop);
   process.stdout.on('error', stop);
+  process.stdout.once('close', stop);
   input.once('close', stop);
   const active = new Map();
   const watch = { id: undefined, started: Promise.withResolvers() };
@@ -217,6 +236,7 @@ async function runScope(cliHomeDir, worker) {
           watch.dropCapacityHead?.(frame.capacityHeadId);
         }
       } else if (frame.kind === 'cancel') active.get(attemptId)?.cancel();
+      else if (frame.kind === 'output-written') active.get(attemptId)?.outputWritten(frame.stream);
       else if (frame.kind === 'payload') active.get(attemptId)?.payload(frame.launch);
     }
   } finally {
@@ -229,22 +249,13 @@ async function runScope(cliHomeDir, worker) {
 }
 
 async function runAdmittedContinuation(attemptId) {
-  const path = join(process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, 'exact-launch.sh');
-  const input = createInterface({ input: process.stdin });
-  process.stdout.write(`HSTACK_EXACT_REQUEST_TURN:${attemptId}\n`);
-  for await (const line of input) {
-    // Custody keeps stdin open as the lifeline. The continuation consumes one launch.
-    input.close();
-    const launch = JSON.parse(line);
-    if (typeof launch !== 'string') throw new TypeError('Invalid exact payload');
-    await writeFile(path, launch, { mode: 0o600, flag: 'wx' });
-    const child = spawn('bash', [path], { stdio: ['ignore', 'inherit', 'inherit'] });
-    return await new Promise((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', status => resolve(status ?? 1));
-    });
-  }
-  return 130;
+  const path = await receiveExactLaunch(attemptId, process.env);
+  if (!path) return 130;
+  const child = spawn('bash', [path], { stdio: ['ignore', 'inherit', 'inherit'] });
+  return await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', status => resolve(status ?? 1));
+  });
 }
 
 if (process.argv[2] === '--admitted') process.exitCode = await runAdmittedContinuation(process.argv[3]);

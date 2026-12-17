@@ -29,7 +29,7 @@ async function extractWorkerTools(repo, target) {
 }
 
 test('a linked checkout reaches the ranked gate and rolling app workers through their distinct resource classes', { skip: process.platform === 'win32' }, async t => {
-  const { workerCommitTypeCoherence, COMMIT_GATE_TYPECHECK_ENTRY } = await import('./commitPackageTypecheck.mjs');
+  const { workerCommitTypeCoherence, prepareExactTreeSubmission, COMMIT_GATE_TYPECHECK_ENTRY } = await import('./commitPackageTypecheck.mjs');
   const root = await mkdtemp(join(tmpdir(), 'happier-linked-gate-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, 'primary');
@@ -58,6 +58,18 @@ case "$1" in
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 nl1 fixture-gate /dev/null /tmp /usr/bin 0 ;;
   --execution-workers-with-memory-floor=compilation-cli|--execution-workers-with-memory-floor=compilation-server)
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 windows2-linux fixture-app /dev/null /tmp /usr/bin 0 ;;
+  --execution-worker-endpoints=focused-validation)
+    [ "$PWD" = "$HAPPIER_GATE_TEST_PRIMARY" ] || exit 1
+    case "\${HAPPIER_GATE_TEST_ENDPOINT_FAILURE-}" in
+      unknown-option)
+        printf '[preferred-execution] unknown executor option: %s; command arguments belong after --\\n' "$1" >&2
+        exit 64 ;;
+      control-stdin)
+        printf '%s\\n' '[preferred-execution] runtime build dispatch requires --control-stdin' >&2
+        exit 64 ;;
+      configuration) exit 1 ;;
+    esac
+    printf '%s\\000' nl3 fixture-other /dev/null /tmp /usr/bin 0 0 /other/runner nl1 fixture-scoped /dev/null /tmp /usr/bin 0 '' /deployed/runner ;;
   --select-git-worker)
     case "$*" in
       *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*)
@@ -88,6 +100,37 @@ esac
     if (originalAttempts === undefined) delete process.env.HAPPIER_GATE_TEST_SSH_ATTEMPTS;
     else process.env.HAPPIER_GATE_TEST_SSH_ATTEMPTS = originalAttempts;
   });
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const exactSubmission = (failure = '') => prepareExactTreeSubmission({
+    repo: linked, toolingTree: tree,
+    request: { component: '.', resourceClass: 'focused-validation', command: ['node', '--test'], tests: [], green: tree },
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl1', HAPPIER_GATE_TEST_PRIMARY: repo,
+      HAPPIER_EXACT_TREE_PILOT: '1', HAPPIER_GATE_TEST_ENDPOINT_FAILURE: failure },
+  });
+  await t.test('a primary without scoped inventory refuses before an offer or transfer', async () => {
+    assert.deepEqual(await exactSubmission('unknown-option'), { code: 'worker-unavailable' });
+    assert.equal(existsSync(sshAttempts), false);
+  });
+  await t.test('an endpoint query failure other than unsupported remains visible', async () => {
+    await assert.rejects(() => exactSubmission('configuration'), { status: 1 });
+    assert.equal(existsSync(sshAttempts), false);
+  });
+  await t.test('a usage error with status 64 still reports its original diagnostic', async () => {
+    await assert.rejects(() => exactSubmission('control-stdin'), {
+      status: 64, stderr: '[preferred-execution] runtime build dispatch requires --control-stdin\n',
+    });
+    assert.equal(existsSync(sshAttempts), false);
+  });
+  await t.test('scoped inventory uses the primary launcher and the linked tooling parser', async () => {
+    const submission = await exactSubmission();
+    assert.deepEqual(submission.selection, { repo, workers: [{
+      name: 'nl1', connection: {
+        alias: 'fixture-scoped', config: '/dev/null', cliHomeDir: '/tmp', remotePath: ['/usr/bin'],
+        hostMemoryFloorKiB: 0, executorRepoDir: '/deployed/runner',
+      },
+    }] });
+    assert.equal(existsSync(sshAttempts), false);
+  });
   const compare = workerCommitTypeCoherence({ repo: linked, state: join(root, 'state'),
     env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: '' } });
   await assert.rejects(() => compare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}') }),
@@ -104,7 +147,6 @@ esac
     await assert.rejects(() => scopedCompare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}'), projects }),
       /Full coherence unavailable on nl1 \(worker-git-push-failed\)/u);
   }
-  const tree = git('rev-parse', 'HEAD^{tree}');
   for (const [scope, lane, expected, entry] of [
     ['apps/cli', '', 'fixture-app'],
     ['apps/server', '', 'fixture-app'],

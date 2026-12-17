@@ -1,19 +1,20 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, lstatSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { constants } from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolveReleasedSpawn } from '../proc/released_spawn.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const send = (socket, event) => socket.write(JSON.stringify(event) + '\n');
+const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
 // Native EOF now owns cancellation, including fallback. Previously loaded
 // producers drain their jobs; new requests reach only this lifetime owner.
 // v3 keys PATH by its resolved tools (see the client); v2 lifetimes drain.
-const controllerAddress = repo => `/tmp/hstack-coalesce-${process.getuid()}/v3-${digest(realpathSync(repo))}.sock`;
+export const controllerAddress = repo => `/tmp/hstack-coalesce-${process.getuid()}/v3-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -28,6 +29,364 @@ function readMessages(socket, consume) {
       catch { socket.destroy(); return; }
     }
   });
+}
+
+async function waitForOutput(signal, start) {
+  signal.throwIfAborted();
+  const pending = Promise.withResolvers();
+  const cancel = () => pending.reject(signal.reason);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    start(pending);
+    await pending.promise;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+function writeOutput(output, data, { resolve, reject }) {
+  const onError = error => reject(error);
+  output.once('error', onError);
+  try {
+    output.write(data, error => {
+      // The write callback can fail before the stream emits its error. Keep
+      // the listener through that event, even if the exact peer has gone.
+      if (error) reject(error);
+      else {
+        output.removeListener('error', onError);
+        resolve();
+      }
+    });
+  } catch (error) {
+    output.removeListener('error', onError);
+    throw error;
+  }
+}
+
+function createExactPendingQueue(onIdle) {
+  const calls = new Map();
+  const workers = new Map();
+
+  function retireWorker(worker) {
+    if (worker.calls.size || !worker.retired) return;
+    workers.delete(worker.key);
+    onIdle();
+  }
+
+  function dropCapacityHead(call) {
+    const head = call.capacityHead;
+    if (!head) return;
+    call.capacityHead = undefined;
+    head.session.dropCapacityHead({ watchId: head.watchId, capacityHeadId: head.id });
+  }
+
+  function detach(call) {
+    if (call.closed) return;
+    call.closed = true;
+    calls.delete(call.id);
+    // An in-flight nominee may still retain the head. Settle its custody before dropping.
+    if (call.attempt?.capacityHead !== call.capacityHead) dropCapacityHead(call);
+    if (call.attempt) {
+      call.attempt.accepted.resolve(false);
+      call.attempt.stop.abort();
+    }
+    for (const worker of call.workers.keys()) {
+      worker.calls.delete(call);
+      if (!worker.calls.size) worker.stop?.abort();
+      else wake(worker);
+      retireWorker(worker);
+    }
+  }
+
+  function finish(call, event) {
+    if (call.closed) return;
+    detach(call);
+    call.socket.end(JSON.stringify(event) + '\n');
+  }
+
+  function allUnavailable(call) {
+    const failures = Array.from(call.workers.keys(), worker => {
+      const decline = call.declines.get(worker);
+      if (decline && !decline.wait) return decline.result;
+      if (worker.terminalCause) return { worker: worker.endpoint.name, code: worker.terminalCause };
+    });
+    if (failures.every(Boolean)) {
+      return failures.find(result => result.status !== undefined) ?? failures[0] ?? { code: 'no-compatible-worker' };
+    }
+  }
+
+  function unavailable(worker, { code, terminal }) {
+    worker.available = false;
+    worker.selecting?.capacityEvents?.clear();
+    if (!terminal) return;
+    worker.terminalCause = code ?? 'worker-unavailable';
+    for (const call of worker.calls) {
+      const result = !call.attempt && allUnavailable(call);
+      if (result) finish(call, { state: 'unavailable', result });
+    }
+  }
+
+  function capacityEventKey(event) {
+    if (event.kind === 'edge') return `reason:${event.capacityReason}`;
+    if (event.kind === 'offer-retired') return `offer:${event.retiredOfferSlotId}`;
+  }
+
+  function matchesCapacityEdge(wait, edge) {
+    if (!wait || wait.watchId !== edge.capacityWatchId || !(edge.capacityWatchSequence > wait.sequence)) return false;
+    return edge.kind === 'offer-retired' ? edge.retiredOfferSlotId === wait.blockingOfferSlotId
+      : edge.capacityReason === wait.capacityReason;
+  }
+
+  function observeCapacity(worker, event) {
+    if (event.kind === 'baseline') {
+      worker.watchId = event.capacityWatchId;
+      worker.available = true;
+      for (const call of worker.calls) {
+        const wait = call.declines.get(worker)?.wait;
+        if (wait && wait.watchId !== worker.watchId) call.declines.delete(worker);
+        if (call.capacityHead?.worker === worker && call.capacityHead.watchId !== worker.watchId) {
+          call.capacityHead = undefined;
+        }
+      }
+      wake(worker);
+      return;
+    }
+    if (!worker.available || worker.watchId !== event.capacityWatchId) return;
+    const key = capacityEventKey(event);
+    if (!key) return;
+    // The broker arms the bound when it refuses, before the exact child and its
+    // custody settle. Retain the edge through retirement of this exact offer.
+    worker.selecting?.capacityEvents?.set(key, event);
+    let affected = false;
+    for (const call of worker.calls) {
+      if (!matchesCapacityEdge(call.declines.get(worker)?.wait, event)) continue;
+      call.declines.delete(worker);
+      affected = true;
+    }
+    if (affected) wake(worker);
+  }
+
+  async function observe(worker) {
+    try {
+      const { openDevTargetExactAdmission } = await import('./executor.mjs');
+      while (worker.calls.size) {
+        worker.stop = new AbortController();
+        const authorized = worker.stop.signal;
+        try {
+          worker.session = openDevTargetExactAdmission({ worker: worker.endpoint, signal: authorized,
+            onCapacity: event => { if (!authorized.aborted) observeCapacity(worker, event); },
+            onUnavailable: event => { if (!authorized.aborted) unavailable(worker, event); },
+          });
+          wake(worker);
+          await worker.session.completion;
+          if (!authorized.aborted) unavailable(worker, { terminal: true, code: worker.terminalCause });
+        } catch (error) {
+          if (!authorized.aborted) unavailable(worker, { terminal: true, code: error.code });
+        } finally {
+          for (const call of worker.calls) {
+            if (call.capacityHead?.worker === worker) call.capacityHead = undefined;
+          }
+          worker.session = undefined;
+          worker.available = false;
+        }
+        // Joining callers reuse a still-retiring stream key. Only the previous
+        // scope's completion lets a new connection open for this worker.
+        if (!authorized.aborted || worker.terminalCause) break;
+      }
+    } catch (error) {
+      unavailable(worker, { terminal: true, code: error.code });
+    } finally {
+      worker.retired = true;
+      retireWorker(worker);
+    }
+  }
+
+  function releaseSelection(worker, attempt) {
+    if (worker.selecting === attempt) worker.selecting = undefined;
+    wake(worker);
+  }
+
+  async function requestPayload(call, attempt, transportSignal) {
+    const signal = transportSignal ? AbortSignal.any([attempt.stop.signal, transportSignal]) : attempt.stop.signal;
+    signal.throwIfAborted();
+    const payload = Promise.withResolvers();
+    attempt.payload = payload;
+    const cancel = () => payload.reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      send(call.socket, { state: 'transfer', attemptId: attempt.id });
+      return await payload.promise;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      attempt.payload = undefined;
+    }
+  }
+
+  async function forwardOutput(call, attempt, event) {
+    const outputs = attempt.outputs ??= new Map();
+    try {
+      await waitForOutput(attempt.stop.signal, ({ resolve, reject }) => {
+        outputs.set(event.stream, resolve);
+        send(call.socket, { ...event, attemptId: attempt.id }, error => {
+          if (error) reject(error);
+        });
+      });
+    } finally { outputs.delete(event.stream); }
+  }
+
+  async function runAttempt(worker, call, attempt) {
+    const session = worker.session;
+    const publish = event => {
+      if (!call.closed) send(call.socket, { ...event, attemptId: attempt.id });
+    };
+    try {
+      const watchId = worker.watchId;
+      publish({ state: 'offer', worker: worker.endpoint.name });
+      if (!await attempt.accepted.promise || call.closed) return;
+      attempt.capacityEvents = new Map();
+      let result;
+      if (session !== worker.session || worker.stop.signal.aborted || worker.terminalCause) {
+        result = { worker: worker.endpoint.name, ineligible: true, code: worker.terminalCause ?? 'worker-unavailable' };
+      } else if (!worker.available || watchId !== worker.watchId) {
+        // This local selection predates the new watch's ordering pass. Nothing
+        // reached a worker, so retire it and drain again in the current order.
+        result = { worker: worker.endpoint.name, status: 75, code: 'worker-admission-broker-disconnected' };
+      } else {
+        // Only one carrier may retain this phase. Other workers can still offer an actual grant.
+        const existing = call.capacityHead;
+        if (!existing || (existing.session === session && existing.watchId === watchId)) {
+          attempt.capacityHead = call.capacityHead ??= { worker, session, watchId, id: `${call.id}:${call.phase}` };
+        }
+        result = await session.attempt({ attemptId: attempt.id, admission: call.admission,
+          arrivedAt: call.arrivedAt, queueFirst: call.queueFirst, signal: attempt.stop.signal,
+          capacityHeadId: attempt.capacityHead?.id, floors: call.workers.get(worker),
+          onGrant(facts) {
+            if (attempt.capacityHead === call.capacityHead) call.capacityHead = undefined;
+            else dropCapacityHead(call);
+            attempt.granted = true;
+            attempt.capacityEvents = undefined;
+            publish({ state: 'granted', facts });
+            releaseSelection(worker, attempt);
+            for (const candidate of call.workers.keys()) wake(candidate);
+          },
+          preparePayload: ({ signal } = {}) => requestPayload(call, attempt, signal),
+          onOutput: event => forwardOutput(call, attempt, event),
+        });
+      }
+      if (attempt.capacityHead && attempt.capacityHead === call.capacityHead) {
+        if (result.ineligible) dropCapacityHead(call);
+        // The same-watch acquire replaces the previous head before its definitive refusal.
+        else if (result.preGrant && result.code !== 'HSTACK_CAPACITY_WATCH_STALE' && !result.capacityHeadHeld) {
+          call.capacityHead = undefined;
+        }
+      }
+      if (call.closed) return;
+      call.attempt = undefined;
+      const detachedBeforeOffer = result.code === 'worker-admission-broker-disconnected';
+      if (!attempt.granted && (result.preGrant || result.ineligible || detachedBeforeOffer)) {
+        const armed = result.preGrant && result.capacityWatchArmed;
+        const staleWatch = result.preGrant && result.code === 'HSTACK_CAPACITY_WATCH_STALE';
+        const wait = armed || staleWatch || detachedBeforeOffer ? {
+          watchId, sequence: result.capacityWatchSequence,
+          capacityReason: result.capacityReason, blockingOfferSlotId: result.blockingOfferSlotId,
+        } : undefined;
+        const passedWhileRetiring = armed && [...attempt.capacityEvents.values()].some(edge => matchesCapacityEdge(wait, edge));
+        if (wait && (watchId !== worker.watchId || passedWhileRetiring)) call.declines.delete(worker);
+        else call.declines.set(worker, { result, wait });
+        if (!allUnavailable(call)) {
+          publish({ state: 'retired' });
+          for (const candidate of call.workers.keys()) wake(candidate);
+          return;
+        }
+      }
+      finish(call, { state: 'settled', attemptId: attempt.id, result });
+    } catch (error) {
+      if (call.closed) return;
+      finish(call, { state: 'settled', attemptId: attempt.id, result: {
+        worker: worker.endpoint.name, code: error.code ?? 'HSTACK_ADMISSION_OUTCOME_UNKNOWN',
+      } });
+    } finally {
+      if (call.closed && call.capacityHead === attempt.capacityHead) dropCapacityHead(call);
+      releaseSelection(worker, attempt);
+    }
+  }
+
+  function wake(worker) {
+    if (!worker.available || !worker.session || worker.stop.signal.aborted || worker.selecting || worker.scheduled) return;
+    worker.scheduled = true;
+    setImmediate(() => {
+      worker.scheduled = false;
+      if (!worker.available || !worker.session || worker.stop.signal.aborted || worker.selecting) return;
+      let next;
+      for (const call of worker.calls) {
+        if (call.attempt || call.declines.has(worker)) continue;
+        // Focused classes have equal broker rank. Leave all other classes on
+        // their existing admission path, which also handles class priority.
+        if (!next || call.queueFirst > next.queueFirst ||
+          (call.queueFirst === next.queueFirst && call.arrivedAt < next.arrivedAt)) next = call;
+      }
+      // Keep one unfinished offer per request. Other runnable requests may
+      // use this worker while a compatible peer is deciding an older offer.
+      if (!next) return;
+      const attempt = { id: randomUUID(), accepted: Promise.withResolvers(), stop: new AbortController() };
+      worker.selecting = attempt;
+      next.attempt = attempt;
+      void runAttempt(worker, next, attempt);
+    });
+  }
+
+  return {
+    attach(socket, request) {
+      if (typeof request.id !== 'string' || !request.id || !['RED', 'GREEN'].includes(request.phase)
+        || !Number.isSafeInteger(request.arrivedAt) || !Array.isArray(request.workers)
+        || request.workers.some(endpoint => typeof endpoint?.name !== 'string' || typeof endpoint.connection?.alias !== 'string')) {
+        socket.end(JSON.stringify({ state: 'unavailable', result: { code: 'worker-controller-exact-unsupported' } }) + '\n');
+        return;
+      }
+      if (calls.has(request.id)) {
+        socket.end(JSON.stringify({ state: 'unavailable', result: { code: 'exact-request-already-attached' } }) + '\n');
+        return;
+      }
+      const call = { ...request, queueFirst: request.queueFirst === true, socket, workers: new Map(), declines: new Map() };
+      calls.set(call.id, call);
+      send(socket, { state: 'pending' });
+      for (const { name, connection } of request.workers) {
+        const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostMemoryFloorKiB, hostDiskFloorBytes } = connection;
+        // Transport and its selection lock belong to the worker. Floors belong to the offer.
+        const key = JSON.stringify([name, alias, config, cliHomeDir, executorRepoDir, remotePath]);
+        let worker = workers.get(key);
+        const starts = !worker;
+        if (!worker) {
+          worker = { key, endpoint: { name, connection: { alias, config, cliHomeDir, executorRepoDir, remotePath } }, calls: new Set() };
+          workers.set(key, worker);
+        }
+        call.workers.set(worker, { hostMemoryFloorKiB, hostDiskFloorBytes });
+        worker.calls.add(call);
+        if (starts) void observe(worker);
+        else wake(worker);
+      }
+      const result = allUnavailable(call);
+      if (result) finish(call, { state: 'unavailable', result });
+      return call;
+    },
+    detach,
+    acknowledge(call, event) {
+      const attempt = call.attempt;
+      if (!attempt || event.attemptId !== attempt.id) throw new Error('Unmatched exact attempt');
+      if (event.state === 'accept') attempt.accepted.resolve(true);
+      else if (event.state === 'output-written' && attempt.outputs?.has(event.stream)) attempt.outputs.get(event.stream)();
+      else if (event.state === 'payload-ready' && attempt.payload) attempt.payload.resolve(event.launch);
+      else if (event.state === 'payload-failed' && attempt.payload) {
+        attempt.payload.reject(Object.assign(new Error(event.message), { code: event.code }));
+      } else throw new Error('Invalid exact attempt acknowledgment');
+    },
+    status() {
+      const attached = [...calls.values()];
+      return { pendingExact: attached.filter(call => !call.attempt).length,
+        exactWorkers: workers.size, exactAttempts: attached.filter(call => call.attempt).length };
+    },
+    idle: () => !calls.size && !workers.size,
+  };
 }
 
 async function serve(address) {
@@ -49,9 +408,10 @@ async function serve(address) {
   }
   const groups = new Map();
   const connections = new Set();
+  const exact = createExactPendingQueue(() => idle());
   let closing = false;
   const idle = () => {
-    if (!closing && !process.connected && !groups.size && !connections.size) {
+    if (!closing && !process.connected && !groups.size && !connections.size && exact.idle()) {
       closing = true;
       server.close();
     }
@@ -82,9 +442,11 @@ async function serve(address) {
   const server = createServer(socket => {
     connections.add(socket);
     let attached;
+    let exactCall;
     socket.on('error', () => {});
     socket.once('close', () => {
       connections.delete(socket);
+      if (exactCall) exact.detach(exactCall);
       if (attached) {
         const { job, group } = attached;
         job.clients.delete(socket);
@@ -96,7 +458,12 @@ async function serve(address) {
       idle();
     });
     readMessages(socket, request => {
+      if (exactCall) return exact.acknowledge(exactCall, request);
       if (attached) throw new Error('Already attached');
+      if (request.exact) {
+        exactCall = exact.attach(socket, request.exact);
+        return;
+      }
       if (request.status) {
         const jobs = [...groups.values()].flatMap(group => [group.running, group.following].filter(Boolean));
         const attachedCallers = jobs.reduce((count, job) => count + job.clients.size, 0);
@@ -108,6 +475,7 @@ async function serve(address) {
           queuedFollowers: jobs.filter(job => !job.child).length,
           attachedCallers,
           duplicateCallers: attachedCallers - jobs.length,
+          ...exact.status(),
         } }) + '\n');
         return;
       }
@@ -167,7 +535,7 @@ function connect(address) {
   });
 }
 
-async function attach(address, request) {
+async function connectController(address) {
   const directory = dirname(address);
   try { mkdirSync(directory, { mode: 0o700 }); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
@@ -193,6 +561,101 @@ async function attach(address, request) {
     if (bootstrap.connected) bootstrap.disconnect();
     bootstrap.unref();
   }
+  return socket;
+}
+
+export async function runScheduledExactPhase({ repo, request, signal, preparePayload, onPending, onGrant, onOutput, onCleanupError }) {
+  const address = controllerAddress(repo);
+  let announced = false;
+  for (;;) {
+    signal?.throwIfAborted();
+    const socket = await connectController(address);
+    socket.on('error', () => socket.destroy());
+    const lifetime = new AbortController();
+    const stop = () => {
+      lifetime.abort();
+      socket.destroy();
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+    socket.once('close', stop);
+    const lines = createInterface({ input: socket, signal: lifetime.signal });
+    let attempt;
+    try {
+      signal?.throwIfAborted();
+      // Older resident services recognize status and return their old shape.
+      // A caller can report upgrade needed without replaying or opening SSH.
+      send(socket, { exact: request, status: true });
+      // Worker credit bounds output to one frame per stream until delivery.
+      // Keep reading this socket so EOF can interrupt a blocked destination.
+      for await (const line of lines) {
+        const event = JSON.parse(line);
+        if (!attempt && event.status) return { code: 'worker-controller-exact-unsupported' };
+        if (!attempt && event.state === 'unavailable') return event.result;
+        if (event.state === 'pending' && !announced) {
+          announced = true;
+          onPending?.();
+        }
+        signal?.throwIfAborted();
+        if (event.state === 'pending') continue;
+        if (event.state === 'offer') {
+          if (attempt || !event.attemptId) throw new Error('Invalid exact attempt offer');
+          // Record the attempt before the controller can start its acquire.
+          attempt = { id: event.attemptId, worker: event.worker };
+          send(socket, { state: 'accept', attemptId: attempt.id });
+          continue;
+        }
+        if (!attempt || event.attemptId !== attempt.id) throw new Error('Unmatched exact attempt');
+        if (event.stream === 'stdout' || event.stream === 'stderr') {
+          const data = Buffer.from(event.data, 'base64');
+          await waitForOutput(lifetime.signal, pending => {
+            if (onOutput) Promise.resolve(onOutput({ stream: event.stream, data })).then(pending.resolve, pending.reject);
+            else writeOutput(process[event.stream], data, pending);
+          });
+          send(socket, { state: 'output-written', attemptId: attempt.id, stream: event.stream });
+          continue;
+        }
+        if (event.state === 'settled') {
+          attempt.outcome = event.result;
+          return attempt.outcome;
+        }
+        if (event.state === 'retired' && !attempt.grant) {
+          attempt = undefined;
+          continue;
+        }
+        if (event.state === 'granted' && !attempt.grant) {
+          const { slotId, admittedAt } = event.facts;
+          attempt.grant = { attemptId: attempt.id, worker: attempt.worker, slotId, admittedAt };
+          onGrant?.({ ...attempt.grant });
+          continue;
+        }
+        if (event.state !== 'transfer' || !attempt.grant || attempt.transferRequested) {
+          throw new Error('Invalid exact attempt disposition');
+        }
+        attempt.transferRequested = true;
+        try {
+          const prepared = await preparePayload({ ...attempt.grant, signal: lifetime.signal });
+          attempt.cleanup = prepared.cleanup;
+          if (!socket.destroyed) send(socket, { state: 'payload-ready', attemptId: attempt.id, launch: prepared.launch });
+        } catch (error) {
+          if (!socket.destroyed) send(socket, { state: 'payload-failed', attemptId: attempt.id,
+            code: error.code, message: error.message });
+        }
+      }
+    } catch (error) {
+      if (!socket.destroyed) throw error;
+    } finally {
+      signal?.removeEventListener('abort', stop);
+      stop();
+      try { await attempt?.cleanup?.(attempt.outcome); }
+      catch (error) { onCleanupError?.(error); }
+    }
+    signal?.throwIfAborted();
+    if (attempt) return { worker: attempt.worker, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' };
+  }
+}
+
+async function attach(address, request) {
+  const socket = await connectController(address);
   const listeners = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => [signal, () => {
     // Native dispatch treats both interruption signals as cancellation130.
     process.exitCode = signal === 'SIGTERM' ? 130 : 128 + constants.signals[signal];
@@ -213,7 +676,7 @@ async function attach(address, request) {
   send(socket, request);
 }
 
-try {
+if (process.argv[1] && resolve(process.argv[1]) === entry) try {
   if (process.argv[2] === '--serve') await serve(process.argv[3]);
   else if (process.argv[2] === '--status') {
     try {

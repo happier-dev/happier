@@ -73,7 +73,12 @@ case "${1-}" in
     list_execution_workers=1
     list_execution_workers_class=${1#*=}
     list_execution_workers_with_memory_floor=2 ;;
-  --execution-workers=|--execution-workers-with-memory-floor|--execution-workers-with-memory-floor=|--execution-workers-with-resource-floors|--execution-workers-with-resource-floors=) exit 64 ;;
+  --execution-worker-endpoints=?*)
+    [ "$#" -eq 1 ] || exit 64
+    list_execution_workers=1
+    list_execution_workers_class=${1#*=}
+    list_execution_workers_with_memory_floor=3 ;;
+  --execution-workers=|--execution-workers-with-memory-floor|--execution-workers-with-memory-floor=|--execution-workers-with-resource-floors|--execution-workers-with-resource-floors=|--execution-worker-endpoints|--execution-worker-endpoints=) exit 64 ;;
 esac
 
 # The named command checkout supplies the default cwd: its root unless the
@@ -1252,8 +1257,13 @@ load_current_execution_projection() {
     fi
     run_local_without_target_config "$@"
   }
-  [ "${HSTACK_EXEC_PROJECTION_VERSION-}" = 2 ] \
-    && [ "${projection_repo_root-}" = "$repo_root" ] || return 1
+  # A v2 cache uses zero for both an omitted and an explicit host floor.
+  # Legacy inventory still accepts it; exact offers require presence.
+  case "${HSTACK_EXEC_PROJECTION_VERSION-}:$list_execution_workers_with_memory_floor" in
+    2:0|2:1|2:2|3:*) ;;
+    *) return 1 ;;
+  esac
+  [ "${projection_repo_root-}" = "$repo_root" ] || return 1
   if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ] || [ -n "${projection_config_path-}" ]; then
     if ! projection_uses_config "$candidate_config"; then
       run_dependency_free_node "$projection_generator" "$candidate_config" "$candidate_projection" "$repo_root" || exit $?

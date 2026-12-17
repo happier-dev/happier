@@ -1290,6 +1290,46 @@ workerTest('prepares the Server run-local Prisma clients for every tree whose te
   assert.equal(result.status, 0, output);
 });
 
+workerTest('the public exact runner keeps an eligible UI source pair and ordinary calls outside the scoped pilot', t => {
+  const { repo, baseTree, patch, greenPatch } = fixture(t, {
+    component: 'apps/ui', changeLayout: false,
+    setupSource(repo) { writeFileSync(join(repo, 'apps/ui/check.mjs'), 'process.exitCode = 0;\n'); },
+  });
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  mkdirSync(dirname(launcher), { recursive: true });
+  // Observe both real placement entry points without contacting a worker.
+  writeFileSync(launcher, `#!/bin/sh
+printf '%s\\n' "$1" >> placement.log
+case "$1" in
+  --execution-workers-with-resource-floors=*)
+    printf '%s\\0' nl1 linux-fixture /dev/null /tmp/fixture-cli /bin 0 0
+    ;;
+esac
+`, { mode: 0o700 });
+  const sourceLoader = new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+  const runner = new URL('./runExactTree.mjs', import.meta.url);
+  function placement({ worker = 'nl1', pilot = false, paired = false } = {}) {
+    writeFileSync(join(repo, 'placement.log'), '');
+    const result = spawnSync(process.execPath, ['--conditions=happier-source', `--import=${sourceLoader.href}`, runner.pathname,
+      '--foreground', '--base', baseTree, '--component', 'apps/ui', '--class=focused-validation-ui',
+      ...(paired ? ['--red-patch', patch] : []), '--patch', greenPatch, '--', process.execPath, 'check.mjs'], {
+      cwd: repo, encoding: 'utf8', env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: worker,
+        HAPPIER_EXACT_TREE_PILOT: pilot ? '1' : undefined,
+        HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'state') },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /worker-unavailable/u);
+    assert.doesNotMatch(result.stdout, /phaseRequestedAt=/u);
+    return readFileSync(join(repo, 'placement.log'), 'utf8').trim().split('\n');
+  }
+  const ordinary = ['--execution-workers-with-resource-floors=focused-validation-ui', '--select-git-worker'];
+  assert.deepEqual(placement({ paired: true, pilot: true }), ordinary);
+  // An old endpoint must remain reachable until it is upgraded. An explicit
+  // pilot that finds no capable endpoint must not silently run on that path.
+  assert.deepEqual(placement(), ordinary);
+  assert.deepEqual(placement({ worker: 'nl3', pilot: true }), ['--execution-worker-endpoints=focused-validation-ui']);
+});
+
 workerTest('exact UI pairs share preparation custody and only prepare Server when requested', async t => {
   for (const { server, changeLayout, label } of [
     { server: true, changeLayout: false, label: 'real Server' },

@@ -17,6 +17,29 @@ import {
   EXECUTION_PROVENANCE_SCHEMA_VERSION,
 } from './execution_provenance.mjs';
 
+// The native placement owner emits NUL-separated configuration fields. No
+// projected availability participates in the endpoint list.
+export function parseExecutionWorkerConnections(output, { resourceFloors, endpoints } = {}) {
+  const fields = output.split('\0');
+  const fieldCount = endpoints ? 8 : resourceFloors ? 7 : 6;
+  const connections = new Map();
+  for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
+    const [name, alias, config, cliHomeDir, remotePath, floor, diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
+    const hostMemoryFloorKiB = endpoints && floor === '' ? undefined : Number(floor);
+    const hostDiskFloorBytes = endpoints && diskFloor === '' ? undefined : Number(diskFloor);
+    if (!name || !alias || !config || !cliHomeDir) continue;
+    if (hostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(hostMemoryFloorKiB) || hostMemoryFloorKiB < 0)) continue;
+    if ((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined
+      && (!/^\d+$/u.test(diskFloor ?? '') || !Number.isSafeInteger(hostDiskFloorBytes))) continue;
+    if (endpoints && !posix.isAbsolute(executorRepoDir)) continue;
+    connections.set(name, { alias, config, cliHomeDir,
+      ...(hostMemoryFloorKiB !== undefined ? { hostMemoryFloorKiB } : {}),
+      ...((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
+      ...(endpoints ? { executorRepoDir } : {}), remotePath: remotePath.split(':').filter(Boolean) });
+  }
+  return connections;
+}
+
 function shellQuote(value) {
   return `'${String(value ?? '').replaceAll("'", `'"'"'`)}'`;
 }
@@ -84,7 +107,7 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
   const targets = normalized.targets.filter((target) => target.platform === 'posix');
   const syncRuntime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir: repoRoot || undefined, env });
   const lines = [
-    assignment('HSTACK_EXEC_PROJECTION_VERSION', '2'),
+    assignment('HSTACK_EXEC_PROJECTION_VERSION', '3'),
     assignment('projection_repo_root', repoRoot),
     ...(configPath ? [assignment('projection_config_path', resolve(configPath))] : []),
     assignment('projection_mutagen_data_dir', syncRuntime.dataDir),
@@ -112,8 +135,8 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
       assignment(`${prefix}_remote_path`, target.remotePath?.join(':') ?? ''),
       assignment(`${prefix}_automatic`, selectedNames.has(target.name) ? '1' : '0'),
       assignment(`${prefix}_auto_resource_classes`, target.autoResourceClasses?.join(' ') ?? '*'),
-      assignment(`${prefix}_auto_host_memory_floor_kib`, String(target.autoHostMemoryFloorKiB ?? 0)),
-      assignment(`${prefix}_host_disk_floor_bytes`, String(target.hostDiskFloorBytes ?? 0)),
+      assignment(`${prefix}_auto_host_memory_floor_kib`, target.autoHostMemoryFloorKiB),
+      assignment(`${prefix}_host_disk_floor_bytes`, target.hostDiskFloorBytes),
     );
   });
   return `${lines.join('\n')}\n`;

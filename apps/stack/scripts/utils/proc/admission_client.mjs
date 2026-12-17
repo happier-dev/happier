@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { constants, tmpdir, userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
@@ -18,6 +18,7 @@ import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMM
 const execFileAsync = promisify(execFile);
 const localBrokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
 const launcherPath = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
+const exactScopePath = fileURLToPath(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url));
 const brokerDisconnected = error => ['ECONNRESET', 'EPIPE', 'ECONNREFUSED', 'ENOENT'].includes(error.code);
 
 function connect(root) {
@@ -307,19 +308,43 @@ class StalledAdmission extends Error {
   code = 'HSTACK_ADMISSION_STALLED';
 }
 
-async function runPayload({ command, args, env, signal, onProgress }) {
+export async function receiveExactLaunch(attemptId, env, signal) {
+  signal?.throwIfAborted();
+  const path = join(env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, 'exact-launch.sh');
+  const input = createInterface({ input: process.stdin, signal });
+  try {
+    process.stdout.write(`HSTACK_EXACT_REQUEST_TURN:${attemptId}\n`);
+    for await (const line of input) {
+      // Custody keeps stdin open as the lifeline. The attempt consumes one launch.
+      input.close();
+      const launch = JSON.parse(line);
+      if (typeof launch !== 'string') throw new TypeError('Invalid exact payload');
+      await writeFile(path, launch, { mode: 0o600, flag: 'wx', signal });
+      return path;
+    }
+    signal?.throwIfAborted();
+  } finally { input.close(); }
+}
+
+async function runPayload({ command, args, env, signal, onProgress, ignoreStdin = false }) {
   const { getForegroundCommandResult, spawnForegroundCommand } = await import('./proc.mjs');
   return await new Promise((resolveResult, reject) => {
-    const stdio = onProgress ? ['inherit', 'pipe', 'pipe'] : 'inherit';
+    const stdio = [ignoreStdin ? 'ignore' : 'inherit', ...(onProgress ? ['pipe', 'pipe'] : ['inherit', 'inherit'])];
     const child = spawnForegroundCommand(command, args, { env, signal, stdio, ownedProcessGroup: true });
     if (onProgress) {
       for (const [source, destination] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
-        source.on('data', onProgress);
+        destination.on('drain', onProgress);
         source.pipe(destination, { end: false });
+        // The pipe writes first. For a blocked write, count progress on drain.
+        source.on('data', () => { if (!destination.writableNeedDrain) onProgress(); });
       }
     }
     child.once('error', reject);
     child.once('close', (nativeStatus, nativeSignal) => {
+      if (onProgress) {
+        process.stdout.off('drain', onProgress);
+        process.stderr.off('drain', onProgress);
+      }
       const { status, signal: terminalSignal } = getForegroundCommandResult(child, nativeStatus, nativeSignal);
       resolveResult(terminalSignal ? 128 + (constants.signals[terminalSignal] ?? 0) : status ?? 1);
     });
@@ -341,7 +366,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
   exactAdmission, capacityWatchId, capacityHeadId,
-  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal, settleStalledPayload = false } = {}, action) {
+  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal,
+  settleStalledPayload = false, deferStallSettlement = false } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // The explicitly prioritized run carries its priority through its own
   // finite preparation. A nested command of another class queues normally.
@@ -405,9 +431,17 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   let resources, slotServer, control, priorityScope;
   const slotConnections = new Set();
   let payload, payloadStarted = false, payloadSettled = false;
-  const signalPayloadStart = socket => socket.write('{"kind":"slot-started"}\n');
+  let canSettleStall = settleStalledPayload && !deferStallSettlement;
+  const signalPayloadStart = socket => socket.write(deferStallSettlement && canSettleStall
+    ? '{"kind":"slot-started","canSettleStall":true}\n' : '{"kind":"slot-started"}\n');
+  const beginStallSettlement = settleStalledPayload && deferStallSettlement ? () => {
+    canSettleStall = true;
+    for (const socket of slotConnections) signalPayloadStart(socket);
+  } : undefined;
+  let progressPosition = 0, lastProgressFrame;
   const reportProgress = settleStalledPayload ? () => {
-    for (const socket of slotConnections) socket.write('{"kind":"slot-progress"}\n');
+    lastProgressFrame = `{"kind":"slot-progress","progressPosition":${++progressPosition}}\n`;
+    for (const socket of slotConnections) socket.write(lastProgressFrame);
   } : undefined;
   const interrupt = name => {
     // A `timeout` around a queued command lands here; its output must not read as a run.
@@ -429,7 +463,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   const run = (acquiredEnv, onProgress) => Promise.resolve().then(() => {
     payloadStarted = true;
     for (const socket of slotConnections) signalPayloadStart(socket);
-    return action(acquiredEnv, cancellation.signal, onProgress);
+    return action(acquiredEnv, cancellation.signal, onProgress, beginStallSettlement);
   });
   const runInherited = async inheritedEnv => {
     const { withWorkspaceBuildResources, assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
@@ -651,9 +685,12 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                     return;
                   }
                   if (decision?.kind !== 'slot-stalled' || decision.slotId !== admittedDuration?.slotId
-                    || !payload || payloadSettled || cancellation.signal.aborted
+                    || !canSettleStall || !payload || payloadSettled || cancellation.signal.aborted
                     || !Number.isSafeInteger(decision.idleForMs)
                     || (decision.learnedMaxMs !== null && !Number.isSafeInteger(decision.learnedMaxMs))) return;
+                  // Progress may resume before an earlier verdict reaches this socket.
+                  if (process.stdout.writableNeedDrain || process.stderr.writableNeedDrain
+                    || (decision.progressPosition !== undefined && decision.progressPosition !== progressPosition)) return;
                   const operation = resourceClass === 'gate-entry-loads' ? 'entry-loads' : 'Vitest';
                   const error = new StalledAdmission(
                     `no ${operation} progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
@@ -664,10 +701,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               // A successor can use this identity's local duration and peak history.
               if (request.entry !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
                 resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
-                ...(settleStalledPayload ? { canSettleStall: true } : {}),
+                ...(settleStalledPayload && !deferStallSettlement ? { canSettleStall: true } : {}),
                 ...(measurementKiB ? { compilerMemoryMeasurement: true } : {}),
                 ...(managedCompilerBudget ? { compilerBudget: true } : {}),
                 judgment: request.judgment, repoDir: request.repoDir }) + '\n');
+              if (lastProgressFrame) socket.write(lastProgressFrame);
             });
             await new Promise((ready, reject) => {
               slotServer.once('error', reject);
@@ -1081,19 +1119,33 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         || (options.className === 'validation' && (exactAdmission?.finiteDirectVitest ?? isFiniteDirectVitestCommand(commandArgs)))
         || (options.className === 'gate-entry-loads' && options.locks?.length > 0
           && (options.env ?? process.env).HAPPIER_COMMIT_GATE_COMPILE !== '1'));
+    const nativeReentry = command === launcherPath && args[0] === '--heavyweight-admitted-exec' && args[1] === '--';
+    const continuation = exactAdmission && (nativeReentry ? args.slice(2) : [command, ...args]);
+    const waitsForExactLaunch = continuation?.[0] === process.execPath && continuation[1] === exactScopePath
+      && continuation[2] === '--admitted' && continuation[3] === options.failureId;
     const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload, exactAdmission,
+      deferStallSettlement: waitsForExactLaunch,
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
-    const launch = (env, signal, onProgress) => {
-      payloadStarted = true;
+    const launch = async (env, signal, onProgress, beginStallSettlement) => {
       payloadStartedAt = Date.now();
-      const boundedArgs = applyWorkerLimitToArgs(command, args, env);
-      // The launcher would only exec this known binary in the inherited jobs slice.
-      if (command === launcherPath && boundedArgs[0] === '--heavyweight-admitted-exec'
-        && boundedArgs[1] === '--' && boundedArgs[2] === process.execPath && isInAdmissionJobsSlice(process.pid)) {
-        return runPayload({ command: process.execPath, args: boundedArgs.slice(3), env, signal, onProgress });
+      let payloadCommand = command;
+      let payloadArgs = args;
+      if (waitsForExactLaunch) {
+        const path = await receiveExactLaunch(options.failureId, env, signal);
+        if (!path) return 130;
+        if (nativeReentry) payloadArgs = [...args.slice(0, 2), 'bash', path];
+        else { payloadCommand = 'bash'; payloadArgs = [path]; }
+        beginStallSettlement?.();
       }
-      return runPayload({ command, args: boundedArgs, env, signal, onProgress });
+      payloadStarted = true;
+      const boundedArgs = applyWorkerLimitToArgs(payloadCommand, payloadArgs, env);
+      const payloadOptions = { env, signal, onProgress, ignoreStdin: waitsForExactLaunch };
+      // The launcher would only exec this known binary in the inherited jobs slice.
+      if (nativeReentry && (waitsForExactLaunch || boundedArgs[2] === process.execPath) && isInAdmissionJobsSlice(process.pid)) {
+        return runPayload({ ...payloadOptions, command: boundedArgs[2], args: boundedArgs.slice(3) });
+      }
+      return runPayload({ ...payloadOptions, command: payloadCommand, args: boundedArgs });
     };
     const nativeCustody = validationPreparation
       ? await import('../dev_targets/native_custody_preparation.mjs')

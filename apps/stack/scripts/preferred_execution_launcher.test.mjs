@@ -9,7 +9,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
-import { prepareCommandRepository, renderNativeExecutionProjection } from './utils/dev_targets/native_execution_projection.mjs';
+import { parseExecutionWorkerConnections, prepareCommandRepository, renderNativeExecutionProjection } from './utils/dev_targets/native_execution_projection.mjs';
 import { buildRemoteExecCommand, posixQuote, resolveHeavyweightMemoryFloorKiB, resolvePackageCommandPolicy } from './utils/dev_targets/remote_commands.mjs';
 import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installCliNativeCustodySourceFixture, installNativeAdmissionControllerFixture, installNativeAdmissionFixture } from './testkit/core/native_admission_fixture.mjs';
 import { flushDevTargetSync } from './utils/dev_targets/sync_project.mjs';
@@ -2758,6 +2758,7 @@ test('the worker connection query applies the dispatch pool and exclusions befor
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   fixture.config.targets[1].autoHostMemoryFloorKiB = 30 * 1024 * 1024;
   fixture.config.targets[1].hostDiskFloorBytes = 25_000_000_000;
+  fixture.config.targets[1].executorRepoDir = '/worker/deployed-executor';
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
     renderNativeExecutionProjection(fixture.config, { repoRoot }));
   const env = { ...fixture.invocation.env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: 'starved' };
@@ -2777,10 +2778,50 @@ test('the worker connection query applies the dispatch pool and exclusions befor
     { ...fixture.invocation, env });
   assert.equal(gitWorker.status, 0, gitWorker.stderr);
   assert.deepEqual(gitWorker.stdout.split('\0'), [...fields.slice(0, 5), String(30 * 1024 * 1024), '25000000000', '']);
+  const endpoint = spawnSync('/bin/sh', [launcher, '--execution-worker-endpoints=gate-entry-loads'],
+    { ...fixture.invocation, env });
+  assert.equal(endpoint.status, 0, endpoint.stderr);
+  assert.deepEqual(endpoint.stdout.split('\0'), [...gitWorker.stdout.split('\0').slice(0, -1),
+    fixture.config.targets[1].executorRepoDir, '']);
+
+  fixture.config.commandExecution = { mode: 'prefer-target', target: 'roomy', fallback: 'local' };
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  const preferred = spawnSync('/bin/sh', [launcher, '--execution-worker-endpoints=gate-entry-loads'], fixture.invocation);
+  assert.equal(preferred.status, 0, preferred.stderr);
+  assert.equal(preferred.stdout, endpoint.stdout);
   assert.equal(await readFile(env.FIXTURE_TRACE, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return '';
   }), '');
+});
+
+test('the exact endpoint inventory preserves configured zero separately from missing floors', async t => {
+  const fixture = await memoryRoutingFixture(t);
+  const [inherits, zero] = fixture.config.targets;
+  for (const target of [inherits, zero]) target.sshConfigFile = '/dev/null';
+  zero.autoHostMemoryFloorKiB = 0;
+  zero.hostDiskFloorBytes = 0;
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+
+  // A v2 cache can be fresher than its controller files and represents both
+  // cases as zero. The exact endpoint query must recover the configured input.
+  const projection = renderNativeExecutionProjection(fixture.config, { repoRoot })
+    .replace(/^HSTACK_EXEC_PROJECTION_VERSION='[23]'$/m, "HSTACK_EXEC_PROJECTION_VERSION='2'")
+    .replace(/^((?:target_\d+_(?:auto_host_memory_floor_kib|host_disk_floor_bytes))=)''$/gm, "$1'0'");
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), projection);
+  const legacy = spawnSync('/bin/sh', [launcher, '--execution-workers-with-resource-floors=gate-entry-loads'], fixture.invocation);
+  assert.equal(legacy.status, 0, legacy.stderr);
+  const legacyRows = parseExecutionWorkerConnections(legacy.stdout, { resourceFloors: true });
+  assert.deepEqual([...legacyRows].map(([name, row]) => [name, row.hostMemoryFloorKiB, row.hostDiskFloorBytes]),
+    [[inherits.name, 0, 0], [zero.name, 0, 0]]);
+
+  const exact = spawnSync('/bin/sh', [launcher, '--execution-worker-endpoints=focused-validation'], fixture.invocation);
+  assert.equal(exact.status, 0, exact.stderr);
+  const endpoints = parseExecutionWorkerConnections(exact.stdout, { endpoints: true });
+  assert.deepEqual([...endpoints].map(([name, row]) => [name, row.hostMemoryFloorKiB, row.hostDiskFloorBytes]),
+    [[inherits.name, undefined, undefined], [zero.name, 0, 0]]);
 });
 
 test('AUTO emits one typed exclusion per dropped candidate for fresh and retained probe failures', async t => {
@@ -6179,7 +6220,7 @@ test('native launcher refreshes an explicit stale projection instead of silently
   });
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(await readFile(projectionPath, 'utf8'), /^HSTACK_EXEC_PROJECTION_VERSION='2'$/m);
+  assert.match(await readFile(projectionPath, 'utf8'), /^HSTACK_EXEC_PROJECTION_VERSION='3'$/m);
 });
 
 for (const dispatcher of ['native', 'javascript']) {

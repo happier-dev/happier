@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { constants, existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { constants, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { isDirectVitestCommand, resolveDirectVitestConfig } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
@@ -317,13 +319,44 @@ async function main(argv, signal) {
       phase: argv.find(arg => arg.startsWith('--phase='))?.slice('--phase='.length),
       repository: process.env.HAPPIER_GIT_WORKER_REPOSITORY, scratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP }, signal);
   }
+  const submittedAt = Date.now();
+  const replaceExactClient = process.platform === 'linux' && typeof process.execve === 'function';
+  let arrivedAt = submittedAt;
+  if (replaceExactClient) {
+    const { admissionArrival } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
+    arrivedAt = admissionArrival(process.env);
+  }
   const { repo, ...request } = prepareExactTreeInput(process.cwd(), argv);
+  const { prepareExactTreeSubmission, runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
+  if (replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass)) {
+    const { reportExactResult } = await import('./lib/exactTreeSubmit.mjs');
+    const id = randomUUID();
+    const input = { repo, request, signal, id, submittedAt };
+    console.log(`[exact-tree] base=${request.base}${request.red ? ` RED=${request.red}` : ''} GREEN=${request.green} request=${id} class=${request.resourceClass} submittedAt=${submittedAt}`);
+    return await reportExactResult(input, async () => {
+      const toolingTree = git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
+      const prepared = { ...input, toolingTree, arrivedAt };
+      const submission = await prepareExactTreeSubmission(prepared);
+      if (!submission) return await runExactTreeValidation({ ...prepared, replaceExactClient,
+        env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) } });
+      if (submission.code) return submission;
+      const frame = join(tmpdir(), `exact-tree-${id}.json`);
+      writeFileSync(frame, JSON.stringify(submission), { flag: 'wx', mode: 0o600 });
+      try {
+        signal.throwIfAborted();
+        const submitter = fileURLToPath(new URL('./lib/exactTreeSubmit.mjs', import.meta.url));
+        // A caller may use node -e to enter this launcher. Enter the submitter by file.
+        process.execve(process.execPath, [process.execPath, submitter, '--submit', frame], process.env);
+      } finally {
+        try { rmSync(frame, { force: true }); }
+        catch (error) { console.error(`[exact-tree] request=${id} could not remove the submission frame: ${error.message}`); }
+      }
+    }, signal);
+  }
   const toolingTree = git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
-  const { runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
   console.log(`[exact-tree] base=${request.base}${request.red ? ` RED=${request.red}` : ''} GREEN=${request.green}`);
-  const result = await runExactTreeValidation({ repo, toolingTree, request, signal,
-    replaceExactClient: process.platform === 'linux' && typeof process.execve === 'function' });
-  if (result.status === 255) throw new Error(`Lost the SSH connection to ${result.worker}`);
+  const result = await runExactTreeValidation({ repo, toolingTree, request, signal, replaceExactClient });
+  if (result.status === 255 && !result.code) throw new Error(`Lost the SSH connection to ${result.worker}`);
   if (result.status !== 0) {
     throw new Error(`Exact tree validation failed on ${result.worker ?? 'the Linux worker pool'} (${result.code ?? result.status ?? 'worker lost'})`);
   }

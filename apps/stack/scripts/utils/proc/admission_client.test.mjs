@@ -1570,6 +1570,7 @@ test('a scoped carrier suppresses a detached offer and rebinds a fresh native ac
         assert.equal(done, false, stderr);
         const frame = JSON.parse(value);
         if (frame.kind !== 'stream') return frame;
+        child.stdin.write(JSON.stringify({ kind: 'output-written', attemptId: frame.attemptId, stream: frame.stream }) + '\n');
       }
     };
     const send = (stream, frame) => stream.write(JSON.stringify(frame) + '\n');
@@ -1595,7 +1596,7 @@ test('a scoped carrier suppresses a detached offer and rebinds a fresh native ac
       assert.deepEqual(acquisitions, []);
 
       baseline(successor, 'watch-successor', true);
-      assert.deepEqual(await next(), { kind: 'baseline', capacityWatchId: 'watch-successor', capacityWatchSequence: 0, offerVersion: 1 });
+      assert.deepEqual(await next(), { kind: 'baseline', capacityWatchId: 'watch-successor', capacityWatchSequence: 0, offerVersion: 2 });
       offer('old-epoch', 'watch-original');
       assert.deepEqual(await next(), { kind: 'settled', attemptId: 'old-epoch', status: 75,
         code: 'worker-admission-broker-disconnected' });
@@ -1708,6 +1709,7 @@ test('one scoped capacity watch preserves each offer’s host floors and incumbe
         assert.equal(done, false, stderr);
         const response = JSON.parse(value);
         if (response.kind !== 'stream') return response;
+        child.stdin.write(frame({ kind: 'output-written', attemptId: response.attemptId, stream: response.stream }));
       }
     };
     try {
@@ -1730,7 +1732,7 @@ test('one scoped capacity watch preserves each offer’s host floors and incumbe
         assert.deepEqual([observed.capacityWatchId, observed.autoHostMemoryFloorKiB, observed.minimumFreeBytes],
           [watchId, expectedMemoryKiB, expectedDiskBytes], attemptId);
       }
-      assert.equal(baseline.offerVersion, 1);
+      assert.equal(baseline.offerVersion, 2);
       offer('malformed', { hostDiskFloorBytes: -1 });
       assert.deepEqual(await next(), {
         kind: 'settled', attemptId: 'malformed', status: 75, code: 'HSTACK_INVALID_ADMISSION',

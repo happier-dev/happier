@@ -23,7 +23,8 @@ execution_target_host_memory_floor_kib() {
   fi
   if heavyweight_host_memory_floor_class "$heavyweight_placement_class" ||
     { [ "$heavyweight_placement_class" = validation ] && [ "$policy_testRunner" = 1 ]; }; then
-    value_for_target auto_host_memory_floor_kib "$1"
+    floor=$(value_for_target auto_host_memory_floor_kib "$1")
+    printf '%s' "${floor:-0}"
   else
     printf 0
   fi
@@ -61,10 +62,17 @@ print_execution_worker_connections() (
           "$(execution_target_ssh_config "$worker_number")" "$(value_for_target cli_home "$worker_number")" \
           "$(value_for_target remote_path "$worker_number")"
         if [ "${2-0}" -ge 1 ]; then
-          printf '%s\0' "$(value_for_target auto_host_memory_floor_kib "$worker_number")"
-        fi
-        if [ "${2-0}" = 2 ]; then
-          printf '%s\0' "$(value_for_target host_disk_floor_bytes "$worker_number")"
+          memory_floor=$(value_for_target auto_host_memory_floor_kib "$worker_number")
+          if [ "$2" = 3 ]; then
+            printf '%s\0%s\0%s\0' "$memory_floor" "$(value_for_target host_disk_floor_bytes "$worker_number")" \
+              "$(value_for_target executor_repo_dir "$worker_number")"
+          else
+            printf '%s\0' "${memory_floor:-0}"
+            if [ "$2" = 2 ]; then
+              disk_floor=$(value_for_target host_disk_floor_bytes "$worker_number")
+              printf '%s\0' "${disk_floor:-0}"
+            fi
+          fi
         fi
       fi
     fi

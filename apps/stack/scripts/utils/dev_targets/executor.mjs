@@ -203,8 +203,8 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     let frame;
     try { frame = JSON.parse(line); } catch { return; }
     const { capacityWatchSequence } = frame ?? {};
-    if (frame?.kind === 'baseline' && !endCode && typeof frame.capacityWatchId === 'string' && frame.capacityWatchId
-      && capacityWatchSequence === 0) {
+    if (frame?.kind === 'baseline' && frame.offerVersion === 2 && !endCode
+      && typeof frame.capacityWatchId === 'string' && frame.capacityWatchId && capacityWatchSequence === 0) {
       capacityWatchId = frame.capacityWatchId;
       ready.resolve(true);
       onCapacity?.({ kind: 'baseline', capacityWatchId, capacityWatchSequence });
@@ -249,8 +249,15 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
         attempt.preparationError = error?.code ?? 'worker-exact-transfer-failed';
         send({ kind: 'cancel', attemptId: attempt.id });
       });
-    } else if (frame.kind === 'stream') {
-      attempt.onOutput?.({ stream: frame.stream, data: frame.data });
+    } else if (frame.kind === 'stream' && (frame.stream === 'stdout' || frame.stream === 'stderr')) {
+      if (attempt.transfer.signal.aborted) return;
+      // The per-attempt consumer can wait for its own pipe without pausing
+      // the SSH reader or holding up grants and output for other attempts.
+      void Promise.resolve().then(() => attempt.onOutput?.({ stream: frame.stream, data: frame.data })).then(() => {
+        if (!attempt.transfer.signal.aborted && !scopeSignal.aborted) {
+          send({ kind: 'output-written', attemptId: attempt.id, stream: frame.stream });
+        }
+      }, attempt.cancel);
     } else if (frame.kind === 'settled') {
       const code = attempt.preparationError ?? frame.code;
       void settle(attempt, { status: frame.status, ...(code ? { code } : {}),
@@ -258,7 +265,8 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
           ...(frame.blockingOfferSlotId ? { blockingOfferSlotId: frame.blockingOfferSlotId } : {}),
           ...(frame.capacityWatchArmed === true && typeof frame.capacityReason === 'string' && frame.capacityReason
             && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence >= 0
-            ? { capacityWatchArmed: true, capacityReason: frame.capacityReason, capacityWatchSequence } : {}),
+            ? { capacityWatchArmed: true, capacityReason: frame.capacityReason, capacityWatchSequence,
+              ...(attempt.capacityHeadId && frame.capacityHeadHeld === true ? { capacityHeadHeld: true } : {}) } : {}),
         } : {}),
         ...(!attempt.granted && frame.ineligible ? { ineligible: true } : {}),
       });
@@ -272,8 +280,6 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     environment: {
       HAPPIER_DEV_TARGET_EXECUTION: '1',
       HAPPIER_STACK_PM_CACHE_BASE_DIR: `${cliHomeDir}/cache`,
-      ...(hostMemoryFloorKiB > 0 ? { HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(hostMemoryFloorKiB) } : {}),
-      ...(Number.isSafeInteger(hostDiskFloorBytes) ? { HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(hostDiskFloorBytes) } : {}),
     },
   }, { ...dependencies, spawnProcess: input => {
     scopeSignal.throwIfAborted();
@@ -292,7 +298,13 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   });
   return {
     completion,
-    async attempt({ attemptId, admission, arrivedAt, queueFirst, signal: attemptSignal, onGrant, preparePayload, onOutput }) {
+    dropCapacityHead({ watchId, capacityHeadId }) {
+      if (watchId === capacityWatchId && !endCode && !scopeSignal.aborted && child?.stdin.writable) {
+        send({ kind: 'drop-capacity-head', capacityWatchId, capacityHeadId });
+      }
+    },
+    async attempt({ attemptId, admission, arrivedAt, queueFirst, capacityHeadId, signal: attemptSignal,
+      floors = { hostMemoryFloorKiB, hostDiskFloorBytes }, onGrant, preparePayload, onOutput }) {
       const offeredWatchId = capacityWatchId;
       const cancelled = Promise.withResolvers();
       const cancel = () => cancelled.resolve(false);
@@ -307,18 +319,21 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       if (!capacityWatchId || (offeredWatchId && offeredWatchId !== capacityWatchId)) {
         return { worker: name, status: 75, code: 'worker-admission-broker-disconnected' };
       }
-      const attempt = { id: attemptId, done: Promise.withResolvers(), transfer: new AbortController(), onGrant, preparePayload, onOutput };
-      const cancelAttempt = () => {
+      const attempt = { id: attemptId, capacityHeadId, done: Promise.withResolvers(), transfer: new AbortController(),
+        onGrant, preparePayload, onOutput };
+      attempt.cancel = () => {
+        if (attempt.transfer.signal.aborted) return;
         attempt.transfer.abort();
-        send({ kind: 'cancel', attemptId });
+        if (!scopeSignal.aborted) send({ kind: 'cancel', attemptId });
       };
       attempts.set(attemptId, attempt);
       try {
-        send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId });
-        attemptSignal?.addEventListener('abort', cancelAttempt, { once: true });
-        if (attemptSignal?.aborted) cancelAttempt();
+        send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId,
+          hostMemoryFloorKiB: floors.hostMemoryFloorKiB, hostDiskFloorBytes: floors.hostDiskFloorBytes });
+        attemptSignal?.addEventListener('abort', attempt.cancel, { once: true });
+        if (attemptSignal?.aborted) attempt.cancel();
         return await attempt.done.promise;
-      } finally { attemptSignal?.removeEventListener('abort', cancelAttempt); }
+      } finally { attemptSignal?.removeEventListener('abort', attempt.cancel); }
     },
   };
 }

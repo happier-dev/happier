@@ -1019,6 +1019,10 @@ export function createAdmissionBroker({ root,
     return (slot.admitted || slot.recovered) && Number.isFinite(slot.admittedAt)
       && slot.peer && !slot.peer.destroyed && !slot.judgmentFinished;
   }
+  function recordStallProgress(slot) {
+    slot.lastOutputAt = Date.now();
+    slot.stallSent = false;
+  }
   function refreshStallObservation() {
     if (closing || ![...slots.values()].some(stallMonitored)) {
       clearInterval(stallObservation);
@@ -1095,7 +1099,7 @@ export function createAdmissionBroker({ root,
         && idleForMs >= STALL_CPU_WINDOW_MS) {
         slot.stallSent = true;
         slot.peer.write(JSON.stringify({ kind: 'slot-stalled', slotId: slot.slotId,
-          idleForMs, learnedMaxMs }) + '\n');
+          idleForMs, learnedMaxMs, progressPosition: slot.progressPosition ?? 0 }) + '\n');
       }
     }
     publishAdmissionStatus();
@@ -2239,10 +2243,17 @@ export function createAdmissionBroker({ root,
       }
       if (metadata.kind === 'slot-started') {
         slot.payloadStarted = true;
+        if (metadata.canSettleStall === true && !slot.canSettleStall) {
+          slot.canSettleStall = true;
+          recordStallProgress(slot);
+        }
         return;
       }
       if (metadata.kind === 'slot-progress') {
-        if (slot.canSettleStall && !slot.judgmentFinished) slot.lastOutputAt = Date.now();
+        if (Number.isSafeInteger(metadata.progressPosition) && metadata.progressPosition > 0) {
+          slot.progressPosition = metadata.progressPosition;
+        }
+        if (slot.canSettleStall && !slot.judgmentFinished) recordStallProgress(slot);
         return;
       }
       if (metadata.kind === 'slot-identity') {
@@ -2252,7 +2263,7 @@ export function createAdmissionBroker({ root,
             || metadata.projects.some(project => typeof project !== 'string')))) return;
         enqueue(async () => {
           slot.identityKey ??= identityKey(metadata);
-          slot.canSettleStall = metadata.canSettleStall === true;
+          if (metadata.canSettleStall === true) slot.canSettleStall = true;
           slot.judgment ??= queueJudgment(metadata.judgment);
           const key = slot.recovered ? slot.identityKey : null;
           if (slot.recovered) {

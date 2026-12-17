@@ -67,14 +67,21 @@ exec "$EXACT_NODE" "$EXACT_PEER"
 const send = data => console.log(JSON.stringify(data));
 const blockingOfferSlotId = ${JSON.stringify(blocker)};
 let watch = 'test-watch-A';
-send({kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0});
+send({kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerVersion: 2});
 // An obsolete marker can neither replace this baseline nor admit a turn.
 send({kind: 'scope-ready'});
 createInterface({input: process.stdin}).on('line', line => {
-  const {kind, attemptId, launch, capacityWatchId} = JSON.parse(line);
+  const {kind, attemptId, launch, capacityWatchId, hostMemoryFloorKiB, hostDiskFloorBytes} = JSON.parse(line);
   if (kind === 'offer' && capacityWatchId !== watch) {
     send({kind: 'settled', attemptId, status: 1, code: 'fixture-wrong-watch'});
     return;
+  }
+  if (kind === 'offer') {
+    const expected = attemptId === 'refusal-1' ? [0, undefined] : [2048, 3_000_000_000];
+    if (hostMemoryFloorKiB !== expected[0] || hostDiskFloorBytes !== expected[1]) {
+      send({kind: 'settled', attemptId, status: 1, code: 'fixture-wrong-floors'});
+      return;
+    }
   }
   if (kind === 'offer' && attemptId === 'refusal-1') {
     send({kind: 'edge', capacityWatchId: watch, capacityReason: 'memory', capacityWatchSequence: 1});
@@ -85,15 +92,16 @@ createInterface({input: process.stdin}).on('line', line => {
     send({kind: 'edge', capacityWatchId: watch, capacityReason: 'disk', capacityWatchSequence: 3});
     watch = 'test-watch-C';
     process.stdout.write([
-      {kind: 'baseline', capacityWatchId: 'test-watch-B', capacityWatchSequence: 0},
+      {kind: 'baseline', capacityWatchId: 'test-watch-B', capacityWatchSequence: 0, offerVersion: 2},
       {kind: 'unknown', code: 'worker-admission-broker-disconnected'},
-      {kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0},
+      {kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerVersion: 2},
     ].map(frame => JSON.stringify(frame) + '\\n').join(''));
   } else if (kind === 'offer') {
     send({kind: 'grant', attemptId, slotId: 'original-slot', admittedAt: 1700000000000});
     send({kind: 'transfer', attemptId});
   } else if (kind === 'payload' && launch === 'prepared phase') {
     send({kind: 'stream', attemptId, stream: 'stdout', data: Buffer.from([0xff, 0x0a]).toString('base64')});
+  } else if (kind === 'output-written' && attemptId === 'granted-1') {
     send({kind: 'settled', attemptId, status: 0});
   }
 });
@@ -105,6 +113,7 @@ createInterface({input: process.stdin}).on('line', line => {
   t.after(() => stop.abort());
   const scope = openDevTargetExactAdmission({ worker: { name: target.name, connection: {
     alias: target.ssh, cliHomeDir: target.cliHomeDir, executorRepoDir: '/home/dev/executor', config: '/dev/null',
+    hostMemoryFloorKiB: 2048, hostDiskFloorBytes: 3_000_000_000,
   } }, env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, EXACT_TRACE: trace,
     EXACT_NODE: process.execPath, EXACT_PEER: peer, HAPPIER_STACK_RETAINED_QA_CUTS: '[]' },
   signal: AbortSignal.any([stop.signal, t.signal]),
@@ -120,7 +129,7 @@ createInterface({input: process.stdin}).on('line', line => {
   const arrivedAt = 1700000000000;
   const admission = { className: 'focused-validation' };
   const refused = await scope.attempt({ attemptId: 'refusal-1', admission, arrivedAt,
-    preparePayload: () => assert.fail('refusal requested a transfer') });
+    floors: { hostMemoryFloorKiB: 0 }, preparePayload: () => assert.fail('refusal requested a transfer') });
   assert.deepEqual(refused, { worker: target.name, status: 75, code: 'HSTACK_MEMORY_BUSY', preGrant: true,
     capacityWatchArmed: true, capacityReason: 'memory', capacityWatchSequence: 0, blockingOfferSlotId: blocker });
   await reconnected.promise;
@@ -147,6 +156,48 @@ createInterface({input: process.stdin}).on('line', line => {
   const executions = readFileSync(trace, 'utf8').trim().split('\n');
   assert.equal(executions.length, 1);
   assert.match(executions[0], /exact_admission_scope\.mjs/u);
+  assert.doesNotMatch(executions[0], /HAPPIER_ADMISSION_(?:AUTO_HOST_MEMORY_FLOOR_KIB|HOST_DISK_FLOOR_BYTES)/u);
+});
+
+test('an incumbent carrier cannot accept an exact offer requiring output feedback', {
+  skip: process.platform === 'win32', timeout: 10_000,
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-exact-incumbent-scope-' });
+  const trace = fixture.path('attempts');
+  writeFileSync(trace, '');
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!/bin/sh
+exec "$EXACT_NODE" "$EXACT_PEER"
+` });
+  const peer = fixture.path('scope.cjs');
+  writeFileSync(peer, `const { appendFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+const send = data => console.log(JSON.stringify(data));
+send({kind: 'baseline', capacityWatchId: 'legacy-watch', capacityWatchSequence: 0, offerVersion: 1});
+createInterface({input: process.stdin}).on('line', line => {
+  const {attemptId} = JSON.parse(line);
+  appendFileSync(process.env.EXACT_TRACE, attemptId + '\\n');
+  send({kind: 'settled', attemptId, status: 75, code: 'fixture-unsafe-offer'});
+});
+`);
+  const stop = new AbortController();
+  const scope = openDevTargetExactAdmission({ worker: { name: target.name, connection: {
+    alias: target.ssh, cliHomeDir: target.cliHomeDir, executorRepoDir: '/home/dev/executor', config: '/dev/null',
+  } }, env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, EXACT_TRACE: trace,
+    EXACT_NODE: process.execPath, EXACT_PEER: peer, HAPPIER_STACK_RETAINED_QA_CUTS: '[]' },
+  signal: AbortSignal.any([stop.signal, t.signal]) });
+  try {
+    const result = await scope.attempt({ attemptId: 'require-configured-floor',
+      admission: { className: 'focused-validation' }, arrivedAt: 1700000000000,
+      floors: { hostMemoryFloorKiB: 16 * 1024 ** 2, hostDiskFloorBytes: 0 },
+      preparePayload: () => assert.fail('an unsupported carrier cannot request a payload'),
+    });
+    assert.deepEqual(result, { worker: target.name, status: 255, code: 'worker-admission-capacity-watch-unsupported' });
+    await scope.completion;
+    assert.equal(readFileSync(trace, 'utf8'), '', 'no offer reached the incumbent scope');
+  } finally {
+    stop.abort();
+    await scope.completion;
+  }
 });
 
 test('workspace aliases prepare their manifest component before remote payload admission', async t => {

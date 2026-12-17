@@ -1,17 +1,17 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net, { createConnection, createServer, Socket } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
 import childProcessForDisk, { spawn, spawnSync } from 'node:child_process';
 import fs, { closeSync, openSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { brokerAddress, createAdmissionBroker, readAdmissionMemorySample } from './admission_broker.mjs';
-import { connectAdmissionBroker, requestAdmissionSample, runAdmittedTask, runAdmissionClient, runAdmissionCommand, watchAdmissionSamples } from './admission_client.mjs';
+import { connectAdmissionBroker, projectExactAdmission, requestAdmissionSample, runAdmittedTask, runAdmissionClient, runAdmissionCommand, watchAdmissionSamples } from './admission_client.mjs';
 import * as admissionMemory from './admission_memory.mjs';
 import { slotAddress } from './admission_socket.mjs';
 import { tryWorkspaceBuildResources } from './workspace_build_admission.mjs';
@@ -468,6 +468,188 @@ setInterval(() => {}, 1e6);
     await exited;
   }
 });
+
+for (const heldPhase of ['launch', 'output credit', 'delayed stall verdict', null]) {
+  test(heldPhase === 'delayed stall verdict' ? 'exact validation discards a delayed stall verdict after output resumes'
+    : heldPhase ? `exact validation waits for ${heldPhase} without spending its idle window`
+    : 'exact validation still settles a launched quiet payload', { ...linux, timeout: 12_000 }, async t => {
+    const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
+      await import('../../testkit/core/native_admission_fixture.mjs');
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const memoryKiB = 64 * 1024 * 1024;
+    const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'exact-stall-fixture', totalBytes: 512 * 1024 ** 3,
+        availableBytes: 512 * 1024 ** 3 }) });
+    const { root } = await fixture(t, { readSlotCpuUsageUsec: () => 0, admitDisk: inspectDisk,
+      checkDisk: inspectDisk, readMemory: () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }) });
+    const home = join(root, 'worker');
+    const native = await installNativeAdmissionFixture({ root: home, admissionRoot: root });
+    const cwd = resolve(native.launcher, '../../../..');
+    const driver = join(cwd, 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs');
+    await copyFile(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url), driver);
+    const attemptId = 'stall-fixture';
+    const env = { ...buildNativeAdmissionFixtureEnv(), HOME: home,
+      HAPPIER_STACK_HOME_DIR: home, HAPPIER_STACK_STORAGE_DIR: join(home, 'storage') };
+    const blockedPipe = join(home, 'blocked-pipe');
+    const delayStall = heldPhase === 'delayed stall verdict';
+    const holdOutput = heldPhase === 'output credit' || delayStall;
+    const deliveredVerdict = join(home, 'delivered-verdict');
+    let deliverStall;
+    if (delayStall) {
+      const write = Socket.prototype.write;
+      t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+        if (!deliverStall && typeof chunk === 'string' && chunk.includes('"kind":"slot-stalled"')) {
+          deliverStall = () => write.call(this, chunk, ...args);
+          return true;
+        }
+        return write.call(this, chunk, ...args);
+      });
+    }
+    if (holdOutput) {
+      const hook = join(home, 'observe-stdout.mjs');
+      await writeFile(hook, `
+import { renameSync, writeFileSync } from 'node:fs';
+import { Socket } from 'node:net';
+if (process.argv[1]?.endsWith('/admission_client.mjs') && process.argv.includes('--failure-id=${attemptId}')) {
+  const output = process.stdout;
+  const write = output.write.bind(output);
+  let observing = false;
+  output.write = function (...args) {
+    const accepted = write(...args);
+    if (!accepted && !observing) {
+      observing = true;
+      setImmediate(() => {
+        if (output.writableNeedDrain) writeFileSync(${JSON.stringify(blockedPipe)}, 'blocked');
+        else observing = false;
+      });
+    }
+    return accepted;
+  };
+  if (${delayStall}) {
+    const emit = Socket.prototype.emit;
+    const stderr = process.stderr;
+    const writeError = stderr.write.bind(stderr);
+    let stallReported = false;
+    stderr.write = function (chunk, ...args) {
+      stallReported ||= String(chunk).includes('HSTACK_ADMISSION_STALLED');
+      return writeError(chunk, ...args);
+    };
+    let observedVerdict = false;
+    Socket.prototype.emit = function (event, ...args) {
+      const result = emit.call(this, event, ...args);
+      if (!observedVerdict && event === 'data' && String(args[0]).includes('"kind":"slot-stalled"')) {
+        observedVerdict = true;
+        const path = ${JSON.stringify(deliveredVerdict)};
+        writeFileSync(path + '.partial', JSON.stringify({
+          blocked: output.writableNeedDrain || stderr.writableNeedDrain, stallReported,
+        }));
+        renameSync(path + '.partial', path);
+      }
+      return result;
+    };
+  }
+}
+`);
+      env.NODE_OPTIONS += ` --import=${pathToFileURL(hook).href}`;
+    }
+    const className = 'focused-validation';
+    const admission = await projectExactAdmission({ repoDir: cwd, phase: 'GREEN', request: {
+      command: [process.execPath, '--test', 'fixture.test.mjs'], component: '.', tests: [],
+      resourceClass: className, green: 'a'.repeat(40),
+    } });
+    const child = spawn(process.execPath, [driver, '--scope', join(home, 'cli'), 'fixture'], {
+      cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const closed = once(child, 'close');
+    let diagnostics = '';
+    child.stderr.setEncoding('utf8').on('data', chunk => { diagnostics += chunk; });
+    child.stdin.on('error', () => {});
+    const stop = () => child.stdin.end();
+    t.signal.addEventListener('abort', stop, { once: true });
+    const input = createInterface({ input: child.stdout });
+    const frames = input[Symbol.asyncIterator]();
+    const send = frame => child.stdin.write(JSON.stringify({ attemptId, ...frame }) + '\n');
+    const acknowledge = stream => send({ kind: 'output-written', stream });
+    const next = async match => {
+      for (;;) {
+        const { value, done } = await frames.next();
+        assert.ok(!done, `exact scope closed before its expected frame: ${diagnostics}`);
+        const frame = JSON.parse(value);
+        if (match(frame)) return frame;
+        if (frame.kind === 'stream') acknowledge(frame.stream);
+        assert.notEqual(frame.kind, 'settled', JSON.stringify(frame));
+      }
+    };
+    const advance = minutes => {
+      for (let i = 0; i < minutes; i++) {
+        now += 60_000;
+        t.mock.timers.tick(60_000);
+      }
+    };
+    const sample = () => requestAdmissionSample(root);
+    const waitForMarker = async marker => {
+      while (!(await lstat(marker).catch(() => null))) {
+        t.signal.throwIfAborted();
+        assert.equal(child.exitCode, null, diagnostics);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    try {
+      const { capacityWatchId } = await next(frame => frame.kind === 'baseline');
+      send({ kind: 'offer', admission, arrivedAt: now, capacityWatchId });
+      await next(frame => frame.kind === 'transfer');
+      assert.equal((await sample()).activeCount, 1);
+      if (heldPhase === 'launch') {
+        advance(31);
+        await sample();
+        send({ kind: 'payload', launch: 'exit 23' });
+        const settled = await next(frame => frame.kind === 'settled');
+        assert.equal(settled.status, 23, 'the real payload runs after the transfer was held through the idle window');
+        return;
+      }
+      send({ kind: 'payload', launch: `${holdOutput ? 'head -c 4194304 /dev/zero; ' : ''}printf 'fixture-drained\\n'; exec sleep 3600` });
+      const isStdout = frame => frame.kind === 'stream' && frame.stream === 'stdout';
+      if (holdOutput) {
+        const first = await next(isStdout);
+        assert.equal(Buffer.from(first.data, 'base64')[0], 0);
+        // The credit hold reaches the real native write boundary before clock advance.
+        await waitForMarker(blockedPipe);
+        advance(31);
+        await sample();
+        if (delayStall) assert.equal(typeof deliverStall, 'function', 'the broker judged the blocked pipe idle');
+        acknowledge(first.stream);
+      }
+      let suffix = '';
+      const drained = await next(frame => {
+        if (!isStdout(frame)) return false;
+        const output = suffix + Buffer.from(frame.data, 'base64').toString('utf8');
+        suffix = output.slice(-16);
+        return suffix.includes('fixture-drained');
+      });
+      acknowledge(drained.stream);
+      if (delayStall) {
+        deliverStall();
+        await waitForMarker(deliveredVerdict);
+        const observed = JSON.parse(await readFile(deliveredVerdict, 'utf8'));
+        assert.equal(observed.blocked, false, 'the old verdict reaches the native client after drain');
+        assert.equal(observed.stallReported, false, 'the old verdict cannot cancel the now-progressing payload');
+      }
+      await sample();
+      advance(29);
+      assert.equal((await sample()).activeCount, 1);
+      advance(2);
+      const settled = await next(frame => frame.kind === 'settled');
+      assert.equal(settled.status, 124, 'a launched quiet payload still settles after a full idle window');
+    } finally {
+      stop();
+      await closed;
+      input.close();
+      t.signal.removeEventListener('abort', stop);
+    }
+  });
+}
 
 test('elapsed history and CPU idleness cannot cancel an admitted declaration comparison', { ...linux, timeout: 12_000 }, async t => {
   let now = Date.now();
