@@ -1526,7 +1526,7 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
-  it.each(['explicit primary', 'wizard repository', 'wizard multiple services', 'wizard missing services', 'stored definition', 'folder definition', 'named volume', 'template database'] as const)('offers Move only for a supported serving source and requires an explicit stateless choice (%s)', async origin => {
+  it.each(['explicit primary', 'wizard repository', 'wizard multiple services', 'wizard missing services', 'stored definition', 'folder definition', 'named volume', 'template database'] as const)('handles App Move and its local-data refusal from the Environment menu (%s)', async origin => {
     const { ModalProvider } = await import('@/modal');
     const { storage } = await import('@/sync/domains/state/storage');
     const { createMachineFixture } = await import('@/dev/testkit');
@@ -1571,20 +1571,31 @@ describe('Project deployments page', () => {
     storage.getState().applyMachines([createMachineFixture({ id: 'destination', installationId: 'destination-install' })], true,
       { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const hasLocalData = origin === 'named volume' || origin === 'template database';
+    if (hasLocalData) routerMock.module.router.setParams({ deploymentEnvironment: detail.environment.id });
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
-      screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
-        demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
-        review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
+      screen = await renderScreen(<ModalProvider>{hasLocalData
+        ? <ProjectDeploymentsView controller={controller} demand={shown} accountId={scope.accountId}
+            serverId={scope.serverId} sourceId={scope.projectSourceId} lifetime={lifetime} />
+        : <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+            demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+            review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} />}</ModalProvider>);
       await waitForContent(screen, 'project-deployments.environment.serving');
       await screen.pressByTestIdAsync('project-deployments.environment.menu');
       await waitForContent(screen, 'project-deployments.environment.menu.settings');
-      if (origin === 'folder definition' || origin === 'wizard missing services' || origin === 'named volume' || origin === 'template database') {
+      if (origin === 'folder definition' || origin === 'wizard missing services') {
         expect(screen.findByTestId('project-deployments.environment.menu.move')).toBeNull();
-        const { readDeploymentMoveEligibility } = await import('./DeploymentMoveSheet');
-        expect(readDeploymentMoveEligibility(detail, detail.targetLinks[0]!.targetLink, wizardReceipt, lifetime))
-          .toEqual({ kind: 'unavailable', reason: origin === 'named volume' || origin === 'template database' ? 'hasLocalData'
-            : origin === 'folder definition' ? 'needsRepository' : 'needsServiceManifest' });
+        return;
+      }
+      if (hasLocalData) {
+        expect(screen.getTextContent()).toMatch(/keeps data on its current Machine/i);
+        await screen.pressByTestIdAsync('project-deployments.environment.menu.move');
+        await waitForContent(screen, 'project-deployments.environment.databaseRecovery.managed');
+        if (origin === 'template database') {
+          await waitForContent(screen, 'project-deployments.environment.databaseRecovery.move:database');
+        }
+        expect(screen.findByTestId('project-deployments.move.confirm')).toBeNull();
         return;
       }
       await waitForContent(screen, 'project-deployments.environment.menu.move');

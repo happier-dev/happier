@@ -1,7 +1,7 @@
 import type { SupportedLanguage } from '../_all';
 
 type MountCopy = (params: { service: string; mount: string }) => string;
-export type DeploymentMoveTranslation = Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string> & {
+export type DeploymentMoveTranslation = Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'localData' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string> & {
     writableHostMount: MountCopy;
     anonymousVolume: MountCopy;
     unresolvedMount: MountCopy;
@@ -23,6 +23,7 @@ export const deploymentMoveTranslations = {
     anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} uses an anonymous volume at ${mount}. Move is only for apps without local data.`,
     unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier couldn’t tell what ${service} mounts at ${mount}. Check the Compose definition before moving.`,
     "restriction": "Move a repository or stored Compose app without Domains or local data. Deploy any saved Compose changes before moving.",
+    "localData": "This app keeps data on its current Machine. Review database options.",
     "stateless": "This app has no local data to move",
     "source": "From",
     "destination": "To",

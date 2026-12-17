@@ -1172,6 +1172,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       });
     } : null;
     const moveEligibility = readDeploymentMoveEligibility(detail, runtime, activeReceipt, lifetime);
+    const moveMenu = moveEligibility.kind === 'ready' ? 'ready'
+      : moveEligibility.reason === 'hasLocalData' && props.onOpenRecoveryDestination ? 'localData' : null;
     const promotionTarget = activeReceipt && readDeploymentPromotionTarget(activeReceipt, detail, platform?.promote);
     const canOpenHistory = activeId !== null && history.result.items.some((receipt) => receipt.id !== activeId && isDeploymentRollbackSourceEligibleV1(receipt.state));
     const canDeployProduction = Boolean(props.promote && detail.environment.protection === 'nonProduction' && activeReceipt && promotionTarget);
@@ -1180,9 +1182,10 @@ export const DeploymentEnvironmentDetail = React.memo(
       <EnvironmentHeaderMenu
         canDuplicate={Boolean(props.onDuplicate)}
         onDuplicate={() => props.onDuplicate?.(detail)}
-        moveReady={moveEligibility.kind === 'ready'}
+        moveMenu={moveMenu}
         onMove={() => {
           if (moveEligibility.kind === 'ready') showDeploymentMoveSheet({ detail, move: moveEligibility });
+          else if (moveMenu === 'localData') props.onOpenRecoveryDestination?.('databaseRecovery');
         }}
         canOpenHistory={canOpenHistory}
         onOpenHistory={() => selectPage('history')}
@@ -2688,7 +2691,7 @@ function DeployMoreMenu(
 const EnvironmentHeaderMenu = React.memo(function EnvironmentHeaderMenu(props: Readonly<{
   canDuplicate: boolean;
   onDuplicate: () => void;
-  moveReady: boolean;
+  moveMenu: 'ready' | 'localData' | null;
   onMove: () => void;
   canOpenHistory: boolean;
   onOpenHistory: () => void;
@@ -2718,7 +2721,7 @@ const EnvironmentHeaderMenu = React.memo(function EnvironmentHeaderMenu(props: R
   const actions = React.useMemo(
     () => buildEnvironmentMenuActions({
       onDuplicate: props.canDuplicate ? onDuplicate : undefined,
-      onMove: props.moveReady ? onMove : undefined,
+      move: props.moveMenu ? { onSelect: onMove, localData: props.moveMenu === 'localData' } : undefined,
       onOpenHistory: props.canOpenHistory ? onOpenHistory : undefined,
       onOpenSettings,
       maintenance: props.canToggleMaintenance ? { on: props.maintenanceOn, toggle: onToggleMaintenance } : undefined,
@@ -2730,7 +2733,7 @@ const EnvironmentHeaderMenu = React.memo(function EnvironmentHeaderMenu(props: R
       pin: { pinned: props.isPinned, toggle: onTogglePin },
     }),
     [
-      props.canDuplicate, props.moveReady, props.canOpenHistory, props.canToggleMaintenance,
+      props.canDuplicate, props.moveMenu, props.canOpenHistory, props.canToggleMaintenance,
       props.maintenanceOn, props.logsOffered, props.logsOpen, props.deleteTitle,
       props.canDeployProduction, props.isPinned,
       onDuplicate, onMove, onOpenHistory, onOpenSettings, onToggleMaintenance,
@@ -2753,7 +2756,7 @@ function buildEnvironmentMenuActions(
     onOpenHistory?: () => void;
     onOpenSettings: () => void;
     onDuplicate?: () => void;
-    onMove?: () => void;
+    move?: Readonly<{ onSelect: () => void; localData: boolean }>;
     /** The Logs companion beside the page: checked while it shows, and pressing again closes it. */
     logs?: Readonly<{ open: boolean; toggle: () => void }>;
     /** "Delete Staging…", last and destructive; null where this viewer cannot delete it. */
@@ -2775,8 +2778,9 @@ function buildEnvironmentMenuActions(
       onSelect: props.pin.toggle }] : []),
     ...(props.onDuplicate ? [{ id: 'duplicate', testID: 'project-deployments.environment.menu.duplicate',
       title: t('projects.deployments.copy.menu'), icon: 'copy' as const, onSelect: props.onDuplicate }] : []),
-    ...(props.onMove ? [{ id: 'move', testID: 'project-deployments.environment.menu.move',
-      title: t('projects.deployments.move.menu'), icon: 'arrow-right' as const, onSelect: props.onMove }] : []),
+    ...(props.move ? [{ id: 'move', testID: 'project-deployments.environment.menu.move',
+      title: t('projects.deployments.move.menu'), icon: 'arrow-right' as const, onSelect: props.move.onSelect,
+      ...(props.move.localData ? { subtitle: t('projects.deployments.move.localData') } : {}) }] : []),
     ...(props.logs ? [{ id: 'logs', testID: 'project-deployments.environment.menu.logs',
       title: t('projects.deployments.overviewStatus.logsTitle'), checked: props.logs.open,
       icon: 'article' as const, onSelect: props.logs.toggle }] : []),
