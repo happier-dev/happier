@@ -1,10 +1,12 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { z } from 'zod/v4';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
+import type { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import * as persistence from '@/persistence';
@@ -236,7 +238,7 @@ describe('CLI MCP catalog Account publication', () => {
         createdAt: 1, updatedAt: 1 }], bindings: [] } };
     let version = 7;
     let row: unknown = { status: 'absent' };
-    const resources: Readonly<{ resourceId: string; entry: unknown }>[] = [];
+    const resources: z.input<typeof SavedSecretResourceMaterialsResponseV1Schema>['resources'] = [];
     const effects: string[] = [];
     let promotedRef: string | undefined;
     let promotedResourceId: string | undefined;
