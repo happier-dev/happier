@@ -52,7 +52,7 @@ import { normalizeProjectAtmosphere, readAtmospherePresentationSetting, editAtmo
 import { readProjectAtmosphereSetting, mutateProjectAtmosphereSetting } from '@/components/atmosphere/projectAtmosphereSettings';
 import { atmospherePresentation, DEFAULT_HOME_ATMOSPHERE } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MachineStorageViewSettingKeySchema, MachineStorageViewSettingChangeSchema,
-    readMachineStorageViewSetting, buildMachineStorageViewSettingMutation } from '@/sync/domains/settings/registry/local/machineStorageViewSetting';
+    readMachineStorageViewSetting, writeMachineStorageViewSetting } from '@/sync/domains/machines/storage/machineStorageViewState';
 import { MachineAdministrationSelectionKeyV1Schema, MachineAdministrationTargetV1Schema } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { persistMachineAdministrationTargetSelection, readMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/selectionPreferences';
 import { invokeCurrentUiContextSettingCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -328,7 +328,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
                 if ('includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
-                return { anchor: parsed.anchor, value: readMachineStorageViewSetting(owner.readLocalSettings(), key.data) };
+                return { anchor: parsed.anchor, value: readMachineStorageViewSetting(key.data) };
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
             const change = MachineStorageViewSettingChangeSchema.safeParse(requested.value);
@@ -336,7 +336,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
             throwIfAborted(context?.signal);
             if (!currentOwner()) return refuse('setting_not_bound');
-            owner.writeLocalSettings(buildMachineStorageViewSettingMutation(owner.readLocalSettings(), key.data, change.data));
+            writeMachineStorageViewSetting(key.data, change.data);
             return { anchor: parsed.anchor, value: change.data };
         }
         if (parsed.anchor === 'notifications.machineOffline') {

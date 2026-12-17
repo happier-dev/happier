@@ -32,6 +32,8 @@ import { applyWorkspaceSyncRuntimeEvent } from '../../domains/sessionHandoff/app
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { buildMachineActivityPlaceholder, publishMachineActivities, readMachineActivity, readMachinePresenceAnswer, type MachineActivityPublication, type MachineActivityUpdate } from '@/sync/domains/machines/machineActivity';
 import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
+import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
+import { retireMachineStorageView } from '@/sync/domains/machines/storage/machineStorageViewState';
 
 import type { StoreGet, StoreSet } from './_shared';
 import { indexMachineInventory, mergeMachineInventory } from './machines/machineInventory';
@@ -769,6 +771,11 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 set(published);
                 yield* reconcileActivityUpdates(activityUpdates, scope, changedActivityRows, changedActivityIds);
             })());
+            if (sourceServerId) {
+                for (const machine of changedMachines) {
+                    if (isMachineRevoked(machine)) retireMachineStorageView(sourceServerId, machine.id);
+                }
+            }
             if (changedActivityRows.length > 0) get().applyMachines(changedActivityRows, false, { sourceServerId, sourceAccountId });
             for (const id of changedActivityIds) changedMachineIds.add(id);
             if (sourceServerId && machineUpdateObservers.size > 0 && changedMachineIds.size > 0) {

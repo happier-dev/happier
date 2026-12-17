@@ -17,7 +17,6 @@ import {
     ThemeProfileDeviceSelectionSchema,
     ThemeProfilesLocalStateSchema,
 } from '@/theme/profiles/themeProfilePersistence';
-import { MachineStorageViewMapSchema } from './machineStorageViewSetting';
 import { TRANSCRIPT_DENSITY_PREFERENCES } from '../../transcriptDensity';
 import {
     DEFAULT_SUPPORTER_PASS_STYLE_ID,
@@ -140,13 +139,6 @@ const localSettingInputs = {
         schema: z.catch(z.array(z.enum(['cpu', 'memory', 'disk', 'network'])), ['cpu', 'memory', 'disk']),
         default: ['cpu', 'memory', 'disk'],
         description: 'Which metrics the Machine summary shows on this device (none: machine names only)',
-        storageScope: 'local',
-    },
-    machineStorageViewV1: {
-        // Whole disk on this device, per machine (Home + machine id): List (default) · Map · Rings and the list's sort.
-        schema: MachineStorageViewMapSchema,
-        default: {},
-        description: 'How Storage → Whole disk shows a folder on this device, per machine: list, map or rings, and the list sort',
         storageScope: 'local',
     },
     pluginsCollectionViewV1: {

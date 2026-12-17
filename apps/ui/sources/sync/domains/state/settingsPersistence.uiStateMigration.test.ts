@@ -5,12 +5,33 @@ import { loadLocalSettings, saveLocalSettings } from './settingsPersistence';
 import { collapsedGroupsState, removeCollapsedGroupKey, replaceCollapsedGroupKeys } from './disclosureUiState';
 import { UiStatePersistenceError } from './persistentUiState';
 import { paneGeometryDefaults, readPaneGeometry, writePaneGeometry } from './paneGeometryUiState';
+import { readMachineStorageViewSetting, retireHomeMachineStorageViews, writeMachineStorageViewSetting } from '../machines/storage/machineStorageViewState';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 
 afterEach(() => { vi.restoreAllMocks(); clearPersistenceStorage(); });
 
 
 describe('retained workspace settings migration', () => {
+    it('imports qualified Whole Disk choices and preserves newer choices on this device', () => {
+        const device = getPersistenceStorage();
+        const machine = 'first-home\u0000same-id';
+        const peer = 'first-home-other\u0000same-id';
+        const view = { shape: 'map', sort: { by: 'changed', direction: 'asc' } };
+        writeMachineStorageViewSetting(peer, { shape: 'rings' });
+        device.set('local-settings', JSON.stringify({
+            themePreference: 'dark', machineStorageViewV1: { [machine]: view, [peer]: view },
+        }));
+
+        expect(loadLocalSettings().themePreference).toBe('dark');
+        expect(readMachineStorageViewSetting(machine)).toEqual(view);
+        expect(readMachineStorageViewSetting(peer).shape).toBe('rings');
+        expect(JSON.parse(device.getString('local-settings')!)).toEqual({ themePreference: 'dark' });
+
+        retireHomeMachineStorageViews(new Set(['first-home']));
+        expect(readMachineStorageViewSetting(machine).shape).toBe('list');
+        expect(readMachineStorageViewSetting(peer).shape).toBe('rings');
+    });
+
     it.each([{}, { sidebarCollapsed: null }])('keeps unchosen column visibility automatic for %j', (stored) => {
         const device = getPersistenceStorage();
         device.set('local-settings', JSON.stringify(stored));

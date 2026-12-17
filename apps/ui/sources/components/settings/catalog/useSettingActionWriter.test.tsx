@@ -17,6 +17,7 @@ import { buildCollectionColumnReorderBinding, useCollectionColumns } from '@/com
 import { useMachineSummarySetting } from '@/components/machines/summary/useMachineSummarySetting';
 import { useMachinesIndexView } from '@/components/settings/machines/machinesIndexSettings';
 import { useMachineStorageViewSetting } from '@/components/machines/storage/useMachineStorageViewSetting';
+import { machineStorageViewKey, readMachineStorageViewSetting, writeMachineStorageViewSetting } from '@/sync/domains/machines/storage/machineStorageViewState';
 import { createMachineFixture, flushHookEffects, pressTestInstanceAsync, renderHook } from '@/dev/testkit';
 import { holdNativeConfirmation as holdConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1150,7 +1151,7 @@ describe('declared setting Action writer', () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: {
             v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } },
         } }) });
-        const key = `${account.scope.serverId}\u0000machine`;
+        const key = machineStorageViewKey(account.scope.serverId, 'machine');
         let desktop: ReturnType<typeof useMachineStorageViewSetting> | undefined;
         let phone: ReturnType<typeof useMachineStorageViewSetting> | undefined;
         function Probe() {
@@ -1159,7 +1160,7 @@ describe('declared setting Action writer', () => {
             return null;
         }
         try {
-            storage.getState().applyLocalSettings({ machineStorageViewV1: { [key]: { shape: 'rings', sort: { by: 'size', direction: 'desc' } } } });
+            writeMachineStorageViewSetting(key, { shape: 'rings', sort: { by: 'size', direction: 'desc' } });
             await renderScreen(<Probe />);
             await act(async () => { desktop!.remember({ shape: 'map' }); });
             expect(desktop!.shape).toBe('rings');
@@ -1168,7 +1169,7 @@ describe('declared setting Action writer', () => {
                 approvalWaivedSurfaces: { 'settings.set': ['ui'] },
             } })); });
             await act(async () => { desktop!.remember({ shape: 'map' }); phone!.remember({ sort: { by: 'name', direction: 'asc' } }); });
-            await vi.waitFor(() => expect(storage.getState().localSettings.machineStorageViewV1[key])
+            await vi.waitFor(() => expect(readMachineStorageViewSetting(key))
                 .toEqual({ shape: 'map', sort: { by: 'name', direction: 'asc' } }));
             expect(desktop!.shape).toBe('map');
             expect(phone!.shape).toBe('list');
@@ -1181,15 +1182,14 @@ describe('declared setting Action writer', () => {
         } }) });
         let write: ReturnType<typeof useSettingActionWriter> | undefined;
         function Probe() { write = useSettingActionWriter(); return null; }
-        const key = `${account.scope.serverId}\u0000machine`;
+        const key = machineStorageViewKey(account.scope.serverId, 'machine');
         try {
-            storage.getState().applyLocalSettings({ machineStorageViewV1: {} });
             await renderScreen(<Probe />);
             const setting = { anchor: 'machines.storage.view', key };
             let result: Awaited<ReturnType<NonNullable<typeof write>>> | undefined;
             await act(async () => { result = await write!(setting, { shape: 'rings' }); });
             expect(result).toMatchObject({ ok: true });
-            expect(storage.getState().localSettings.machineStorageViewV1[key]).toEqual({ shape: 'rings', sort: { by: 'size', direction: 'desc' } });
+            expect(readMachineStorageViewSetting(key)).toEqual({ shape: 'rings', sort: { by: 'size', direction: 'desc' } });
             expect(account.settingsWrites).toEqual([]);
         } finally { standardCleanup(); await account.dispose(); }
     });

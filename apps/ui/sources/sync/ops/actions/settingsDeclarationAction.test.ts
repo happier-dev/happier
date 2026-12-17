@@ -3238,12 +3238,21 @@ describe('declared settings owner', () => {
             .toEqual({ anchor, value: { sort: { by: 'name', direction: 'asc' } } });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor, key } }))
             .toEqual({ anchor, value: { shape: 'map', sort: { by: 'name', direction: 'asc' } } });
-        expect(owner.local().machineStorageViewV1[peer]).toEqual({ ...defaults, shape: 'rings' });
+        expect(await owner.action({ actionId: 'settings.get', input: { anchor, key: peer } }))
+            .toEqual({ anchor, value: { ...defaults, shape: 'rings' } });
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, key, value: { shape: 'pie' } } }))
             .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, key: 'machine', value: { shape: 'rings' } } }))
             .toMatchObject({ ok: false, errorCode: 'setting_key_required' });
-        expect(owner.local().machineStorageViewV1[key]).toEqual({ shape: 'map', sort: { by: 'name', direction: 'asc' } });
+        expect(owner.writeLocalSettings).toHaveBeenCalledTimes(0);
+
+        const { storage } = await import('@/sync/domains/state/storage');
+        const machine = createMachineFixture({ id: 'machine', updatedAt: 10 });
+        storage.getState().applyMachines([machine], false, { sourceServerId: 'home-a' });
+        storage.getState().applyMachines([{ ...machine, revokedAt: 20, updatedAt: 20 }], false, { sourceServerId: 'home-a' });
+        expect(await owner.action({ actionId: 'settings.get', input: { anchor, key } })).toEqual({ anchor, value: defaults });
+        expect(await owner.action({ actionId: 'settings.get', input: { anchor, key: peer } }))
+            .toEqual({ anchor, value: { ...defaults, shape: 'rings' } });
     });
 
     it('changes the Machine summary style and its shown metrics on this device, keeping an empty Show (names only)', async () => {

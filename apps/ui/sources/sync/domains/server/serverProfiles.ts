@@ -14,6 +14,7 @@ import { sanitizeServerUrlForShareableLink } from './url/shareableServerUrl';
 import { readConfiguredServerUrlEnv, readConfiguredServerUrlEnvRaw } from './readConfiguredServerUrlEnv';
 import { resolveSetupSurfacePolicy } from './setup/setupSurfacePolicy';
 import { retireIrohHomeTransportDiagnostics } from '@/sync/runtime/irohHomeTransportDiagnostics';
+import { retireHomeMachineStorageViews } from '@/sync/domains/machines/storage/machineStorageViewState';
 import { ALL_HOMES_MINIMUM_HOME_COUNT, isAllHomesSelectionTargetId } from './selection/allHomesSelectionTarget';
 import { normalizeStoredServerSelectionGroups } from './selection/serverSelectionMutations';
 import type { ServerSelectionGroup } from './selection/serverSelectionTypes';
@@ -3101,6 +3102,7 @@ export function removeServerProfile(idRaw: string): Promise<void> {
             homeViewState: nextHomeViewState,
         });
         for (const removedId of removedIds) retireIrohHomeTransportDiagnostics(removedId);
+        retireHomeMachineStorageViews(removedIds);
         if (nextHomeViewState !== state.homeViewState) emitHomeViewStateChanged();
         emitServerProfilesChanged();
         emitActiveServerChanged(previousSnapshot);
