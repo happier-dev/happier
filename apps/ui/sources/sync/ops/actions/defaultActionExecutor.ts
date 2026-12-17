@@ -179,7 +179,7 @@ import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/
 import { readSkillRulesForItemV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextualDefaults, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -278,7 +278,9 @@ import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAcc
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { admitDeploymentHomeInputV1 } from '@happier-dev/protocol/actions/executor/deploymentHomeAdmission';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
+import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 
 import { captureLazyActionAccountContext, captureApprovalSettlementAccount, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiPendingEditAction } from './pendingEdit';
@@ -6970,12 +6972,31 @@ export async function readDefaultWidgetShareInputDescriptorV1(input: Readonly<{
       context: { surface: 'ui', serverId: input.scope.serverId, signal: input.signal }, signal: input.signal }));
 }
 
-// A qualified Account Action selects its input Home on every surface. Only
-// unqualified UI actions fall back to the currently focused Home.
-export function resolveDefaultActionInvocationServerId(actionId: ActionId, input: unknown, context?: UiActionExecutorContext): string | undefined {
+const unavailableActionSessionHome = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } as const;
+
+/** A null result means the declared bare Session has no uniquely known Home. */
+export function resolveDefaultActionInvocationServerId(
+    actionId: ActionId,
+    input: unknown,
+    context?: UiActionExecutorContext,
+    resolveSessionHome = resolveServerIdForSessionIdFromLocalCache,
+): string | null | undefined {
     if (context?.serverId) return context.serverId;
-    const declaredServerId = getActionSpec(actionId).invocationServerIdForInput?.(input);
+    const spec = getActionSpec(actionId);
+    const declaredServerId = spec.invocationServerIdForInput?.(input);
     if (declaredServerId !== undefined) return declaredServerId;
+    const target = spec.sessionTarget;
+    const defaultsToSession = getActionContextualDefaults(spec, input)?.sessionId === 'current_session';
+    const field = target ? (target.cardinality === 'one' ? target.field : undefined)
+        : defaultsToSession ? 'sessionId' : undefined;
+    if (field) {
+        const record = readRecord(input);
+        const operand = readActionSessionTargetField(record, field);
+        const bareSession = operand === undefined && field === 'sessionId' && defaultsToSession && !readNonEmptyString(record.sessionTitle)
+            ? context?.defaultSessionId : operand;
+        const sessionId = readNonEmptyString(bareSession);
+        if (sessionId) return resolveSessionHome(sessionId);
+    }
     return (isRoleActionIdV1(actionId) || (context?.surface ?? 'ui') === 'ui')
       ? getActiveServerAccountScope()?.serverId : undefined;
 }
@@ -7129,7 +7150,8 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       const prepared = prepareAuthoredInput();
       return prepared.ok ? await executeApiTokenAction(api.transport, actionId, prepared.input, actionContext).then(api.presentation.settled) : prepared;
     }
-    const serverId = resolveDefaultActionInvocationServerId(actionId, input, context);
+    const serverId = resolveDefaultActionInvocationServerId(actionId, input, context, opts?.resolveServerIdForSessionId);
+    if (serverId === null) return unavailableActionSessionHome;
     if (!serverId) {
       const prepared = prepareAuthoredInput();
       return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
@@ -7189,7 +7211,8 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         return failure ? { kind: 'settled', result: failure }
           : { kind: 'ready', invocation: { run: () => result ??= executeApiTokenAction(api.transport, actionId, input, actionContext).then(api.presentation.settled) } };
       }
-      const serverId = resolveDefaultActionInvocationServerId(actionId, input, context);
+      const serverId = resolveDefaultActionInvocationServerId(actionId, input, context, opts?.resolveServerIdForSessionId);
+      if (serverId === null) return { kind: 'settled', result: unavailableActionSessionHome };
       if (!serverId) return await ordinary().prepare(actionId, input, actionContext, options);
       const account = await captureLazyActionAccountContext(serverId, context?.signal);
       const archiveInvocation = createSessionArchiveInvocation(actionId, input, archiveOperation, account.serverId, context?.defaultSessionId);

@@ -1,5 +1,7 @@
 import { Modal } from '@/modal';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -37,7 +39,7 @@ type TranscriptRewindRequest = Readonly<{
     executor: TranscriptRollbackExecutor;
     restoredDraftText?: string | null;
     sessionId: string;
-    /** The Session's own Home. The executor runs a call without one on the active Home. */
+    /** The Session's own Home, when the caller holds its address. */
     serverId: string | null | undefined;
     target?: SessionRollbackTarget;
 }>;
@@ -67,31 +69,23 @@ function toCodeOnlyCheckpointRollbackMode(mode: string): 'code_only_with_stash' 
     return null;
 }
 
-function restoreDraft(request: TranscriptRewindRequest): void {
+function prepareRestoredDraft(request: TranscriptRewindRequest, scope: ServerAccountScope) {
+    const text = request.restoredDraftText;
+    if (!text?.trim()) return null;
     const target = request.target;
     const source = target?.type === 'before_user_message'
-        ? Object.values(storage.getState().sessionMessages[request.sessionId]?.messagesById ?? {})
+        ? readStoredSessionMessagesForAddress(storage.getState(), { serverId: scope.serverId, sessionId: request.sessionId })
             .find(message => message.kind === 'user-text' && message.seq === target.userMessageSeq)
         : null;
-    const restored = typeof request.restoredDraftText === 'string'
-        ? hydrateComposerDraftReferencesFromMessage({ text: request.restoredDraftText,
-            meta: source?.kind === 'user-text' ? source.meta : undefined }) : null;
-    if (!restored || restored.text.trim().length === 0) return;
-    const scope = getActiveServerAccountScope();
-    if (!scope) return;
-    writeExistingSessionDraft({
-        scope,
-        sessionId: request.sessionId,
-        patch: { text: restored.text,
-            mentions: restored.mentions.map(mention => StrictJsonValueSchema.parse(mention)),
-            attachments: restored.attachments },
-        materializationIntent: 'seeded',
-    });
+    const restored = hydrateComposerDraftReferencesFromMessage({ text,
+        meta: source?.kind === 'user-text' ? source.meta : undefined });
+    return restored.text.trim().length === 0 ? null : restored;
 }
 
 async function rewindThroughSession(
     request: TranscriptRewindRequest,
     mode: SessionRollbackMode | undefined,
+    expectedAccountId?: string,
 ): Promise<TranscriptRewindOutcome> {
     const result = await request.executor.execute('session.rollback', {
         sessionId: request.sessionId,
@@ -100,6 +94,7 @@ async function rewindThroughSession(
     }, {
         defaultSessionId: request.sessionId,
         ...(request.serverId ? { serverId: request.serverId } : {}),
+        ...(expectedAccountId ? { expectedAccountId } : {}),
         surface: 'ui',
     });
     if (result.ok !== true) return { kind: 'failed', failure: result };
@@ -132,9 +127,13 @@ export async function runTranscriptRewind(
 ): Promise<TranscriptRewindOutcome> {
     const selection = request.selection;
     const rewindsConversation = rewindSelectionRestoresConversation(selection);
+    const resolution = rewindsConversation && request.serverId && request.restoredDraftText?.trim()
+        ? await resolveServerCredentialAccountScope(request.serverId) : null;
+    const draftScope = resolution?.kind === 'bound' ? resolution.scope : null;
+    const restoredDraft = draftScope ? prepareRestoredDraft(request, draftScope) : null;
     let outcome: TranscriptRewindOutcome = { kind: 'done' };
     if (selection?.kind === 'native' || rewindsConversation) {
-        outcome = await rewindThroughSession(request, selection?.kind === 'native' ? selection.mode : undefined);
+        outcome = await rewindThroughSession(request, selection?.kind === 'native' ? selection.mode : undefined, draftScope?.accountId);
         if (outcome.kind !== 'done' && outcome.kind !== 'partial') return outcome;
     }
     const checkpoint = request.checkpointCodeRollback;
@@ -153,6 +152,7 @@ export async function runTranscriptRewind(
         } as const, {
             defaultSessionId: request.sessionId,
             ...(request.serverId ? { serverId: request.serverId } : {}),
+            ...(draftScope ? { expectedAccountId: draftScope.accountId } : {}),
             surface: 'ui',
         });
         const failure = result.ok !== true ? null : readCheckpointRollbackFailure(result.result);
@@ -168,7 +168,16 @@ export async function runTranscriptRewind(
         else if (codeOutcome.kind === 'partial') outcome = { ...codeOutcome, ...range };
         else if (range) outcome = { kind: 'partial', ...range, filesRestored: true };
     }
-    if (rewindsConversation) restoreDraft(request);
+    if (draftScope && restoredDraft) {
+        writeExistingSessionDraft({
+            scope: draftScope,
+            sessionId: request.sessionId,
+            patch: { text: restoredDraft.text,
+                mentions: restoredDraft.mentions.map(mention => StrictJsonValueSchema.parse(mention)),
+                attachments: restoredDraft.attachments },
+            materializationIntent: 'seeded',
+        });
+    }
     return outcome;
 }
 

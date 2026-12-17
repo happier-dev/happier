@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 // Real Server event producer→UI consumer composition is not a package-local compiler root.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -279,9 +280,35 @@ describe('withDefaultActionExecuteContext', () => {
             .toMatchObject({ ok: true, result: receipt });
     });
 
-    it('tells the person when the Machine rewound the Session but could not record its range', async () => {
-        const serverId = await addHome({ currentAccount: true, collaboration: true });
-        const sessionId = 'rollback-session';
+    it.each(['bare Session id', 'addressed transcript'] as const)('rewinds on the Session Home and preserves the range receipt from %s', async entry => {
+        await addHome({ currentAccount: true });
+        const accountId = 'account-b';
+        const serverId = await harness.addHome({
+            name: 'Home B', serverUrl: 'https://rewind-home-b.example', serverIdentityId: 'srv_rewind-home-b',
+            accountId, active: false, currentAccount: true,
+        });
+        await loadSyncSingletonForTests();
+        ingressConnection = await restoreServerAccountForTest({ serverUrl: 'https://home-a.example', accountId: ACCOUNT_ID });
+        installHomeGovernanceBoundaries(httpBoundary);
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const activeScope = getActiveServerAccountScope();
+        expect(activeScope).toMatchObject({ accountId: ACCOUNT_ID });
+        if (!activeScope) throw new Error('Expected the signed-in Home A');
+        const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const bound = await resolveServerCredentialAccountScope(serverId);
+        expect(bound.kind).toBe('bound');
+        if (bound.kind !== 'bound') throw new Error('Expected the signed-in Home B');
+        const targetScope = bound.scope;
+        expect(targetScope.accountId).toBe(accountId);
+        expect(activeScope.serverId).not.toBe(targetScope.serverId);
+
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const features = createRootLayoutFeaturesResponse({ features: { sharing: { session: { enabled: true } } } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const sessionId = 'rewind-home-session';
         harness.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: {
             id: sessionId, createdAt: 1, updatedAt: 2, seq: 3, active: false, activeAt: 2,
             encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
@@ -303,14 +330,36 @@ describe('withDefaultActionExecuteContext', () => {
             execute() { rewinds += 1; return receipt; },
         });
         const { createDefaultActionExecutor } = await loadExecutor();
-        const { runTranscriptRewind } = await import('@/components/sessions/transcript/transcriptRollbackActionRunner');
-        expect(await runTranscriptRewind({
-            executor: createDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId }),
-            sessionId, serverId, target, selection: { kind: 'native', mode: 'conversation_and_workspace' },
-        })).toEqual({ kind: 'partial', filesRestored: true,
-            rangePublicationFailure: { code: 'session_rollback_range_not_recorded' } });
+        const executor = createDefaultActionExecutor();
+        if (entry === 'bare Session id') {
+            const { storage } = await import('@/sync/domains/state/storage');
+            storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: false,
+                encryptionMode: 'plain', metadata: { machineId: 'publisher', path: '/workspace', host: 'publisher-host' } })]);
+            const context = { surface: 'ui', authority: 'present_user', defaultSessionId: sessionId } as const;
+            await expect.soft(executor.execute('session.rollback', { sessionId, target, mode: 'conversation_and_workspace' }, context))
+                .resolves.toMatchObject({ ok: true, result: receipt });
+            const missing = 'rewind-unmapped-session';
+            await expect.soft(executor.prepare('session.rollback', { sessionId: missing, target }, { ...context, defaultSessionId: missing }))
+                .resolves.toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'target_unavailable' } });
+        } else {
+            const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+            await prepareSessionDraftPersistenceStorage();
+            const { getSessionComposerDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            const address = { kind: 'session', sessionId } as const;
+            writeExistingSessionDraft({ scope: activeScope, sessionId, patch: { text: 'Draft on A' } });
+            writeExistingSessionDraft({ scope: targetScope, sessionId, patch: { text: 'Draft on B' } });
+            const { runTranscriptRewind } = await import('@/components/sessions/transcript/transcriptRollbackActionRunner');
+            expect(await runTranscriptRewind({
+                executor, sessionId, serverId, target, restoredDraftText: 'Recovered prompt from Home B',
+                selection: { kind: 'native', mode: 'conversation_and_workspace' },
+            })).toEqual({ kind: 'partial', filesRestored: true,
+                rangePublicationFailure: { code: 'session_rollback_range_not_recorded' } });
+            expect({
+                active: getSessionComposerDraftSnapshot(activeScope, address)?.composer.text.value,
+                target: getSessionComposerDraftSnapshot(targetScope, address)?.composer.text.value,
+            }).toEqual({ active: 'Draft on A', target: 'Recovered prompt from Home B' });
+        }
         expect(rewinds).toBe(1);
-        // The runner's graph reaches the rewind sheet and loads cold here.
     }, 120_000);
 
     it.each([

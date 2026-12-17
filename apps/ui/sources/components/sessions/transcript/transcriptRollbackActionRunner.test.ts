@@ -12,6 +12,10 @@ import {
   type UserTextMessage,
 } from '@happier-dev/session-core/messages';
 import type { StorageState } from '@/sync/store/types';
+import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+
 import {
   getTranscriptModalMockRef,
   installTranscriptCommonModuleMocks,
@@ -38,17 +42,26 @@ installTranscriptCommonModuleMocks({
 });
 resetTranscriptCommonModuleMockState();
 
-vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
-  getActiveServerAccountScope: () => ({
-    serverId: 'server-explicit',
-    accountId: 'account-test',
-  }),
-  captureActiveServerAccountScopeLifetime: () => ({
-    scope: { serverId: 'server-explicit', accountId: 'account-test' },
-    isCurrent: () => true,
-    onRetire: () => ({ dispose() {} }),
-  }),
-}));
+const homes = createHomeGovernanceHarness();
+const rewindAccountId = 'account-test';
+let rewindHome: { serverId: string; accountId: string };
+
+beforeEach(async () => {
+  const serverId = await homes.addHome({
+    name: 'Rewind Home',
+    serverUrl: 'https://rewind.example.test',
+    accountId: rewindAccountId,
+  });
+  const bound = await resolveServerCredentialAccountScope(serverId);
+  expect(bound.kind).toBe('bound');
+  if (bound.kind !== 'bound') throw new Error('Expected the signed-in Rewind Home');
+  rewindHome = bound.scope;
+  expect(rewindHome.accountId).toBe(rewindAccountId);
+});
+
+afterEach(async () => {
+  await homes.reset();
+});
 
 vi.mock('@/sync/ops/sessionDrafts/sessionDraftRepository', () => ({
   writeExistingSessionDraft: (input: unknown) =>
@@ -98,6 +111,7 @@ async function run(params: Record<string, unknown>) {
   await executeTranscriptRollbackAction({
     executor,
     sessionId: 'session-1',
+    ...(typeof params.restoredDraftText === 'string' ? { serverId: rewindHome.serverId } : {}),
     ...params,
   } as any);
 }
@@ -212,7 +226,7 @@ describe('executeTranscriptRollbackAction', () => {
         target: { type: 'before_user_message', userMessageSeq: 7 },
         mode: 'conversation_and_workspace',
       },
-      UI,
+      { ...UI, serverId: rewindHome.serverId, expectedAccountId: rewindHome.accountId },
     );
     expect(writeExistingSessionDraftSpy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -238,7 +252,7 @@ describe('executeTranscriptRollbackAction', () => {
     expect(executeSpy).toHaveBeenCalledWith(
       'session.rollback',
       expect.objectContaining({ mode: 'workspace_only' }),
-      UI,
+      { ...UI, serverId: rewindHome.serverId },
     );
     expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
   });
@@ -318,7 +332,7 @@ describe('executeTranscriptRollbackAction', () => {
       sessionId: 'session-1',
       target: PARTIAL_REWIND_TARGET,
       mode: 'conversation_and_workspace',
-    }, UI);
+    }, { ...UI, serverId: rewindHome.serverId, expectedAccountId: rewindHome.accountId });
     expect(screen.findByTestId('rewind-scope-outcome-details-toggle')).not.toBeNull();
     await screen.pressByTestIdAsync('rewind-scope-outcome-details-toggle');
     expect(screen.getTextContent()).toContain(code);
@@ -461,6 +475,7 @@ describe('executeTranscriptRollbackAction', () => {
     };
     const messagesById = { source: message };
     rollbackStorageState.value = {
+      sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: rewindHome.serverId }) },
       sessionMessages: {
         'session-1': {
           messagesById,
