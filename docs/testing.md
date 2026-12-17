@@ -1529,8 +1529,11 @@ to this policy. An offered job keeps its reservation through launcher setup.
 The client reports payload start on its existing slot connection. For older
 clients, the existing stall observer can also establish CPU progress between
 scope readings. A successor measures running scopes when it adopts them.
-Resident pages count once. Keep room for the largest rise from a current
-working set back to its observed peak across the running jobs. Peaks from
+Resident pages count once. Focused tests can leave setup together. Until
+each reaches the smaller of its grant and its class's cold memory estimate,
+the broker keeps that amount charged even if setup briefly uses less.
+Keep room for the largest rise from a running job's charge
+back to its observed working-set peak. Peaks from
 different times do not add up. The scope's lifetime `memory.peak` includes
 reclaimable file cache and serves only as completion telemetry.
 Missing current scope data retains the
@@ -1853,7 +1856,8 @@ usage. Linux already charges resident shared memory in `MemAvailable`. The
 broker also reserves room for pages that could return from swap, charging used
 swap minus its resident cache. The jobs cgroup's headroom remains an independent
 ceiling. Each offer must leave at least 10% of installed host memory available
-after unmeasured grants and the largest observed working-set rebound. The
+after unmeasured grants, focused test startup growth and the largest
+observed working-set rebound. The
 broker checks physical headroom and full memory pressure again at READY.
 When Linux full memory PSI avg10 exceeds 10%, new grants wait for recovery
 on the broker's existing observation path. Running work retains its grants. Hosts without PSI use their existing

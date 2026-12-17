@@ -145,11 +145,20 @@ function slotResidentKiB(slot, residentByRoot) {
 }
 
 function slotMemoryChargeKiB(slot) {
-  return slot.workingSetKiB ?? Math.max(slot.floorKiB, slot.peakWorkingSetKiB ?? 0);
+  const { workingSetKiB, peakWorkingSetKiB, floorKiB } = slot;
+  if (workingSetKiB === undefined) return Math.max(floorKiB, peakWorkingSetKiB ?? 0);
+  // Focused tests can spend minutes in setup before growing together. Keep
+  // the smaller of the grant and cold demand until the scope reaches it.
+  const resourceClass = slot.resourceClass ?? slot.className;
+  if (FOCUSED_TEST_CLASSES.has(resourceClass)) {
+    const coldKiB = Math.min(floorKiB, HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB);
+    if ((peakWorkingSetKiB ?? workingSetKiB) < coldKiB) return coldKiB;
+  }
+  return workingSetKiB;
 }
 
 function slotReboundKiB(slot) {
-  return slot.workingSetKiB === undefined ? 0 : Math.max(0, (slot.peakWorkingSetKiB ?? 0) - slot.workingSetKiB);
+  return slot.workingSetKiB === undefined ? 0 : Math.max(0, (slot.peakWorkingSetKiB ?? 0) - slotMemoryChargeKiB(slot));
 }
 
 // Keep room for the largest observed return to a working-set peak. Other
@@ -1289,6 +1298,7 @@ export function createAdmissionBroker({ root,
       }
       slot.workingSetKiB = workingSetKiB;
       return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
+        resourceClass: slot.resourceClass ?? slot.className,
         scopeWorkingSetKiB: workingSetKiB, hasPayload, peakWorkingSetKiB: slot.peakWorkingSetKiB };
     });
   }

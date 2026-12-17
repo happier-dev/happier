@@ -20,9 +20,20 @@ import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-com
 import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { HEAVYWEIGHT_COMMAND_RESOURCES, resolveAdmissionCpuCost, resolveColdAdmissionCpuCost } from '../dev_targets/command_resources.mjs';
 import { createLoadSentinel } from '../../perf/load-sentinel.mjs';
+import { buildNativeAdmissionFixtureEnv } from '../../testkit/core/native_admission_fixture.mjs';
 import { postBoardEntry } from '../../../../../scripts/board/postBoardEntry.mjs';
 
 const linux = { skip: process.platform !== 'linux' };
+
+// In-process CLI calls and their children share a simulated host. Inheriting
+// the outer worker's floor would block them forever on the fixture's memory.
+{
+  const fixtureEnv = buildNativeAdmissionFixtureEnv();
+  delete fixtureEnv.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
+  const inherited = Object.entries(process.env).filter(([key]) => !Object.hasOwn(fixtureEnv, key));
+  for (const [key] of inherited) delete process.env[key];
+  test.after(() => Object.assign(process.env, Object.fromEntries(inherited)));
+}
 
 test('admission catalog has a finite cold worker bound for every class', () => {
   for (const [className, spec] of Object.entries(HEAVYWEIGHT_COMMAND_RESOURCES)) {
@@ -402,8 +413,7 @@ setInterval(() => {}, 1e6);
     '--identity-arg=pnpm', '--identity-arg=--dir', '--identity-arg=apps/cli',
     '--identity-arg=exec', '--identity-arg=vitest', '--identity-arg=run',
     '--', vitest, 'run',
-  ], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env,
-    HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '' } });
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
   const exited = once(child, 'close');
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
@@ -1244,15 +1254,21 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
     cpu.advance(headReservationDelayMs);
   }
   const ready = await checkCapacity();
-  assert.equal(ready.kind, 'admitted', `observed CPU should be available; broker says ${ready.reason}`);
+  if (learned) {
+    assert.equal(ready.kind, 'admitted', `observed CPU should be available; broker says ${ready.reason}`);
+  } else {
+    assert.equal(ready.reservedCpuCores, 6, 'the quiet observed scopes have released CPU headroom');
+    assert.equal(ready.kind, 'refused');
+    assert.equal(ready.reason, 'HSTACK_CPU_BUSY', 'fresh work cannot take the overdue bundle’s turn');
+  }
   await clock.tick();
   const started = await bundle.admit();
   assert.equal(started.admitted.workers, 2);
   const quieter = await requestAdmissionSample(root);
   assert.equal(quieter.activeCount, 5, 'no incumbent finished');
   assert.equal(quieter.waitingCount, 0);
-  assert.equal(quieter.reservedCpuCores, 3 + 3 * (learned ? 2 : 1) + 2,
-    'missing scope keeps its grant and measured scopes retain their applicable floor');
+  assert.equal(quieter.reservedCpuCores, 3 + 3 * (learned ? 2 : 3) + 2,
+    'the missing scope keeps its grant and cold scopes stop lending once the overdue bundle starts');
   assert.equal(quieter.cpuPressureCores, 1, 'unattributable work stays charged as host use');
   assert.equal(clock.active.size, 0, 'admission withdraws the catch-up when no waiter remains');
 
@@ -1367,7 +1383,9 @@ test('commit-gate jobs use cold admission charges and learn under their own clas
         [key('@cpu:' + diskClass)]: [9000],
         ...(className === 'gate-final-recheck' ? { [key('gate-declaration-comparison')]: [2 * gib] } : {}),
       }));
-      assert.equal(resolveAdmissionDiskClass(className), diskClass);
+      // The client still sends validation to retained brokers. Current
+      // brokers reserve the gate's own scratch budget via resourceClass.
+      assert.equal(resolveAdmissionDiskClass(className), className === 'gate-entry-loads' ? className : diskClass);
       assert.equal(resolveAdmissionCpuCost(className, ['--singleThreaded']), diskClass === 'compilation' ? 2 : coldCores);
       const floorKiB = resolveHeavyweightMemoryFloorKiB(className);
       const first = await (await acquire(root, floorKiB, t, identity)).admit();
@@ -1723,6 +1741,56 @@ test('the admitted task opens measured capacity from inside its real payload', l
     return 0;
   });
   assert.equal(result, 0);
+});
+
+test('focused validations cannot spend one another’s pending growth during setup', linux, async t => {
+  const gib = 1024 * 1024;
+  // nl1 admitted 23 jobs from 42.86 GiB available. Nineteen stayed below
+  // 0.4 GiB for three minutes, then nine exceeded 3.5 GiB. Keep a subset
+  // of the observed focused-test estimates, with a small setup footprint.
+  let free = 100;
+  const usage = new Map();
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: Math.round(free * gib), totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB: Math.round(free * gib), hostTotalMemoryKiB: 125 * gib }),
+    readSlotWorkingSetKiB: pid => usage.has(pid) ? usage.get(pid) * gib : null,
+  });
+  const holders = [];
+  for (const [resourceClass, floors] of [
+    ['focused-validation-ui', [3.5, 7.5, 7.5, 7.5, 7.5, 7.5, 7.5, 7.5]],
+    ['focused-validation-cli', [4.5, 4.5, 4.5]],
+    ['focused-validation', [2, 4]],
+  ]) {
+    for (const floor of floors) {
+      const pid = 23100 + holders.length;
+      usage.set(pid, 0.25);
+      holders.push(await (await acquire(root, floor * gib, t, { pid, resourceClass, cpuCost: 1 })).admit());
+    }
+  }
+  // A transient setup peak followed by a dip is not the test payload.
+  for (const pid of usage.keys()) usage.set(pid, 0.75);
+  await sampleHolderWorkingSet(root, t, 0.75 * holders.length * gib, holders.length);
+  for (const pid of usage.keys()) usage.set(pid, 0.25);
+  // 12.5 GiB margin and 28.75 GiB still to grow (32 GiB cold demand
+  // less 13 measured scopes). Holding all the historical prices would
+  // refuse even the fitting 1 GiB job.
+  free = 42.86;
+  const refill = await acquire(root, 2 * gib, t, { pid: 23003, noWait: true });
+  const refused = await refill.next();
+  assert.equal(refused.kind, 'refused');
+  assert.equal(refused.reason, 'HSTACK_MEMORY_BUSY');
+  const fitting = await (await acquire(root, gib, t, { pid: 23004, noWait: true })).admit();
+  await fitting.release();
+  // After the payloads have reached their cold demand, only the largest
+  // observed return to peak is outstanding when their memory falls.
+  free = 60;
+  for (const pid of usage.keys()) usage.set(pid, 3.5);
+  await sampleHolderWorkingSet(root, t, 3.5 * holders.length * gib, holders.length);
+  for (const pid of usage.keys()) usage.set(pid, 1);
+  free = 17;
+  const next = await (await acquire(root, 2 * gib, t, { pid: 23005, noWait: true })).admit();
+  await next.release();
+  for (const holder of holders) await holder.release();
 });
 
 test('three measured jobs on nl1 leave a 4.5 GiB start free while protecting the largest rebound', linux, async t => {
