@@ -117,9 +117,7 @@ function resolveSessionSpawnSourceKind(ctx: ActionExecutorContext): SessionOrigi
   const cause = ctx.actionCaller?.kind === 'automationRun'
     ? ctx.actionCaller.cause
     : ctx.workflowAutomationCause;
-  const sourceKind = resolveAutomationRunSourceKindV1(cause);
-  if (sourceKind === 'interactive' && ctx.surface === 'plugin' && ctx.actionCaller?.kind === 'plugin') return 'external_channel';
-  return sourceKind;
+  return resolveAutomationRunSourceKindV1(cause);
 }
 
 export function buildSessionSpawnNewArgs(
@@ -191,7 +189,7 @@ export function buildSessionSpawnNewArgs(
     // Interactive Project launches select their own defaults. A Workflow's
     // external birth default was already decided at admission.
     approvalProfileId: data.approvalProfileId === undefined && birthDefault === undefined
-        && (selectsNewProject || (!normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId == null))
+        && (selectsNewProject || (!normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId === undefined))
         ? undefined
         : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, inheritedProfile),
     ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId

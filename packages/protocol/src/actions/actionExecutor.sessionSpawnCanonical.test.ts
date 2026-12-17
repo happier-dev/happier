@@ -14,7 +14,6 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessi
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ActionDefinitionV1Schema } from './actionDefinitionV1.js';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSettings.js';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfiles.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS } from './actionSpecs.js';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
@@ -1555,7 +1554,7 @@ describe('session.spawn_new canonical execution', () => {
     });
   });
 
-  it('host-stamps plugin creation identity and forwards only canonical intent', async () => {
+  it('host-stamps plugin creation identity without applying an external Channel profile', async () => {
     const sessionSpawnNew = vi.fn(async () => ({
       type: 'pending' as const,
       retryWithSameCreationKey: true as const,
@@ -1584,7 +1583,7 @@ describe('session.spawn_new canonical execution', () => {
     });
     expect(sessionSpawnNew).toHaveBeenCalledWith(expect.objectContaining({
       ...canonicalBirthInput,
-      approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+      approvalProfileId: undefined,
       admittedInput: canonicalBirthInput,
       creationKey: 'plugin-operation-7',
       sessionCreationTag: deriveSessionCreationTagV1({

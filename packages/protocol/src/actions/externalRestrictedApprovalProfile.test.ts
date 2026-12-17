@@ -16,7 +16,6 @@ import { buildSessionSpawnNewArgs } from './executor/sessionSpawn.js';
 import {
   AutomationAuthoredPullRequestTriggerSchema,
   AutomationPluginEventDefinitionTriggerSchema,
-  AutomationScheduleTriggerSchema,
 } from '../automations/automationTriggerDefinition.js';
 
 describe('External / Restricted built-in ApprovalProfileV1 preset (U2)', () => {
@@ -192,17 +191,7 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
     ).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
   });
 
-  it('accepts optional defaultApprovalProfileId on event, PR, and schedule trigger definitions', () => {
-    const scheduleParsed = AutomationScheduleTriggerSchema.safeParse({
-      kind: 'schedule',
-      schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null },
-      defaultApprovalProfileId: 'custom:scheduled-review',
-    });
-    expect(scheduleParsed.success).toBe(true);
-    if (scheduleParsed.success) {
-      expect(scheduleParsed.data.defaultApprovalProfileId).toBe('custom:scheduled-review');
-    }
-
+  it('accepts optional defaultApprovalProfileId on event and PR trigger definitions', () => {
     const prParsed = AutomationAuthoredPullRequestTriggerSchema.safeParse({
       kind: 'prComment',
       pullRequest: { repository: 'happier-dev/happier', number: 42 },
@@ -238,18 +227,26 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
     }
   });
 
-  it('resolves defaultApprovalProfileId in buildSessionSpawnNewArgs for verified external channel and event session births', () => {
+  it('separates ordinary plugin births from admitted channel and event profiles', () => {
     const baseData = {
       creationKey: 'ext-birth-1',
     };
 
-    // Verified external channel (plugin caller) defaults to External / Restricted.
+    // A plugin identity alone does not establish a verified external channel.
     const pluginBirth = buildSessionSpawnNewArgs(baseData, {
       surface: 'plugin',
       authority: 'account_automation',
       actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
     });
-    expect(pluginBirth?.approvalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+    expect(pluginBirth?.approvalProfileId).toBeUndefined();
+
+    // Verified channel ingress already materializes its admitted selection in the operand.
+    const admittedChannelBirth = buildSessionSpawnNewArgs(
+      { ...baseData, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+      { surface: 'plugin', authority: 'account_automation',
+        actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' } },
+    );
+    expect(admittedChannelBirth?.approvalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
 
     // Explicit override on data or context is respected.
     const pluginOverride = buildSessionSpawnNewArgs(

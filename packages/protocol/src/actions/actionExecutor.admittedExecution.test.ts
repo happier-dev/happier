@@ -10,6 +10,8 @@ import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.j
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfiles.js';
+import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 
 const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
   serverId: 'home', runtimeAccountId: 'owner', actionRequestId: 'original',
@@ -453,4 +455,54 @@ it.each([
         .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
     }
   }
+});
+
+
+it.each([
+  { label: 'ordinary plugin', approvalProfileId: undefined, expectedProfileId: null, allowed: true },
+  { label: 'admitted external channel', approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+    expectedProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, allowed: false },
+] as const)('persists $label birth policy before the child executes its next Action', async ({ approvalProfileId, expectedProfileId, allowed }) => {
+  const profiles = new Map<string, string | null>();
+  let effects = 0;
+  const deployment = { serverId: 'home', environmentId: 'environment', expectedRevision: 3, requestKey: 'deploy-request',
+    targetLinkId: 'link', expectedTargetLinkRevision: 4, contentArtifactId: 'definition', contentHeaderVersion: 1, contentBodyVersion: 1 };
+  const receipt = DeploymentReceiptAcceptedResultV1Schema.parse({ ok: true, environmentId: 'environment',
+    revision: 4, kind: 'pending', actionOperationId: 'operation' });
+  const executor = createActionExecutor({
+    // Session persistence and the deployment provider are genuine process boundaries.
+    // No Session exists at birth; returning null there would override the source default and hide the bug.
+    readActionApprovalProfileId: async admission => typeof admission.defaultSessionId !== 'string' ? undefined
+      : { approvalProfileId: profiles.get(admission.defaultSessionId) ?? null, approvalProfileTeamOrGroupDerived: false },
+    readApprovalProfile: id => bindApprovalProfileV1([], id),
+    sessionSpawnNew: async args => {
+      profiles.set('plugin-child', args.approvalProfileId ?? null);
+      return { type: 'success', disposition: 'created', sessionId: 'plugin-child',
+        executionTarget: { serverId: 'home', machineId: 'guest' },
+        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+    },
+    resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'environment' } }),
+    prepareDeploymentAction: async () => ({ input: deployment, preview: { sourceMethod: 'gitIntegration' } }),
+    deploymentAction: async () => { effects++; return receipt; },
+  });
+  const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+    'session.spawn_new': ['plugin'], 'deployments.deploy': ['agent'],
+  } });
+  const plugin: ActionExecutorContext = { ...context, actionsSettings, surface: 'plugin', authority: 'account_automation',
+    actionCaller: { kind: 'plugin', pluginId: 'com.acme.tools', contributionLocalId: 'create-session' },
+    interactivePresentation: 'unavailable' };
+  expect(await executor.execute('session.spawn_new', {
+    executionTarget: { serverId: 'home', machineId: 'guest' }, directory: { kind: 'path', path: '/workspace' },
+    organizationPlacement: { sectionId: null, tagIds: [] },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+  }, plugin)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'plugin-child' } });
+  // Re-enter through the public Action executor: the child supplies no profile, so its persisted birth choice owns admission.
+  const child: ActionExecutorContext = { ...plugin, surface: 'agent', defaultSessionId: 'plugin-child',
+    actionCaller: { kind: 'session', sessionId: 'plugin-child', starterDepth: 0, turnDepth: 0 } };
+  const result = await executor.execute('deployments.deploy', deployment, child);
+  expect(profiles.get('plugin-child')).toBe(expectedProfileId);
+  expect(result).toMatchObject(allowed ? { ok: true, result: receipt }
+    : { ok: false, errorCode: 'action_interactive_review_required' });
+  expect(effects).toBe(allowed ? 1 : 0);
 });
