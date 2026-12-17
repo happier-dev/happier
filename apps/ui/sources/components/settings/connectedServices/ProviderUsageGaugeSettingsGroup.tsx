@@ -7,6 +7,8 @@ import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRo
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSetting } from '@/sync/domains/state/storage';
+import { setSessionModelRoutingHintDismissed } from '@/sync/domains/state/sessionModelRoutingHintUiState';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { isQuotaGaugeWindowMode, resolveQuotaGaugeWindowModes } from '@/sync/domains/connectedServices/quotaGaugeWindows';
 import { t } from '@/text';
@@ -34,6 +36,12 @@ export const ProviderUsageGaugeSettingsGroup = React.memo(function ProviderUsage
     const labels = useSetting('sessionUsageGaugeLabels');
     const routingHints = useSetting('usageRoutingHintsEnabled');
     const { setSetting } = useSettingActionFeedback();
+    const routingHintScope = useActiveServerAccountScope(undefined, enabled);
+    const setRoutingHints = async (value: boolean) => {
+        if (await setSetting(settings.routingHints, value) && value && routingHintScope) {
+            setSessionModelRoutingHintDismissed(routingHintScope, false);
+        }
+    };
     const selectedIds = resolveQuotaGaugeWindowModes(windows, legacyWindow);
     const visible = visibility !== 'hidden';
     const candidates = buildGaugeWindowCandidates();
@@ -95,9 +103,9 @@ export const ProviderUsageGaugeSettingsGroup = React.memo(function ProviderUsage
             setting={settings.routingHints}
             testID="settings-session-providerUsageGauge-routingHints"
             subtitle={t('usage.board.plans.routingHintsSettingSubtitle')}
-            rightElement={<Switch testID="settings-session-providerUsageGauge-routingHints-toggle" value={routingHints !== false} onValueChange={value => { void setSetting(settings.routingHints, value); }} />}
+            rightElement={<Switch testID="settings-session-providerUsageGauge-routingHints-toggle" value={routingHints !== false} onValueChange={value => { void setRoutingHints(value); }} />}
             showChevron={false}
-            onPress={() => { void setSetting(settings.routingHints, routingHints === false); }}
+            onPress={() => { void setRoutingHints(routingHints === false); }}
         />
     </ItemGroup>;
 });

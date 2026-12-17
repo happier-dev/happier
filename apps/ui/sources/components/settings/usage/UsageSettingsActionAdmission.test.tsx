@@ -942,25 +942,43 @@ describe('Usage settings UI Action admission', () => {
         await screen.unmount();
     });
 
-    it('restores the picker hint after cancel and persists its hide only after confirmation', async () => {
+    it('keeps a picker dismissal on this device when the picker reopens, without changing the Account preference', async () => {
         const entry = createResolvedAgentCatalogEntryFixture({ agentId: 'claude' });
         const declaration = entry.connectedAccounts[0]!;
         expect(entry.identity).toBeTruthy();
-        expect(declaration).toBeTruthy();
         const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><SessionModelRoutingHint entry={entry} machineId={null} connectedServices={routingPoolBindings(declaration.service, 'fallbacks')} /></InjectedAuthProvider>);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy());
-        await screen.pressByTestIdAsync('session-model-routing-hint.hide');
-        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
-        expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(true);
-        await confirm(screen, 'reject');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy());
-        expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(true);
-        await screen.pressByTestIdAsync('session-model-routing-hint.hide');
-        await confirm(screen, 'approve');
-        await waitForHomeGovernance(() => expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(false));
-        expect(screen.findAllByTestId('session-model-routing-hint.hide')).toHaveLength(0);
-        await screen.unmount();
+        const renderHint = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <SessionModelRoutingHint entry={entry} machineId={null} connectedServices={routingPoolBindings(declaration.service, 'fallbacks')} />
+        </InjectedAuthProvider>);
+        const hide = 'session-model-routing-hint.hide';
+        const screen = await renderHint();
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(hide)).toBeTruthy());
+            await screen.pressByTestIdAsync(hide);
+            expect(screen.findAllByTestId(hide)).toHaveLength(0);
+            expect(approvalFor('session.providerLimits.routingHints')).toBeUndefined();
+            expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(true);
+            expect(raw.usageRoutingHintsEnabled).toBe(true);
+        } finally { await screen.unmount(); }
+        const reopened = await renderHint();
+        try {
+            expect(reopened.findAllByTestId(hide)).toHaveLength(0);
+        } finally { await reopened.unmount(); }
+
+        raw.actionsSettingsV1 = { v: 1, actions: {} };
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        const settings = await renderScreen(<ProviderUsageGaugeSettingsGroup />);
+        try {
+            const toggle = 'settings-session-providerUsageGauge-routingHints';
+            await settings.pressByTestIdAsync(toggle);
+            await waitForHomeGovernance(() => expect(raw.usageRoutingHintsEnabled).toBe(false));
+            await settings.pressByTestIdAsync(toggle);
+            await waitForHomeGovernance(() => expect(raw.usageRoutingHintsEnabled).toBe(true));
+            const shown = await renderHint();
+            try {
+                await waitForHomeGovernance(() => expect(shown.findByTestId(hide)).toBeTruthy());
+            } finally { await shown.unmount(); }
+        } finally { await settings.unmount(); }
     });
 
     it.each(['transport', 'connected_account_daemon_owner_unavailable', 'connected_account_daemon_runtime_unavailable'] as const)(

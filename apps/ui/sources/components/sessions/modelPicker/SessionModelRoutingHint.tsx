@@ -27,8 +27,10 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
-import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
+import {
+  setSessionModelRoutingHintDismissed,
+  useSessionModelRoutingHintDismissed,
+} from '@/sync/domains/state/sessionModelRoutingHintUiState';
 import { t } from '@/text';
 import {
   buildSessionModelRoutingHint,
@@ -68,11 +70,11 @@ export function SessionModelRoutingHint(
   }>,
 ) {
   const enabled = useSetting('usageRoutingHintsEnabled');
-  const activeScope = useActiveServerAccountScope(props.serverId, enabled !== false && props.serverId !== undefined);
-  const { setSetting } = useSettingActionFeedback();
-  if (enabled === false || (props.serverId !== undefined && !activeScope)
+  const activeScope = useActiveServerAccountScope(props.serverId, enabled !== false);
+  const dismissed = useSessionModelRoutingHintDismissed(activeScope);
+  if (enabled === false || dismissed || !activeScope
     || (props.accountScope && !areServerAccountScopesEqual(props.accountScope, activeScope))) return null;
-  return <RoutingHintSelection {...props} onHide={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.routingHints, false); }} />;
+  return <RoutingHintSelection {...props} onHide={() => setSessionModelRoutingHintDismissed(activeScope, true)} />;
 }
 
 function RoutingHintSelection(
