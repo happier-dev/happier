@@ -113,6 +113,29 @@ test('installed source daemon bundles the real plugin, child-entry, sodium and I
   const engine = await import(pathToFileURL(resolveStagedOutputPath(runtime, engineOutput[0])).href);
   assert.equal(typeof engine.createCodexAgentRuntime, 'function');
   const childEnvironment = { ...process.env, ...runtime.env, HAPPIER_HOME_DIR: join(outputDir, 'home') };
+  const runnerResponse = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    // The warm runner can load snapshot operations before it loads the hosted runtime.
+    await import(process.argv[1]);
+    await import(process.argv[2]);
+    const { AgentRuntimeDaemonServiceResponseV1Schema: responseSchema } = await import(process.argv[3]);
+    for (const result of [
+      { kind: 'mcp.plugin.prepared', items: [] },
+      { kind: 'mcp.plugin.closed' },
+      { kind: 'execution_run.native_offered_model', model: { id: 'fixture', name: 'Fixture' } },
+    ]) {
+      const envelope = { ok: true, result };
+      assert.deepEqual(responseSchema.parse(envelope), envelope);
+    }
+    assert.equal(responseSchema.safeParse({
+      ok: true, result: { kind: 'execution_run.native_offered_model', model: { id: 'fixture' } },
+    }).success, false);
+  `, ...['RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS', 'runHostSessionRuntime', 'AgentRuntimeDaemonServiceResponseV1Schema'].map(name => {
+    const entry = Object.entries(metafile.outputs).find(([, output]) => output.exports.includes(name));
+    assert.ok(entry, `staged graph exports ${name}`);
+    return pathToFileURL(resolveStagedOutputPath(runtime, entry[0])).href;
+  })], { env: childEnvironment, encoding: 'utf8' });
+  assert.equal(runnerResponse.status, 0, runnerResponse.stderr);
   const libraryAndVoice = spawnSync(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict';
     const library = await import(${JSON.stringify(pathToFileURL(join(runtime.cliDir, 'package-dist/lib.mjs')).href)});
