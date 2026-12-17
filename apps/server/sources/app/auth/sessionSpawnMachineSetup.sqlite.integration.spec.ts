@@ -20,9 +20,9 @@ import { buildBotTemplateMachineSetupPlanInputV1, prepareBotTemplateSetupV1 } fr
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
     encodeReviewedActionChildHttpProofV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
-    projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    prepareExternalActionResponseEnvelopeV1, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { auth } from './auth';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
@@ -296,7 +296,14 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
     ])('spends signed Manage spawn admission only within the credential ceiling ($credential)', async ({ presentUser, allowedSetupActions }) => {
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const f = await createSignedDiscussionHttpFixture(undefined, [], false, custodian.id, { machineReads: true,
-            ...(allowedSetupActions === undefined ? {} : { allowedActionIds: ['session.spawn_new', ...allowedSetupActions] }) });
+            ...(allowedSetupActions === undefined ? {} : { allowedActionIds: ['session.spawn_new', ...allowedSetupActions] }),
+            dispatch: async request => ({
+                kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({
+                    v: 1, actionId: request.actionId, requestId: request.envelope.requestId,
+                    execution: { ok: true, result: { type: 'success', sessionId: 'admitted-session' } },
+                }),
+            }),
+        });
         try {
             await db.machine.update({ where: { id: f.machine.id }, data: { active: true, operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
@@ -326,6 +333,26 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
                 await db.machine.update({ where: { id: f.machine.id }, data: { operationProtocolCapabilities:
                     MachineOperationProtocolCapabilitiesV1Schema.parse({ requesterExecutionIsolation: { protocolVersions: [1] },
                         externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
+                const actionId = 'session.spawn_new';
+                const headers = { authorization: `Bearer ${f.presentUserToken}` };
+                const payload = { v: 1, machineId: f.machine.id, envelope };
+                const minted = await f.app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers, payload });
+                expect(minted.statusCode).toBe(200);
+                const signedRelay = { ...payload, executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()) };
+                const relay = (request: typeof envelope) => f.app.inject({
+                    method: 'POST', url: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId, headers,
+                    payload: { ...signedRelay, envelope: request },
+                });
+                const tampered = await relay({ ...envelope, input: { ...envelope.input, directory: { kind: 'path', path: '/tampered' } } });
+                expect(tampered.statusCode).toBe(403);
+                expect(tampered.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'proof_shape' });
+                // Dispatch starts wake and delivery, so an unchanged count proves both were refused.
+                expect(f.dispatchPrincipals).toHaveLength(0);
+                const exact = await relay(envelope);
+                expect(exact.statusCode, exact.body).toBe(200);
+                expect(exact.json()).toMatchObject({ execution: { ok: true, result: { sessionId: 'admitted-session' } } });
+                expect(f.dispatchPrincipals).toHaveLength(1);
                 const principal = await verifyCurrentExternalActionPrincipal(authorization.binding);
                 if (!principal) throw new Error('Expected signed Account requester');
                 let capturedAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
@@ -359,9 +386,6 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
                 expect(capturedAuthorization?.binding.admittedMachineRole).toBe('manage');
                 expect(admittedDaemonReachable).toBe(true);
                 if (!capturedAuthorization || !admittedMachine) throw new Error('Expected outgoing signed root and Machine admission');
-                expect(await dispatch({ actionId: 'session.spawn_new', principal, executionAuthorization: capturedAuthorization, admittedMachine,
-                    envelope: { ...envelope, input: { ...envelope.input, directory: { kind: 'path', path: '/tampered' } } } }))
-                    .toMatchObject({ kind: 'placement_error', code: 'credential_scope_denied' });
                 // The admitted root delivers only to its own Machine: redirecting it to another target is refused.
                 const elsewhere = { kind: 'machine' as const, machineId: randomUUID() };
                 expect(await dispatch({ actionId: 'session.spawn_new', principal, executionAuthorization: capturedAuthorization, admittedMachine,

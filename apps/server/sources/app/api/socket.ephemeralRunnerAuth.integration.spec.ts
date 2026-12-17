@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import {
+    buildAccountStoredContentCompatibilitySocketAuthV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     encodePeerTcpTunnelBinaryFrameV2,
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
     PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT,
@@ -111,6 +113,31 @@ describe("ephemeral Runner socket admission", () => {
     afterAll(async () => {
         await harness.close();
     });
+
+    async function createOrdinaryMachine(accountId: string) {
+        const { id: signInId } = await db.accountSignIn.create({ data: { accountId, kind: "terminal" } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.create({ data: {
+            id: machineId, accountId, signInId, installationId, installationPublicKey: keys.publicKey,
+            metadata: encodePlainMachineStoredContent({ v: 1 }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        return {
+            token: await auth.createToken(accountId, undefined,
+                { kind: "terminal", authority: "account_automation", signIn: { existing: signInId } }),
+            clientType: "machine-scoped",
+            machineId,
+            installationId,
+            installationPublicKey: Buffer.from(keys.publicKey).toString("base64url"),
+            installationProof: signMachineInstallationProof({
+                payload: { version: 1, installationId, machineId, accountId },
+                privateKey: Buffer.from(keys.secretKey).toString("base64url"),
+            }),
+            ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+        };
+    }
 
     async function createFixture() {
         const account = await db.account.create({
@@ -394,10 +421,8 @@ describe("ephemeral Runner socket admission", () => {
 
     it("denies Runner-originated RPC calls before an ordinary Machine receives them", async () => {
         const fixture = await createFixture();
-        const ordinaryMachineId = `persistent-machine-${randomUUID()}`;
-        await db.machine.create({
-            data: { id: ordinaryMachineId, accountId: fixture.account.id, metadata: "{}" },
-        });
+        const ordinary = await createOrdinaryMachine(fixture.account.id);
+        const ordinaryMachineId = ordinary.machineId;
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: "127.0.0.1" });
@@ -411,11 +436,7 @@ describe("ephemeral Runner socket admission", () => {
                 transports: ["websocket"],
                 reconnection: false,
                 autoConnect: false,
-                auth: {
-                    token: fixture.accountToken,
-                    clientType: "machine-scoped",
-                    machineId: ordinaryMachineId,
-                },
+                auth: ordinary,
             });
             const runner = ioClient(origin, {
                 path: "/v1/updates",
@@ -962,10 +983,8 @@ describe("ephemeral Runner socket admission", () => {
 
     it("keeps the temporary Runner Machine out of broad Machine activity fanout", async () => {
         const fixture = await createFixture();
-        const persistentMachineId = `persistent-machine-${randomUUID()}`;
-        await db.machine.create({
-            data: { id: persistentMachineId, accountId: fixture.account.id, metadata: "{}" },
-        });
+        const { token: persistentToken, ...persistentAuth } = await createOrdinaryMachine(fixture.account.id);
+        const persistentMachineId = persistentAuth.machineId;
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: "127.0.0.1" });
@@ -1009,10 +1028,7 @@ describe("ephemeral Runner socket admission", () => {
 
             // The ordinary persistent daemon keeps its broad activity contract, so an
             // absent Runner event proves the exclusion rather than a silent harness.
-            const persistentMachine = createSocket(
-                { clientType: "machine-scoped", machineId: persistentMachineId },
-                fixture.accountToken,
-            );
+            const persistentMachine = createSocket(persistentAuth, persistentToken);
             sockets.push(persistentMachine);
             await expect(waitForConnection(persistentMachine)).resolves.toBe("connected");
             const deadline = Date.now() + 5_000;
