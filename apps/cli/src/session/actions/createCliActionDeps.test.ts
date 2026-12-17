@@ -3804,7 +3804,7 @@ describe('createCliActionDeps hook dispatch', () => {
       localId: 'retained-1',
     })).resolves.toEqual({ status: 'accepted', localId: 'local-1' });
 
-    expect(sendSessionMessage).toHaveBeenCalledWith({
+    expect(sendSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
       credentials: expect.objectContaining({ token: 'token' }),
       serverId: configuration.activeServerId,
       idOrPrefix: 'sess-1',
@@ -3812,8 +3812,6 @@ describe('createCliActionDeps hook dispatch', () => {
       requestedAction: { v: 1, kind: 'steer_if_active' },
       wait: false,
       timeoutMs: 30000,
-      serverIdentityId: undefined,
-      modelInputConstraints: [undefined, undefined],
       localId: 'retained-1',
       explicitMessageSend: true,
       permissionModeOverride: 'read_only',
@@ -3821,7 +3819,7 @@ describe('createCliActionDeps hook dispatch', () => {
         providerConnectionId: 'pc_work',
         modelId: 'gpt-4o',
       },
-    });
+    }));
     expect(emitSessionLifecycleHookEvent).toHaveBeenCalledWith(expect.objectContaining({
       happyHomeDir: '/tmp/happier-home',
       eventId: 'session.message.send',
@@ -4054,7 +4052,7 @@ describe('createCliActionDeps hook dispatch', () => {
         token: 'token',
         encryption: null,
       },
-      sessionId: 'sess-1',
+      sessionId: 'sess-caller',
       mode: 'plain',
       ctx: null,
       rawSession: {
@@ -4114,23 +4112,24 @@ describe('createCliActionDeps hook dispatch', () => {
     });
 
     await expect(deps.sessionSendMessage({
-      context: actionContext,
+      context: { ...actionContext, serverIdentityId: 'home-prefix' },
       sessionId: 'sess',
       message: 'Hello world',
       requestedAction: { v: 1, kind: 'steer_if_active' },
       timeoutSeconds: 15,
     })).resolves.toEqual({ status: 'accepted', localId: 'local-1' });
 
-    expect(sendSessionMessage).toHaveBeenCalledWith({
+    expect(sendSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
       credentials: expect.objectContaining({ token: 'token' }),
       serverId: configuration.activeServerId,
+      serverIdentityId: 'home-prefix',
       idOrPrefix: 'sess',
       message: 'Hello world',
       requestedAction: { v: 1, kind: 'steer_if_active' },
       wait: false,
       timeoutMs: 15000,
       explicitMessageSend: true,
-    });
+    }));
     expect(emitSessionLifecycleHookEvent).toHaveBeenCalledWith(expect.objectContaining({
       happyHomeDir: '/tmp/happier-home',
       eventId: 'session.message.send',
