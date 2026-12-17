@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS } from '../permission/pushNotificationAccess';
@@ -28,6 +29,16 @@ function createTaskManager(defined = new Set<string>()) {
 }
 
 describe('session_changed background wake consumer', () => {
+    const capturePath = process.env.HAPPIER_TEST_FINISHED_WAKE_CAPTURE;
+    if (capturePath) {
+        it('preserves the emitted Finished occurrence through both mobile task ingress envelopes', () => {
+            const emitted: unknown = JSON.parse(readFileSync(capturePath, 'utf8'));
+            expect(emitted).toHaveProperty('finished.occurrence');
+            expect(readSessionChangedBackgroundWakePayload({ data: emitted })).toEqual(emitted);
+            expect(readSessionChangedBackgroundWakePayload({ data: { dataString: JSON.stringify(emitted) } })).toEqual(emitted);
+        });
+    }
+
     it('reads the wake out of the Expo and Android data-message envelopes', () => {
         const wake = { type: 'session_changed', serverId: 'srv_a', sessionId: 'session-1' };
         expect(readSessionChangedBackgroundWakePayload(wake)).toEqual(wake);

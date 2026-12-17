@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -241,7 +242,10 @@ describe("Home remote alert submission (SQLite)", () => {
         }
     });
 
-    it('pushes the recipient’s exact Finished occurrence after an assigned report settles, without device enrollment', async () => {
+    it.each([
+        { device: 'without a registered device', registered: false },
+        { device: 'with a registered device and no published alert policy', registered: true },
+    ])('publishes the recipient’s exact settled Finished occurrence $device', async ({ registered }) => {
         const { owner, follower, session } = await fixture('important');
         await db.accountSessionFollow.delete({ where: { accountId_sessionId: { accountId: follower.id, sessionId: session.id } } });
         const stamp = BigInt(Date.now());
@@ -266,6 +270,8 @@ describe("Home remote alert submission (SQLite)", () => {
             expect(realtime).not.toHaveBeenCalled();
             await db.sessionFollowEdge.update({ where: { managerSourceSessionId: worker.id },
                 data: { deliveredTurnId: 'worker-turn', deliveredTurnStatus: 'completed' } });
+            const token = `ExponentPushToken[${owner.id}]`;
+            if (registered) await db.accountPushToken.create({ data: { accountId: owner.id, token } });
             await ready(2, 'settled');
             const occurrences = () => realtime.mock.calls.map(([event]) => event)
                 .filter(event => event.payload.type === 'session-personal-event' && event.payload.event === 'ready');
@@ -273,6 +279,19 @@ describe("Home remote alert submission (SQLite)", () => {
                 userId: owner.id, payload: { type: 'session-personal-event', sessionId: session.id, event: 'ready',
                     eventId: '2', occurrence: { messageSeq: 2, localId: 'settled' } },
             })]));
+            if (registered) {
+                await vi.waitFor(() => expect(submittedWakePayloads()).toHaveLength(1));
+                const [wake] = submittedWakePayloads();
+                expect(wake).toMatchObject({
+                    to: token, _contentAvailable: true,
+                    data: { type: 'session_changed', serverId: 'srv_home_a', sessionId: session.id,
+                        finished: { accountId: owner.id, occurrence: { messageSeq: 2, localId: 'settled' } } },
+                });
+                expect(submittedAlertPayloads()).toEqual([]);
+                // Forward only the data bag from the intercepted Expo send.
+                const capturePath = process.env.HAPPIER_TEST_FINISHED_WAKE_CAPTURE;
+                if (capturePath) writeFileSync(capturePath, JSON.stringify(wake?.data));
+            }
         } finally {
             realtime.mockRestore();
         }

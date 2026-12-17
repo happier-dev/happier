@@ -702,17 +702,42 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
 });
 
 test('Android admits exactly the Protocol content-free wake and never an alert as one', async (t) => {
+  const capturePath = process.env.HAPPIER_TEST_FINISHED_WAKE_CAPTURE;
   const toolchain = discoverKotlinToolchain();
   if (!toolchain) {
+    assert.ok(!capturePath, 'the composed Finished wake check requires the Kotlin toolchain');
     t.skip('local Kotlin toolchain (Gradle distribution) unavailable; the behavioral native admission gate needs it');
     return;
   }
 
-  // The canonical Protocol owner decides every expectation; this test restates
-  // none of the wake's admission rules.
-  const expected = new Map(wakeScenarios.map((scenario) => [
+  const scenarios = [...wakeScenarios];
+  if (capturePath) {
+    const emitted = JSON.parse(readFileSync(capturePath, 'utf8'));
+    assert.ok(parseSessionChangedWakeV1(emitted)?.finished, 'Home must emit a Finished wake');
+    scenarios.push(
+      { id: 'wake_finished_from_home', payload: emitted },
+      { id: 'wake_finished_integral_decimal', payload: emitted,
+        wire: JSON.stringify(emitted).replace(/("messageSeq":)([0-9]+)/u, '$1$2.0') },
+      { id: 'wake_finished_nonempty_untrimmed_ids', payload: { ...emitted, finished: {
+        accountId: ' ', occurrence: { ...emitted.finished.occurrence, localId: ' ' },
+      } } },
+      { id: 'wake_finished_unsafe_sequence', payload: { ...emitted, finished: {
+        ...emitted.finished, occurrence: { messageSeq: Number.MAX_SAFE_INTEGER + 1 },
+      } } },
+      { id: 'wake_finished_fractional_sequence', payload: { ...emitted, finished: {
+        ...emitted.finished, occurrence: { messageSeq: 1.5 },
+      } } },
+      { id: 'wake_finished_null', payload: { ...emitted, finished: null } },
+      { id: 'wake_finished_extra_field', payload: { ...emitted, finished: { ...emitted.finished, title: 'unexpected' } } },
+      { id: 'wake_finished_invalid_sequence', payload: { ...emitted, finished: {
+        ...emitted.finished, occurrence: { ...emitted.finished.occurrence, messageSeq: 0 },
+      } } },
+    );
+  }
+  // The canonical Protocol owner decides every expectation.
+  const expected = new Map(scenarios.map((scenario) => [
     scenario.id,
-    parseSessionChangedWakeV1(scenario.payload),
+    parseSessionChangedWakeV1(scenario.wire ? JSON.parse(scenario.wire) : scenario.payload),
   ]));
   assert.ok([...expected.values()].some((wake) => wake), 'Protocol must admit at least one wake under test');
   assert.ok([...expected.values()].some((wake) => !wake), 'Protocol must reject at least one payload under test');
@@ -742,7 +767,7 @@ test('Android admits exactly the Protocol content-free wake and never an alert a
     );
 
     const scenarioInput = {};
-    for (const scenario of wakeScenarios) scenarioInput[scenario.id] = JSON.stringify(scenario.payload);
+    for (const scenario of scenarios) scenarioInput[scenario.id] = scenario.wire ?? JSON.stringify(scenario.payload);
     stdout = execFileSync(
       'java',
       [
@@ -762,7 +787,7 @@ test('Android admits exactly the Protocol content-free wake and never an alert a
     }),
   );
 
-  for (const scenario of wakeScenarios) {
+  for (const scenario of scenarios) {
     const row = observed.get(scenario.id);
     assert.ok(row, `missing probe result for ${scenario.id}`);
     const canonical = expected.get(scenario.id);
