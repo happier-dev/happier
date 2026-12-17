@@ -1453,18 +1453,6 @@ describe('approval field presentation', () => {
     expect(describeApprovalActionFields({ actionId: 'prompt_doc.create', actionArgs: { title: 'Missing content' } }).unrepresentable)
       .toMatchObject({ path: 'markdown', reason: 'missing_required_context' });
   });
-  it('makes update-clear visible while leaving ordinary Markdown review verbatim', () => {
-    for (const markdown of ['', ' \n ']) {
-      const cleared = describeApprovalActionFields({ actionId: 'prompt_doc.update', actionArgs: { artifactId: 'document', title: 'Document', markdown } });
-      expect(cleared.unrepresentable).toBeNull();
-      expect(cleared.rows).toContainEqual(expect.objectContaining({ path: 'markdown', value: JSON.stringify(markdown) }));
-    }
-    const markdown = '# Reviewed content';
-    for (const actionId of ['prompt_doc.create', 'prompt_doc.update']) {
-      const ordinary = describeApprovalActionFields({ actionId, actionArgs: { artifactId: 'document', title: 'Document', markdown } });
-      expect(ordinary.rows).toContainEqual(expect.objectContaining({ path: 'markdown', value: markdown }));
-    }
-  });
   it.each([undefined, null])('keeps absent or undeclared-null required context (%j) unavailable', markdown => {
     expect(describeApprovalActionFields({ actionId: 'prompt_doc.create', actionArgs: { title: 'Document', markdown } }).unrepresentable)
       .toMatchObject({ path: 'markdown', reason: 'missing_required_context' });

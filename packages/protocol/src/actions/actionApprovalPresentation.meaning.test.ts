@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeApprovalActionFields, type ApprovalActionFieldRow } from './actionApprovalPresentation.js';
+import { describeApprovalActionFields, describeApprovalRequestFields, type ApprovalActionFieldRow } from './actionApprovalPresentation.js';
 import { getActionSpec } from './actionSpecs.js';
 
 function visible(rows: readonly ApprovalActionFieldRow[]) {
@@ -8,6 +8,24 @@ function visible(rows: readonly ApprovalActionFieldRow[]) {
 }
 
 describe('Action arguments read by meaning', () => {
+  it('makes update-clear visible while leaving ordinary Markdown review verbatim', () => {
+    for (const markdown of ['', ' \n ']) {
+      const cleared = describeApprovalActionFields({ actionId: 'prompt_doc.update', actionArgs: { artifactId: 'document', title: 'Document', markdown } });
+      expect(cleared.unrepresentable).toBeNull();
+      expect(cleared.rows).toContainEqual(expect.objectContaining({ path: 'title', value: 'Document' }));
+      expect(cleared.rows).toContainEqual(expect.objectContaining({ path: 'markdown', value: JSON.stringify(markdown) }));
+    }
+    // Once settled, the receipt still names its document without keeping the private edit.
+    const settled = describeApprovalRequestFields({ actionId: 'prompt_doc.update', actionArgs: { artifactId: 'document' }, status: 'executed' });
+    expect(settled.rows).toContainEqual(expect.objectContaining({ path: 'artifactId', value: 'document' }));
+    const markdown = '# Reviewed content';
+    for (const actionId of ['prompt_doc.create', 'prompt_doc.update']) {
+      const ordinary = describeApprovalActionFields({ actionId, actionArgs: { artifactId: 'document', title: 'Document', markdown } });
+      expect(ordinary.rows).toContainEqual(expect.objectContaining({ path: 'title', value: 'Document' }));
+      expect(ordinary.rows).toContainEqual(expect.objectContaining({ path: 'markdown', value: markdown }));
+    }
+  });
+
   it('reads replacement, added and removed tag lists through the same tag reference owner', () => {
     for (const key of ['tagIds', 'addTagIds', 'removeTagIds']) {
       const { rows } = describeApprovalActionFields({ actionId: 'session.tags.set',

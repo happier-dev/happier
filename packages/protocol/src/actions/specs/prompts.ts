@@ -259,6 +259,10 @@ function createPromptLibraryActionSpecs() {
       const projection = PromptDocUpdateInputProjectionSchema.safeParse(input);
       return projection.success ? projection.data : null;
     },
+    // Reviewers see the exact edit. Observations and settled receipts keep only the document ID.
+    approvalPresentation: { summary: () => null,
+      inputSchema: lazyZodSchema(() => z.partial(z.strictObject(PromptDocUpdateInputSchema.shape), { title: true, markdown: true })),
+      projectInput: (input: unknown) => PromptDocUpdateInputSchema.parse(input) },
     inputHints: {
       title: 'Update prompt document',
       fields: [
