@@ -976,7 +976,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
 
     mockPost.mockImplementation(async (_url: string, body: any) => {
       expect(body.metadataLayoutVersion).toBe(1);
-      const resourceKey = await openResourceDataKey({ credentials: credential, mode: 'e2ee', dataEncryptionKey: body.dataEncryptionKey });
+      const resourceKey = await openResourceDataKey({ credentials: credential, mode: 'e2ee', purpose: 'session', dataEncryptionKey: body.dataEncryptionKey });
       if (resourceKey.mode !== 'e2ee') throw new Error('Expected the submitted Session recipient key envelope to open');
       const sharedMetadata = decrypt(
         resourceKey.dataKey,

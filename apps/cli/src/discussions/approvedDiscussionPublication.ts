@@ -296,7 +296,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const key = body.anchor?.kind === 'task' && isInternalTaskReferenceV1(body.anchor.entry)
         ? await openCliDiscussionCreationKey({ ...params, request: body })
         : await openResourceDataKey({ credentials: params.credentials, dataEncryptionKey: body.dataEncryptionKey ?? null,
-          mode: (await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
+          purpose: 'discussion', mode: (await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
             serverBaseUrl: params.serverUrl, allowCredentialRecovery: false, signal: params.signal })).mode });
       const title = DiscussionTitleV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.titleContent }));
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.firstMessage.content }));

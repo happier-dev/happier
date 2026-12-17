@@ -663,7 +663,7 @@ it.each([
         ] : [{ ...request, request: { ...request.request, localId: 'second-unapproved-wire-key' } }];
         const message = 'operation' in request ? request.request.firstMessage : request.request;
         const requestKey = 'operation' in request
-          ? await openResourceDataKey({ credentials, mode, dataEncryptionKey: request.request.dataEncryptionKey ?? null }) : key;
+          ? await openResourceDataKey({ credentials, mode, purpose: 'discussion', dataEncryptionKey: request.request.dataEncryptionKey ?? null }) : key;
         const requestCrypto = requestKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
           : { mode: 'e2ee' as const, ctx: { encryptionKey: requestKey.dataKey, encryptionVariant: 'dataKey' as const } };
         const opened = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...requestCrypto, content: message.content }));
@@ -1061,7 +1061,7 @@ it.each([
         expect.objectContaining({ ok: false, error: 'discussion_post_denied' })]);
       const created = DiscussionAgentCreateRequestV1Schema.parse(publications.at(-1));
       expect(created.request.creationLocalId).not.toBe(created.request.firstMessage.localId);
-      const createdKey = await openResourceDataKey({ credentials, mode, dataEncryptionKey: created.request.dataEncryptionKey ?? null });
+      const createdKey = await openResourceDataKey({ credentials, mode, purpose: 'discussion', dataEncryptionKey: created.request.dataEncryptionKey ?? null });
       const createdCrypto = createdKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
         : { mode: 'e2ee' as const, ctx: { encryptionKey: createdKey.dataKey, encryptionVariant: 'dataKey' as const } };
       expect(openSessionStoredContent({ ...createdCrypto, content: created.request.firstMessage.content })).toEqual(content);
@@ -1102,7 +1102,7 @@ it.each([
       expect(await producer({ actionId: 'discussion.create', input: expectedCreate, context: opinionPublicationContext }))
         .toMatchObject({ ok: false, errorCode: 'discussion_post_denied' });
       const wireCreate = DiscussionAgentCreateRequestV1Schema.parse(capturedPublication);
-      const opinionKey = await openResourceDataKey({ credentials, mode, dataEncryptionKey: wireCreate.request.dataEncryptionKey ?? null });
+      const opinionKey = await openResourceDataKey({ credentials, mode, purpose: 'discussion', dataEncryptionKey: wireCreate.request.dataEncryptionKey ?? null });
       const opinionCrypto = opinionKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
         : { mode: 'e2ee' as const, ctx: { encryptionKey: opinionKey.dataKey, encryptionVariant: 'dataKey' as const } };
       const verifyOpinion = (publication: typeof wireCreate) => readApprovedDiscussionPublication({
@@ -1150,7 +1150,7 @@ it.each([
         const published = publications.at(-1)!;
         const message = 'operation' in published ? published.request.firstMessage : published.request;
         const publishedKey = 'operation' in published
-          ? await openResourceDataKey({ credentials, mode, dataEncryptionKey: published.request.dataEncryptionKey ?? null }) : key;
+          ? await openResourceDataKey({ credentials, mode, purpose: 'discussion', dataEncryptionKey: published.request.dataEncryptionKey ?? null }) : key;
         const publishedCrypto = publishedKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
           : { mode: 'e2ee' as const, ctx: { encryptionKey: publishedKey.dataKey, encryptionVariant: 'dataKey' as const } };
         expect(openSessionStoredContent({ ...publishedCrypto, content: message.content })).toMatchObject({

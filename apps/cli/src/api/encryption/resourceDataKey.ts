@@ -246,7 +246,7 @@ export async function openResourceDataKey(params: Readonly<{
   credentials: ContentEncryption;
   mode: 'plain' | 'e2ee';
   dataEncryptionKey: string | null;
-  purpose?: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  purpose: ResourceSelfPurpose;
   history?: ResourceDataKeyHistory;
 }>): Promise<ResourceDataKey> {
   if (params.mode === 'plain') {
@@ -260,7 +260,7 @@ export async function openResourceDataKey(params: Readonly<{
   });
   if (dataKey) return { mode: 'e2ee', dataKey, dataEncryptionKey: params.dataEncryptionKey };
   const { credentials, dataEncryptionKey, purpose, history } = params;
-  const historical = history && purpose
+  const historical = history
     ? await openPredecessorResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose, history }) : null;
   if (!historical) throw new ResourceDataKeyUnavailableError();
   return { mode: 'e2ee', dataKey: historical, dataEncryptionKey, historical: true };

@@ -1,9 +1,17 @@
 import { createServer } from 'node:http';
 import { expect, it, onTestFinished } from 'vitest';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { StoredCredentials } from '@/persistence';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createDiscussionActionDeps } from './discussionActionDeps';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
-import { DiscussionReplyInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readApprovedDiscussionPublication } from './approvedDiscussionPublication';
 
@@ -62,4 +70,82 @@ it('admits an authenticated Workflow starter for an approved Session Discussion 
   expect(contacts).toContain('/v1/discussions/discussion');
   expect(admitted).toMatchObject({ serverIdentityId, draftReview: { artifactId, decidingAccountId: accountId }, terminalReturn: true });
   expect(await verify('account_automation')).toBeNull();
+});
+
+it('replays an approved Discussion creation with the current Account recipient key', async () => {
+  const accountId = 'synthetic-owner';
+  const serverId = 'synthetic-profile';
+  const serverIdentityId = 'srv_synthetic_discussion';
+  const sessionId = 'cmv3discussionparticipant';
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+  const credentials: StoredCredentials = { token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
+  const currentness = await createAccountSealCurrentnessFixture(credentials, serverIdentityId);
+  const sessionInputSource = { sourceSessionId: sessionId, sourceTurnId: 'original-turn', sourceInputId: 'original-input', via: 'action' as const };
+  const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+  const actionArgs = DiscussionCreateInputV1Schema.parse({ title: 'Synthetic Discussion', creationLocalId: 'create',
+    firstMessage: { localId: 'first-message', content: { v: 1, parts: [{ t: 'text', text: 'Approved first message' }] } } });
+  const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+    createdBy: { surface: 'agent', sessionId }, actionId: 'discussion.create', actionArgs, summary: 'Create a synthetic Discussion',
+    decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 }, executionOriginV1: {
+      v: 1, authority: 'account_automation', surface: 'agent', caller, serverId, serverIdentityId, accountId, sessionId,
+      machineId: 'synthetic-machine', actionId: 'discussion.create', requestId: 'approved-create', sessionInputSource,
+    } });
+  const artifacts = new Map<string, { id: string } & Record<string, unknown>>();
+  const home = createServer(async (req, res) => {
+    const path = req.url?.split('?')[0] ?? '';
+    res.setHeader('content-type', 'application/json');
+    res.setHeader('connection', 'close');
+    const reply = (value: unknown, status = 200) => { res.statusCode = status; res.end(JSON.stringify(value)); };
+    if (path === '/v1/account/encryption') return reply({ mode: 'e2ee', updatedAt: 1 });
+    if (path === '/v1/account/encryption/currentness') return reply(currentness);
+    if (path === '/v1/features') return reply({ features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId } } });
+    if (path === '/v1/discussions' && req.method === 'GET') return reply({ discussions: [], nextCursor: null });
+    if (path === '/v1/artifacts/read' && req.method === 'POST') {
+      let serialized = '';
+      for await (const chunk of req) serialized += String(chunk);
+      const result = artifactReadResponse(JSON.parse(serialized), id => artifacts.get(id) ?? null);
+      return reply(result.data, result.status);
+    }
+    if (path === '/v1/artifacts' && req.method === 'POST') {
+      let serialized = '';
+      for await (const chunk of req) serialized += String(chunk);
+      const { idScope: _idScope, ...body } = JSON.parse(serialized) as Record<string, unknown>;
+      if (typeof body.id !== 'string') return reply({ error: 'invalid_request' }, 400);
+      const row = { ...body, id: body.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      artifacts.set(body.id, row);
+      return reply(row);
+    }
+    if (req.method === 'GET' && path.startsWith('/v1/artifacts/')) {
+      const row = artifacts.get(path.slice('/v1/artifacts/'.length));
+      if (row) return reply(row);
+    }
+    return reply({ error: 'not_found' }, 404);
+  });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve())));
+  const address = home.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
+  const serverUrl = `http://127.0.0.1:${address.port}`;
+  const approvals = createCliApprovalsArtifactStore({ credentials, serverId, serverIdentityId, serverHttpBaseUrl: serverUrl });
+  const artifactId = await runWithServerHttpBaseUrl(serverUrl, async () => {
+    const created = await approvals.approvalsCreate({ request, serverId });
+    expect(await approvals.approvalsGet({ artifactId: created.artifactId, serverId })).toMatchObject({ status: 'executing' });
+    return created.artifactId;
+  });
+
+  let captured: unknown;
+  const producer = createDiscussionActionDeps({ credentials, serverId, serverIdentityId, serverHttpBaseUrl: serverUrl,
+    postAgentMessage: async publication => { captured = publication; return { v: 1, ok: false, error: 'discussion_post_denied' }; },
+  }).discussionAction!;
+  expect(await producer({ actionId: 'discussion.create', input: actionArgs, context: { serverId, surface: 'agent',
+    authority: 'present_user', defaultSessionId: sessionId, actionCaller: caller, approvedActionReplay: { artifactId },
+  } })).toMatchObject({ ok: false, errorCode: 'discussion_post_denied' });
+  const publication = DiscussionAgentCreateRequestV1Schema.parse(captured);
+  const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(publication.request.dataEncryptionKey ?? '');
+  expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+
+  await expect(readApprovedDiscussionPublication({ artifactId, request: publication, credentials, sessionId, serverId, serverUrl,
+    callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverIdentityId === serverIdentityId,
+  })).resolves.toMatchObject({ serverIdentityId, sourceSession: sessionInputSource, toolCallId: 'approved-create' });
 });

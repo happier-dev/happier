@@ -41,14 +41,14 @@ describe('resource data key envelopes', () => {
     });
     const second = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
     expect(first.dataKey).not.toEqual(second.dataKey);
-    await expect(openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: first.dataEncryptionKey }))
+    await expect(openResourceDataKey({ credentials, mode: 'e2ee', purpose: 'session', dataEncryptionKey: first.dataEncryptionKey }))
       .resolves.toEqual(first);
     await expect(openResourceDataKey({
       credentials: { encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } },
-      mode: 'e2ee', dataEncryptionKey: first.dataEncryptionKey,
+      mode: 'e2ee', purpose: 'session', dataEncryptionKey: first.dataEncryptionKey,
     })).rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
     await expect(openResourceDataKey({
-      credentials: { encryption: null }, mode: 'e2ee', dataEncryptionKey: first.dataEncryptionKey,
+      credentials: { encryption: null }, mode: 'e2ee', purpose: 'session', dataEncryptionKey: first.dataEncryptionKey,
     })).rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
   });
 
@@ -56,11 +56,11 @@ describe('resource data key envelopes', () => {
     const keyless = { token: 'plain', encryption: null };
     const plain = { mode: 'plain', dataKey: null, dataEncryptionKey: null };
     await expect(createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: keyless, mode: 'plain' })).resolves.toEqual(plain);
-    await expect(openResourceDataKey({ credentials: keyless, mode: 'plain', dataEncryptionKey: null }))
+    await expect(openResourceDataKey({ credentials: keyless, mode: 'plain', purpose: 'session', dataEncryptionKey: null }))
       .resolves.toEqual(plain);
-    await expect(openResourceDataKey({ credentials, mode: 'plain', dataEncryptionKey: 'not-plain' }))
+    await expect(openResourceDataKey({ credentials, mode: 'plain', purpose: 'session', dataEncryptionKey: 'not-plain' }))
       .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
-    await expect(openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: null }))
+    await expect(openResourceDataKey({ credentials, mode: 'e2ee', purpose: 'session', dataEncryptionKey: null }))
       .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
   });
 
