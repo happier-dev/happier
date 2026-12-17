@@ -842,6 +842,9 @@ function exactCommandPolicy(args, options) {
   const facts = normalizeCommandArguments(args, options.cwd, options.repoRoot);
   const policy = initialCommandPolicy(facts);
   applyComponentRules(facts, policy, options.repoRoot);
+  // runAdmittedPhase prepares Vitest as a source test even when the sparse
+  // submitter lacks the config that ordinary placement would inspect.
+  if (policy.workerTool === 'vitest') policy.kind = 'source-test';
   const compilerClass = policy.kind === 'typecheck' || policy.heavyClass === 'package-dist' ? policy.heavyClass : undefined;
   return { facts, policy, compilerClass };
 }

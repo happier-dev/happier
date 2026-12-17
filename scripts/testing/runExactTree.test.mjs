@@ -520,13 +520,20 @@ test('exact placement adds declared tools for opaque commands without replacing 
   assert.throws(() => input('--required-tools=docker,/bin/go', '--', ...command), { code: 'HSTACK_COMMAND_REQUIREMENTS_INVALID' });
 });
 
-test('reserves Go only for the effective core-slow config on the composed Vitest route', t => {
+test('reserves host helpers when the effective core Vitest command launches the CLI from source', t => {
   const component = 'packages/tests';
   const { repo, baseTree } = fixture(t, { component });
   const input = args => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, '--', ...args]);
-  const runner = ['env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1', 'node', 'scripts/run-vitest-with-heartbeat.mjs'];
-  assert.equal(input([...runner, '--config', 'vitest.core.slow.config.ts']).requiredTools, 'go');
-  assert.equal(input([...runner, '--config', 'vitest.core.slow.config.ts', '--config=vitest.core.config.ts']).requiredTools, undefined);
+  const runner = ['node', 'scripts/run-vitest-with-heartbeat.mjs'];
+  const source = ['env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1'];
+  const host = { requiredTools: 'go', preparationScope: 'host-native' };
+  assert.deepEqual(pickPreparation(input([...runner, '--config', 'vitest.core.slow.config.ts'])), host);
+  assert.deepEqual(pickPreparation(input([...runner, '--config', 'vitest.core.slow.config.ts', '--config=vitest.core.config.ts'])), {});
+  assert.deepEqual(pickPreparation(input([...source, ...runner, '--config=vitest.core.config.ts'])), host);
+  assert.deepEqual(pickPreparation(input([...source, 'HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD=1',
+    'pnpm', 'exec', 'vitest', 'run', '--config=vitest.core.fast.config.ts'])), host);
+  assert.deepEqual(pickPreparation(input(['env', 'HAPPY_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=0',
+    ...runner, '--config=vitest.core.slow.config.ts'])), {});
   assert.equal(input(['node', 'some-other-script.mjs', '--config=vitest.core.slow.config.ts']).requiredTools, undefined);
 });
 
