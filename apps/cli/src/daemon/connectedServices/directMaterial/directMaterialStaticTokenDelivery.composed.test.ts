@@ -342,6 +342,79 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
           }
         }
 
+        // A second daemon on the same custodian Account without this plugin loaded
+        // (or during registry invalidation) MUST NOT withdraw the already-published
+        // Direct material when it wakes on account-changes or registry-invalidated.
+        const emptyRegistry = {
+          connectedAccountContributions: createConnectedAccountContributionRegistry({
+            descriptors: [],
+            activateOnDemand: async () => { throw new Error('Direct export does not activate a plugin runtime'); },
+            readRegistrations: () => [],
+            readPluginOccurrenceId: () => `${service.pluginId}:absent`,
+            readPluginSourceCustody: () => ({
+              kind: 'bundled_first_party',
+              packagedRuntime: { kind: 'source_declaration', packageName: `@happier-dev/${vendor}` },
+            }),
+            isPluginOccurrenceCurrent: () => false,
+          }),
+        };
+        const secondaryEstablished = createConnectedAccountEstablishedRuntimeOwner({
+          reloadController: {
+            acquireRuntimeRegistry: async () => ({ registry: emptyRegistry, release: async () => {} }),
+            isRuntimeRegistryCurrent: captured => captured === emptyRegistry,
+          },
+          readScope: createEstablishedAccountReadScope({}),
+          getAccountEncryptionMode: async () => 'plain',
+          readCredential: async () => {
+            const response = await fetch(`${serverUrl}/v4/connect/qualified/credential?ref=${encodeURIComponent(JSON.stringify(account))}`, { headers: custodianHeaders });
+            const body = await response.json();
+            expect(response.status, JSON.stringify(body)).toBe(200);
+            return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(body);
+          },
+          readConfiguration: async () => {
+            const target = { kind: 'account', ref: account };
+            const response = await fetch(`${serverUrl}/v4/connect/qualified/configuration?target=${encodeURIComponent(JSON.stringify(target))}`, { headers: custodianHeaders });
+            if (response.status === 404) return null;
+            const body = await response.json();
+            expect(response.status, JSON.stringify(body)).toBe(200);
+            return QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse(body);
+          },
+          configuration: { read: async () => null, secrets: { admit: async () => {}, has: async () => false, read: async () => null } },
+          openContent: ({ kind, envelope }) => openQualifiedConnectedAccountContentEnvelope({
+            kind, envelope, accountMode: 'plain',
+          }),
+          sealCredentialContent: (_mode, payload) => sealQualifiedConnectedAccountContentEnvelope({
+            kind: 'credential', accountMode: 'plain', payload, randomBytes,
+          }),
+        });
+        const secondaryReconciler = createDaemonTeamCredentialDirectMaterialReconciler({
+          token: 'custodian',
+          accountId: custodian!.id,
+          homeDomainAction,
+          establishedRuntimeOwner: secondaryEstablished,
+          listAccounts: async (requestedService) => {
+            const response = await fetch(
+              `${serverUrl}/v4/connect/qualified/accounts?service=${encodeURIComponent(JSON.stringify(requestedService))}`,
+              { headers: custodianHeaders },
+            );
+            const body = await response.json();
+            expect(response.status, JSON.stringify(body)).toBe(200);
+            return QualifiedConnectedAccountListResponseV4Schema.parse(body);
+          },
+          readGroup: async () => null,
+          resolveProviderSource: async () => null,
+          serverUrl,
+        });
+        const secondaryPass = TeamCredentialDirectMaterialReconcileOutputV1Schema.parse(await secondaryReconciler.reconcile('account-changes'));
+        expect(secondaryPass.failures).toEqual([expect.objectContaining({ reason: 'source_unavailable' })]);
+        expect(await readPreparation()).toEqual({ status: 'ready', reason: null, counts: { pending: 0 } });
+        for (const recipientToken of recipientTokens) {
+          const read = await readRecipientCatalogEntry(recipientToken);
+          expect(read.readiness).toEqual({ kind: 'available' });
+          expect(read.directMaterialState).toBe('current');
+          expect(read.connectedServiceSelections).toHaveLength(1);
+        }
+
         // Recipient 1 opens the delivered Direct material through the real requester client.
         const session = await db.session.create({ data: {
           accountId: recipientOne!.id, tag: `direct-${vendor}-${crypto.randomUUID()}`, metadata: '{}', encryptionMode: 'plain',

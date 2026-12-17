@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { TeamCredentialDirectMaterialPreparationResponseV1, TeamCredentialDirectMaterialUpsertRequestV1, TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
@@ -29,6 +30,34 @@ export type TeamCredentialDirectMaterialReconcileResult =
       reason: ReconcileFailure;
       prepared: number;
     }>;
+
+const NON_AUTHORITATIVE_MATERIAL_ERROR_CODES = new Set<string>([
+  'connected_account_runtime_not_current',
+  'account_encryption_mode_unavailable',
+  'credential_snapshot_revision_mismatch',
+  'credential_content_unavailable',
+  'configuration_content_unavailable',
+]);
+
+/**
+ * Machine-local inability to read a connected-account source (missing/reloading
+ * plugin on a secondary custodian daemon, unknown local encryption mode, local
+ * decryption failure, concurrent read race, or transient transport/5xx error)
+ * does not prove the shared credential was revoked and must not withdraw an
+ * existing Home publication.
+ */
+function shouldWithdrawOnSourceResolutionError(error: unknown): boolean {
+  if (error instanceof QualifiedConnectedAccountMaterialError) {
+    return !NON_AUTHORITATIVE_MATERIAL_ERROR_CODES.has(error.code);
+  }
+  if (axios.isAxiosError(error)) {
+    const status = error.response?.status;
+    if (status === undefined || status === 408 || status === 429 || status >= 500) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Reconstructs the derived recipient projection from the Home's current
@@ -99,7 +128,9 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         });
       } catch (error) {
         if (input.signal?.aborted) return { ok: false, reason: 'cancelled', prepared };
-        await withdrawPublication();
+        if (shouldWithdrawOnSourceResolutionError(error)) {
+          await withdrawPublication();
+        }
         const providerError = ProviderErrorV1Schema.safeParse(error);
         const reason = error instanceof QualifiedConnectedAccountMaterialError && error.code === 'access_only_expiry_unavailable'
           ? error.code

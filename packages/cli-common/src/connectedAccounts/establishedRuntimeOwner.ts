@@ -612,7 +612,10 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       const selectedMode = contribution?.descriptor.authentication.modes.find((candidate) => candidate.id === authenticationModeId);
       if (!contribution || !selectedMode || !contribution.isCurrent()
         || !params.reloadController.isRuntimeRegistryCurrent(registryLease.registry)) {
-        throw new Error('Connected-account contribution contract is unavailable');
+        throw new QualifiedConnectedAccountMaterialError(
+          'connected_account_runtime_not_current',
+          'Connected-account contribution contract is unavailable',
+        );
       }
       contributionContractVersion = connectedAccountContributionContractVersion(contribution);
       contributionOccurrenceId = contribution.occurrenceId;
@@ -722,7 +725,10 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       || current.credential.authenticationModeId
         !== snapshots.credential.authenticationModeId
     ) {
-      throw new Error('Connected-account material source changed during snapshot resolution');
+      throw new QualifiedConnectedAccountMaterialError(
+        'credential_snapshot_revision_mismatch',
+        'Connected-account material source changed during snapshot resolution',
+      );
     }
     assertNotAborted(input.signal);
     return Object.freeze({

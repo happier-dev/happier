@@ -200,6 +200,49 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     expect(published).toBeNull();
   });
 
+  it.each([
+    'connected_account_runtime_not_current',
+    'account_encryption_mode_unavailable',
+    'credential_snapshot_revision_mismatch',
+    'credential_content_unavailable',
+    'configuration_content_unavailable',
+    'transient_http_503',
+    'transient_network_error',
+  ] as const)('preserves the captured publication on machine-local or transient source resolution error (%s)', async (failure) => {
+    let published: string | null = 'source-v1';
+    const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
+      homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+      source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
+      sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: published,
+      recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: published, storedTupleCurrent: true }],
+      nextCursor: null,
+    });
+    const withdrawPublication = vi.fn(async () => {
+      published = null;
+      return { ok: true as const };
+    });
+    const result = await reconcileTeamCredentialDirectMaterial({
+      teamId: 'team', resourceId: 'resource', sourceMemberKey,
+      fetchPreparation: async () => page,
+      resolveSourceSnapshot: async () => {
+        if (failure === 'transient_http_503') {
+          throw new axios.AxiosError('Service Unavailable', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            status: 503, statusText: 'Service Unavailable', headers: {}, config: {} as never, data: {},
+          });
+        }
+        if (failure === 'transient_network_error') {
+          throw new axios.AxiosError('connect ECONNRESET', 'ECONNRESET');
+        }
+        throw new QualifiedConnectedAccountMaterialError(failure, `Local failure: ${failure}`);
+      },
+      upsert: async ({ items }) => storedBatch({ items }),
+      withdrawPublication,
+    });
+    expect(result).toEqual({ ok: false, reason: 'source_unavailable', prepared: 0 });
+    expect(withdrawPublication).not.toHaveBeenCalled();
+    expect(published).toBe('source-v1');
+  });
+
   it('consumes paginated current preparation and publishes each recipient through the canonical producer', async () => {
     const firstPage = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
         homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
