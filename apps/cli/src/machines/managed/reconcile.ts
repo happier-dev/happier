@@ -305,8 +305,9 @@ export function createManagedNativeInvocation<NativePolicyAdmission extends true
     const machine = readMachine();
     // Native placement keeps the leased controller registry as its role authority;
     // reviewed facts neither select roles nor require Account catalog membership.
-    const contribution = resolveRetainedMachineProvisioner(params.input.runtimeRegistry.contributes.machineProvisioners, machine.launch);
-    if (!contribution) throw new ManagedMachineControllerError('provider_unavailable');
+    const retainedProvisioner = resolveRetainedMachineProvisioner(params.input.runtimeRegistry.contributes.machineProvisioners, machine.launch);
+    if (!retainedProvisioner) throw new ManagedMachineControllerError('provider_unavailable');
+    const contribution = retainedProvisioner;
     const attachmentCredential = contribution.definition.workspaceAttachment?.bootstrapCredential;
     const remoteHostWorkspace = attachmentCredential?.kind === 'remote-host-ssh'
         && isMachineProvisionerWorkspaceAttachmentV1(contribution.definition, machine.launch.choices)
