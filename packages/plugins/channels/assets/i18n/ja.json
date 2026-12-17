@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "チャット、メールボックス、チャンネル、Issue をセッションにリンクします。そこで人がエージェントに質問し、返信を受け取ります。",
   "plugins.channels.settings.conversationsDescription": "セッションにリンクされたチャット",
   "plugins.channels.settings.conversationsNoneYet": "何かを接続したら、そのチャットや Issue をチャネルでセッションにリンクしてください。",
+  "plugins.channels.surface.connectionFix": "修正",
   "plugins.channels.settings.conversationsMore": "チャネルにあと {count} 件"
 }

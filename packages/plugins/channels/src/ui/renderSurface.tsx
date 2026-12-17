@@ -90,6 +90,7 @@ import {
   usePluginTheme,
   usePluginTranslation,
   usePluginUiFocusTarget,
+  useSessionReadTitle,
   useSessionState,
   useSessionStates,
   useSurfaceContext,
@@ -2001,9 +2002,8 @@ function conversationNote(binding: ChannelsBinding, t: Translate): string {
 }
 
 /**
- * What the conversation talks to (lab C1 "Talks to"). A Session's title is the
- * canonical Session read; the raw target id stands in only while no title is
- * readable.
+ * What the conversation talks to (lab C1 "Talks to"). A Session is named from
+ * the canonical Session read as every Session card names it, never by its id.
  */
 function ConversationTargetSection(props: Readonly<{
   binding: ChannelsBinding;
@@ -2017,10 +2017,11 @@ function ConversationTargetSection(props: Readonly<{
   // The summary is a bounded display projection; the Session is read and opened by its exact id.
   const sessionId = isSession ? binding.target.sessionId : undefined;
   const session = useSessionState(sessionId ?? null, { select: selectChannelsSessionTitle, includeActivity: false });
+  const nameSession = useSessionReadTitle();
   const [openFailed, setOpenFailed] = React.useState(false);
   const [opening, setOpening] = React.useState(false);
   const title = isSession
-    ? session.state ?? binding.target.summary
+    ? nameSession(sessionId === undefined ? { status: 'unavailable' } : session, session.state)
     : binding.target.summary;
   const openSession = props.openSession;
   return (
@@ -10023,28 +10024,32 @@ function AccountLocalBindingsSurface(props: Readonly<{
             connections={channels.sortedConnections}
             t={t}
           />
-          <ConnectionsContent
-            ingressAttention={ingressAttention}
-            connections={channels.sortedConnections}
-            bindingPresentations={channels.presentations}
-            connectionState={channels.connectionState}
-            signal={props.signal}
-            resource={channels.connectionsRead.resource}
-            accountLocalPolicy={{ collection, deliveriesCollection, onCommitted }}
-            expandedConnectionId={expandedConnectionId}
-            onExpand={(connectionId) => {
-              setExpandedConnectionId((current) => current === connectionId ? undefined : connectionId);
-            }}
-            onConnectionCreated={() => {}}
-            onRefresh={refreshConnectionPolicy}
-            t={t}
-          />
+          {/* Nothing connected and no Machine to connect one: the one state below says so; an empty Connections
+              line above it would say the same cause twice (PROVIDERS-DESIGN-ACCEPT F7). */}
+          {channels.connectionState === 'ready' && channels.sortedConnections.length === 0 ? null : (
+            <ConnectionsContent
+              ingressAttention={ingressAttention}
+              connections={channels.sortedConnections}
+              bindingPresentations={channels.presentations}
+              connectionState={channels.connectionState}
+              signal={props.signal}
+              resource={channels.connectionsRead.resource}
+              accountLocalPolicy={{ collection, deliveriesCollection, onCommitted }}
+              expandedConnectionId={expandedConnectionId}
+              onExpand={(connectionId) => {
+                setExpandedConnectionId((current) => current === connectionId ? undefined : connectionId);
+              }}
+              onConnectionCreated={() => {}}
+              onRefresh={refreshConnectionPolicy}
+              t={t}
+            />
+          )}
           {/* Adding a bot runs on the Machine ("Connect a bot" lands here): say why it can't happen now, in the
               provider picker's place, as the Channels page says it for linking. */}
           <ErrorState
             testID="channels-provider-setup-unavailable"
             kind="unavailable"
-            title={t('plugins.channels.page.connectBot', 'Connect a bot')}
+            title={t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
             description={t('plugins.channels.page.connectBotUnavailable', 'This isn’t available right now.')}
             resourceError={props.resourceError}
           />
@@ -10128,7 +10133,13 @@ function ConnectionListRow(props: Readonly<{
   showDivider?: boolean;
   t: Translate;
 } & (
-  | Readonly<{ expanded: boolean; onExpand: () => void; selection?: undefined }>
+  | Readonly<{
+    expanded: boolean;
+    onExpand: () => void;
+    /** Whether the opened row draws its recommended repair (`ConnectionRow`'s recovery controls decide). */
+    repairable: boolean;
+    selection?: undefined;
+  }>
   | Readonly<{ selection: Readonly<{ selected: boolean; disabled: boolean; onSelect: () => void }> }>
 )>): React.ReactElement {
   const theme = usePluginTheme();
@@ -10144,6 +10155,16 @@ function ConnectionListRow(props: Readonly<{
   const subtitle = props.twinIdentity === undefined ? provider : `${provider} · ${props.twinIdentity}`;
   const testIDBase = props.selection === undefined ? 'channels-connection' : 'channels-binding-create-connection';
   const statusSpeaks = status.tone !== 'secondary' && status.tone !== 'neutral';
+  // The settings row says one cause on line 2, after the app: a refused GitHub permission, the Machine that stopped
+  // receiving, or the connection's own status. The page's chip already says where connections run (lab r4 ch-list).
+  const pollBlockedCause = props.connection.attention.pollFailure?.phase === 'blocked'
+    && props.connection.attention.providerReadiness === null && props.connection.deletionState === 'none';
+  const cause = githubPermissionRefusal !== undefined
+    ? { tone: 'warning' as const, label: githubPermissionRefusal }
+    : statusSpeaks
+      ? (pollBlockedCause ? { tone: status.tone, label: connectionMachinePlacementLabel(props.connection, props.t) } : status)
+      : undefined;
+  const facts = [subtitle, ...(props.connection.enabled ? [] : [connectionPolicyLabel(props.connection, props.t)])].join(' · ');
   const statusLine = statusSpeaks ? (
     <Status
       testID={`${testIDBase}-status-${props.connection.connectionId}`}
@@ -10151,19 +10172,15 @@ function ConnectionListRow(props: Readonly<{
       label={status.label}
     />
   ) : undefined;
-  // A healthy row is quiet: it says where it runs, and only a paused policy is named. The transport
-  // mechanism stays in the connection's detail. Choosing a bot drops the placement: every bot runs on
-  // the one selected machine, so the link step says it once for the list.
-  const detail = [
-    ...(props.connection.enabled ? [] : [connectionPolicyLabel(props.connection, props.t)]),
-    ...(props.selection === undefined ? [connectionMachinePlacementLabel(props.connection, props.t)] : []),
-  ].join(' · ');
+  // A healthy row is quiet: its app, and a paused policy when there is one. Choosing a bot keeps the bot's health
+  // on its own line under the name; the link step says the placement once for the list.
+  const detail = props.selection === undefined || props.connection.enabled ? '' : connectionPolicyLabel(props.connection, props.t);
   return (
       <List.Item
       testID={`${testIDBase}-${props.connection.connectionId}`}
       {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
       title={label}
-      subtitle={subtitle}
+      {...(props.selection !== undefined || cause === undefined ? { subtitle: props.selection === undefined ? facts : subtitle } : {})}
       {...(detail === '' ? {} : { detail })}
       {...(props.selection === undefined ? { rowRole: 'catalogRow' as const } : {})}
       icon={(
@@ -10180,12 +10197,32 @@ function ConnectionListRow(props: Readonly<{
       )}
       {...(props.selection === undefined
         ? {
-          ...(statusLine === undefined ? {} : { accessory: statusLine }),
+          // Line 2 is the app, then the one cause; the row's end holds only its fix, which opens the connection's
+          // repair in place, and only while that repair is closed and exists. A phone keeps the name's column
+          // (DESIGN "Phones recompose").
+          ...(cause === undefined ? {} : {
+            children: (
+              <Text tone="secondary" testID={`${testIDBase}-line-${props.connection.connectionId}`}>
+                {`${facts} · `}
+                <Text tone={cause.tone} value={cause.label} testID={`${testIDBase}-status-${props.connection.connectionId}`} />
+              </Text>
+            ),
+          }),
+          ...(cause === undefined || !props.repairable || props.expanded ? {} : {
+            accessory: (
+              <Button
+                testID={`${testIDBase}-fix-${props.connection.connectionId}`}
+                variant="secondary"
+                size="small"
+                title={props.t('plugins.channels.surface.connectionFix', 'Fix')}
+                accessibilityLabel={`${props.t('plugins.channels.surface.connectionFix', 'Fix')}: ${label}`}
+                onPress={props.onExpand}
+              />
+            ),
+            accessoryOutsidePressable: true,
+          }),
           accessibilityExpanded: props.expanded,
           onPress: props.onExpand,
-          ...(githubPermissionRefusal === undefined ? {} : {
-            children: <Status tone="warning" label={githubPermissionRefusal} />,
-          }),
         }
         : {
           // A choice among bots: the shared single-choice mark says which one is chosen, at the row's
@@ -10376,9 +10413,7 @@ function ConnectionRow(props: Readonly<{
     // Delivery resolution is deliberately outside the provider-dependent gate:
     // the resolution owner performs no provider call, so a cold offline Account
     // must still be able to clear ambiguity that would otherwise never expire.
-    ['delivery', props.connection.attention.outwardDelivery.partial
-      || props.connection.attention.outwardDelivery.outcomeUnknown
-      || props.connection.attention.outwardDelivery.archiveRecovery ? (
+    ['delivery', connectionDeliveryAmbiguous(props.connection) ? (
         <ConnectionDeliveryResolutionControls
           key="delivery"
           connection={props.connection}
@@ -10417,6 +10452,8 @@ function ConnectionRow(props: Readonly<{
         showGithubPermissionRefusal={props.showGithubPermissionRefusal}
         {...(props.twinIdentity === undefined ? {} : { twinIdentity: props.twinIdentity })}
         expanded={props.expanded}
+        repairable={recoveryControls.recommended !== null && recommendedControl !== undefined
+          && connectionRecoveryControlDraws(recommendedControl, props.connection)}
         {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
         onExpand={props.onExpand}
         t={props.t}
@@ -10463,6 +10500,35 @@ function ConnectionRow(props: Readonly<{
 }
 
 type ConnectionRecoveryControl = 'reconnect' | 'transfer' | 'lifecycle' | 'pollRetry' | 'retest' | 'delivery';
+
+/*
+ * When each recovery control draws something. The control reads its own rule, and `ConnectionRow` reads the same one
+ * to decide whether the list row offers Fix, so Fix never opens a row whose repair is empty.
+ */
+function connectionPollRetryAvailable(connection: ChannelsConnection): boolean {
+  return connection.attention.pollFailure?.phase === 'blocked';
+}
+function connectionRetestable(connection: ChannelsConnection): boolean {
+  return connection.enabled && connection.deletionState === 'none';
+}
+/** A retained predecessor pending row is recovered only by explicit Delete; final cleanup is already running. */
+function connectionMayDelete(connection: ChannelsConnection): boolean {
+  return connection.deletionState !== 'finalizingDelete';
+}
+function connectionDeliveryAmbiguous(connection: ChannelsConnection): boolean {
+  const delivery = connection.attention.outwardDelivery;
+  return delivery.partial || delivery.outcomeUnknown || delivery.archiveRecovery;
+}
+function connectionRecoveryControlDraws(control: ConnectionRecoveryControl, connection: ChannelsConnection): boolean {
+  switch (control) {
+    case 'pollRetry': return connectionPollRetryAvailable(connection);
+    case 'retest': return connectionRetestable(connection);
+    case 'lifecycle': return connectionMayDelete(connection);
+    case 'delivery': return connectionDeliveryAmbiguous(connection);
+    case 'reconnect':
+    case 'transfer': return true;
+  }
+}
 
 /** The connection operations drawn as buttons in one action row; their flows open beneath, full width. */
 const CONNECTION_ACTION_ROW_CONTROLS: ReadonlySet<ConnectionRecoveryControl> = new Set(['transfer', 'pollRetry', 'retest', 'lifecycle']);
@@ -10890,8 +10956,7 @@ function ConnectionLifecycleControls(props: Readonly<{
   const deleteAction = useExecutePluginAction(
     CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete,
   );
-  // A retained predecessor pending row is recovered only by explicit Delete.
-  const mayDelete = props.connection.deletionState !== 'finalizingDelete';
+  const mayDelete = connectionMayDelete(props.connection);
   const outcomeUnknown = deleteAction.execution.status === 'outcomeUnknown';
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
     outcomeUnknown,
@@ -11742,9 +11807,7 @@ function ConnectionPollRetryControls(props: Readonly<{
     }
   }, [props.connection, props.onRefresh, retryAction]);
 
-  if (
-    props.connection.attention.pollFailure?.phase !== 'blocked'
-  ) return null;
+  if (!connectionPollRetryAvailable(props.connection)) return null;
 
   const busy = retryAction.execution.status === 'pending';
   return (
@@ -11840,8 +11903,7 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
     | Readonly<{ kind: 'notReady'; reason: string; diagnostic?: string }>
     | undefined
   >();
-  const retestable = props.connection.enabled
-    && props.connection.deletionState === 'none';
+  const retestable = connectionRetestable(props.connection);
   const retest = React.useCallback(async () => {
     if (!retestable
       || retestAction.execution.status === 'pending'
@@ -12383,9 +12445,7 @@ function ConnectionDeliveryResolutionControls(props: Readonly<{
   // A started conversation whose send result was lost has no thread identity
   // yet: accepting it needs the thread the person confirmed was created.
   const [createdThreadIds, setCreatedThreadIds] = React.useState<Readonly<Record<string, string>>>({});
-  const hasAmbiguousDelivery = props.connection.attention.outwardDelivery.partial
-    || props.connection.attention.outwardDelivery.outcomeUnknown
-    || props.connection.attention.outwardDelivery.archiveRecovery;
+  const hasAmbiguousDelivery = connectionDeliveryAmbiguous(props.connection);
   const actionOutcomeUnknown = action.execution.status === 'outcomeUnknown';
   const actionUnavailable = action.execution.status === 'pending' || actionOutcomeUnknown;
 
@@ -14121,6 +14181,8 @@ function ConnectionsContent(props: Readonly<{
   /** The connection this surface just created, while its direct next step is pending. */
   createdConnectionId?: string;
   onContinueCreatedConnection?: (connectionId: string) => void;
+  /** The page's sections between the connections and "Connect an app", which stays at the page's foot (lab r4). */
+  beforeConnectApp?: React.ReactNode;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
@@ -14224,9 +14286,8 @@ function ConnectionsContent(props: Readonly<{
       ) : (
       <ItemGroup
         testID="channels-connections-section"
-        // Connections sit on one sheet like the providers below; the loading,
-        // error and empty states keep their own presentation on the page.
-        surface={props.connectionState === 'ready' && props.connections.length > 0 ? 'sheet' : 'none'}
+        // A section that indexes connections is flat (DESIGN "Materials"; lab r4 ch-list), in every state.
+        surface="none"
         title={props.t('plugins.channels.surface.connections', 'Connections')}
         description={props.t('plugins.channels.surface.connectionsDescription', 'Apps and accounts Happier can talk through')}
         action={hasExpandedConnection || !canConnect ? undefined : (
@@ -14322,7 +14383,23 @@ function ConnectionsContent(props: Readonly<{
         </Stack>
       )}
 
-      {props.targetPluginId === undefined || props.connectionState === 'loading' ? null : (
+      {/* Nothing connected: the apps lead and Conversations follows them (lab r4 ch-empty); otherwise Conversations
+          comes first and "Connect an app" sits at the foot (ch-list). */}
+      {nothingConnected ? null : props.beforeConnectApp}
+
+      {props.targetPluginId === undefined ? null : props.connectionState === 'loading' ? (
+        // Which apps are left depends on the list, so the section keeps its place with rows still to come.
+        <ItemGroup
+          testID="channels-provider-setup-loading"
+          surface="none"
+          title={props.t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
+        >
+          <PageLoadingRows
+            testID="channels-provider-setup-loading-rows"
+            loadingLabel={props.t('plugins.channels.surface.loadingTitle', 'Loading conversation connections')}
+          />
+        </ItemGroup>
+      ) : (
         <ProviderSetupPicker
           signal={props.signal}
           targetPluginId={props.targetPluginId}
@@ -14334,6 +14411,7 @@ function ConnectionsContent(props: Readonly<{
           t={props.t}
         />
       )}
+      {nothingConnected ? props.beforeConnectApp : null}
     </Stack>
   );
 }
@@ -14524,32 +14602,34 @@ function DaemonChannelsSurface(props: Readonly<{
             onConnectionCreated={onConnectionCreated}
             createdConnectionId={pendingBindingConnectionId}
             onContinueCreatedConnection={onContinueCreatedConnection}
+            beforeConnectApp={(
+              <SettingsConversationsSection
+                presentations={channels.presentations}
+                connections={channels.connections}
+                sectionState={channels.bindingsSectionState}
+                onOpen={openConversation}
+                t={t}
+              >
+                {/* With nothing connected the section's own line says what comes first; no link can succeed yet. */}
+                {channels.bindingsSectionState.kind === 'ready' && channels.connections.length > 0 ? (
+                  <BindingCreateJourney
+                    connections={channels.connections}
+                    resource={channels.bindingsResource}
+                    signal={props.signal}
+                    onRefresh={channels.refreshBindings}
+                    onPairingCompleted={onPairingCompleted}
+                    onOpenCreated={openCreatedConversation}
+                    openRequest={bindingCreateRequest}
+                    onOpenConsumed={onBindingCreateOpened}
+                    onManageConnection={setExpandedConnectionId}
+                    t={t}
+                  />
+                ) : null}
+              </SettingsConversationsSection>
+            )}
             onRefresh={refresh}
             t={t}
           />
-          <SettingsConversationsSection
-            presentations={channels.presentations}
-            connections={channels.connections}
-            sectionState={channels.bindingsSectionState}
-            onOpen={openConversation}
-            t={t}
-          >
-            {/* With nothing connected the section's own line says what comes first; no link can succeed yet. */}
-            {channels.bindingsSectionState.kind === 'ready' && channels.connections.length > 0 ? (
-              <BindingCreateJourney
-                connections={channels.connections}
-                resource={channels.bindingsResource}
-                signal={props.signal}
-                onRefresh={channels.refreshBindings}
-                onPairingCompleted={onPairingCompleted}
-                onOpenCreated={openCreatedConversation}
-                openRequest={bindingCreateRequest}
-                onOpenConsumed={onBindingCreateOpened}
-                onManageConnection={setExpandedConnectionId}
-                t={t}
-              />
-            ) : null}
-          </SettingsConversationsSection>
           <IngressAttentionControls
             attentionRows={ingressAttention}
             recoveryActionsAvailable

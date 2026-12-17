@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "Vincula un xat, una bústia, un canal o una incidència a una sessió. Allà la gent pregunta a l’agent i rep les seves respostes.",
   "plugins.channels.settings.conversationsDescription": "Xats vinculats a les teves sessions",
   "plugins.channels.settings.conversationsNoneYet": "Quan hi hagi alguna cosa connectada, vincula els seus xats i incidències a una sessió a Canals.",
+  "plugins.channels.surface.connectionFix": "Arregla",
   "plugins.channels.settings.conversationsMore": "{count} més a Canals"
 }

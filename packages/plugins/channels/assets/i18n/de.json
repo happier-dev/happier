@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "Verknüpfe einen Chat, ein Postfach, einen Kanal oder ein Issue mit einer Session. Dort fragen Leute den Agenten und bekommen seine Antworten.",
   "plugins.channels.settings.conversationsDescription": "Chats, die mit deinen Sessions verknüpft sind",
   "plugins.channels.settings.conversationsNoneYet": "Sobald etwas verbunden ist, verknüpfe seine Chats und Issues in Channels mit einer Session.",
+  "plugins.channels.surface.connectionFix": "Beheben",
   "plugins.channels.settings.conversationsMore": "{count} weitere in Channels"
 }

@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "Link a chat, a mailbox, a channel or an issue to a session. People there ask the agent and get its replies.",
   "plugins.channels.settings.conversationsDescription": "Chats linked to your sessions",
   "plugins.channels.settings.conversationsNoneYet": "Once something is connected, link its chats and issues to a session in Channels.",
+  "plugins.channels.surface.connectionFix": "Fix",
   "plugins.channels.settings.conversationsMore": "{count} more in Channels"
 }

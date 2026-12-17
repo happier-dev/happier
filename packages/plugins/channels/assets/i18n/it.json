@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "Collega una chat, una casella di posta, un canale o una issue a una sessione. Lì le persone chiedono all’agente e ricevono le sue risposte.",
   "plugins.channels.settings.conversationsDescription": "Chat collegate alle tue sessioni",
   "plugins.channels.settings.conversationsNoneYet": "Quando qualcosa è connesso, collega le sue chat e issue a una sessione in Canali.",
+  "plugins.channels.surface.connectionFix": "Correggi",
   "plugins.channels.settings.conversationsMore": "Altre {count} in Canali"
 }

@@ -1288,6 +1288,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionDeleteConfirmTitle": "Suprimeix aquesta connexió?",
   "plugins.channels.surface.connectionDeleted": "S'ha suprimit la connexió.",
   "plugins.channels.surface.connectionDetailsTitle": "Detalls",
+  "plugins.channels.surface.connectionFix": "Arregla",
   "plugins.channels.surface.connectionNoAttention": "Res no requereix atenció",
   "plugins.channels.surface.connectionOriginMismatch": "Aquesta connexió és en un altre Home o en una altra màquina",
   "plugins.channels.surface.connectionPaused": "En pausa",

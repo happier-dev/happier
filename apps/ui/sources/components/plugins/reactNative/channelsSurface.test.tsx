@@ -6,10 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { actionInputOptionValueKey } from '@happier-dev/plugin-sdk/actions';
 import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1,
+  type ConversationBindingManagementRowV1Schema,
 } from '@happier-dev/channels-protocol/v1';
 import {
   PluginUiArtifactDigestV1Schema,
@@ -199,10 +201,7 @@ type BindingResourceRow = Readonly<{
     label: string;
     audience: 'direct' | 'shared';
   }>;
-  target: Readonly<{
-    kind: 'session' | 'automation';
-    summary: string;
-  }>;
+  target: ReturnType<typeof ConversationBindingManagementRowV1Schema.parse>['target'];
   inputMode: 'directMentionsOnly' | 'addressedMessages' | 'allAllowedMessages';
   deliveryMode: 'repliesOnly' | 'mirrorSession' | 'finalResult' | 'none';
   // Mirrors the canonical closed union the persisted target policy can carry
@@ -1239,7 +1238,9 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     const detail = JSON.stringify(renderer.toJSON());
     expect(detail).toContain('Support discussion');
-    expect(detail).toContain('session-support');
+    // The Session is named by its read (this host cannot read Sessions), never by the summary's raw id.
+    expect(detail).toContain('Session unavailable');
+    expect(detail).not.toContain('session-support');
     expect(findByTestId(renderer, 'channels-binding-bot-attention-binding-1').length).toBeGreaterThan(0);
     expect(findPressableByTestId(renderer, 'channels-binding-pause-binding-1').props.disabled).toBe(false);
   });
@@ -1582,7 +1583,8 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-provider-setup-picker')).toHaveLength(0);
     const detail = JSON.stringify(renderer.toJSON());
     expect(detail).toContain('Offline support conversation');
-    expect(detail).toContain('session-visible-summary');
+    expect(detail).toContain('Session unavailable');
+    expect(detail).not.toContain('session-visible-summary');
     expect(findByTestId(renderer, 'channels-binding-pause-binding-offline-1').length).toBeGreaterThan(0);
 
     const renderedBeforeWrite = JSON.stringify(renderer.toJSON());
@@ -2740,7 +2742,8 @@ describe('Channels settings surface (real source, mounted)', () => {
     renderer = await renderChannelsSurface(host.hostApi);
 
     const rowOrder = [...new Set(renderedTestIds(renderer).filter(
-      (testID) => testID.startsWith('channels-connection-') && !testID.startsWith('channels-connection-status-'),
+      (testID) => testID.startsWith('channels-connection-') && !testID.startsWith('channels-connection-status-')
+        && !testID.startsWith('channels-connection-line-'),
     ))];
     expect(rowOrder).toEqual([
       'channels-connection-connection-danger-bravo',
@@ -2792,7 +2795,8 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     await waitForChannelsSurface(host, () => {
       const refreshedRowOrder = [...new Set(renderedTestIds(renderer!).filter(
-        (testID) => testID.startsWith('channels-connection-') && !testID.startsWith('channels-connection-status-'),
+        (testID) => testID.startsWith('channels-connection-') && !testID.startsWith('channels-connection-status-')
+          && !testID.startsWith('channels-connection-line-'),
       ))];
       expect(refreshedRowOrder).toEqual([
         'channels-connection-connection-alpha',
@@ -3938,6 +3942,84 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every((request) => request.sessionId === 'session-title' && request.includeActivity === false)).toBe(true);
+  });
+
+  it('names an untitled linked Session in Settings without showing its id', async () => {
+    const connections = [connectionFixture({ integrationPrincipalLabel: 'Acme workspace' })];
+    const bindings = [bindingFixture({ bindingId: 'binding-untitled', target: { sessionId: 'session-untitled', summary: 'session-untitled' } })];
+    const host = createChannelsHostApi({
+      methods: ['executeAction', 'readResource', 'readSession', 'watchContext', 'watchResource'],
+      readResource: async () => connectionResourceContent(connections),
+      readBindingsResource: async () => bindingResourceContent(bindings),
+      readSession: async (request) => ({ sessionId: request.sessionId, lifecycle: 'active', runtime: 'idle',
+        operational: 'none', pendingPermissions: [],
+        workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' } }),
+    });
+    renderer = await renderChannelsSurface(host.hostApi);
+    await waitForChannelsSurface(host, () => {
+      expect(JSON.stringify(renderer!.toJSON())).toContain('Untitled session');
+    });
+    expect(JSON.stringify(renderer!.toJSON())).not.toContain('session-untitled');
+  });
+
+  it('says a connection\'s one cause after its app on line 2 and keeps only its fix at the row\'s end', async () => {
+    // The Resource row carries the recovery owner's recommendation for a blocked poll: retry it. Fix opens that repair.
+    const connections = [{
+      ...connectionFixture({ attention: { pollFailure: { phase: 'blocked', attemptCount: 5, retryNotBeforeMs: null,
+        evidence: { kind: 'provider', reason: 'credentialInvalid' } } } }),
+      recommendedRecovery: {
+        action: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPollRetry },
+        input: { connectionId: 'connection-1' },
+        reason: 'pollBlocked',
+      },
+    }];
+    const host = createChannelsHostApi({ readResource: async () => connectionResourceContent(connections) });
+    renderer = await renderChannelsSurface(host.hostApi);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-connection-line-connection-1').length).toBeGreaterThan(0);
+    });
+    const textOf = (node: ReactTestInstance | string): string => typeof node === 'string' ? node : node.children.map(textOf).join('');
+    const line = textOf(findByTestId(renderer!, 'channels-connection-line-connection-1')[0]!);
+    // One cause on the row's second line, the specific one; the page's chip already says where connections run.
+    expect(line).toContain('Selected machine is not receiving messages');
+    expect(line).not.toContain('Connection needs attention');
+    expect(JSON.stringify(renderer!.toJSON())).not.toContain('Runs on your selected machine');
+    await act(async () => { await findPressableByTestId(renderer!, 'channels-connection-fix-connection-1').props.onPress(); });
+    await vi.waitFor(() => {
+      expect(findByTestId(renderer!, 'channels-connection-connection-1')
+        .some((instance) => instance.props?.accessibilityExpanded === true || instance.props?.accessibilityState?.expanded === true)).toBe(true);
+    });
+  });
+
+  it('ends Settings with Connect an app, after the connections and the conversations', async () => {
+    const connections = [connectionFixture()];
+    const bindings = [bindingFixture({ bindingId: 'binding-order', target: { sessionId: 'session-order', summary: 'session-order' } })];
+    const host = createChannelsHostApi({
+      readResource: async () => connectionResourceContent(connections),
+      readBindingsResource: async () => bindingResourceContent(bindings),
+    });
+    renderer = await renderChannelsSurface(host.hostApi);
+    await waitForChannelsSurface(host, () => {
+      expect(renderedTestIds(renderer!).some((id) => id.startsWith('channels-provider-setup'))).toBe(true);
+    });
+    const ids = renderedTestIds(renderer!);
+    const connectionsAt = ids.indexOf('channels-connections-section');
+    const conversationsAt = ids.indexOf('channels-settings-conversations');
+    const connectAppAt = ids.findIndex((id) => id.startsWith('channels-provider-setup'));
+    expect(connectionsAt).toBeGreaterThanOrEqual(0);
+    expect(conversationsAt).toBeGreaterThan(connectionsAt);
+    expect(connectAppAt).toBeGreaterThan(conversationsAt);
+  });
+
+  it('keeps Connect an app in its place with rows still to come while the connections load', async () => {
+    const host = createChannelsHostApi({ readResource: () => new Promise<never>(() => {}) });
+    renderer = await renderChannelsSurface(host.hostApi);
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(findByTestId(renderer!, 'channels-provider-setup-loading').length).toBeGreaterThan(0);
+    });
+    const ids = renderedTestIds(renderer!);
+    expect(ids.indexOf('channels-provider-setup-loading')).toBeGreaterThan(ids.indexOf('channels-connections-section'));
   });
 
   it('names the installed apps in the surface locale on the empty Channels page', async () => {

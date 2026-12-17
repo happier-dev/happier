@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "将聊天、邮箱、频道或议题关联到会话。那里的人向代理提问并收到回复。",
   "plugins.channels.settings.conversationsDescription": "关联到你的会话的聊天",
   "plugins.channels.settings.conversationsNoneYet": "连接后，在渠道中将其聊天和议题关联到会话。",
+  "plugins.channels.surface.connectionFix": "修复",
   "plugins.channels.settings.conversationsMore": "渠道中还有 {count} 个"
 }

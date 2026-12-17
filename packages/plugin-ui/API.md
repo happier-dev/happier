@@ -1507,6 +1507,7 @@ Declaration: `dist/index.d.ts`
 - type `SessionPartProps` from `dist/index.d.ts`
 - value `SessionProvider` from `dist/index.d.ts`
 - type `SessionProviderProps` from `dist/index.d.ts`
+- type `SessionReadTitle` from `dist/index.d.ts`
 - type `SessionStateReadV1` from `dist/index.d.ts`
 - type `SessionStatesReadV1` from `dist/index.d.ts`
 - value `SessionTranscript` from `dist/index.d.ts`
@@ -2059,6 +2060,7 @@ Declaration: `dist/index.d.ts`
 - value `useScmFileViewed` from `dist/index.d.ts`
 - value `useScmFileViewedFile` from `dist/index.d.ts`
 - value `useScmFileViewedStatus` from `dist/index.d.ts`
+- value `useSessionReadTitle` from `dist/index.d.ts`
 - value `useSessionState` from `dist/index.d.ts`
 - value `useSessionStates` from `dist/index.d.ts`
 - value `useSurfaceContext` from `dist/index.d.ts`
@@ -3582,6 +3584,7 @@ Declaration: `dist/components/index.d.ts`
 - type `SessionPartProps` from `dist/components/index.d.ts`
 - value `SessionProvider` from `dist/components/index.d.ts`
 - type `SessionProviderProps` from `dist/components/index.d.ts`
+- type `SessionReadTitle` from `dist/components/index.d.ts`
 - value `SessionTranscript` from `dist/components/index.d.ts`
 - type `SetSelectionV1` from `dist/components/index.d.ts`
 - value `SettingRow` from `dist/components/index.d.ts`
@@ -4102,6 +4105,7 @@ Declaration: `dist/components/index.d.ts`
 - value `useRemoteViewerActions` from `dist/components/index.d.ts`
 - value `useResizableSize` from `dist/components/index.d.ts`
 - value `useReviewPublicationSelection` from `dist/components/index.d.ts`
+- value `useSessionReadTitle` from `dist/components/index.d.ts`
 - value `useSurfaceContext` from `dist/components/index.d.ts`
 - value `useTabPanelActivity` from `dist/components/index.d.ts`
 - value `useVoiceAttempt` from `dist/components/index.d.ts`

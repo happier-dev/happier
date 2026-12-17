@@ -1288,6 +1288,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionDeleteConfirmTitle": "Удалить это соединение?",
   "plugins.channels.surface.connectionDeleted": "Соединение удалено.",
   "plugins.channels.surface.connectionDetailsTitle": "Сведения",
+  "plugins.channels.surface.connectionFix": "Исправить",
   "plugins.channels.surface.connectionNoAttention": "Ничего не требует внимания",
   "plugins.channels.surface.connectionOriginMismatch": "Это подключение находится в другом Home или на другой машине",
   "plugins.channels.surface.connectionPaused": "Приостановлено",

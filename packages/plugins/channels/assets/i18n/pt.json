@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "Vincule um chat, uma caixa de e-mail, um canal ou uma issue a uma sessão. Lá as pessoas perguntam ao agente e recebem as respostas.",
   "plugins.channels.settings.conversationsDescription": "Chats vinculados às suas sessões",
   "plugins.channels.settings.conversationsNoneYet": "Quando algo estiver conectado, vincule seus chats e issues a uma sessão em Canais.",
+  "plugins.channels.surface.connectionFix": "Corrigir",
   "plugins.channels.settings.conversationsMore": "Mais {count} em Canais"
 }

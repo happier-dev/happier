@@ -1286,6 +1286,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionDeleteConfirmTitle'
     | 'plugins.channels.surface.connectionDeleted'
     | 'plugins.channels.surface.connectionDetailsTitle'
+    | 'plugins.channels.surface.connectionFix'
     | 'plugins.channels.surface.connectionNoAttention'
     | 'plugins.channels.surface.connectionOriginMismatch'
     | 'plugins.channels.surface.connectionPaused'
@@ -7223,6 +7224,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionDeleteConfirmTitle",
   "plugins.channels.surface.connectionDeleted",
   "plugins.channels.surface.connectionDetailsTitle",
+  "plugins.channels.surface.connectionFix",
   "plugins.channels.surface.connectionNoAttention",
   "plugins.channels.surface.connectionOriginMismatch",
   "plugins.channels.surface.connectionPaused",

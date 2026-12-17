@@ -54,6 +54,8 @@ import { MemoryCollection } from '../testkit/memoryCollection.js';
 import { withChannelStateSessionIdentity } from '../collectionMigrations.js';
 
 import { assertChannelsTestCollectionQueryLimit } from '../testkit/collectionQueryBound.js';
+import { recommendConversationConnectionRecovery } from '../recoveryRecommendation.js';
+import type { ConversationConnectionManagementRow } from '../accountLocalBindingPolicy.js';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const CONNECTIONS_RESOURCE = {
@@ -9479,6 +9481,9 @@ describe('Channels offline Account-local binding policy', () => {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-provider-setup-unavailable"]')).not.toBeNull());
       expect(document.querySelector('[data-testid="channels-settings-header"]')).not.toBeNull();
       await expect(fixture.getByText(machineRecoveryReason)).resolves.toBeDefined();
+      // One cause, said once: no empty Connections line above the Machine's state.
+      expect(document.querySelector('[data-testid="channels-connections-empty"]')).toBeNull();
+      await expect(fixture.getByText('Connect an app')).resolves.toBeDefined();
     } finally { await fixture.dispose(); }
   });
 
@@ -10840,10 +10845,12 @@ describe('Channels connection row placement presentation', () => {
     try {
       const row = await collapsedConnectionRow();
       expect(row.text).toContain('Paused');
-      // Placement is where the connection is assigned; only an enabled
-      // connection is actually running there.
-      expect(row.text).toContain('Assigned to your selected machine');
+      // The page's chip says where connections run, so the row doesn't repeat it; a screen reader still hears that a
+      // paused connection is only assigned there, never that it runs there.
+      expect(row.text).not.toContain('Assigned to your selected machine');
       expect(row.text).not.toContain('Runs on your selected machine');
+      expect(row.accessibleName).toContain('Assigned to your selected machine');
+      expect(document.querySelector('[data-testid="channels-connection-fix-connection-1"]')).toBeNull();
     } finally {
       await fixture.dispose();
     }
@@ -10853,9 +10860,75 @@ describe('Channels connection row placement presentation', () => {
     const fixture = await mountConnectionRows(connectionsResource);
     try {
       const row = await collapsedConnectionRow();
-      expect(row.text).toContain('Runs on your selected machine');
+      // Healthy is quiet: the row names its app; where it runs is the page chip's fact, read out with the row.
+      expect(row.text).not.toContain('Runs on your selected machine');
       expect(row.accessibleName).toContain('Runs on your selected machine');
       expect(row.text).not.toContain('Paused');
+      expect(document.querySelector('[data-testid="channels-connection-fix-connection-1"]')).toBeNull();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  /** A connection row as the Connections Resource projects it, recommendation from the recovery owner. */
+  function attentionConnectionsResource(pollFailure: ConversationConnectionManagementRow['attention']['pollFailure']): ResourceContent {
+    const row: ConversationConnectionManagementRow = {
+      connectionId: 'connection-1',
+      revision: 1,
+      authorityEpoch: 1,
+      providerPluginId: providerSetupOperation.contributor.pluginId,
+      selectedMachineId: 'machine-1',
+      selectedTransport: 'checkpointedPull',
+      integrationPrincipalLabel: 'Example conversation',
+      enabled: true,
+      deletionState: 'none',
+      attention: {
+        historyGap: null,
+        providerReadiness: null,
+        ingressConflict: null,
+        pollFailure,
+        bestEffortBeforeDurableAdmission: false,
+        oldTransportStopUnconfirmed: false,
+        endpointRetargetOwed: false,
+        acceptedPossibleLoss: false,
+        outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false, archiveRecovery: false },
+      },
+    };
+    return jsonResource({ connections: [{ ...row, recommendedRecovery: recommendConversationConnectionRecovery(row) }] }, '7');
+  }
+
+  it('offers Fix only for a repair the opened row draws, and hides it while the row is open', async () => {
+    const fixture = await mountConnectionRows(attentionConnectionsResource({
+      phase: 'blocked',
+      attemptCount: 1,
+      retryNotBeforeMs: null,
+      evidence: { kind: 'provider', reason: 'credentialInvalid' },
+    }));
+    const fix = () => document.querySelector<HTMLElement>('[data-testid="channels-connection-fix-connection-1"]');
+    try {
+      await vi.waitFor(() => expect(fix()).not.toBeNull());
+      expect(document.querySelector('[data-testid="channels-connection-status-connection-1"]')).not.toBeNull();
+      await fixture.press(await fixture.getByRole('button', { name: 'Fix: Example conversation' }));
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-poll-retry"]')).not.toBeNull());
+      // The same press would now close the repair, so the row no longer offers it.
+      expect(fix()).toBeNull();
+      expect(document.querySelector('[data-testid="channels-connection-status-connection-1"]')).not.toBeNull();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('keeps the cause but offers no Fix for a status that resolves itself', async () => {
+    const fixture = await mountConnectionRows(attentionConnectionsResource({
+      phase: 'retryDue',
+      attemptCount: 1,
+      retryNotBeforeMs: 1_000,
+      evidence: { kind: 'provider', reason: 'credentialInvalid' },
+    }));
+    try {
+      const row = await collapsedConnectionRow();
+      expect(row.text).toContain('Connection will retry');
+      expect(document.querySelector('[data-testid="channels-connection-fix-connection-1"]')).toBeNull();
     } finally {
       await fixture.dispose();
     }
@@ -11985,6 +12058,75 @@ describe('Channels page (the one owner of linked conversations)', () => {
       await vi.waitFor(() => {
         expect(opened).toEqual([{ sessionId }]);
       });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  /** One linked conversation per Session read outcome: titled without a title, gone, and unreadable. */
+  const namedSessionBindings = jsonResource({
+    bindings: (['untitled', 'missing', 'unavailable'] as const).map((outcome) => ({
+      bindingId: `binding-${outcome}`, revision: 1, connectionId: 'connection-1',
+      endpoint: { audience: 'direct', label: `Chat ${outcome}` },
+      target: { kind: 'session', summary: `session-${outcome}-0000`, sessionId: `session-${outcome}` },
+      inputMode: 'directMentionsOnly', deliveryMode: 'repliesOnly', approval: { kind: 'off' }, enabled: true, deletionState: 'none',
+    })),
+  }, 'e');
+  const readNamedSession: NonNullable<PluginUiTestkitHostHandlers['readSession']> = ({ sessionId }) => {
+    if (sessionId === 'session-unavailable') throw new Error('Host unavailable');
+    return sessionId === 'session-untitled'
+      ? { sessionId, lifecycle: 'active', runtime: 'idle', operational: 'none', pendingPermissions: [],
+        workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' } }
+      : null;
+  };
+
+  it('names an untitled, a missing and an unreadable Session as the Session card does in Settings', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-settings-session-names', mountNonce: 'fixture-settings-session-names' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction: async ({ action }) => { throw new Error(`Unexpected mounted Action: ${String(action)}`); },
+        readResource: bindingResourceReader(() => namedSessionBindings),
+        readSession: readNamedSession,
+      },
+    });
+    const rowText = (outcome: string) => document.querySelector(`[data-testid="channels-settings-conversation-binding-${outcome}"]`)?.textContent ?? '';
+    try {
+      await vi.waitFor(() => {
+        expect(rowText('untitled')).toContain('Untitled session');
+        expect(rowText('missing')).toContain('Session not found');
+        expect(rowText('unavailable')).toContain('Session unavailable');
+      });
+      expect(rowText('missing')).not.toContain('Untitled session');
+      expect(rowText('unavailable')).not.toContain('Untitled session');
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('names a missing Session on the conversation page instead of falling back to its id', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-page-session-missing', mountNonce: 'fixture-page-session-missing' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: 'binding-missing',
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction: async ({ action }) => { throw new Error(`Unexpected mounted Action: ${String(action)}`); },
+        readResource: bindingResourceReader(() => namedSessionBindings),
+        readSession: readNamedSession,
+      },
+    });
+    const target = () => document.querySelector('[data-testid="channels-page-target"]')?.textContent ?? '';
+    try {
+      await vi.waitFor(() => expect(target()).toContain('Session not found'));
+      expect(target()).not.toContain('session-missing-0000');
     } finally {
       await fixture.dispose();
     }

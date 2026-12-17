@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "Liez un chat, une boîte mail, un canal ou un ticket à une session. Les gens y posent leurs questions à l’agent et reçoivent ses réponses.",
   "plugins.channels.settings.conversationsDescription": "Les chats liés à vos sessions",
   "plugins.channels.settings.conversationsNoneYet": "Une fois une app connectée, liez ses chats et tickets à une session dans Canaux.",
+  "plugins.channels.surface.connectionFix": "Corriger",
   "plugins.channels.settings.conversationsMore": "{count} de plus dans Canaux"
 }

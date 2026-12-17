@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "Połącz czat, skrzynkę, kanał lub zgłoszenie z sesją. Tam ludzie pytają agenta i dostają jego odpowiedzi.",
   "plugins.channels.settings.conversationsDescription": "Czaty połączone z Twoimi sesjami",
   "plugins.channels.settings.conversationsNoneYet": "Gdy coś będzie połączone, połącz jego czaty i zgłoszenia z sesją w Kanałach.",
+  "plugins.channels.surface.connectionFix": "Napraw",
   "plugins.channels.settings.conversationsMore": "Jeszcze {count} w Kanałach"
 }

@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "Свяжите чат, почтовый ящик, канал или задачу с сессией. Там люди задают вопросы агенту и получают его ответы.",
   "plugins.channels.settings.conversationsDescription": "Чаты, связанные с вашими сессиями",
   "plugins.channels.settings.conversationsNoneYet": "Когда что-то будет подключено, свяжите его чаты и задачи с сессией в Каналах.",
+  "plugins.channels.surface.connectionFix": "Исправить",
   "plugins.channels.settings.conversationsMore": "Ещё {count} в Каналах"
 }

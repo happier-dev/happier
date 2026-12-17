@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useCallback, type ReactElement, type ReactNode } from 'react';
 
 import {
   useSessionState,
@@ -46,6 +46,35 @@ export type SessionCardProps = Readonly<{
   testID?: string;
 }>;
 
+/** Names a Session from its read and the title that read carried (`useSessionReadTitle`). */
+export type SessionReadTitle = (
+  read: Readonly<{ status: SessionStateReadV1<unknown>['status'] }>,
+  title: string | null | undefined,
+) => string;
+
+/**
+ * A Session's name as Happier says it, before and after it is read: its title, else "Untitled session"; a read
+ * still in flight, a Session that is gone and one this Account cannot read each say so instead of inventing a
+ * name or showing its id. Pass the title from your own read (`useSessionState`/`useSessionStates` with a title
+ * selector), so a list names every row with the one function this hook returns.
+ *
+ * ```tsx
+ * const nameSession = useSessionReadTitle();
+ * const name = nameSession(read, read.state?.title);
+ * ```
+ */
+export function useSessionReadTitle(): SessionReadTitle {
+  const translate = usePluginTranslation();
+  return useCallback<SessionReadTitle>((read, title) => {
+    if (read.status === 'ready') {
+      return title?.trim() || translate('happier.plugin-ui.sessionCard.untitled', 'Untitled session');
+    }
+    if (read.status === 'loading') return translate('happier.plugin-ui.sessionCard.reading', 'Loading…');
+    if (read.status === 'missing') return translate('happier.plugin-ui.sessionCard.missing', 'Session not found');
+    return translate('happier.plugin-ui.sessionCard.unavailable', 'Session unavailable');
+  }, [translate]);
+}
+
 /** Where a Session works, as a reader names it: its worktree, else its project. */
 function readSessionWhere(read: SessionStateReadV1): string | undefined {
   return (
@@ -67,23 +96,13 @@ function readSessionWhere(read: SessionStateReadV1): string | undefined {
  */
 export function SessionCard(props: SessionCardProps): ReactElement {
   const translate = usePluginTranslation();
+  const nameSession = useSessionReadTitle();
   const own = useSessionState(
     props.read === undefined ? props.sessionId : null,
   );
   const read = props.read ?? own;
   const state = read.state;
-  const title =
-    state !== null
-      ? state.title?.trim() ||
-        translate('happier.plugin-ui.sessionCard.untitled', 'Untitled session')
-      : read.status === 'loading'
-        ? translate('happier.plugin-ui.sessionCard.reading', 'Loading…')
-        : read.status === 'missing'
-          ? translate('happier.plugin-ui.sessionCard.missing', 'Session not found')
-          : translate(
-              'happier.plugin-ui.sessionCard.unavailable',
-              'Session unavailable',
-            );
+  const title = nameSession(read, state?.title);
   const where = readSessionWhere(read);
   const status: SessionCardStatus | null =
     props.status !== undefined

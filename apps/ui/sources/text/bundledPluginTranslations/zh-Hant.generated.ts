@@ -1288,6 +1288,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionDeleteConfirmTitle": "删除此连接？",
   "plugins.channels.surface.connectionDeleted": "連接已刪除。",
   "plugins.channels.surface.connectionDetailsTitle": "詳細資料",
+  "plugins.channels.surface.connectionFix": "修正",
   "plugins.channels.surface.connectionNoAttention": "無需處理",
   "plugins.channels.surface.connectionOriginMismatch": "此連線位於另一個 Home 或機器上",
   "plugins.channels.surface.connectionPaused": "已暫停",

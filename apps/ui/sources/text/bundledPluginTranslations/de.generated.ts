@@ -1288,6 +1288,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionDeleteConfirmTitle": "Diese Verbindung löschen?",
   "plugins.channels.surface.connectionDeleted": "Verbindung gelöscht.",
   "plugins.channels.surface.connectionDetailsTitle": "Details",
+  "plugins.channels.surface.connectionFix": "Beheben",
   "plugins.channels.surface.connectionNoAttention": "Nichts erfordert Aufmerksamkeit",
   "plugins.channels.surface.connectionOriginMismatch": "Diese Verbindung gehört zu einem anderen Home oder Rechner",
   "plugins.channels.surface.connectionPaused": "Pausiert",

@@ -7,6 +7,7 @@ import {
   ItemGroup,
   Row,
   Text,
+  useSessionReadTitle,
   useSessionStates,
 } from '@happier-dev/plugin-ui';
 
@@ -54,11 +55,13 @@ export function SettingsConversationsSection(props: Readonly<{
     row.binding.target.kind === 'session' && row.binding.target.sessionId !== undefined ? [row.binding.target.sessionId] : []
   )), [shown]);
   const sessions = useSessionStates(sessionIds, { select: selectChannelsSessionTitle, includeActivity: false }).sessions;
+  const nameSession = useSessionReadTitle();
   const ready = props.sectionState.kind === 'ready';
   return (
     <ItemGroup
       testID="channels-settings-conversations"
-      surface={ready && shown.length > 0 ? 'sheet' : 'none'}
+      // A section that indexes conversations is flat (DESIGN "Materials"; lab r4 ch-list).
+      surface="none"
       title={t('plugins.channels.settings.conversations', 'Conversations')}
       description={t('plugins.channels.settings.conversationsDescription', 'Chats linked to your sessions')}
       action={ready && rows.length > 0 ? (
@@ -86,8 +89,14 @@ export function SettingsConversationsSection(props: Readonly<{
         <>
           {shown.map((row) => {
             const target = row.binding.target;
-            const sessionTitle = target.kind === 'session' && target.sessionId !== undefined
-              ? sessions.get(target.sessionId)?.state ?? target.summary
+            // A Session is named as the Session card names it (untitled, gone or unreadable included). Its target
+            // summary is the bounded Session id (accountLocalBindingPolicy), so it never names the row.
+            // While its read is in flight the row names no Session rather than flashing a loading word.
+            const sessionRead = target.kind === 'session' && target.sessionId !== undefined ? sessions.get(target.sessionId) : undefined;
+            const sessionTitle = target.kind === 'session'
+              ? sessionRead === undefined || sessionRead.status === 'loading'
+                ? undefined
+                : nameSession(sessionRead, sessionRead.state)
               : target.summary;
             const account = row.connection === undefined ? undefined : connectionLabel(row.connection);
             return (

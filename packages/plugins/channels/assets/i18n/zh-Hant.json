@@ -914,5 +914,6 @@
   "plugins.channels.surface.inviteDescription": "將聊天、信箱、頻道或議題連結到工作階段。那裡的人向代理提問並收到回覆。",
   "plugins.channels.settings.conversationsDescription": "連結到你的工作階段的聊天",
   "plugins.channels.settings.conversationsNoneYet": "連線後，在頻道中將其聊天和議題連結到工作階段。",
+  "plugins.channels.surface.connectionFix": "修正",
   "plugins.channels.settings.conversationsMore": "頻道中還有 {count} 個"
 }
