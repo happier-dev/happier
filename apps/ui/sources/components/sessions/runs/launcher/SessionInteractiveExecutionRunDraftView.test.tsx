@@ -24,7 +24,7 @@ import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/execu
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -793,9 +793,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                             content: sealProfileRecordContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null, record: { v: 1, id: profile.id,
                                 definition: { kind: 'legacy', profile }, enabled: true, secretBindings: {}, promptStack: [], skillSeeds: [] } }) })) }));
                 }
-                if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) await rolesGate;
-                if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return Response.json(PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
-                    content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: roleOverrides } } } }] }));
+                const roleOverridesPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`;
+                if (request.path === roleOverridesPath || request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+                    await rolesGate;
+                    const row = { revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: roleOverrides } } } };
+                    if (request.path === roleOverridesPath) {
+                        return Response.json(PromptLibraryRowReadResponseV1Schema.parse({ status: 'present', ...row }));
+                    }
+                    return Response.json(PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed', rows: [{ key: 'role-overrides', ...row }] }));
+                }
                 if (request.path === '/v1/account/saved-secrets/resources/materials' || request.path === '/v1/account/saved-secrets/resources') {
                     const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: secretAvailable ? [{
                         resourceId: 'personal-secret', encryptionMode: 'plain', recipientEnvelope: null,
@@ -2937,9 +2943,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         let release!: () => void;
         rolesGate = new Promise((resolve) => { release = resolve; });
         invalidateRoleCatalog();
-        await mount({ intent: 'review' });
-        expect(roleLabel()).toBe(t('common.loading'));
-        release();
+        try {
+            await mount({ intent: 'review' });
+            expect(roleLabel()).toBe(t('common.loading'));
+        } finally {
+            release();
+        }
         await vi.waitFor(async () => {
             await settle();
             expect(roleLabel()).toBe('Reviewer');
