@@ -11,8 +11,10 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
+import { updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
 import { eventRouter } from "@/app/events/eventRouter";
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
+import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { auth } from "@/app/auth/auth";
@@ -40,6 +42,7 @@ import {
 
 describe("session/machine AccessKey mutations (SQLite integration)", () => {
     let harness: LightSqliteHarness;
+    const establishedConnections: Array<Parameters<typeof eventRouter.addConnection>[1]> = [];
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -55,6 +58,9 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
     });
 
     afterEach(async () => {
+        for (const connection of establishedConnections.splice(0)) {
+            eventRouter.removeConnection(connection.userId, connection);
+        }
         eventRouter.clearIo();
         await harness.resetDbTables([
             () => db.accessKey.deleteMany(),
@@ -98,7 +104,18 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
         } });
     }
 
-    it('keeps exact admitted Workflow step binding after grant withdrawal, while ordinary Sessions need current access', async () => {
+    function connectSessionPublisher(binding: { accountId: string; sessionId: string; machineId: string },
+        data?: Record<string, unknown>) {
+        const transport = createAuthenticatedFakeSocket({ id: `publisher-${binding.sessionId}`, data });
+        const socket = Object.assign(transport, { disconnect: () => { transport.connected = false; } }) as unknown as Socket;
+        const connection = { connectionType: 'session-scoped', socket, userId: binding.accountId,
+            sessionId: binding.sessionId, machineId: binding.machineId } as const;
+        eventRouter.addConnection(connection.userId, connection);
+        establishedConnections.push(connection);
+        return { transport, socket, connection };
+    }
+
+    it('lets an admitted Workflow step publish after grant withdrawal and disconnects it when its installation is replaced', async () => {
         const custodian = await createAccount('workflow-binding-custodian');
         const guest = await createAccount('workflow-binding-guest');
         const machine = await createInstalledPlainMachine(custodian.id, 'workflow-binding-machine');
@@ -130,14 +147,12 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
             metadata: JSON.stringify({ v: 1 }), ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(previousOwnerMetadata),
             agentState: '{}' } });
         const presence = createSessionPublisherPresence();
-        const publisherSocket = createAuthenticatedFakeSocket({ id: 'guest-workflow-publisher' });
         // Socket.IO is the only substituted boundary; publisher admission and tuple SQL stay real.
-        const socket = publisherSocket as unknown as Socket;
+        const { transport: publisherSocket, socket, connection } = connectSessionPublisher(binding);
         await expect(presence.registerPublisher({ socket, binding,
             completeActivitySnapshot: { state: 'active', activeCount: 1 } }))
             .resolves.toMatchObject({ status: 'registered' });
-        sessionUpdateHandler(guest.id, socket, { connectionType: 'session-scoped', socket,
-            userId: guest.id, sessionId: step.id }, { presence, binding });
+        sessionUpdateHandler(guest.id, socket, connection, { presence, binding });
         const readPublisher = async () => {
             let response: unknown;
             await getSocketHandler(publisherSocket, SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT)(
@@ -161,15 +176,31 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
         await expect(db.session.findUniqueOrThrow({ where: { id: step.id }, select: { ownerMetadata: true } }))
             .resolves.toEqual({ ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(nativeOwnerMetadata) });
 
-        await db.machine.update({ where: { id: machine.id }, data: { installationId: 'replacement-installation' } });
-        await expect(inTx(tx => readSessionMachineBindingStateInTx(tx, binding))).resolves.toBe('missing');
-        await expect(readPublisher()).resolves.toMatchObject({ status: 'superseded' });
-        await expect(updateSessionMetadataEnvelopeTuple({ ...nativePatch,
-            expectedOwnerMetadata: nativeOwnerMetadata,
-            sharedMetadata: { ...nativePatch.sharedMetadata, expectedVersion: 1 },
-            agentState: { ...nativePatch.agentState, expectedVersion: 1 } }))
-            .resolves.toMatchObject({ ok: false, error: 'publisher-superseded' });
-        await db.machine.update({ where: { id: machine.id }, data: { installationId: machine.installationId } });
+        const ownedSession = await createSession(custodian.id, 'custodian-running-session');
+        const ownedBinding = { accountId: custodian.id, sessionId: ownedSession.id, machineId: machine.id };
+        await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...ownedBinding, data: 'custodian-key' })))
+            .resolves.toMatchObject({ ok: true, created: true });
+        const ownedPublisher = connectSessionPublisher(ownedBinding);
+        const activity = { state: 'active', activeCount: 1 } as const;
+        await expect(presence.registerPublisher({ socket: ownedPublisher.socket, binding: ownedBinding,
+            completeActivitySnapshot: activity })).resolves.toMatchObject({ status: 'registered' });
+
+        const replacement = await inTx(tx => updateMachineInstallationIdentityInTx(tx, machine, {
+            installationId: 'replacement-installation',
+        }));
+        await expect(resolveSessionScopedSocketBinding({ userId: guest.id, sessionId: step.id, machineId: machine.id }))
+            .resolves.toMatchObject({ ok: false, error: 'invalid-session-access-key' });
+        expect(publisherSocket.connected).toBe(false);
+        expect(ownedPublisher.transport.connected).toBe(false);
+        await expect(resolveSessionScopedSocketBinding({ userId: custodian.id, sessionId: ownedSession.id, machineId: machine.id }))
+            .resolves.toMatchObject({ ok: true });
+        const resumedPublisher = connectSessionPublisher(ownedBinding);
+        await expect(presence.registerPublisher({ socket: resumedPublisher.socket, binding: ownedBinding,
+            completeActivitySnapshot: activity })).resolves.toMatchObject({ status: 'registered' });
+
+        const originalInstallationId = machine.installationId;
+        if (!originalInstallationId) throw new Error('Expected the original installation');
+        await inTx(tx => updateMachineInstallationIdentityInTx(tx, replacement, { installationId: originalInstallationId }));
         await db.automationRun.update({ where: { id: run.id }, data: { state: 'cancelled' } });
         await expect(inTx(tx => readSessionMachineBindingStateInTx(tx, binding))).resolves.toBe('available');
         await db.automationRun.update({ where: { id: run.id }, data: { state: 'failed', workflowCustodyState: 'settled' } });
@@ -230,7 +261,7 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
         }
     });
 
-    it.each(["grant", "installation", "replacement"] as const)("admits an ordinary requester publisher only for a current exact tuple and fences %s loss", async (loss) => {
+    it.each(["grant", "installation", "replacement"] as const)("admits an ordinary requester publisher for the exact tuple and evaluates new input after %s changes", async (loss) => {
         const custodian = await createAccount(`pk-access-key-runtime-custodian-${loss}`);
         const requester = await createAccount(`pk-access-key-runtime-requester-${loss}`);
         const machine = await createInstalledPlainMachine(custodian.id, `runtime-machine-${loss}`);
@@ -244,20 +275,22 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
         await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...binding, data: "requester-key" })))
             .resolves.toMatchObject({ ok: true, created: true });
         const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
-        await expect(auth.verifyTokenForRoute(token)).resolves.toMatchObject({ userId: requester.id });
-        await expect(resolveSessionScopedSocketBinding({ userId: requester.id, sessionId: session.id, machineId: machine.id }))
-            .resolves.toMatchObject({ ok: true, binding: { sessionId: session.id, machineId: machine.id, proof: "machine-access-key" } });
+        const verified = await auth.verifyTokenForRoute(token);
+        if (!verified || verified.userId !== requester.id) throw new Error('Expected the signed requester credential');
+        const scopedBinding = await resolveSessionScopedSocketBinding({ userId: requester.id, sessionId: session.id, machineId: machine.id });
+        expect(scopedBinding).toMatchObject({ ok: true, binding: { sessionId: session.id, machineId: machine.id, proof: "machine-access-key" } });
+        if (!scopedBinding.ok) throw new Error('Expected the current requester tuple');
         await expect(resolveSessionScopedSocketBinding({ userId: custodian.id, sessionId: session.id, machineId: machine.id }))
             .resolves.toMatchObject({ ok: false, error: "invalid-session-access-key" });
         await expect(resolveSessionScopedSocketBinding({ userId: requester.id, sessionId: otherSession.id, machineId: machine.id }))
             .resolves.toMatchObject({ ok: false, error: "invalid-session-access-key" });
         // Only Socket.IO is replaced: credential verification, DB admission,
         // AccessKey reading and publisher lifecycle remain their actual owners.
-        const fake = Object.assign(createFakeSocket({ data: { clientType: "session-scoped", sessionScopedBinding: {
-            sessionId: session.id, machineId: machine.id, proof: "machine-access-key",
-        } } }), { handshake: { auth: { token } }, disconnect: vi.fn() });
-        const socket = fake as unknown as Socket;
-        const connection = { connectionType: "session-scoped", socket, userId: requester.id, sessionId: session.id, machineId: machine.id } as const;
+        const { transport: fake, socket, connection } = connectSessionPublisher(binding, {
+            clientType: 'session-scoped', sessionScopedBinding: scopedBinding.binding,
+            userId: verified.userId, authTokenKind: verified.authTokenKind, authAuthority: verified.authority,
+            tokenEpoch: verified.tokenEpoch,
+        });
         accessKeyHandler(requester.id, socket, connection);
         const callback = vi.fn();
         await getSocketHandler(fake, "access-key-get")({ sessionId: session.id, machineId: machine.id }, callback);
@@ -288,24 +321,35 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
             await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
                 principal: { kind: "account", accountId: requester.id } }));
         } else if (loss === "installation") {
-            await db.machine.update({ where: { id: machine.id }, data: { installationId: null } });
+            await inTx(tx => updateMachineInstallationIdentityInTx(tx, machine, { installationId: 'rotated-requester-installation' }));
         } else {
             const replacement = await createInstalledPlainMachine(custodian.id, `runtime-replacement-${loss}`);
             await inTx(tx => applyMachineReplacement({ tx, accountId: custodian.id, oldMachineId: machine.id, replacementMachineId: replacement.id,
                 reason: "machine_rotation", source: "manual", actorUserId: custodian.id, confirmActiveOldMachine: true }));
         }
-        await expect(presence.checkCurrentPublisher({ socket })).resolves.toBe(false);
+        expect(fake.connected).toBe(loss === 'grant');
+        if (loss === 'grant') {
+            await expect(presence.checkCurrentPublisher({ socket })).resolves.toBe(true);
+            await getSocketHandler(fake, "access-key-get")({ sessionId: session.id, machineId: machine.id }, callback);
+            expect(callback).toHaveBeenLastCalledWith({ ok: false, error: 'Forbidden' });
+        }
         await expect(enqueuePendingMessage({ ...input, localId: "requester-after-access-loss" }))
-            .resolves.toMatchObject({ ok: false, admissionRejectionCode: "session_input_target_unavailable" });
+            .resolves.toMatchObject({ ok: false, error: 'session-not-found', admissionRejectionCode: 'session_input_target_unavailable' });
         await expect(db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: "requester-after-access-loss" } })).resolves.toBe(0);
-        await expect(resolveSessionScopedSocketBinding({ userId: requester.id, sessionId: session.id, machineId: machine.id }))
-            .resolves.toMatchObject({ ok: false, error: "invalid-session-access-key" });
-        await getSocketHandler(fake, "access-key-get")({ sessionId: session.id, machineId: machine.id }, callback);
-        expect(callback).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
+        const newBinding = await resolveSessionScopedSocketBinding({ userId: requester.id, sessionId: session.id, machineId: machine.id });
+        expect(newBinding).toMatchObject(loss === 'installation'
+            ? { ok: true }
+            : { ok: false, error: 'invalid-session-access-key' });
         await expect(db.accessKey.findUnique({ where: { accountId_machineId_sessionId: binding } })).resolves.toMatchObject({ data: "requester-key" });
         await expect(db.session.findUnique({ where: { id: session.id } })).resolves.toMatchObject({ accountId: requester.id });
-        await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: { increment: 1 } } });
-        await expect(hasCurrentSocketCredential(requester.id, socket)).resolves.toBe(false);
+        if (loss === 'grant') {
+            await expect(hasCurrentSocketCredential(requester.id, socket)).resolves.toBe(true);
+            await expect(inTx(tx => setAccountStatusInTx(tx, { actorAccountId: requester.id,
+                targetAccountId: requester.id, status: 'suspended', authority: 'account_erasure' })))
+                .resolves.toEqual({ status: 'applied' });
+            expect(fake.connected).toBe(false);
+            await expect(hasCurrentSocketCredential(requester.id, socket)).resolves.toBe(false);
+        }
     });
 
     it("refuses to write a key for a Session owned by another Account", async () => {
@@ -385,7 +429,9 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
             } });
         }
         await expect(enqueuePendingMessage({ ...input, localId: "cold-placement-revoked" }))
-            .resolves.toMatchObject({ ok: false, admissionRejectionCode: "session_input_target_unavailable" });
+            .resolves.toMatchObject({
+                ok: false, error: "forbidden", admissionRejectionCode: "session_input_machine_binding_unavailable",
+            });
         await expect(db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: "cold-placement-revoked" } }))
             .resolves.toBe(0);
         await expect(db.session.findUnique({ where: { id: session.id } })).resolves.toMatchObject({ accountId: requester.id });

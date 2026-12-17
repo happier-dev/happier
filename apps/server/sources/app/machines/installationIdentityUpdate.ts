@@ -1,6 +1,7 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { getActivePrismaRuntime } from "@/storage/db";
 import { afterTx, type Tx } from "@/storage/inTx";
+import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { eventRouter } from "@/app/events/eventRouter";
 import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -207,8 +208,11 @@ export async function updateMachineInstallationIdentityInTx(
         }
     }
     if (changesKey) {
+        const sessionBindings = machine.installationId
+            ? await readMachineAccessKeySessionBindingsInTx(tx, { accountId: machine.accountId, machineId: machine.id })
+            : [];
         afterTx(tx, () => eventRouter.disconnectMachineAndSessionSockets({
-            accountId: machine.accountId, machineId: machine.id, sessionBindings: [],
+            accountId: machine.accountId, machineId: machine.id, sessionBindings,
         }));
     }
     return updated;
