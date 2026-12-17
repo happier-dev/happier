@@ -143,6 +143,8 @@ afterEach(() => {
 // The generated grammar inventory references packaged `.json.bundle` assets, which only a bundler can load;
 // the mock Worker boundary above returns synthetic tokens directly.
 vi.mock('@/components/ui/code/highlighting/shiki/generatedShikiGrammarAssets', () => ({ SHIKI_LANGUAGE_ASSETS: {} }));
+// Highlighting imports this on demand. Load it now: the flushes below run microtasks and cannot wait for a module load.
+await import('@/components/ui/code/highlighting/shiki/loadShikiLanguages');
 
 async function flushReactAsyncWork(): Promise<void> {
     await flushHookEffects({ cycles: 10, turns: 25 });
@@ -315,6 +317,26 @@ describe('CodeBlockView (web)', () => {
         expect(tokens.every((token) => token.props.selectable === undefined)).toBe(true);
         expect(screen.tree.root.findAll((n) => (n.type as { render?: { name?: string } } | null)?.render?.name === 'AppText')).toHaveLength(1);
         await screen.unmount();
+    });
+
+    it('keeps a growing block as plain code and highlights it once when it stops growing', async () => {
+        const { CodeBlockView } = await import('./CodeBlockView.web');
+        const view = (code: string, growing: boolean) => <CodeBlockView code={code} language="typescript" wrap growing={growing} />;
+        const requests = () => mockWorkerHandles.flatMap((worker) => worker.requests).filter((request) => request.type === 'tokenizeLines');
+        const screen = await renderScreen(view('const growingA = 1;', true));
+        await flushReactAsyncWork();
+        for (const code of ['const growingA = 1;\nconst b', 'const growingA = 1;\nconst b = 2;']) {
+            // eslint-disable-next-line no-await-in-loop
+            await screen.update(view(code, true));
+            // eslint-disable-next-line no-await-in-loop
+            await flushReactAsyncWork();
+        }
+        expect(requests()).toHaveLength(0);
+
+        await screen.update(view('const growingA = 1;\nconst b = 2;', false));
+        await flushReactAsyncWork();
+        expect(requests().map((request) => request.code)).toEqual(['const growingA = 1;\nconst b = 2;']);
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('#f00');
     });
 
     it('does not invoke Shiki when highlighting is off', async () => {

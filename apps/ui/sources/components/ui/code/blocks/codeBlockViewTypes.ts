@@ -16,4 +16,9 @@ export type CodeBlockViewProps = Readonly<{
     findRanges?: readonly FindTextRange[];
     /** 1-based lines drawn on a failure band (the line a stack frame threw at); unwrapped blocks only. */
     markedLines?: readonly number[];
+    /**
+     * More code is still arriving. Web highlights a block as a whole, so it keeps plain code text until
+     * the block stops growing; native highlights per line and repeats only the changed line.
+     */
+    growing?: boolean;
 }>;

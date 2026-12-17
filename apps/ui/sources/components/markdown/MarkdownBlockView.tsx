@@ -114,7 +114,7 @@ export const MarkdownBlockView = React.memo((props: MarkdownBlockViewProps) => {
         if (props.variant === 'thinking') {
             return <RenderThinkingCodeBlock content={content} language={block.language} first={props.first} last={props.last} selectable={props.selectable} textStyle={props.textStyle} findRanges={findRanges} />;
         }
-        return <RenderCodeBlock content={content} language={block.language} first={props.first} last={props.last} selectable={props.selectable} findRanges={findRanges} />;
+        return <RenderCodeBlock content={content} language={block.language} unclosed={block.unclosed} first={props.first} last={props.last} selectable={props.selectable} findRanges={findRanges} />;
     } else if (block.type === 'mermaid') {
         return <MermaidRenderer content={block.content} />;
     } else if (block.type === 'options') {
@@ -227,12 +227,13 @@ function RenderNumberedListBlock(props: { items: { depth: number, number: number
     );
 }
 
-function RenderCodeBlock(props: { content: string, language: string | null, first: boolean, last: boolean, selectable: boolean, findRanges?: readonly FindTextRange[] }) {
+function RenderCodeBlock(props: { content: string, language: string | null, unclosed?: boolean, first: boolean, last: boolean, selectable: boolean, findRanges?: readonly FindTextRange[] }) {
     return (
         <View style={[style.codeBlock, props.first && style.first, props.last && style.last]}>
             <MarkdownCodeBlock
                 content={props.content}
                 language={props.language}
+                unclosed={props.unclosed}
                 selectable={props.selectable}
                 findRanges={props.findRanges}
             />

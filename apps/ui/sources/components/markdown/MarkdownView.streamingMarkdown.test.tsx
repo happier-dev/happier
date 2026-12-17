@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { installMarkdownCommonModuleMocks } from './markdownTestHelpers';
 import { MarkdownCodeBlock } from './MarkdownCodeBlock';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 
 declare global {
     // eslint-disable-next-line no-var
@@ -48,17 +49,39 @@ describe('MarkdownView (streaming markdown)', () => {
         expect(enrichedRun.props.markdown).toBe('This is **half**');
     }, 60_000);
 
-    it('renders incomplete code fences as cheap text while streaming', async () => {
-        const screen = await renderStreamingMarkdown(['```ts', 'const value = 1;'].join('\n'));
+    it('renders an unfinished code fence as one code block that stays mounted when the fence closes', async () => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const open = ['Intro', '', '```ts', 'if (ready) {', '    start();'].join('\n');
+        const view = (markdown: string) => React.createElement(MarkdownView, { markdown, streamingMode: 'streaming' as const });
+        const screen = await renderScreen(view(open));
 
-        expect(screen.findAllByType(MarkdownCodeBlock)).toHaveLength(0);
-        expect(visibleText(screen)).toContain('const value = 1;');
+        const codeBlock = screen.findByType(MarkdownCodeBlock);
+        expect(codeBlock.props).toMatchObject({ language: 'ts', content: 'if (ready) {\n    start();', unclosed: true });
+        expect(screen.findByType(CodeBlockView).props.growing).toBe(true);
+        expect(visibleText(screen)).not.toContain('```');
+
+        await act(async () => {
+            await screen.update(view(`${open}\n}\n\`\`\``));
+        });
+        expect(screen.findByType(MarkdownCodeBlock)).toBe(codeBlock);
+        expect(codeBlock.props.content).toBe('if (ready) {\n    start();\n}');
+        expect(codeBlock.props.unclosed).toBeUndefined();
+        expect(screen.findByType(CodeBlockView).props.growing).toBeFalsy();
+    }, 60_000);
+
+    it('reads an unfinished patch as code instead of re-parsing it as a diff on every chunk', async () => {
+        const { DiffFilesListView } = await import('@/components/ui/code/diff/DiffFilesListView');
+        const screen = await renderStreamingMarkdown(['```diff', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-const a = 1'].join('\n'));
+
+        expect(screen.findAllByType(DiffFilesListView)).toHaveLength(0);
+        expect(screen.findByType(MarkdownCodeBlock).props.content).toContain('-const a = 1');
     }, 60_000);
 
     it('does not instantiate Mermaid for incomplete mermaid fences while streaming', async () => {
         const screen = await renderStreamingMarkdown(['```mermaid', 'graph TD;', 'A-->B'].join('\n'));
 
         expect(screen.findAllByType('MermaidRenderer')).toHaveLength(0);
+        expect(screen.findByType(MarkdownCodeBlock).props).toMatchObject({ language: 'mermaid', content: 'graph TD;\nA-->B' });
         expect(visibleText(screen)).toContain('graph TD;');
     }, 60_000);
 

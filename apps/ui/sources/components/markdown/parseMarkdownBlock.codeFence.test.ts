@@ -79,6 +79,7 @@ describe('parseMarkdownBlock (code fences)', () => {
                 type: 'code-block',
                 language: 'txt',
                 content: ['before', '```', 'after'].join('\n'),
+                unclosed: true,
             },
         ]);
     });

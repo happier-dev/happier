@@ -373,9 +373,11 @@ export function parseMarkdownBlockContent(
         if (openingCodeFence) {
             const content: string[] = [];
             const sourceOffsets: number[] | null = includeCodeSources ? [] : null;
+            let closed = false;
             while (index < lines.length) {
                 const nextLine = lines[index]!;
                 if (isClosingCodeFence(nextLine, openingCodeFence)) {
+                    closed = true;
                     index++;
                     break;
                 }
@@ -395,11 +397,11 @@ export function parseMarkdownBlockContent(
                 codeSources.set(blocks.length, { text: contentString, sourceOffsets, sourceEnds });
             }
 
-            // Detect mermaid diagram language and route to appropriate block type
-            if (openingCodeFence.language === 'mermaid') {
+            // A diagram needs its whole source; until the fence closes it reads as code.
+            if (closed && openingCodeFence.language === 'mermaid') {
                 blocks.push({ type: 'mermaid', content: contentString });
             } else {
-                blocks.push({ type: 'code-block', language: openingCodeFence.language, content: contentString });
+                blocks.push({ type: 'code-block', language: openingCodeFence.language, content: contentString, ...(closed ? null : { unclosed: true as const }) });
             }
             continue;
         }

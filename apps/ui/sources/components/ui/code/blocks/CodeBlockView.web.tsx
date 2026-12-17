@@ -52,6 +52,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     containerStyle,
     findRanges,
     markedLines,
+    growing = false,
 }) => {
     const { theme } = useUnistyles();
     const isDark = theme.dark === true;
@@ -69,11 +70,13 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     }, [code, maxBytes, maxLineLength, maxLines]);
 
     const shikiEnabled = Platform.OS === 'web'
+        && !growing
         && syntax.mode === 'advanced'
         && Boolean(syntax.language)
         && budget.withinBudget;
 
     const simpleEnabled = syntax.mode === 'simple'
+        && !growing
         && Boolean(syntax.language)
         && budget.withinBudget;
 
@@ -203,7 +206,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
             wrap={wrap}
             findRanges={findRanges}
         />
-    ) : shikiEnabled ? (
+    ) : shikiEnabled || growing ? (
         <View collapsable={false}>
             <Text
                 selectable={selectable}

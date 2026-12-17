@@ -70,7 +70,8 @@ export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSo
             sourceStart,
             blockType: node.name,
             referenceDefinitions,
-            incompleteKind: readIncompleteMarkdownBlockKind(source),
+            // The fence parser marks an unclosed code block itself.
+            incompleteKind: node.name === 'FencedCode' ? null : readIncompleteMarkdownBlockKind(source),
             ...(imageBlock ? { imageBlock } : {}),
             ...((node.name === 'BulletList' || node.name === 'OrderedList' || node.name === 'Blockquote') && containsMarkdownCode(node)
                 ? { container: readMarkdownContainerBlock(markdown, node, referenceDefinitions) } : null),

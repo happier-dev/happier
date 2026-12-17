@@ -29,6 +29,7 @@ function isDiffFenceLanguage(language: string | null): boolean {
 type MarkdownCodeBlockProps = Readonly<{
     content: string;
     language: string | null;
+    unclosed?: boolean;
     selectable: boolean;
     findRanges?: readonly FindTextRange[];
 }>;
@@ -51,6 +52,7 @@ const MarkdownPlainCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
             showCopyButton={true}
             scrollTestID="markdown-code-block-scroll"
             findRanges={props.findRanges}
+            growing={props.unclosed}
         />
     );
 });
@@ -160,7 +162,8 @@ const MarkdownDiffCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
 
 export const MarkdownCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
     const normalizedLanguage = normalizeFenceLanguage(props.language);
-    if (!isDiffFenceLanguage(normalizedLanguage)) {
+    // A partial patch would be re-parsed as a diff on every chunk; it reads as code until its fence closes.
+    if (props.unclosed || !isDiffFenceLanguage(normalizedLanguage)) {
         return <MarkdownPlainCodeBlock {...props} />;
     }
     return <MarkdownDiffCodeBlock {...props} />;

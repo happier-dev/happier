@@ -33,7 +33,9 @@ export type MarkdownBlock = ({
 } | {
     type: 'code-block',
     language: string | null,
-    content: string
+    content: string,
+    /** The source ends before the closing fence: a reply still writing this block, or one cut off inside it. */
+    unclosed?: true
 } | {
     type: 'mermaid',
     content: string
