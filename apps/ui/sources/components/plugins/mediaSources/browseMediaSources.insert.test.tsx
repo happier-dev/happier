@@ -3,7 +3,11 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
+import {
+    PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1,
+    type PluginUiBrowseMediaRequestV1,
+    type PluginUiBrowseMediaResultV1,
+} from '@happier-dev/protocol/plugins/contributions/media-source';
 
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -53,7 +57,9 @@ it('opens cold All stickers with only the first page pack demanded, then pages a
         let firstPageDemands: string[] | undefined;
         let firstPageCollections: unknown;
         // The real mounted page's transport adapter; the host, catalog, parser and hydration remain real.
-        const browse: NonNullable<DesignInsertSources['browse']> = async (payload, options) => {
+        const browse: NonNullable<DesignInsertSources['browse']> = async <TRequest extends PluginUiBrowseMediaRequestV1>(
+            payload: TRequest, options?: { signal?: AbortSignal },
+        ) => {
             const result = PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1[payload.op].parse(await api.handleRequest(
                 { version: 1, method: 'browseMedia', requestId: JSON.stringify(payload), surface, payload },
                 { activeHostedWebUi: true, signal: options?.signal }));
@@ -68,7 +74,8 @@ it('opens cold All stickers with only the first page pack demanded, then pages a
                 firstPageCollections = result.collections;
                 console.info('RL3_FIRST_PAGE_BODY_IDS', JSON.stringify(firstPageDemands));
             }
-            return result;
+            // The boundary schema is selected by this request's operation.
+            return result as PluginUiBrowseMediaResultV1<TRequest['op']>;
         };
         await act(async () => root.render(<DesignInsertPanel placement="dock" category="stickers" onCategory={() => {}}
             sources={{ browse }} commands={{ shape() {}, media: async () => true }} work={createPricingWork()} onClose={() => {}} />));
