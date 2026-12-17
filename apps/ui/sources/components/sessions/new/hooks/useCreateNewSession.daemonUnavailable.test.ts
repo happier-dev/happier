@@ -767,12 +767,15 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     vi.clearAllMocks();
   });
 
-  it.each(['fresh', 'reopened-preset', 'prewarmed-without-child'] as const)('reuses the managed child Session receipt without duplicate persisted Sessions (%s)', async mode => {
+  it.each(['fresh', 'reopened-preset', 'prewarmed-without-child', 'delayed-retry'] as const)('reuses the managed child Session receipt without duplicate persisted Sessions (%s)', async mode => {
+    const delayedRetry = mode === 'delayed-retry';
     const context = await setupCurrentAccountSessionActionHarness();
     const { scope } = context;
     const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-    const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+    const { createManagedMachineSelectionDraft, managedMachineCreationIntent } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+    const { buildNewSessionLaunchIntentSignature } = await import('../modules/newSessionLaunchIntent');
+    const { buildManualSessionCreationKey } = await import('@/sync/ops/actions/sessionSpawnNewAction');
     const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
     const { ManagedAcquireInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
     const profile = getServerProfileById(scope.serverId)!;
@@ -781,6 +784,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     // boundary records every POST and retained row, independently of navigation.
     const persistedSessions = new Map<string, ReturnType<typeof createSessionFixture>>();
     const sessionPosts: string[] = [];
+    const acquisitionKeys: string[] = [];
+    let interruptManagedRead = delayedRetry;
     const childSessionId = 'preset-child-session';
     const publishSession = async (id: string) => {
       startAdmissions.push(id);
@@ -792,7 +797,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       serverUrl: profile.serverUrl, serverIdentityId: profile.serverIdentityId!, accountId: scope.accountId,
       machineId: 'controller', actionId: 'machines.managed.acquire', tokenEpoch: 0,
       execute: async input => {
-        expect(ManagedAcquireInputV1Schema.parse(input).agentStart).toBeDefined();
+        const start = ManagedAcquireInputV1Schema.parse(input).agentStart;
+        expect(start).toBeDefined();
+        if (delayedRetry) {
+          if (!start?.creationKey) throw new Error('Missing managed Start creation key');
+          acquisitionKeys.push(start.creationKey);
+        }
         await publishSession(childSessionId);
         return { managedId: 'sandbox', operation: { operationId: 'sandbox-create' } };
       },
@@ -823,7 +833,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         context.storageState.applySessions([...persistedSessions.values()]);
         return Response.json({ session: row });
       }
-      if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+      if (url.pathname === '/v1/machines/managed/actions/get') {
+        return interruptManagedRead ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(machine);
+      }
       // Compose the Home inventory before the per-controller handlers: their
       // batch reader reports every other Machine as not_found, including m1.
       const readMachine = (id: string) => id === controller.machineId ? operationBoundary.projectMachineRow(init)
@@ -858,7 +870,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     let params = createRetryParams(context.storageState.settings, {
       router, draftScope: scope, targetAccountScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
       agentType: 'codex', backendTarget: target, spawnBackendTarget: target,
-      managedMachineSelection: selection, managedMachineAcquisition: mode === 'fresh' ? null : {
+      managedMachineSelection: selection, managedMachineAcquisition: mode === 'fresh' || delayedRetry ? null : {
         requestId: 'original-acquire', selection: selection.selection, managedId: machine.id, operation: { operationId: 'sandbox-create' },
       }, selectedMachineId: null, selectedMachine: null,
       authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: '', agentTarget: target, connectedServices: null }),
@@ -869,13 +881,51 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       },
     });
     if (mode === 'reopened-preset') await publishSession(childSessionId);
-    const hook = await renderHook(() => context.useCreateNewSession(params));
+    const hook = await renderHook(() => {
+      const [acquisition, setAcquisition] = React.useState(params.managedMachineAcquisition ?? null);
+      const [attempt, setAttempt] = React.useState<string | null>(null);
+      const readLaunchIntentSignature: NonNullable<CreateSessionParams['readLaunchIntentSignature']> = prepared =>
+        buildNewSessionLaunchIntentSignature({
+          draft: { ...params.authoringDraft!, executionTarget: null, ...prepared }, machineId: null,
+          composerDocument: { text: params.promptStore.getPrompt(), structuredInputMentions: [], composerAttachments: [] },
+          managedMachineSelection: managedMachineCreationIntent(selection), sourceContext: null,
+          selectedSecretReferences: {}, targetServerId: scope.serverId,
+        });
+      const result = context.useCreateNewSession(delayedRetry ? {
+        ...params, launchIntentSignature: readLaunchIntentSignature(), readLaunchIntentSignature,
+        launchUserAttemptId: attempt, onLaunchUserAttemptIdChange: setAttempt,
+        managedMachineAcquisition: acquisition, onManagedMachineAcquisitionChange: setAcquisition,
+      } : params);
+      return { ...result, acquisition, attempt };
+    });
     try {
       let creation: Promise<void> | undefined;
-      await act(async () => {
-        creation = hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated });
+      if (delayedRetry) {
+        // The child's POST has committed when the managed Machine lookup fails.
+        await act(async () => { await hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated }); });
+        expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed' });
+        expect(hook.getCurrent().acquisition?.managedId).toBe(machine.id);
+        expect({ sessionPosts, persistedSessionIds: [...persistedSessions.keys()] }).toEqual({
+          sessionPosts: [childSessionId], persistedSessionIds: [childSessionId],
+        });
+        expect(afterCreated).not.toHaveBeenCalled();
+        expect(router.replace).not.toHaveBeenCalled();
+        expect(context.sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
+        interruptManagedRead = false;
+        await act(async () => { hook.getCurrent().retryManagedMachineCreation(); });
         await enrollmentRequested.promise;
-      });
+      } else {
+        await act(async () => {
+          creation = hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated });
+          await enrollmentRequested.promise;
+        });
+      }
+      const { attempt, acquisition } = hook.getCurrent();
+      if (delayedRetry) {
+        expect(attempt).toBe(acquisition?.requestId);
+        if (!attempt) throw new Error('Expected the parent launch attempt to survive enrollment');
+        expect(acquisitionKeys).toEqual([buildManualSessionCreationKey(attempt)]);
+      }
       // Enrollment refreshes the screen before its callback resolves. Commit
       // that render outside the creation act; a nested act leaves the old
       // selected Machine in latestParamsRef until the outer act has finished.
@@ -886,6 +936,11 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         enrolledTargetReady.resolve(undefined);
         await creation;
       });
+      if (delayedRetry) {
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
+        expect(afterCreated).toHaveBeenCalledWith(expect.objectContaining({ sessionId: childSessionId,
+          launchAttempt: expect.objectContaining({ attemptId: attempt }) }));
+      }
       const diagnostics = JSON.stringify({ progress: hook.getCurrent().managedMachineCreationProgress,
         startAdmissions, sessionPosts, persistedSessionIds: [...persistedSessions.keys()], alerts: context.modalAlertSpy.mock.calls });
       expect(hook.getCurrent().managedMachineCreationProgress, diagnostics).toMatchObject({ kind: 'ready' });
@@ -896,6 +951,30 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(context.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(mode === 'prewarmed-without-child' ? 1 : 0);
       expect(router.replace, diagnostics).toHaveBeenCalledWith(`/session/${childSessionId}?serverId=${scope.serverId}`, expect.anything());
     } finally { await hook.unmount(); }
+    if (delayedRetry) {
+      context.sessionSpawnNewActionBoundarySpy.mockImplementationOnce(async () => {
+        await publishSession('next-session');
+        return { ...spawnSuccess('next-session'), executionTarget: { serverId: scope.serverId, machineId: 'm1' } };
+      });
+      const next = await renderHook(() => context.useCreateNewSession({ ...params,
+        managedMachineSelection: null, managedMachineAcquisition: null, onManagedMachineEnrolled: undefined,
+        launchUserAttemptId: null, launchIntentSignature: buildNewSessionLaunchIntentSignature({
+          draft: params.authoringDraft!, machineId: 'm1', composerDocument: {
+            text: params.promptStore.getPrompt(), structuredInputMentions: [], composerAttachments: [],
+          }, managedMachineSelection: null, sourceContext: null, selectedSecretReferences: {}, targetServerId: scope.serverId,
+        }),
+      }));
+      try {
+        await act(async () => { await next.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated }); });
+        expect(afterCreated).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'next-session' }));
+        const [start] = context.sessionSpawnNewActionBoundarySpy.mock.calls;
+        expect(start?.[0].creationKey).toBeDefined();
+        expect(start?.[0].creationKey).not.toBe(acquisitionKeys[0]);
+        expect({ sessionPosts, persistedSessionIds: [...persistedSessions.keys()] }).toEqual({
+          sessionPosts: [childSessionId, 'next-session'], persistedSessionIds: [childSessionId, 'next-session'],
+        });
+      } finally { await next.unmount(); }
+    }
   });
 
   it('retains the terminal creation explanation and its typed Technical details', async () => {
