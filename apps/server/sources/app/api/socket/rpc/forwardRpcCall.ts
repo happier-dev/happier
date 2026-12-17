@@ -11,12 +11,12 @@ import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/appr
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SocketRpcMachineAdmissionContextV1Schema, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { type AnyClientUpgradeRequiredV1 } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
-import { isSocketIoAckTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { buildSessionRunnerUnavailableRefusal, isSocketIoAckTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { MANAGED_FINITE_WAKE_RPC_METHOD, ManagedFiniteWakeRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import { isSocketRpcActionApiServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
+import { isSocketRpcActionApiServerOriginAuthorizationContext, resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/socketRpc';
 import { type SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import {
     SOCKET_RPC_EVENTS,
@@ -61,7 +61,7 @@ import {
     resolveRpcMethodAvailabilityGraceMs,
     resolveRpcMethodAvailabilityPollMs,
 } from "./rpcMethodAvailability";
-import { classifySocketClusterFetchFailureReason, discoverRpcTargets, readMachineRpcTargetPresence } from "./rpcTargetDiscovery";
+import { classifySocketClusterFetchFailureReason, discoverRpcTargets, isSessionRunnerAbsent, readMachineRpcTargetPresence } from "./rpcTargetDiscovery";
 import { readSocketRoomSnapshot, subscribeToSocketRoomJoins } from '../socketRoomDiscovery';
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from '../machineSocketInstallationProof';
 import { buildRpcMethodRoom } from './rpcMethodRoom';
@@ -410,7 +410,12 @@ async function executeRpcForwardCall(params: Readonly<{
             fetchTimeoutMs: resolveRpcClusterFetchTimeoutMs(params.method),
             machineAdmission,
         });
-        return recordMethodUnavailable({
+        const separator = params.method.indexOf(':');
+        const sessionRunnerAbsent = methodRegistrationAbsent && presence === 'unknown' && separator > 0
+            && resolveSocketRpcSessionAuthorization(params.method) !== null
+            && await isSessionRunnerAbsent({ io: params.io, userId: params.targetUserId,
+                sessionId: params.method.slice(0, separator), fetchTimeoutMs: resolveRpcClusterFetchTimeoutMs(params.method) });
+        const unavailable = recordMethodUnavailable({
             method: params.method,
             callStartedAt,
             targetUnavailable: params.isTargetUnavailable ? await params.isTargetUnavailable() : presence === 'disconnected',
@@ -419,6 +424,7 @@ async function executeRpcForwardCall(params: Readonly<{
             // A failed census, guard rejection or cancelled wake is not method absence.
             methodNotFound: methodRegistrationAbsent && presence === 'method-absent' && !params.callerLifetime,
         });
+        return sessionRunnerAbsent ? { ok: false, ...buildSessionRunnerUnavailableRefusal() } : unavailable;
     }
 
     if (selection.hadMultipleTargets) {

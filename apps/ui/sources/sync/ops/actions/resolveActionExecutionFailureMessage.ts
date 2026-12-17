@@ -458,6 +458,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
     if (targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
     if (code === 'target_unavailable') return t('errors.actionTargetUnavailable');
+    if (code === 'session_runner_unavailable') return t('errors.sessionRunnerUnavailable');
     // A Home or Machine answer the reader could not parse; the code alone says nothing to a person.
     if (code === 'invalid_response') return t('errors.unreadableReply');
     // A read of the Home that got no answer: a lost connection, or a Home that is down behind its proxy.

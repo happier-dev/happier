@@ -8228,6 +8228,7 @@ export const zhHans: TranslationStructure = {
     sessionHeldByManager: "管理此会话的会话停止了它。消息会等待，直到该会话恢复它。",
     custodianOnly: "只有这台机器的所有者才能在这里执行此操作。",
     actionTargetUnavailable: '所选目标不可用。',
+    sessionRunnerUnavailable: '此会话目前尚未就绪，因此未做任何更改。请稍后重试。',
     unreadableReply: 'Happier 无法读取收到的回复。请重试。',
     workspaceUnavailableOnMachine: '那台机器上没有可用的项目文件夹。请确认文件夹仍然存在，然后再试。',
     serverError: "发生Home错误",

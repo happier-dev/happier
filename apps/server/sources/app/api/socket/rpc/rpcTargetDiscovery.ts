@@ -7,7 +7,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { recordSocketClusterFetchSockets } from "@/app/monitoring/metrics/index";
 import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
-import { getMachineSocketRoom } from "../../socketRooms";
+import { getAccountSessionSocketRoom, getMachineSocketRoom } from "../../socketRooms";
 import { readLocalSocketRoom, readSocketRoomSnapshot, type SocketRoomCarrier } from '../socketRoomDiscovery';
 
 import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./_types";
@@ -88,6 +88,27 @@ export async function readMachineRpcTargetPresence(params: Readonly<{
             failureCause: projectActionFailureCauseV1(error, 'rpc.discovery.machine_presence', { allowUnknownErrorCode: false }) },
         'Machine RPC daemon presence lookup failed');
         return 'unknown';
+    }
+}
+
+/** Only a complete census of the Session's sockets proves that none of them serves it. */
+export async function isSessionRunnerAbsent(params: Readonly<{
+    io: Server;
+    userId: string;
+    sessionId: string;
+    fetchTimeoutMs?: number;
+}>): Promise<boolean> {
+    try {
+        const snapshot = await readSocketRoomSnapshot({ io: params.io,
+            room: getAccountSessionSocketRoom(params.userId, params.sessionId), timeoutMs: params.fetchTimeoutMs, requireComplete: true });
+        // Readers of the Session join the same room; only its runner registers methods.
+        return snapshot.complete && snapshot.sockets.every(socket =>
+            !readSocketRegisteredRpcMethods(socket as RpcAckResponseEmitter)?.length);
+    } catch (error) {
+        log({ module: 'websocket-rpc', level: 'warn', sessionId: params.sessionId,
+            failureCause: projectActionFailureCauseV1(error, 'rpc.discovery.session_presence', { allowUnknownErrorCode: false }) },
+        'Session runner presence lookup failed');
+        return false;
     }
 }
 

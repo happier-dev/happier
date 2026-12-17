@@ -18,7 +18,7 @@ import type {
 import { nativePendingVerifiedPresentOwner, UserMessageSchema } from '../../../types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceSnapshotV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import {
     blockPendingQueueV2Delivery,
@@ -1249,7 +1249,7 @@ export function createSessionClientInteractionApi(
                 if (deps.getClosed()) {
                     // A typed pre-dispatch refusal is valid for both plain and
                     // bound E2EE RPCs; it conveys no Session content.
-                    callback({ error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+                    callback(buildSessionRunnerUnavailableRefusal());
                     return;
                 }
                 const response = runWithServerHttpBaseUrl(serverUrl, async () => {

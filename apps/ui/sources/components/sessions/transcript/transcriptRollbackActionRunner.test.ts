@@ -133,6 +133,24 @@ describe('executeTranscriptRollbackAction', () => {
   });
   afterEach(() => standardCleanup());
 
+  it('asks for another try when the Session has no runner, and not when the method is missing', async () => {
+    const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+    const { t } = await import('@/text');
+    const missing = { ok: false as const, errorCode: 'RPC_METHOD_NOT_AVAILABLE', error: 'RPC method not available' };
+    const noRunner = { ...missing, effectAttempted: false, failureCause: { phase: 'rpc.session_runner',
+      errorClass: 'RpcError' as const, errorCode: 'session_runner_unavailable', httpStatus: null } };
+    const retry = t('errors.sessionRunnerUnavailable');
+    for (const [failure, asksForRetry] of [[noRunner, true], [missing, false]] as const) {
+      executeSpy.mockResolvedValueOnce(failure);
+      modal().alert.mockReset();
+      await run({});
+      expect(modal().alert).toHaveBeenCalledOnce();
+      expect(presentActionExecutionFailure(failure).reason === retry).toBe(asksForRetry);
+      expect(JSON.stringify(modal().alert.mock.calls).includes(retry)).toBe(asksForRetry);
+    }
+    expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
+  });
+
   it('runs a legacy conversation rewind at once, without a scope', async () => {
     executeSpy.mockResolvedValueOnce({ ok: true, result: { ok: true } });
     await run({});

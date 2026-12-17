@@ -193,7 +193,7 @@ import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/ses
 import { readPublishedDaemonProcessBirth } from '@/persistence';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readStartedByArg } from '@/cli/readStartedByArg';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from './transcriptMessageLookup';
 import {
     mergeLocallyConsumedUserMessageSeqsV1,
@@ -2049,7 +2049,7 @@ export class ApiSessionClient extends EventEmitter {
             credentialToken: this.token,
             ...(this.metadataAuthorityKind === 'owner' ? {} : { rpcCalls: false as const }),
             handleRequest: async (request, localActionContext) => this.closed
-                ? { error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }
+                ? buildSessionRunnerUnavailableRefusal()
                 : await runWithServerHttpBaseUrl(this.transport.serverUrl, () => this.rpcHandlerManager.handleRequest(request, undefined, 'local_session_channel', localActionContext)),
             cancelRequest: requestId => this.rpcHandlerManager.cancelTransportRequest(requestId),
             // The daemon that spawned or adopted this runner publishes its process birth in its own state.

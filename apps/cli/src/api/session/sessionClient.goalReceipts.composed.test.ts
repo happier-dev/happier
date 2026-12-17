@@ -183,11 +183,13 @@ describe('Session Goal terminal transport receipts', () => {
         const refusal = await socket.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.REQUEST, {
           method: `resumed-goal:${SESSION_RPC_METHODS.SESSION_GOAL_GET}`, params: {}, timeoutMs: null,
         });
-        expect(refusal).toEqual({ error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+        const failureCause = { phase: 'rpc.session_runner', errorClass: 'RpcError', errorCode: 'session_runner_unavailable', httpStatus: null };
+        expect(refusal).toEqual({ error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+          effectAttempted: false, failureCause });
         await expect(socketRpcCodec.decodeResult(resolveSessionRpcContent({ ctx: {
           encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
         } }), { ok: true, result: refusal }, '0123456789abcdef0123456789abcdef'))
-          .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+          .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, failureCause, effectAttempted: false });
         release();
       }
       await closing;

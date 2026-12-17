@@ -122,4 +122,28 @@ describe('registerSessionRollbackRpcHandler', () => {
     expect(refusals.map(result => ActionExecuteFailureSchema.parse(result).errorCode))
       .toEqual([RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_AVAILABLE]);
   });
+
+  it('says the runner is not ready until its runtime is bound, and keeps an Agent without rewind bare', async () => {
+    const rpc = new RpcHandlerManager({ scopePrefix: 'session-1', encryptionMode: 'plain', logger: () => {} });
+    const checkpointCodeRollback = vi.fn();
+    let runtimeBound = false;
+    registerSessionRollbackRpcHandler(rpc, () => ({ checkpointCodeRollback, runtimeBound }));
+    const candidate = { source: 'happier_scm', checkpointRef: 'refs/happier/checkpoints/scope/turn-final/turn-1' };
+    const request = { v: 1, sessionId: 'session-1', scopes: ['workspace'] };
+    const ask = async () => await Promise.all(([
+      [SESSION_RPC_METHODS.SESSION_ROLLBACK, { v: 1, target: { type: 'latest_turn' } }],
+      [SESSION_RPC_METHODS.SESSION_CHECKPOINT, { ...request, candidate: { source: 'happier_scm' } }],
+      [SESSION_RPC_METHODS.SESSION_RESTORE, { ...request, candidate, confirmation: { sourceChoiceConfirmed: true } }],
+    ] as const).map(([method, params]) => rpc.handleRequest({ method: `session-1:${method}`, params })));
+
+    for (const refusal of await ask()) {
+      expect(refusal).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, effectAttempted: false,
+        failureCause: { phase: 'rpc.session_runner', errorCode: 'session_runner_unavailable' } });
+    }
+    runtimeBound = true;
+    for (const refusal of await ask()) {
+      expect(refusal).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+      expect(refusal).not.toHaveProperty('failureCause');
+    }
+  });
 });

@@ -2,7 +2,7 @@ import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { projectActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { buildSessionRunnerUnavailableRefusal, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { CheckpointCodeRollbackActionRequestSchema } from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
 import { SessionCheckpointRequestV1Schema, SessionRestoreRequestV1Schema } from '@happier-dev/protocol/sessions/control/checkpoints/v1';
 import type { CheckpointCodeRollbackRequest, CheckpointCodeRollbackResult, SessionCheckpointRequestV1, SessionCheckpointResultV1, SessionRollbackRpcParams, SessionRollbackRpcResult, SessionRestoreRequestV1, SessionRestoreResultV1 } from '@happier-dev/protocol';
@@ -10,6 +10,8 @@ import { SessionRollbackRpcParamsSchema } from '@happier-dev/protocol/sessions/r
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 export type SessionRollbackRuntimeFacet = Readonly<{
+  /** False while the runner has registered its methods but its Agent runtime is not up yet. */
+  runtimeBound?: boolean;
   rollbackConversation?: (request: SessionRollbackRpcParams) => Promise<SessionRollbackRpcResult>;
   checkpointCodeRollback?: (request: CheckpointCodeRollbackRequest) => Promise<CheckpointCodeRollbackResult>;
   sessionCheckpoint?: (request: SessionCheckpointRequestV1) => Promise<SessionCheckpointResultV1>;
@@ -35,6 +37,13 @@ export function resolveSessionRollbackRuntimeFacet(runtime: unknown): SessionRol
   return Object.keys(resolved).length > 0 ? resolved : null;
 }
 
+/** A runner without its runtime asks for another try; a bound runtime without the method does not offer it. */
+function rewindMethodUnavailable(facet: SessionRollbackRuntimeFacet | null) {
+  const refusal = facet === null || facet.runtimeBound === false ? buildSessionRunnerUnavailableRefusal()
+    : { error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+  return { ok: false as const, ...refusal };
+}
+
 export function registerSessionRollbackRpcHandler(
   rpcHandlerManager: RpcHandlerRegistrar,
   resolveRuntimeFacet: () => SessionRollbackRuntimeFacet | null,
@@ -53,11 +62,8 @@ export function registerSessionRollbackRpcHandler(
         'session.rollback': async (request: unknown) => {
           const runtimeFacet = resolveRuntimeFacet();
           if (!runtimeFacet?.rollbackConversation) {
-            return {
-              ok: false,
-              errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-              errorMessage: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-            } satisfies SessionRollbackRpcResult;
+            const { error: errorMessage, ...refusal } = rewindMethodUnavailable(runtimeFacet);
+            return { ...refusal, errorMessage } satisfies SessionRollbackRpcResult;
           }
           return await runtimeFacet.rollbackConversation(request as SessionRollbackRpcParams);
         },
@@ -91,11 +97,7 @@ export function registerSessionRollbackRpcHandler(
         'session.checkpoint': async (request: unknown) => {
           const runtimeFacet = resolveRuntimeFacet();
           if (!runtimeFacet?.sessionCheckpoint) {
-            return {
-              ok: false,
-              errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-              error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-            } satisfies ActionExecuteFailure;
+            return rewindMethodUnavailable(runtimeFacet) satisfies ActionExecuteFailure;
           }
           return await runtimeFacet.sessionCheckpoint(request as SessionCheckpointRequestV1);
         },
@@ -125,11 +127,7 @@ export function registerSessionRollbackRpcHandler(
         'session.restore': async (request: unknown) => {
           const runtimeFacet = resolveRuntimeFacet();
           if (!runtimeFacet?.sessionRestore) {
-            return {
-              ok: false,
-              errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-              error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
-            } satisfies ActionExecuteFailure;
+            return rewindMethodUnavailable(runtimeFacet) satisfies ActionExecuteFailure;
           }
           return await runtimeFacet.sessionRestore(request as SessionRestoreRequestV1);
         },

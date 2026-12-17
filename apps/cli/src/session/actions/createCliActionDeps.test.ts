@@ -6125,6 +6125,21 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     await expect(createDeps().sessionRollback({ sessionId: 'session-1', target })).resolves.toEqual({ ok: true, target });
   });
 
+  it('passes the cause of a rewind refused by an absent runner through to the Action result', async () => {
+    const { createRpcCallError, RPC_ERROR_MESSAGES } = await import('@happier-dev/protocol/rpcErrors');
+    const [errorCode, error] = [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE];
+    const failureCause = { phase: 'rpc.session_runner', errorClass: 'RpcError', errorCode: 'session_runner_unavailable', httpStatus: null };
+    resolveSession(true);
+    const rewind = () => createDeps().sessionRollback({ sessionId: 'session-1', target: { type: 'latest_turn' } });
+    callSessionRpc.mockRejectedValueOnce(createRpcCallError({ error, errorCode, effectAttempted: false, failureCause }));
+    await expect(rewind()).resolves.toMatchObject({ ok: false, errorCode, effectAttempted: false, failureCause });
+    // A method that really is missing keeps its own answer.
+    callSessionRpc.mockRejectedValueOnce(createRpcCallError({ error, errorCode }));
+    const missing = await rewind();
+    expect(missing).toMatchObject({ ok: false, errorCode });
+    expect(missing).not.toHaveProperty('failureCause');
+  });
+
   it.each(['account-owner', 'foreign-requester'])('uses exact signed historical rewind admission for %s', async accountId => {
     resolveSession(false, {
       runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-1',

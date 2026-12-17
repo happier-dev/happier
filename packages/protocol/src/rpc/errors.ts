@@ -70,6 +70,20 @@ export const RPC_ERROR_MESSAGES = {
   TEAM_AUTHENTICATION_UNAVAILABLE: 'Team authentication unavailable',
 } as const;
 
+/**
+ * The one answer for a Session request that met no ready runner: it is starting, restarting or gone,
+ * and nothing ran. The code stays METHOD_NOT_AVAILABLE because released readers use it to take their
+ * inactive-Session path; the cause is what separates this from a method the runner does not have.
+ */
+export function buildSessionRunnerUnavailableRefusal() {
+  return {
+    error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
+    errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+    effectAttempted: false,
+    failureCause: { phase: 'rpc.session_runner', errorClass: 'RpcError', errorCode: 'session_runner_unavailable', httpStatus: null },
+  } as const;
+}
+
 export function isRpcMethodNotFoundResult(value: unknown): value is { error: string; errorCode?: string } {
   if (!value || typeof value !== 'object') return false;
   const maybe = value as { error?: unknown; errorCode?: unknown };

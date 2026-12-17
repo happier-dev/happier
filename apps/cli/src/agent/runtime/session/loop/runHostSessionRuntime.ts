@@ -2651,6 +2651,7 @@ async function runHostedSessionRuntime(
     currentControlRpcRegistrar.registrar,
     () => ({
       ...resolveSessionRollbackRuntimeFacet(runtimeForSessionRollback),
+      runtimeBound: runtimeForSessionRollback !== null,
       checkpointCodeRollback,
     }),
   );

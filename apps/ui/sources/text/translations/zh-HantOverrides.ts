@@ -7255,6 +7255,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sessionHeldByManager: "管理此工作階段的工作階段停止了它。訊息會等待，直到該工作階段繼續它。",
         custodianOnly: "只有這台機器的擁有者才能在這裡執行此操作。",
         actionTargetUnavailable: '所選目標無法使用。',
+        sessionRunnerUnavailable: '此對話目前尚未就緒，因此未做任何變更。請稍後再試。',
         workspaceUnavailableOnMachine: '那台機器上沒有可用的專案資料夾。請確認資料夾仍然存在，然後再試。',
         serverError: '發生Home錯誤',
         unknownError: '發生未知錯誤',
