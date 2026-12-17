@@ -159,6 +159,15 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
       .rejects.toMatchObject({ code: 'notice_account_scope_mismatch' });
     expect(created).toEqual([]);
   });
+  it('does not visit unrelated settings when an observed transition has no opted-in notices', async () => {
+    const unrelated = vi.fn(() => 'en');
+    const settings = { ...accountSettingsParse({}), get preferredLanguage() { return unrelated(); } };
+    await dispatchNotification({ settings, pluginNotifications: null,
+      transition: { phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account',
+        previous: usageSnapshot(500, 40), snapshot: usageSnapshot(600, 70) }, nowMs: () => 600 });
+    expect(unrelated).not.toHaveBeenCalled();
+  });
+
   it('requires user preferences for pace, almost-out and credit expiry, and rejects stale or changed credit evidence', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const notificationChannelCatalog = { status: 'ready' as const, revision: 1, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({

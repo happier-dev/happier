@@ -1,6 +1,5 @@
 import type { AccountSettings } from '@happier-dev/protocol';
-import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { isUsageQuotaNotificationEnabled, type UsageQuotaNotificationsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
+import { DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1, isUsageQuotaNotificationEnabled, type UsageQuotaNotificationsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import { deriveProviderAccountUsagePace, hasProviderAccountUsageWitnessedReset,
   providerAccountUsagePaceWindowIdentityKey, resolveProviderAccountUsagePaceWindow, sameProviderAccountUsagePaceWindow, type ProviderAccountUsagePaceV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { projectProviderAccountSubscriptionPeriodEvent } from '@happier-dev/protocol/connect/accountSubscription';
@@ -14,19 +13,6 @@ import { resolveConnectedServiceNotificationDisplayName } from './connectedServi
 
 type NotificationDeliveryContext = Pick<Parameters<typeof dispatchActivityNotificationAsync>[0],
   'notificationChannelCatalog' | 'savedSecretMaterializer' | 'operationContext' | 'secretSources' | 'isCurrent' | 'pluginNotifications' | 'usageNoticeArtifactStore' | 'signal'>;
-
-const usageQuotaNotificationsPreferencesCache = new WeakMap<object, UsageQuotaNotificationsV1>();
-
-function readUsageQuotaNotificationsPreferences(settings: AccountSettings | null | undefined): UsageQuotaNotificationsV1 {
-  if (!settings || typeof settings !== 'object') {
-    return accountSettingsParse({}).usageQuotaNotificationsV1;
-  }
-  const cached = usageQuotaNotificationsPreferencesCache.get(settings);
-  if (cached) return cached;
-  const parsed = accountSettingsParse(settings).usageQuotaNotificationsV1;
-  usageQuotaNotificationsPreferencesCache.set(settings, parsed);
-  return parsed;
-}
 
 /** Live accepted B observations supply both sides; hydration never produces a crossing. */
 async function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTransition & Readonly<{ preferences: UsageQuotaNotificationsV1 }>, nowMs: number): Promise<ConnectedServiceUsageNotificationV1[]> {
@@ -164,7 +150,7 @@ export async function dispatchConnectedServiceQuotaLifecycleNotificationAsync(pa
   const transition = params.transition;
   if (transition.phase === 'observed') {
     const nowMs = (params.nowMs ?? Date.now)();
-    const preferences = readUsageQuotaNotificationsPreferences(params.settings);
+    const preferences = params.settings?.usageQuotaNotificationsV1 ?? DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1;
     const enabledEvents = (await deriveUsageNotifications({ ...transition, preferences }, nowMs))
       .filter((event) => isUsageQuotaNotificationEnabled(preferences, event.kind));
     if (enabledEvents.length <= 1) {
