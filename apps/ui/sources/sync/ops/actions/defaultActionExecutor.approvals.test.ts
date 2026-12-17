@@ -119,6 +119,11 @@ async function connectPermissionTransport(): Promise<void> {
     });
 }
 
+function publishSessionResponseMachine(): void {
+    const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
+    homes.answer(homeId, `/v1/machines/${machine.id}`, { body: { machine } });
+}
+
 async function invitationApproval(actionId: 'teams.invitations.create' | 'teams.invitations.reissue' | 'account.name.set' | 'ui.voice_global.get' | 'memory.remember', signed = true, publicProposal = false,
     carrierActionId?: ExternalActionExecutionAuthorizationV1['binding']['actionId'], reviewedInput?: ExternalActionRequestEnvelopeV1['input']) {
     const input: ExternalActionRequestEnvelopeV1['input'] = reviewedInput ?? (actionId === 'ui.voice_global.get' ? {} : actionId === 'account.name.set' ? { name: 'Captain' } : actionId === 'teams.invitations.create'
@@ -2240,6 +2245,7 @@ describe('createDefaultActionExecutor approvals', () => {
         { decision: 'abort', errorCode: 'permission_response_invalid' },
     ] as const)('preserves a refused $decision response without optimistic settlement ($errorCode)', async ({ decision, errorCode }) => {
         const { getStorage } = await import('@/sync/domains/state/storage');
+        publishSessionResponseMachine();
         await connectPermissionTransport();
         getStorage().setState(state => ({ sessions: {
             ...state.sessions,
@@ -2274,12 +2280,14 @@ describe('createDefaultActionExecutor approvals', () => {
             ? RPC_METHODS.SESSION_PERMISSION_RESPOND : RPC_METHODS.SESSION_USER_ACTION_ANSWER)]);
     });
     it('projects successful void permission RPC responses through the canonical Action output', async () => {
+        publishSessionResponseMachine();
         await connectPermissionTransport();
         rpcResult = undefined;
         await expect(executor.execute('session.permission.respond', { sessionId: 's1', requestId: 'req-1', decision: 'allow' }, context()))
             .resolves.toEqual({ ok: true, result: { ok: true } });
     });
     it.each(['permission', 'user-action'] as const)('retains an unconfirmed %s answer when the transport loses its typed reply', async family => {
+        publishSessionResponseMachine();
         await connectPermissionTransport();
         // An untyped failed acknowledgement cannot establish whether the responder applied the answer.
         rpcAcknowledgement = { ok: false, error: 'Reply unavailable' };
@@ -2296,6 +2304,7 @@ describe('createDefaultActionExecutor approvals', () => {
             .toHaveLength(1);
     });
     it('preserves a permission transport refusal that proves the answer was not applied', async () => {
+        publishSessionResponseMachine();
         await connectPermissionTransport();
         rpcAcknowledgement = { ok: false, error: 'No responder', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
         await expect(executor.execute('session.permission.respond', {
@@ -2303,6 +2312,7 @@ describe('createDefaultActionExecutor approvals', () => {
         }, context())).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
     });
     it.each(['permission', 'user-action'] as const)('retains an unconfirmed %s answer when its issued request is cancelled', async family => {
+        publishSessionResponseMachine();
         await connectPermissionTransport();
         const controller = new AbortController();
         rpcAcknowledgement = new Promise(() => {});
@@ -2325,6 +2335,7 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing.filter(request => request.method === method)).toHaveLength(1);
     });
     it('keeps an applied permission receipt when its Account retires as the reply is admitted', async () => {
+        publishSessionResponseMachine();
         await connectPermissionTransport();
         const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         // Retire the real Account at the network reply's admission checkpoint,
@@ -2343,6 +2354,7 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing.at(-1)).toMatchObject({ method: 's1:session.permission.remote.grants.list', params: { sessionId: 's1', limit: 50 } });
     });
     it.each(['applied', 'refused'] as const)('routes user-action answers through the canonical session user-action RPC method (%s)', async outcome => {
+        publishSessionResponseMachine();
         rpcResult = outcome === 'refused'
             ? { ok: false, errorCode: 'permission_response_invalid', requestId: 'user-action-1' } : undefined;
         const result = await executor.execute('session.user_action.answer', {
@@ -2359,6 +2371,7 @@ describe('createDefaultActionExecutor approvals', () => {
         } });
     });
     it('answers a delegated conversation question on the parent Session with its exact occurrence', async () => {
+        publishSessionResponseMachine();
         await connectPermissionTransport();
         const { SessionUserActionAnswerRpcParamsV1Schema } = await import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1');
         const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
