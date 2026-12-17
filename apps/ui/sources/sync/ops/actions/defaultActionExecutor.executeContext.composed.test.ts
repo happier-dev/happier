@@ -30,7 +30,9 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
 import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createDataKeyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import type { DataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import tweetnacl from 'tweetnacl';
@@ -143,13 +145,14 @@ const APPROVAL_REQUIRED_ACTIONS_SETTINGS = {
  * approval for the Actions these cases defer. The settings are served at the
  * Home's real settings route, which the captured Account context reads.
  */
-async function addHome(options: Readonly<{ collaboration?: boolean; currentAccount?: boolean }> = {}): Promise<string> {
+async function addHome(options: Readonly<{ collaboration?: boolean; currentAccount?: boolean; followingEnabled?: boolean }> = {}): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
         serverUrl: 'https://home-a.example',
         serverIdentityId: SERVER_IDENTITY_ID,
         accountId: ACCOUNT_ID,
         ...(options.currentAccount ? { currentAccount: true } : {}),
+        ...(options.followingEnabled === undefined ? {} : { followingEnabled: options.followingEnabled }),
     });
     harness.answer(serverId, '/v2/account/settings', {
         body: { content: { t: 'plain', v: APPROVAL_REQUIRED_ACTIONS_SETTINGS }, version: 1 },
@@ -1052,14 +1055,22 @@ describe('withDefaultActionExecuteContext', () => {
         });
     });
 
-    it('creates an encrypted Discussion with the captured UI data-key credential public key', async () => {
+    it('creates an encrypted Discussion with the captured data-key Account recipient', async () => {
         const machineKey = new Uint8Array(32).fill(19);
+        const recoverySecret = new Uint8Array(32).fill(42);
         const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
         const credentials: DataKeyAuthCredentials = { token: createAccountTokenForTests(ACCOUNT_ID), encryption: {
             machineKey: encodeBase64(machineKey, 'base64'), publicKey: encodeBase64(publicKey, 'base64'),
+            contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret), 'base64'),
         } };
         const serverId = await harness.addHome({ name: 'Data-key Home', serverUrl: 'https://data-key-home.example',
-            accountId: ACCOUNT_ID, credentials, accountEncryptionMode: 'e2ee' });
+            serverIdentityId: SERVER_IDENTITY_ID, accountId: ACCOUNT_ID, credentials, accountEncryptionMode: 'e2ee' });
+        const { projection, verified } = await makeSignedAccountResourceRecipient({
+            homeId: SERVER_IDENTITY_ID, accountId: ACCOUNT_ID, recoverySecret,
+        });
+        harness.answer(serverId, '/v1/account/encryption/currentness', {
+            body: { ...createDataKeyAccountEncryptionCurrentnessFixture({ machineKey, publicKey }), ...projection },
+        });
         const sent: DiscussionCreateRequestV1[] = [];
         harness.answer(serverId, '/v1/discussions', { select: (input, request) => {
             if (request.init?.method === 'GET') return { body: { discussions: [], nextCursor: null } };
@@ -1090,7 +1101,7 @@ describe('withDefaultActionExecuteContext', () => {
                 discussion: { id: 'encrypted-discussion', title: 'Encrypted' }, firstMessage: { content },
             });
             expect(sent).toHaveLength(1);
-            expect(sent[0]?.expectedOwnerContentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(publicKey));
+            expect(sent[0]?.expectedOwnerContentPublicKeyFingerprint).toBe(verified.bindingFingerprint);
         } finally { account.dispose(); }
     });
 
@@ -1347,7 +1358,7 @@ describe('withDefaultActionExecuteContext', () => {
             },
         });
         follow.prepareSourceKey.mockResolvedValue({ kind: 'prepared' });
-        const serverId = await addHome();
+        const serverId = await addHome({ followingEnabled: true });
         const { createDefaultActionExecutor } = await loadExecutor();
 
         const result = await createDefaultActionExecutor().execute(
@@ -1388,7 +1399,7 @@ describe('withDefaultActionExecuteContext', () => {
             kind: 'waiting',
             reason: 'runner_key_unavailable',
         });
-        const serverId = await addHome();
+        const serverId = await addHome({ followingEnabled: true });
         const { createDefaultActionExecutor } = await loadExecutor();
 
         await expect(createDefaultActionExecutor().execute(
