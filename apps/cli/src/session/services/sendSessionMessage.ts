@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -1614,7 +1615,8 @@ export async function sendSessionMessage(
     // Paired terminals retain that Account identity without
     // upgrading their automation authority; API-token roots do not establish it.
     const credentialAccountId = readAccountIdFromToken(params.credentials.token);
-    const binding = params.callerInputAuthorization?.binding;
+    const callerInputAuthorization = params.callerInputAuthorization;
+    const binding = callerInputAuthorization?.binding;
     const accountId = binding ? readAuthenticatedActionRequesterAccountIdV1(binding) : credentialAccountId;
     const serverId = binding?.serverIdentityId ?? (params.serverIdentityId === undefined
       ? readServerIdentityIdFromFeaturesSnapshot(accountId ? await readServerFeatures() : serverFeaturesSnapshot) : params.serverIdentityId);
@@ -1623,7 +1625,12 @@ export async function sendSessionMessage(
     const attribution = accountId && serverId ? materializeActionRequestAttributionV1({
       requestRef: localId, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null,
     }) : undefined;
-    if (binding && credentialAccountId && binding.accountId !== credentialAccountId
+    const callerDiffersFromInstalledAccount = binding && credentialAccountId && binding.accountId !== credentialAccountId;
+    const installedRestrictedStartCustody = callerDiffersFromInstalledAccount && callerInputAuthorization
+      && binding?.verifiedPresentSessionSpawnCreationTag
+      && binding.custodianAccountId === credentialAccountId
+      && matchesInstalledRestrictedSpawnScope(readRestrictedMachineCredentialScope(params.credentials.token), callerInputAuthorization);
+    if (callerDiffersFromInstalledAccount && !installedRestrictedStartCustody
       || protectedAdmission.request.actionRequestAttributionV1 && (!attribution
         || !sameStrictJsonValue(protectedAdmission.request.actionRequestAttributionV1, attribution))) {
       return { ok: false, code: 'admission_rejected',

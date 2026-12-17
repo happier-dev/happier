@@ -1,4 +1,4 @@
-import type { Metadata, PermissionMode, UserMessage } from '@/api/types';
+import { nativePendingVerifiedPresentOwner, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
 import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -429,6 +429,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
       text: followDelivery ? '' : text,
       localId,
+      ...(causalPermissionAuthority && message[nativePendingVerifiedPresentOwner] === true
+        ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
       ...queuedPromptIdentityFields,
       ...(structuredInput ? { structuredInput } : {}),
       ...(attachments.length ? { attachments } : {}),

@@ -566,7 +566,10 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
   meta: z.optional(MessageMetaSchema)
 }))
 
-export type UserMessage = z.infer<typeof UserMessageSchema>
+// Host-only proof from the native Pending materialize reply. Message content cannot supply it.
+export const nativePendingVerifiedPresentOwner = Symbol('nativePendingVerifiedPresentOwner');
+export type NativePendingPresentOwner = Readonly<{ [nativePendingVerifiedPresentOwner]?: true }>;
+export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentOwner;
 
 export const AgentMessageSchema = lazyZodSchema(() => z.looseObject({
   role: z.literal('agent'),

@@ -51,7 +51,7 @@ import { completeActionResult, completeSpawnActionResult, settleActionOutput } f
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invokeAdmittedReviewedChild } from './managedReviewedChild';
 import { isApiTokenActionEffectWithinTargetV1, projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { admitSessionSpawnNewActionInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
 import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -816,6 +816,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     const recoveryOperand = projectExternalActionManagedAdmissionOperandV1(recoveryAdmission);
     if (recoveryOperand && !sameStrictJsonValue(managedAdmission, recoveryOperand)) {
       throw new TypeError('Managed recovery input mismatch');
+    }
+    const firstInputCreationTag = executionAuthorization?.success
+      ? executionAuthorization.data.binding.verifiedPresentSessionSpawnCreationTag : undefined;
+    if (firstInputCreationTag && executionAuthorization?.success
+      && (projectPresentSessionSpawnFirstInputCreationTagV1(decodedInput, executionAuthorization.data.binding.requestId) !== firstInputCreationTag
+        || envelope.data.v === 2 && envelope.data.sessionSpawnFirstInputCreationTag !== firstInputCreationTag)) {
+      throw new TypeError('Session Start first-input identity mismatch');
     }
     const sessionPresetAcquisition = executionAuthorization?.success
       ? executionAuthorization.data.binding.sessionPresetAcquisition : undefined;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { nativePendingVerifiedPresentOwner } from '@/api/types';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
@@ -14,6 +15,12 @@ import {
 } from './queuedPrompt';
 
 describe('combinePermissionModeQueuedPrompts', () => {
+  it('carries verified owner proof only for the original single Pending input', () => {
+    const owner: PermissionModeQueuedPrompt = { text: 'Owner message', localId: 'owner', [nativePendingVerifiedPresentOwner]: true };
+    const other: PermissionModeQueuedPrompt = { text: 'Another message', localId: 'other' };
+    expect(combinePermissionModeQueuedPrompts([owner])[nativePendingVerifiedPresentOwner]).toBe(true);
+    expect(combinePermissionModeQueuedPrompts([owner, other])[nativePendingVerifiedPresentOwner]).toBeUndefined();
+  });
   it.each(['Continue', '/native-command'])('preserves primary grammar and renders a review note only at dispatch (%s)', async primary => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode, {
       batcher: combinePermissionModeQueuedPrompts, isContextOnly: isNextTurnContextQueuedPrompt,

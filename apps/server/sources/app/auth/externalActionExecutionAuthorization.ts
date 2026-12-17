@@ -188,6 +188,7 @@ import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMac
 import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
+import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
@@ -1611,6 +1612,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     sessionAgentReadinessAdmission?: Extract<Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>, { kind: 'admitted' }>;
     /** The signed Session child input carrier; the Pending owner admits its runtime target. */
     sessionMessageChildInput?: Readonly<{ sessionId: string; targetMachineId: string }>;
+    /** A signed present-person Start authorized this exact committed first Pending row. */
+    verifiedPresentSessionSpawnFirstInput?: true;
     /** Service inventory admitted for this installed runtime Machine. */
     deploymentReferenceServiceList?: Readonly<{ machineId: string; installationId: string }>;
     binding: ExternalActionExecutionAuthorizationBindingV1;
@@ -7836,7 +7839,18 @@ export async function verifyExternalActionMachineRpcExecution(
             || preparePending.data.requestedAction.kind === 'steer_if_active'
             || preparePending.data.requestedAction.kind === 'send_now')
         ? { sessionId: preparePending.data.sessionId, targetMachineId: preparePending.data.targetMachineId } : null;
-    if (pendingEvent && binding.actionId !== 'session.message.send' && !transitionPurpose && !refineInputPurpose && !prepareInputPurpose) return null;
+    const spawnCreationTag = binding.verifiedPresentSessionSpawnCreationTag;
+    const firstInput = spawnCreationTag && binding.target.kind === 'machine'
+        && binding.target.machineId === binding.machineId && execution.effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+        && execution.target.kind === 'session' && request.event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1
+        && request.method === request.event ? SessionPendingEnqueueByMachineRequestV1Schema.safeParse(request.params) : null;
+    const spawnInputPurpose = firstInput?.success && spawnCreationTag
+        && execution.target.kind === 'session' && firstInput.data.sessionId === execution.target.sessionId
+        && firstInput.data.targetMachineId === binding.machineId && firstInput.data.requestedAction.kind === 'send_now'
+        && firstInput.data.localId === buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: spawnCreationTag })
+        ? { sessionId: firstInput.data.sessionId, creationTag: spawnCreationTag } : null;
+    const messageChildPurpose = prepareInputPurpose || spawnInputPurpose;
+    if (pendingEvent && binding.actionId !== 'session.message.send' && !transitionPurpose && !refineInputPurpose && !messageChildPurpose) return null;
     const projectPrepareReviewPurpose = isProjectPrepareReviewEffect(binding.actionId, execution.effectActionId)
         && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
         && execution.target.kind === 'machine' && execution.target.machineId === binding.machineId
@@ -7847,7 +7861,7 @@ export async function verifyExternalActionMachineRpcExecution(
         && (request.event === undefined || request.event === SOCKET_RPC_EVENTS.CALL);
     if (!effect.success
         || binding.actionId === PROJECT_PREPARE_ACTION_ID_V1 && binding.actionId !== execution.effectActionId && !projectPrepareReviewPurpose
-        || !hasMatchingExecutionEffectFamily(binding.actionId, execution.effectActionId) && !readinessPurpose && !prepareInputPurpose && !projectPrepareReviewPurpose && !reviewScmPreparationPurpose
+        || !hasMatchingExecutionEffectFamily(binding.actionId, execution.effectActionId) && !readinessPurpose && !messageChildPurpose && !projectPrepareReviewPurpose && !reviewScmPreparationPurpose
         || (binding.handoffContinuation || binding.handoffPreflight) && binding.actionId !== execution.effectActionId) return refuse('effect_family');
     if (binding.managedAdmission?.actionId === 'action.operations.get' && typeof request.params !== 'string') {
         // Encrypted input is compared at the reached daemon. Visible ordinary
@@ -7910,7 +7924,7 @@ export async function verifyExternalActionMachineRpcExecution(
                     machineId: request.method.slice(0, Math.max(separator, 0)), installationId: execution.installationId,
                 }, execution.reviewedChild)
                 : resolveMachineRpcExternalActionEffectV1(method, binding);
-        if (!transitionPurpose && !refineInputPurpose && !readinessPurpose && !prepareInputPurpose && !nestedRunStartPurpose && !projectPrepareReviewPurpose && !reviewScmPreparationPurpose && !handoffTargetBootstrapPurpose && (binding.actionId !== execution.effectActionId
+        if (!transitionPurpose && !refineInputPurpose && !readinessPurpose && !messageChildPurpose && !nestedRunStartPurpose && !projectPrepareReviewPurpose && !reviewScmPreparationPurpose && !handoffTargetBootstrapPurpose && (binding.actionId !== execution.effectActionId
                 && !isContributedActionRoot(binding.actionId)
                 && !isSessionArchiveStopEffect(binding.actionId, execution.effectActionId)
             || effectActionId !== execution.effectActionId)) return refuse('effect_family');
@@ -7961,7 +7975,7 @@ export async function verifyExternalActionMachineRpcExecution(
     const currentPrincipal = await verifyCurrentExternalActionPrincipal(binding);
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
-    const credentialAction = isTransitionRoot || refineInputPurpose || prepareInputPurpose || nestedRunStartPurpose || projectPrepareReviewPurpose || reviewScmPreparationPurpose ? parseExternalActionEffectAction(binding, binding.actionId) : binding.handoffContinuation
+    const credentialAction = isTransitionRoot || refineInputPurpose || messageChildPurpose || nestedRunStartPurpose || projectPrepareReviewPurpose || reviewScmPreparationPurpose ? parseExternalActionEffectAction(binding, binding.actionId) : binding.handoffContinuation
         ? PublicActionIdSchema.safeParse(readExternalActionCredentialActionId(binding)) : effect;
     if (!credentialAction.success) return refuse('credential_action_admission');
     if (!readinessPurpose && !await hasCurrentExecutionMachineAdmission(binding, machine)) return refuse('machine_admission_after_principal');
@@ -7975,6 +7989,14 @@ export async function verifyExternalActionMachineRpcExecution(
     if (abortSessionId && execution.target.kind === 'session' && execution.target.sessionId !== abortSessionId) {
         return refuse('resolved_target');
     }
+    if (spawnInputPurpose) {
+        const session = await db.session.findUnique({ where: { id: spawnInputPurpose.sessionId }, select: { accountId: true, tag: true } });
+        // A Start without the person's Account on the Machine is born under this signed request's own tag.
+        const committedTag = binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
+            ? deriveRestrictedSpawnSessionCreationTagV1(binding) : spawnInputPurpose.creationTag;
+        if (principal.authority !== 'present_user' || session?.accountId !== binding.accountId
+            || session.tag !== committedTag) return refuse('resolved_target');
+    }
     const readinessAdmission = readinessPurpose ? await resolveMachineAdmissionInTx(db, {
         actorAccountId: binding.accountId, machineId: binding.machineId, rpcMethod: request.method.slice(separator + 1),
         callerAuthority: principal.authority, executionBinding: binding,
@@ -7984,6 +8006,7 @@ export async function verifyExternalActionMachineRpcExecution(
         ...(sessionRpcTarget ? { sessionRpcTarget } : {}),
         ...(readinessAdmission?.kind === 'admitted' ? { sessionAgentReadinessAdmission: readinessAdmission } : {}),
         ...(prepareInputPurpose ? { sessionMessageChildInput: prepareInputPurpose } : {}),
+        ...(spawnInputPurpose ? { verifiedPresentSessionSpawnFirstInput: true } : {}),
         ...(managedGuestActivity ? { managedGuestActivity } : {}) };
 }
 

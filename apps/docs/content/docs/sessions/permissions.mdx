@@ -26,6 +26,14 @@ In 0.3 development builds:
 
 **Legacy note:** Older sessions and compatibility paths may still carry `plan` in permission metadata. In current Happier builds, **Plan** is a **session mode** rather than a permission mode, and legacy `plan` permission metadata maps to **Mode = Plan** for compatible agents.
 
+### Cloud Session permissions
+
+In 0.3 development builds, start a Cloud Session with **Default** to use the
+Agent's normal Cloud policy for messages you send directly as the Session owner.
+Happier refuses a message before sending it when the Cloud adapter cannot
+enforce its admitted permissions, such as a stricter mode or an automation
+that requires approval restrictions.
+
 ## CLI usage
 
 Start a session with a permission mode:

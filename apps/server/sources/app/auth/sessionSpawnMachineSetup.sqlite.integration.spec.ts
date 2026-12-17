@@ -8,6 +8,9 @@ import { resolveExternalActionExecutionMachineAdmissionInTx, verifyCurrentExtern
 import { randomUUID } from 'node:crypto';
 import { projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -19,7 +22,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
-    projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
+    projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { auth } from './auth';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
@@ -49,7 +52,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-spawn-setup-auth-', initAuth: true, initEncrypt: true,
             env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true',
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
-    }, 120_000);
+    }, 480_000);
     afterAll(async () => { await harness?.close(); });
 
     it.each([true, false])('resolves an opaque preset for the nested Plan under its admitted Apply requester (person=%s)', async presentUser => {
@@ -178,6 +181,79 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             const malformed = await mint({ ...envelope, input: { ...projected.input, requesterAccountId: 'another-account' } });
             expect(malformed.statusCode, malformed.body).toBe(409);
             expect(malformed.json()).toMatchObject({ code: 'target_unavailable' });
+        } finally { await f.app.close(); }
+    });
+
+    it('binds the signed first-input identity only to a present Account Start', async () => {
+        const f = await createSignedDiscussionHttpFixture(undefined, [], false, undefined, { allowedActionIds: ['session.spawn_new'] });
+        try {
+            const terminalToken = await auth.createToken(f.account.id, undefined,
+                { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+            const terminalSignInId = (await auth.verifyToken(terminalToken))?.signIn?.id;
+            if (!terminalSignInId) throw new Error('Expected the signed terminal installation');
+            await db.machine.update({ where: { id: f.machine.id }, data: { signInId: terminalSignInId } });
+
+            const homeId = await getOrCreateServerIdentityId();
+            const creationKey = SessionCreationKeyV1Schema.parse(randomUUID());
+            const target = { kind: 'machine', machineId: f.machine.id };
+            const input = {
+                creationKey,
+                executionTarget: { serverId: homeId, machineId: f.machine.id },
+                directory: { kind: 'path', path: '/repo' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                initialInput: { text: 'Start the first turn' },
+            };
+            const mint = async (label: string, token: string, extra: {
+                authorityCeiling?: 'account_automation';
+                pluginInvocation?: ExternalActionRequestEnvelopeV1['pluginInvocation'];
+                callerSessionId?: string;
+            } = {}) => {
+                const requestId = randomUUID();
+                const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input,
+                    ...(extra.pluginInvocation ? { pluginInvocation: extra.pluginInvocation } : {}) });
+                const installedSource = extra.callerSessionId ? (() => {
+                    const installationId = f.machine.installationId;
+                    if (!installationId) throw new Error('Expected the Agent caller installation');
+                    const sessionActionSource = { machineId: f.machine.id, installationId };
+                    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: randomUUID(),
+                        callerPermissionMode: 'default', caller: { kind: 'session', sessionId: extra.callerSessionId, starterDepth: 0, turnDepth: 0 } });
+                    const installationProof = signMachineInstallationProof({ privateKey: f.keyPair.secretKey,
+                        payload: { version: 1, accountId: f.account.id, ...sessionActionSource,
+                            externalActionOrigin: { homeId, actionId: 'session.spawn_new', requestId,
+                                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: sessionActionOrigin } } });
+                    return { installationProof, sessionActionOrigin, sessionActionSource };
+                })() : undefined;
+                const response = await f.app.inject({ method: 'POST',
+                    url: bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new'),
+                    headers: { authorization: `Bearer ${token}`,
+                        ...(extra.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: extra.authorityCeiling } : {}) },
+                    payload: { v: 1, machineId: f.machine.id, envelope, ...installedSource } });
+                expect(response.statusCode, label).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                return auth.verifyExternalActionExecutionAuthorization(authorization.token);
+            };
+            const expected = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey });
+            const response = await mint('original Account', f.presentUserToken);
+            expect(response).toMatchObject({ accountId: f.account.id, target, verifiedPresentSessionSpawnCreationTag: expected });
+            const pat = await mint('PAT', f.pat.token);
+            expect(pat).toMatchObject({ credentialId: f.pat.tokenId });
+            expect(pat).not.toHaveProperty('verifiedPresentSessionSpawnCreationTag');
+            const automation = await mint('Account with automation ceiling', f.presentUserToken, { authorityCeiling: 'account_automation' });
+            expect(automation).toMatchObject({ authentication: { kind: 'account' } });
+            expect(automation).not.toHaveProperty('verifiedPresentSessionSpawnCreationTag');
+            const terminal = await mint('enrolled terminal', terminalToken, { authorityCeiling: 'account_automation' });
+            expect(terminal).toMatchObject({ authentication: { kind: 'terminal' } });
+            expect(terminal).not.toHaveProperty('verifiedPresentSessionSpawnCreationTag');
+            const plugin = await mint('plugin contributor', f.presentUserToken, { pluginInvocation: {
+                kind: 'clientPluginAction', clientActionBinding: { pluginId: 'happier.fixture', contributionLocalId: 'start', occurrenceId: randomUUID() },
+            } });
+            expect(plugin).toMatchObject({ authentication: { kind: 'account' } });
+            expect(plugin).not.toHaveProperty('verifiedPresentSessionSpawnCreationTag');
+            const caller = await db.session.create({ data: { accountId: f.account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId: f.account.id, machineId: f.machine.id, sessionId: caller.id, data: 'test-source' } });
+            const agent = await mint('installed Session', f.presentUserToken, { callerSessionId: caller.id });
+            expect(agent).toMatchObject({ sessionActionOrigin: { caller: { sessionId: caller.id } } });
+            expect(agent).not.toHaveProperty('verifiedPresentSessionSpawnCreationTag');
         } finally { await f.app.close(); }
     });
 

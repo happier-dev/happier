@@ -1,6 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
-import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
-import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
+import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
@@ -83,20 +83,6 @@ export function projectCapturedSessionSpawnModel(
   return selection.ref.agentTargetKey === buildBackendTargetKeyV2(operand.data.agentTarget) ? { ...input, modelSelection: selection } : input;
 }
 
-function resolveSessionSpawnNewCreationKey(
-  data: Readonly<Record<string, unknown>>,
-  ctx: ActionExecutorContext,
-): SessionCreationKeyV1 | null {
-  const explicitCreationKey = SessionCreationKeyV1Schema.safeParse(data.creationKey);
-  const actionRequestId = readNonEmptyString(ctx.actionRequestId);
-  const creationKey = explicitCreationKey.success
-    ? explicitCreationKey.data
-    : actionRequestId
-      ? SessionCreationKeyV1Schema.parse(`action-request:${actionRequestId}`)
-      : null;
-  return creationKey;
-}
-
 /**
  * A deferred Session spawn must retain the same durable creation identity that
  * a live API invocation derives from its host-stamped request id. The approval
@@ -109,7 +95,7 @@ function materializeSessionSpawnApprovalInput(
 ): unknown {
   const canonical = SessionSpawnNewActionInputV2Schema.safeParse(input);
   if (!canonical.success) return input;
-  const creationKey = resolveSessionSpawnNewCreationKey(canonical.data, ctx);
+  const creationKey = resolveSessionSpawnCreationKeyV1(canonical.data.creationKey, ctx.actionRequestId);
   return creationKey
     ? { ...canonical.data, creationKey }
     : canonical.data;
@@ -145,7 +131,7 @@ export function buildSessionSpawnNewArgs(
 ): Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | null {
   const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
   const discussionParticipant = participant.success ? participant.data : null;
-  const creationKey = discussionParticipant?.participantSlotId ?? resolveSessionSpawnNewCreationKey(data, ctx);
+  const creationKey = discussionParticipant?.participantSlotId ?? resolveSessionSpawnCreationKeyV1(data.creationKey, ctx.actionRequestId);
   if (!creationKey) return null;
 
   if (
@@ -186,7 +172,7 @@ export function buildSessionSpawnNewArgs(
     // Home and Account scope retries without granting present-user authority.
     ? JSON.stringify([ctx.surface, normalizeId(ctx.serverId), normalizeId(ctx.runtimeAccountId)])
     : ctx.authority === 'present_user'
-    ? 'user'
+    ? PRESENT_USER_SESSION_CREATION_NAMESPACE
     : null;
   const workflowCreationTag = !discussionParticipant && ctx.actionCaller?.kind === 'workflowRun' && normalizeId(ctx.serverId)
     ? deriveWorkflowSessionCreationTag(normalizeId(ctx.serverId), ctx.actionCaller.runId, creationKey) : null;

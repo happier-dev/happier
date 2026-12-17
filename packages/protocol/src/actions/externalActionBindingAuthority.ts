@@ -1,4 +1,4 @@
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from './actionIds.js';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
 
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
 
@@ -11,8 +11,7 @@ export type ExternalActionBindingAuthorityProjectionV1 = Readonly<{
   nativeCredentialSpawnChild?: unknown;
 }>;
 
-/** An original input may reuse only the custody admitted for its exact Session. */
-export function isOriginalSessionInputExternalActionCustody(binding: Readonly<{
+type OriginalExternalActionCustody = Readonly<{
   actionId: string;
   target: Readonly<{ kind: string }>;
   sessionActionOrigin?: unknown;
@@ -21,10 +20,33 @@ export function isOriginalSessionInputExternalActionCustody(binding: Readonly<{
   managedContinuation?: unknown;
   handoffContinuation?: unknown;
   handoffPreflight?: unknown;
-}>): boolean {
+}>;
+
+function isOriginalExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
   return !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
-    && !binding.managedContinuation && !binding.handoffContinuation && !binding.handoffPreflight
+    && !binding.managedContinuation && !binding.handoffContinuation && !binding.handoffPreflight;
+}
+
+/** An original input may reuse only the custody admitted for its exact Session. */
+export function isOriginalSessionInputExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
+  return isOriginalExternalActionCustody(binding)
     && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && binding.target.kind === 'session';
+}
+
+/** Only an original Account Start can name the person's exact first Pending input. */
+export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternalActionCustody & Readonly<{
+  authentication?: ExternalActionBindingAuthorityProjectionV1['authentication'];
+  homeMcp?: unknown;
+  approvalDecisionAdmission?: unknown;
+  nativeCredentialSpawnChild?: unknown;
+  handoffAdmission?: unknown;
+  managedAdmission?: unknown;
+  sessionPresetAcquisition?: unknown;
+}>): boolean {
+  return binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.target.kind === 'machine'
+    && binding.authentication?.kind === 'account' && isOriginalExternalActionCustody(binding)
+    && !binding.homeMcp && !binding.approvalDecisionAdmission && !binding.nativeCredentialSpawnChild
+    && !binding.handoffAdmission && !binding.managedAdmission && !binding.sessionPresetAcquisition;
 }
 
 /** Project the signed root's authority floor without importing runtime owners. */

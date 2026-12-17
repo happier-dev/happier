@@ -159,6 +159,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   /** Released remote-daemon compatibility projection and configured ACP target. */
   backendTarget?: BackendTargetRefV2;
   sessionCreationTag?: SessionCreationTagV1;
+  initialInputAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
   sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
   /** Distinguishes an explicit native choice from the receiver's derived default. */
   authoredNativeSandbox?: 'on' | 'off';
@@ -983,6 +984,7 @@ async function createSeededSpawnedSession(args: Readonly<{
         localId: args.initialInputLocalId,
         ...(!created.created ? { rejoinSession: created.session } : {}),
         initialInputHandoff: args.initialInputHandoff,
+        callerInputAuthorization: params.initialInputAuthorization,
         machineAdmissionTransport: params.machineAdmissionTransport,
         ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
         ...(params.deferLaunch ? { resumeInactiveSession: false as const } : {}),
@@ -1446,6 +1448,7 @@ async function createSpawnedSessionInTransportScope(
             localId: initialInputLocalId,
             rejoinSession: existing,
             initialInputHandoff,
+            callerInputAuthorization: params.initialInputAuthorization,
             machineAdmissionTransport: params.machineAdmissionTransport,
             ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
@@ -1835,6 +1838,7 @@ async function createSpawnedSessionInTransportScope(
     localId: initialInputLocalId,
     ...(rejoinSession ? { rejoinSession } : {}),
     initialInputHandoff,
+    callerInputAuthorization: params.initialInputAuthorization,
     machineAdmissionTransport: params.machineAdmissionTransport,
     ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
     ...(params.signal ? { signal: params.signal } : {}),

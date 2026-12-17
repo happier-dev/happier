@@ -79,6 +79,13 @@ Cloud task ID. Where uses the selected controller’s targeted Agent readiness
 read to show personal or organization billing from its effective Kilo CLI profile.
 The controller reports the payer kind and keeps account identifiers private.
 
+The shared Cloud Send guard accepts an admitted Default input when the Session
+creation record has an explicit Default choice and the native Pending receipt
+proves that the Session owner is sending the input directly. An exact rejoin
+keeps the original row's proof. A combined prompt drops it. The guard returns
+the existing typed refusal before vendor dispatch for a stricter ceiling,
+mediated approval requirements, or a Machine policy that excludes YOLO.
+
 Native skill changes use the strict `catalog-changed` Session runtime event with
 `catalog: 'skills'`. The host publishes a content-free observation token in
 `agentState.nativeCatalogChangesV1.skills`. The existing Session catalog reader
@@ -1205,6 +1212,23 @@ change confirmation only to the replacement attempt. Passive status reads and
 automatic refresh do not change the binding or repair these witnesses. Machine
 Provider consent and spawn-time binding continuity remain the authorities.
 Loaded-daemon replay requires the orchestrator's next authorized reload.
+
+## Present-person custody of a Session Start's first input
+
+At signed Account Action admission, Home carries an original present person's
+identity into the first input of `session.spawn_new`. The signed Start binds
+the opaque Session creation tag. Home derives it from the plain input or reads
+it from the digested sealed envelope. The daemon checks the tag against the
+opened input and passes the Start authorization to the existing signed Pending
+input transport.
+
+Home admits that proof only for the committed Session with the matching tag
+and Account, the original Machine installation, and the Pending local ID
+derived from the creation tag. The Pending transaction decides the sender's
+ownership. Retrying the same Start rejoins the same input. A later Send uses
+its own admission. Mediated and managed continuation Starts do not acquire a
+present-person proof. Cloud Session dispatch continues to consume the Pending
+sender decision and its existing permission policy.
 
 ## Native Agent seam
 

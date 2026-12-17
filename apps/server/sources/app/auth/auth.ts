@@ -1,4 +1,4 @@
-import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -26,6 +26,7 @@ import { projectDeploymentNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
     projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
+import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
@@ -208,8 +209,8 @@ export type VerifiedApiTokenPrincipal = Readonly<{
 }>;
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -1245,9 +1246,17 @@ class AuthModule {
         const verifiedPresentSessionInput = context.verifiedPresentAccountCredential === true && envelope !== undefined
             && !envelope.pluginInvocation && 'authentication' in input && input.authentication.kind === 'account'
             && !input.approvalDecisionAdmission && !input.homeMcp && isOriginalSessionInputExternalActionCustody(input);
+        if ('verifiedPresentSessionSpawnCreationTag' in input) throw refuse('verified_present_session_spawn_supplied');
+        const verifiedPresentSessionSpawnCreationTag = context.verifiedPresentAccountCredential === true
+            && envelope && !envelope.pluginInvocation && !envelope.sessionSpawnAdmission?.managedPresetAcquisition
+            && isOriginalAccountSessionSpawnCustodyV1(input)
+            ? envelope.v === 1 ? projectPresentSessionSpawnFirstInputCreationTagV1(envelope.input, input.requestId)
+                : envelope.sessionSpawnFirstInputCreationTag
+            : undefined;
         const parsedBinding = requesterBinding ?? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({
             ...input, ...bindingIdentity,
             ...(verifiedPresentSessionInput ? { verifiedPresentSessionInput: true } : {}),
+            ...(verifiedPresentSessionSpawnCreationTag ? { verifiedPresentSessionSpawnCreationTag } : {}),
             ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
             ...(contributedActionId ? { contributedActionId } : {}),
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),

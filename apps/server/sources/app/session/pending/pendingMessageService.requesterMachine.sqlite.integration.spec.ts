@@ -5,6 +5,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import tweetnacl from 'tweetnacl';
+import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionRequesterHttpAuthorization } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '../../../../../cli/src/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -79,7 +87,7 @@ describe('requester Session input through the custodian Machine socket', () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-requester-machine-input-', initAuth: true,
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
         await getOrCreateServerIdentityId();
-    }, 120_000);
+    }, 480_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
     it.each([
@@ -1054,5 +1062,98 @@ describe('requester Session input through the custodian Machine socket', () => {
         const stranger = await db.account.create({ data: { publicKey: `stranger-${randomUUID()}`, encryptionMode: 'plain' } });
         expect(await enqueue('stranger-input', stranger.id).catch(() => ({ status: 'rejected' }))).toMatchObject({ status: 'rejected' });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
+    });
+
+    it('names the guest as owner of the first input in the Session their signed Start created on a Restricted Machine', async () => {
+        const requester = await db.account.create({ data: { publicKey: `requester-${randomUUID()}`, encryptionMode: 'plain' } });
+        const custodian = await db.account.create({ data: { publicKey: `custodian-${randomUUID()}`, encryptionMode: 'plain' } });
+        const keys = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: 'terminal' } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: custodian.id, signInId: signIn.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1, active: true,
+        } });
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+            principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass: 'restricted' }))).toMatchObject({ kind: 'saved' });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const target = { kind: 'machine' as const, machineId: machine.id };
+        const installedToken = await auth.createToken(custodian.id, undefined,
+            { kind: 'terminal', authority: 'account_automation', signIn: { existing: signIn.id } });
+        const guestToken = await auth.createToken(requester.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(routes => {
+            registerSessionCreateOrLoadRoute(routes);
+            accessKeysRoutes(routes);
+            registerExternalActionRoutes(routes, { dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }) });
+        }, async app => {
+            const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+            const start = async () => {
+                const requestId = randomUUID();
+                const creationKey = randomUUID();
+                const envelope = { v: 1 as const, requestId, target, input: { creationKey, initialInput: { text: 'Start here' },
+                    directory: { kind: 'path', path: '/workspace' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+                const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new'),
+                    headers: { authorization: `Bearer ${guestToken}` }, payload: { v: 1, machineId: machine.id, envelope } });
+                expect(minted.statusCode, minted.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                const creationTag = deriveSessionCreationTagV1({ callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey });
+                expect(authorization.binding).toMatchObject({ accountId: requester.id, custodianAccountId: custodian.id,
+                    restrictedTarget: true, verifiedPresentSessionSpawnCreationTag: creationTag });
+                // The daemon's own birth writer chooses the committed tag and sends it to Home's real route.
+                const projected = await projectExternalActionRequesterHttpAuthorization({ authorization, serverId: serverIdentityId,
+                    serverIdentityId, serverHttpBaseUrl, target, installationId, privateKey: keys.secretKey, rootAdmitted: true,
+                    isCurrent: async () => true });
+                const authority = projected && readRestrictedSessionHttpAuthority(projected, installedToken);
+                if (!projected || !authority) throw new Error('Expected the installed daemon to hold the signed Start');
+                const birth = await commitRestrictedDaemonSessionBirth({ authorization: projected, authority, token: installedToken,
+                    metadata: { path: '/workspace', host: 'host', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
+                        happyLibDir: '/home/test/lib', happyToolsDir: '/home/test/tools', machineId: machine.id } });
+                expect(birth, 'Home must commit the Restricted Session').toMatchObject({ created: true });
+                if (!birth) throw new Error('Expected Home to commit the Restricted Session');
+                // The guest's own app binds the new Session to the Machine. The daemon waits for that before sending.
+                const bound = await app.inject({ method: 'POST', url: `/v1/access-keys/${birth.sessionId}/${machine.id}`,
+                    headers: { authorization: `Bearer ${guestToken}` }, payload: { data: 'session-machine-control:fixture' } });
+                expect(bound.statusCode, bound.body).toBe(200);
+                return { authorization, requestId, sessionId: birth.sessionId,
+                    localId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: creationTag }) };
+            };
+            const started = await start();
+            const other = await start();
+            const enqueue = async (sessionId: string, localId: string) => {
+                const socket = Object.assign(createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+                    data: { clientType: 'machine-scoped', machineId: machine.id,
+                        [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } }), { handshake: { auth: { token: installedToken } } });
+                machineUpdateHandler(custodian.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+                    ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+                }, resolveCurrentSessionMachine: async () => machine.id });
+                const request = SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId, targetMachineId: machine.id, localId,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Start here' } } },
+                    requestedAction: { v: 1, kind: 'send_now' } });
+                const effect = { effectActionId: 'session.message.send' as const, installationId, target: { kind: 'session' as const, sessionId } };
+                const { authorization, requestId } = started;
+                const externalAction = { v: 1 as const, authorization, ...effect, machineSignature: signExternalActionMachineRpcRequestV1({
+                    ...effect, authorizationToken: authorization.token, requestId, event: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+                    method: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, params: request, privateKey: keys.secretKey }) };
+                let response: unknown;
+                await getSocketHandler(socket, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)({ ...request, externalAction },
+                    (value: unknown) => { response = value; });
+                return SessionPendingEnqueueByMachineResponseV1Schema.parse(response).result;
+            };
+            const { sessionId, localId } = started;
+            expect(await enqueue(sessionId, 'a-later-send')).toMatchObject({ status: 'rejected' });
+            expect(await enqueue(other.sessionId, localId)).toMatchObject({ status: 'rejected' });
+            expect(await db.sessionPendingMessage.count({ where: { session: { accountId: requester.id } } })).toBe(0);
+            expect(await enqueue(sessionId, localId)).toEqual({ status: 'accepted', localId });
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } },
+                select: { inputAdmissionReceipt: true } })).toMatchObject({ inputAdmissionReceipt: {
+                    verifiedPresentUser: true, actorAccountId: requester.id, sessionRelationship: 'owner',
+                    admittedTarget: { accountId: requester.id, machineId: machine.id, sessionId } } });
+        }, { authentication: 'real' });
     });
 });

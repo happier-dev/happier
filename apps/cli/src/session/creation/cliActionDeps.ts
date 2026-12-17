@@ -561,6 +561,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const inPlaceSelection = sessionPlacement?.kind === 'in_place' ? sessionPlacement : undefined;
       const inPlaceWorkspace = inPlaceSelection?.workspace;
       const sessionCreationTag = birthContext?.sessionCreationTag ?? requestedSessionCreationTag;
+      const startAuthorization = context?.externalActionExecutionAuthorization;
+      const authorizedFirstInputTag = startAuthorization?.binding.verifiedPresentSessionSpawnCreationTag;
+      const initialInputAuthorization = authorizedFirstInputTag && authorizedFirstInputTag === sessionCreationTag
+        && startAuthorization?.binding.machineId === executionTarget.machineId ? startAuthorization : undefined;
       let initialSessionRolesV1 = birthContext?.initialSessionRolesV1 ?? requestedInitialSessionRolesV1;
       let configurationSnapshot = requestedConfigurationSnapshot;
       const discussionParticipantLaunch = discussionParticipant
@@ -1621,6 +1625,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
           ...(promptStack !== undefined ? { promptStack } : {}),
           ...(initialInput ? { initialInput } : {}),
+          ...(initialInputAuthorization ? { initialInputAuthorization } : {}),
           ...(continuation ? { beforeLaunch: continuation.beforeLaunch } : {}),
           ...(attestedContext !== undefined ? { attestedContext } : {}),
           ...(initialInput

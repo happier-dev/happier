@@ -18,7 +18,7 @@ import { RawIngressStructuredInputV1Schema } from '../../runtime/input/structure
 import { ReviewCommentDraftMessageV1Schema } from '../../messages/structured/reviewCommentsV1.js';
 export { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 export type { SessionAuthoringCheckoutCreationDraftV1 } from '../authoring/creationFieldsV1.js';
-import { SessionCreationKeyV1Schema } from './sessionCreationIdentityV1.js';
+import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1, SessionCreationKeyV1Schema } from './sessionCreationIdentityV1.js';
 import { LaunchProfileRevisionV1Schema } from '../../profiles/launchProfileRevisionV1.js';
 import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
@@ -303,7 +303,9 @@ export type SessionSpawnNewActionInputV2 = Omit<SessionSpawnNewInputV2, 'organiz
 /** Voice preserves authoring omissions for the canonical creation preparation owner. */
 export const SessionSpawnNewActionVoiceInputV2Schema: typeof SessionSpawnNewActionInputV2Schema = SessionSpawnNewActionInputV2Schema;
 
-function applyFirstMessageTitle(input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewActionAuthoringInputV2 {
+type FirstMessageTitleInput = Pick<SessionSpawnNewActionAuthoringInputV2, 'title' | 'initialInput'>;
+
+function applyFirstMessageTitle<T extends FirstMessageTitleInput>(input: T): Omit<T, keyof FirstMessageTitleInput> & FirstMessageTitleInput {
   const initialInput = input.initialInput;
   if (!initialInput?.text) return input;
   const directive = readFirstMessageTitle(initialInput.text);
@@ -356,6 +358,18 @@ export function projectSessionSpawnNewActionInputV2(input: SessionSpawnNewInputV
   return { ...selection, ...(organizationPlacement ? { organizationPlacement: {
     sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
   } } : {}) };
+}
+
+const PresentSessionSpawnFirstInputV1Schema = lazyZodSchema(() => z.object(z.pick(SessionSpawnNewInputV2BaseSchema, {
+  creationKey: true, title: true, initialInput: true, discussionParticipant: true,
+}).shape));
+
+/** Project only the opaque creation identity for the first input of an ordinary person's Start. */
+export function projectPresentSessionSpawnFirstInputCreationTagV1(input: unknown, requestId: string) {
+  const parsed = PresentSessionSpawnFirstInputV1Schema.safeParse(input);
+  if (!parsed.success || parsed.data.discussionParticipant || !applyFirstMessageTitle(parsed.data).initialInput) return undefined;
+  const creationKey = resolveSessionSpawnCreationKeyV1(parsed.data.creationKey, requestId);
+  return creationKey ? deriveSessionCreationTagV1({ callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey }) : undefined;
 }
 
 export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {

@@ -60,7 +60,7 @@ export function openKiloCloudSession(request: AgentSessionOpenRequest, context: 
   function terminalEvents(observation: Observation, result: Result) {
     const scope = { turnId: observation.turnId, agentTurnId: observation.receipt.messageId };
     const message = result.assistant?.text ? { kind: 'transcript-message-committed', role: 'assistant',
-      messageId: result.assistant.messageId, text: result.assistant.text, ...scope } as const : undefined;
+      messageId: result.assistant.messageId, text: result.assistant.text, turnId: scope.turnId } as const : undefined;
     const code = result.failure?.code;
     const safeCode = code && /^[a-z][a-z0-9_-]{0,80}$/.test(code) ? code : 'kilo_cloud_turn_failed';
     const terminal = result.status === 'completed'

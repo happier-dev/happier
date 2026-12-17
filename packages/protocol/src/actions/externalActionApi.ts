@@ -1,4 +1,4 @@
-import { isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
+import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { AutomationScheduledSocialPostIdSchema } from '../automations/automationApiV3.js';
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from './actionIds.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
@@ -57,6 +57,7 @@ import { DeploymentTargetMachinesV1Schema } from '../deployments/deploymentEnvir
 import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateActionInputV1Schema } from '../projects/sources/projectSourceV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
+import { SessionCreationTagV1Schema } from '../sessions/creation/sessionCreationIdentityV1.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { readSessionPlacementProjectFilesV1, SessionInPlaceWorkspaceSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { GitHubAppCloneSelectionV1Schema, type GitHubAppCloneSelectionV1 } from '../identity/githubApps.js';
@@ -1095,6 +1096,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   workspaceSyncAdmission: z.optional(WorkspaceSyncAdmissionInputV1Schema),
   approvalDecisionAdmission: z.optional(ExternalActionApprovalDecisionAdmissionV1Schema),
   deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
+  /** Opaque creation identity for the authored first input of a sealed ordinary Start. */
+  sessionSpawnFirstInputCreationTag: z.optional(SessionCreationTagV1Schema),
   /** Exact non-content Link operand; Home derives its owner during issuance. */
   deploymentLinkEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
   /** Exact non-content replaced Link, its revision and replacement installations. */
@@ -1847,6 +1850,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
     /** Home authenticated a present person for this original Session input. */
     verifiedPresentSessionInput: z.optional(z.literal(true)),
+    /** Home authenticated a present person for the first input of this exact Start. */
+    verifiedPresentSessionSpawnCreationTag: z.optional(SessionCreationTagV1Schema),
     /** Home minted a standalone terminal person's exact database admission. */
     terminalDatabasePerson: z.optional(z.literal(true)),
     /** Home's metadata decision for the current installed Environment collector. */
@@ -2063,6 +2068,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.verifiedPresentSessionInput && (!('authentication' in value) || value.authentication.kind !== 'account'
     || !isOriginalSessionInputExternalActionCustody(value) || value.approvalDecisionAdmission || value.homeMcp)) {
     context.addIssue({ code: 'custom', path: ['verifiedPresentSessionInput'], message: 'Present sender proof requires original Account Session input.' });
+  }
+  if (value.verifiedPresentSessionSpawnCreationTag && !isOriginalAccountSessionSpawnCustodyV1(value)) {
+    context.addIssue({ code: 'custom', path: ['verifiedPresentSessionSpawnCreationTag'], message: 'Present first-input proof requires an original Account Start.' });
   }
   if (value.terminalDatabasePerson && (!('authentication' in value) || value.authentication.kind !== 'terminal'
     || !value.deploymentReadAdmission || !('databaseTarget' in value.deploymentReadAdmission)

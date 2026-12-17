@@ -111,13 +111,14 @@ type ExternalActionRouteParams = Readonly<{
     actionId: string;
 }>;
 
-function readVerifiedPresentSessionInputCredential(
+function readVerifiedPresentAccountCredential(
     request: FastifyRequest,
     actionId: string,
     requestPrincipal: ExternalActionServerPrincipalV1 | null,
     principal: ExternalActionServerPrincipalV1,
 ): true | undefined {
-    return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && requestPrincipal === principal
+    return (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
+        && requestPrincipal === principal
         && !request.externalActionExecutionAuthorized && !request.sessionRuntimePrincipal
         && request.authAuthority === 'present_user' && principal.authority === 'present_user'
         && 'authentication' in principal && principal.authentication.kind === 'account'
@@ -1242,7 +1243,7 @@ export function registerExternalActionRoutes(
                         effectiveAccessClass,
                         ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },
                     ...(usageCollectorParent ? { usageCollectorParent } : {}),
-                    verifiedPresentAccountCredential: readVerifiedPresentSessionInputCredential(
+                    verifiedPresentAccountCredential: readVerifiedPresentAccountCredential(
                         request, actionId.data, requestPrincipal, principal),
                     callerAuthority: terminalDatabasePerson ? 'present_user' : principal.authority,
                     browserSessionId: body.data.envelope.v === 2 ? body.data.envelope.browserSessionId : undefined,
@@ -1588,7 +1589,7 @@ export function registerExternalActionRoutes(
                 actionId: actionId.data,
                 envelope,
                 principal,
-                verifiedPresentAccountCredential: readVerifiedPresentSessionInputCredential(
+                verifiedPresentAccountCredential: readVerifiedPresentAccountCredential(
                     request, actionId.data, requestPrincipal, principal),
                 ...(linkedSessionMachineId ? { linkedSessionMachineId } : {}),
                 ...(workflowAdmission ? { workflowAdmission } : {}),

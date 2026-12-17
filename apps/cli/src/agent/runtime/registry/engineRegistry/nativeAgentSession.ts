@@ -261,7 +261,8 @@ import {
     type NativeAgentSessionPublications,
 } from './nativeAgentSessionPublications';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { Metadata } from '@/api/types';
+import { nativePendingVerifiedPresentOwner, type Metadata } from '@/api/types';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import {
     assertProviderBindingHandoffMatchesSelection,
     consumeProviderBindingLaunchHandoffFromEnvironments,
@@ -1225,6 +1226,7 @@ function buildNativeAgentSessionOpenInputs(
     runtimeDescriptorV1?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
     configuration: AgentSessionConfigurationSnapshot;
     machineAllowedPermissionIntents?: AgentSessionOpenRequest['machineAllowedPermissionIntents'];
+    originalStartRequestedDefault?: true;
     stateSharing: NonNullable<AgentSessionOpenRequest['stateSharing']>;
     connectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
     providerBinding?: NonNullable<AgentSessionOpenRequest['providerBinding']>;
@@ -4118,7 +4120,7 @@ export function createNativeAgentSessionOperations(
                 });
                 let result: Awaited<ReturnType<AgentSessionRuntime['send']>>;
                 try {
-                    result = await session.send(createNativeAgentInputRequest(
+                    const request = createNativeAgentInputRequest(
                         correlation,
                         {
                             text: prompt,
@@ -4129,7 +4131,10 @@ export function createNativeAgentSessionOperations(
                         correlation.causalPermissionAuthority
                             ? copyCausalPermissionAuthorityForNativeRuntime(correlation.causalPermissionAuthority)
                             : undefined,
-                    ));
+                    );
+                    result = await session.send(meta?.[nativePendingVerifiedPresentOwner] === true
+                        ? { ...request, verifiedPresentOwner: true }
+                        : request);
                     logger.infoFile('[NativeAgentSession] Turn phase', {
                         phase: 'send_returned', sessionId: expectedSessionId,
                         turnId: correlation.turnId, localId: correlation.inputId, status: result.status,
@@ -5659,10 +5664,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             // All binding sources are resolved now, including late Team custody.
             // Runtime model IDs come from the admitted binding; durable intent stays unchanged.
             const machineAllowedPermissionIntents = readMachineAllowedPermissionIntents(happierConfiguration.organizationPolicy);
+            const originalStartRequestedDefault = openInputs.runtimeDescriptorV1?.agent.source === 'cloud'
+                && readSessionCreationCorrespondence(hostRuntimeParams.metadata)?.recipe.requestedPermissionMode === 'default';
             openInputs = Object.freeze({
                 ...openInputs,
                 configuration: projectNativeAgentProviderBindingConfiguration(openInputs.configuration, openInputs.providerBinding),
                 ...(machineAllowedPermissionIntents ? { machineAllowedPermissionIntents } : {}),
+                ...(originalStartRequestedDefault ? { originalStartRequestedDefault: true as const } : {}),
             });
             const agentEnvironment = hostRuntimeParams.agentEnvironment;
             if (agentEnvironment) {

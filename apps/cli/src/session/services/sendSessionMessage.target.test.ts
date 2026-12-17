@@ -13,6 +13,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -40,7 +41,10 @@ const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const sockets = vi.hoisted(() => ({ createUserScopedSocket: vi.fn(), createSessionScopedSocketConnection: vi.fn() }));
 let observationSocket: EventEmitter;
 const rpc = vi.hoisted(() => ({ callSessionRpc: vi.fn() }));
-vi.mock('axios', () => ({ default: { ...http, defaults: {}, isAxiosError: () => false } }));
+vi.mock('axios', async (importOriginal) => {
+  const { default: axios } = await importOriginal<typeof import('axios')>();
+  return { default: { ...http, defaults: {}, interceptors: axios.interceptors, getUri: axios.getUri, isAxiosError: axios.isAxiosError } };
+});
 vi.mock('@/api/session/sockets', () => sockets);
 vi.mock('@/session/transport/rpc/sessionRpc', () => rpc);
 
@@ -545,6 +549,56 @@ describe('target Session input authoring through HTTP', () => {
     }), { status: 200 })));
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { name: 'the installed custodian', credentialAccountId: 'machine-owner', credentialInstallationId: 'installation', accepted: true },
+    { name: 'another Account', credentialAccountId: 'other-owner', credentialInstallationId: 'installation', accepted: false },
+    { name: 'another installation', credentialAccountId: 'machine-owner', credentialInstallationId: 'other-installation', accepted: false },
+    { name: 'the installed custodian without a signed first-input tag', credentialAccountId: 'machine-owner', credentialInstallationId: 'installation', omitFirstInputProof: true, accepted: false },
+  ])("retains the Restricted Start guest's first input with $name", async ({ credentialAccountId, credentialInstallationId, omitFirstInputProof, accepted }) => {
+    const serverIdentityId = 'srv_restricted_start';
+    const machineId = 'machine-a';
+    const target = { kind: 'machine' as const, machineId };
+    const creationTag = correspondence.sessionCreationTag;
+    const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: creationTag });
+    const claims = { sub: credentialAccountId, sid: 'installed-sign-in',
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      restrictedMachine: { v: 1, homeId: serverIdentityId, machineId, installationId: credentialInstallationId } };
+    const installedCredentials = { token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`, encryption: null };
+    const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+      accountId: 'guest', custodianAccountId: 'machine-owner', serverIdentityId, machineId, installationId: 'installation',
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      target, restrictedTarget: true, requestId: 'restricted-start', requestEnvelopeDigest: 'a'.repeat(43),
+      ...(omitFirstInputProof ? {} : { verifiedPresentSessionSpawnCreationTag: creationTag }),
+    } });
+    const authoredInputs: { localId: string; record: unknown }[] = [];
+    const result = await sendSessionMessage({ credentials: installedCredentials, serverIdentityId,
+      idOrPrefix: sessionId, message: 'Start here.', localId, targetMachineId: machineId, callerInputAuthorization,
+      inputAdmission: buildTrustedHostSessionInputAdmissionV1('ui'), executionAuthority: 'present_user',
+      requestedAction: { v: 1, kind: 'send_now' }, resumeInactiveSession: false, wait: false, timeoutMs: 1000,
+      async machineAdmissionTransport(request, options) {
+        expect(options?.callerInputAuthorization).toEqual(callerInputAuthorization);
+        const input = SessionPendingEnqueueByMachineRequestV1Schema.parse(request);
+        const content = SessionMessageContentSchema.parse(input.content);
+        if (content.t !== 'plain') throw new Error('Expected the plain Home fixture');
+        authoredInputs.push({ localId: input.localId, record: content.v });
+        return { status: 'accepted', localId: input.localId };
+      },
+    });
+    if (!accepted) {
+      expect(result).toMatchObject({ ok: false, admissionResult: { status: 'rejected', code: 'session_input_untrusted_assertion' } });
+      expect(authoredInputs).toEqual([]);
+      return;
+    }
+    expect(result, JSON.stringify(result.admissionResult)).toMatchObject({ ok: true, admissionResult: { status: 'accepted', localId } });
+    expect(authoredInputs).toHaveLength(1);
+    expect(authoredInputs[0]).toMatchObject({ localId, record: { meta: { happierInputRequestV1: {
+      actionRequestAttributionV1: {
+        requestRef: localId, requester: { serverId: serverIdentityId, accountId: 'guest' },
+        persona: { serverId: serverIdentityId, sessionId }, origin: null,
+      },
+    } } } });
+  });
 
   it.each(['failed', 'timeout'] as const)('returns the recorded failed turn or observer timeout through the public waiting Send Action (%s)', async (outcome) => {
     const retainedCredentials = { ...credentials, accountE2eeCustody: 'historical' as const };

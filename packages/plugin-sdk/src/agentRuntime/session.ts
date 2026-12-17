@@ -760,6 +760,8 @@ export type AgentSessionOpenRequest =
     configuration?: AgentSessionConfigurationSnapshot;
     /** Host-admitted Machine policy for native mode selection at launch, when supplied by the host. */
     machineAllowedPermissionIntents?: readonly AgentPermissionIntent[];
+    /** Cloud launch explicitly requested Default at Session creation, as recorded by the host. */
+    originalStartRequestedDefault?: true;
     /** Immutable host preference, supplied only to a runtime declaring native idle compaction. */
     idleCompaction?: AgentSessionIdleCompactionPreferenceV1;
     connectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
@@ -833,6 +835,8 @@ export type AgentSessionSendRequest = {
     | { kind: 'newTurn'; turnId: string }
     | { kind: 'steer'; turnId: string }
     | { kind: 'followUp'; turnId: string; afterTurnId: string };
+  /** Host-verified present Session owner for this exact native Pending input. */
+  verifiedPresentOwner?: true;
   causalPermissionAuthority?: {
     kind: 'admittedSessionInputV1';
     admittedPermissionCeiling: AgentPermissionIntent;

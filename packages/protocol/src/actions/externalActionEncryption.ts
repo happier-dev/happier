@@ -182,6 +182,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   registryThemeContent?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['registryThemeContent'];
   apiTokenContentAccess?: ExternalActionApiTokenContentAccessV2;
   sessionSpawnAdmission?: ExternalActionRequestEnvelopeV2['sessionSpawnAdmission'];
+  sessionSpawnFirstInputCreationTag?: ExternalActionRequestEnvelopeV2['sessionSpawnFirstInputCreationTag'];
   pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
   selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
   /** Sender knows the target Machine is another Account's: only then can a terminal session root exist. */
@@ -247,6 +248,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(managedAdmission ? { managedAdmission } : {}),
     ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),
+    ...(params.sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag: params.sessionSpawnFirstInputCreationTag } : {}),
     ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}),
     ...(contributedAction ? { contributedAction } : {}),
     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),

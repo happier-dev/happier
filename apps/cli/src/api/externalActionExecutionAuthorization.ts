@@ -118,7 +118,7 @@ import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/au
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isSessionProjectFilesSourceOpenChildInputV1, readManagedWorkflowProjectFilesPlacementV1, readSessionProjectFilesSourceOpenChildRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewTargetedAuthoringInputV2Schema, SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, admitSessionSpawnNewTargetedAuthoringInputV2,
-  projectSessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewInputV2,
+  projectSessionSpawnNewActionAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewInputV2,
   type SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { readSessionOriginAgentStartAdmissionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -1832,9 +1832,14 @@ async function prepareOriginalAccountAction(
       ? projectNativeJsonValueForTransport({ ...readRecord(requestedInput), observeSessionCommit: true,
         ...(restrictedStart.secretReferenceOverlay ? { secretReferenceOverlay: restrictedStart.secretReferenceOverlay } : {}) })
       : requestedInput;
+    const sessionSpawnFirstInputCreationTag = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      && authentication.data.kind === 'account' && !workflow && !pendingSessionResume && !sessionPresetAcquisition
+      && input.authority !== 'account_automation' && input.invocation?.authority !== 'account_automation'
+      ? projectPresentSessionSpawnFirstInputCreationTagV1(envelopeInput, requestId) : undefined;
     originalEnvelope = binding && actionCrypto
       ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, ...actionCrypto, input: envelopeInput, randomBytes,
+          ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
           ...(workflowPreparation ? { workflowPreparation } : {}),
           ...(sessionSpawnAdmission && (sessionSpawnAdmission.machineSetupRequested || sessionPresetAcquisition)
             ? { sessionSpawnAdmission } : {}) })

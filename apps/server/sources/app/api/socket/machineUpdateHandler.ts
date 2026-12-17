@@ -468,8 +468,9 @@ export function machineUpdateHandler(
                     ? readVerifiedBindingDriveCaller(verifiedInvocation.binding) ?? null
                     : { callerMachineId: sourceMachineId };
                 const result = await enqueuePendingMessageByAuthenticatedMachine({
-                    ...(verifiedInvocation?.binding.verifiedPresentSessionInput === true
-                        && verifiedInvocation.effectiveAuthority === 'present_user'
+                    ...(verifiedInvocation?.effectiveAuthority === 'present_user'
+                        && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
+                            || verifiedInvocation.binding.verifiedPresentSessionInput === true)
                         ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
                     followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                     sourceAuthentication: readSessionAccessAuthenticationFromSocket(socket),

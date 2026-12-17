@@ -20,7 +20,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
-import type { PermissionMode } from '@/api/types';
+import { nativePendingVerifiedPresentOwner, type PermissionMode } from '@/api/types';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -1913,6 +1913,8 @@ export async function runPermissionModePromptLoop(opts: {
           ...(resolvedStructuredInput
             ? { structuredInput: resolvedStructuredInput }
             : {}),
+          ...(message.message[nativePendingVerifiedPresentOwner] === true
+            ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
           ...(message.message.causalPermissionAuthority
             ? { causalPermissionAuthority: message.message.causalPermissionAuthority }
             : {}),

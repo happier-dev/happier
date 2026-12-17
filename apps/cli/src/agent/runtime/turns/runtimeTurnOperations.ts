@@ -4,6 +4,7 @@ import type {
   SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import type { NativePendingPresentOwner } from '@/api/types';
 import type { NormalizedRuntimeIdentityPublicationV1 } from '@/agent/runtime/events/createNormalizedRuntimeEventWriter';
 import type {
   AgentSessionProviderBinding,
@@ -97,7 +98,7 @@ export type RuntimeTurnPromptMeta = Readonly<{
   agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
   /** The prompt host owns settlement while it reopens a stale Team endpoint before any provider effect. */
   hostReopensStaleTeamEndpoint?: true;
-}>;
+}> & NativePendingPresentOwner;
 
 /**
  * The host Session runtime stream is exactly the canonical strict Agent Session

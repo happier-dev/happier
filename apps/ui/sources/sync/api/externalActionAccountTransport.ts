@@ -15,7 +15,7 @@ import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/d
 import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1, sealRestrictedSpawnSessionDataKeyV1,
     verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -670,13 +670,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (custody && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
     const publicOperands = { ...operands, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
         ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) };
+    const sessionSpawnFirstInputCreationTag = spawnInput && account.credentialAuthorityKind === 'account'
+        && params.authority !== 'account_automation' && !params.pluginInvocation && !params.managedContinuation && !presetAcquisition
+        ? projectPresentSessionSpawnFirstInputCreationTagV1(input, binding.requestId) : undefined;
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
     if (retainedRoot) sealed = retainedRoot.envelope;
     else if (material) {
         try {
             sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding, material, writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
-                ...publicOperands });
+                ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}) });
         } catch (error) {
             if (error instanceof AccountScopedContentRootRequiredError) return failure(error.code);
             throw error;

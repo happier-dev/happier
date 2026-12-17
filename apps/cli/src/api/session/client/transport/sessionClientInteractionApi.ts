@@ -15,7 +15,7 @@ import type {
     Update,
     UserMessage,
 } from '../../../types';
-import { UserMessageSchema } from '../../../types';
+import { nativePendingVerifiedPresentOwner, UserMessageSchema } from '../../../types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceSnapshotV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
@@ -186,21 +186,26 @@ function readMaterializedPendingUserMessage(params: Readonly<{
         ...(message.localId ? { localId: message.localId } : {}),
         ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
     };
-    const parsed = UserMessageSchema.safeParse(bodyWithTransportFields);
-    if (parsed.success) return parsed.data;
-    const coerced = coerceSessionUserPromptV1(bodyWithTransportFields);
-    if (!coerced) return null;
-    const candidate = UserMessageSchema.safeParse({
-        role: 'user',
-        inputAdmissionReceipt: bodyWithTransportFields.inputAdmissionReceipt,
-        callerInputConstraints: bodyWithTransportFields.callerInputConstraints,
-        actionRequestAttributionV1: bodyWithTransportFields.actionRequestAttributionV1,
-        content: { type: 'text', text: coerced.text },
-        ...(message.localId ? { localId: message.localId } : {}),
-        ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
-        meta: (bodyWithTransportFields as Record<string, unknown>).meta,
-    });
-    return candidate.success ? candidate.data : null;
+    let parsed = UserMessageSchema.safeParse(bodyWithTransportFields);
+    if (!parsed.success) {
+        const coerced = coerceSessionUserPromptV1(bodyWithTransportFields);
+        if (!coerced) return null;
+        parsed = UserMessageSchema.safeParse({
+            role: 'user',
+            inputAdmissionReceipt: bodyWithTransportFields.inputAdmissionReceipt,
+            callerInputConstraints: bodyWithTransportFields.callerInputConstraints,
+            actionRequestAttributionV1: bodyWithTransportFields.actionRequestAttributionV1,
+            content: { type: 'text', text: coerced.text },
+            ...(message.localId ? { localId: message.localId } : {}),
+            ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
+            meta: (bodyWithTransportFields as Record<string, unknown>).meta,
+        });
+    }
+    if (!parsed.success) return null;
+    const receipt = inputAdmissionReceipt.success ? inputAdmissionReceipt.data : undefined;
+    return receipt?.verifiedPresentUser === true && receipt.sessionRelationship === 'owner'
+        ? { ...parsed.data, [nativePendingVerifiedPresentOwner]: true }
+        : parsed.data;
 }
 
 type ReconciledPendingInput =

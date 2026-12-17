@@ -589,6 +589,22 @@ still open and cannot spend the selected-row proof. Use matching unpublished
 0.3 SDK, Home and daemon builds for this placement. The inspected `../0.2`
 frontier at `925f6a19372` has no corresponding producer or reader.
 
+## Signed first input of an Account Session Start (unreleased 0.3)
+
+Home includes the opaque Session creation tag in the signed authorization for
+an original present-person Account Start with authored first input. Home
+derives the tag from plain requests. Sealed V2 requests send the same tag
+outside the ciphertext in the existing signed envelope digest. The receiving
+daemon verifies the opened input against it. Only the exact initial Pending
+row for the matching Account, committed Session and signed Machine installation
+can use the proof.
+
+Use matching 0.3 App, CLI, Home, and daemon builds. Earlier strict development
+readers reject the added envelope and proof fields. Requests without the
+optional proof keep their prior sender authority. There is no persisted format
+change. The inspected `../0.2` frontier at `c8f595ea244` has no corresponding
+signed Action envelope.
+
 ## Committed Session ID on launch failure (unreleased 0.3)
 
 A `session.spawn_new` error can carry `sessionId` when the launch already

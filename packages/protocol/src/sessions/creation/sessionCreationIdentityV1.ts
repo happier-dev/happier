@@ -3,8 +3,11 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { encodeBase64 } from '../../crypto/base64.js';
+import { readNonEmptyString } from '../../inputs/inputRecords.js';
 
 const textEncoder = new TextEncoder();
+
+export const PRESENT_USER_SESSION_CREATION_NAMESPACE = 'user' as const;
 
 export const SESSION_CREATION_TAG_V1_PREFIX = 'create:v1:' as const;
 
@@ -41,6 +44,14 @@ export function deriveSessionCreationTagV1(params: Readonly<{
   return SessionCreationTagV1Schema.parse(
     `${SESSION_CREATION_TAG_V1_PREFIX}${digest}`,
   );
+}
+
+/** A signed Action's request identity is the fallback when the author supplied no key. */
+export function resolveSessionSpawnCreationKeyV1(creationKey: unknown, actionRequestId: unknown): SessionCreationKeyV1 | null {
+  const explicit = SessionCreationKeyV1Schema.safeParse(creationKey);
+  if (explicit.success) return explicit.data;
+  const requestId = readNonEmptyString(actionRequestId);
+  return requestId ? SessionCreationKeyV1Schema.parse(`action-request:${requestId}`) : null;
 }
 
 /** Native Workflow startup and its canonical Action retain the same birth identity. */

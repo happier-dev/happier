@@ -87,10 +87,12 @@ export function createCloudTurnRuntime(
       return invalidInput;
     }
 
-    // The vendor retains its own policy. These adapters cannot enforce a caller's
-    // narrower ceiling or a mediated source's approval restrictions.
+    // The vendor owns its execution policy. Default is its original policy choice
+    // only for a verified owner continuing the Default they selected at Start.
     const authority = input.causalPermissionAuthority;
-    if (authority?.sourceAuthority || (authority && authority.admittedPermissionCeiling !== 'yolo')
+    const usesOriginalDefault = authority?.admittedPermissionCeiling === 'default'
+      && request.originalStartRequestedDefault === true && input.verifiedPresentOwner === true;
+    if (authority?.sourceAuthority || (authority && authority.admittedPermissionCeiling !== 'yolo' && !usesOriginalDefault)
       || (request.machineAllowedPermissionIntents && !request.machineAllowedPermissionIntents.includes('yolo'))) {
       return unsupportedCloudPermissionPolicy;
     }

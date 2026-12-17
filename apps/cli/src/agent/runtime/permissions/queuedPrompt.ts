@@ -1,4 +1,4 @@
-import type { PermissionMode } from '@/api/types';
+import { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner, type PermissionMode } from '@/api/types';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type {
   SessionModelRef,
@@ -86,7 +86,7 @@ export type PermissionModeQueuedPrompt = Readonly<{
   followDeliveries?: readonly SessionFollowQueuedDelivery[];
   /** Trusted host-only turn input. It is never inserted into MessageQueue/Pending/transcript. */
   hostContextOnly?: HostContextOnlyInput;
-}>;
+}> & NativePendingPresentOwner;
 
 function appendUniqueString(target: string[], value: unknown): void {
   if (typeof value !== 'string' || value.trim().length === 0 || target.includes(value)) return;
@@ -171,6 +171,8 @@ export function combinePermissionModeQueuedPrompts(
     ...(localIds.length === 0 ? {} : { localIds }),
     ...(maxUserMessageSeq === null ? {} : { userMessageSeq: maxUserMessageSeq }),
     ...(userMessageSeqs.length === 0 ? {} : { userMessageSeqs }),
+    ...(prompts.length === 1 && first?.[nativePendingVerifiedPresentOwner] === true
+      ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
     ...(first?.causalPermissionAuthority
       ? { causalPermissionAuthority: first.causalPermissionAuthority }
       : {}),
