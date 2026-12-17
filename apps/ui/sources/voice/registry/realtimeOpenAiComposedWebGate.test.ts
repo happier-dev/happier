@@ -493,13 +493,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   });
   afterEach(async () => { await environment?.dispose(); });
 
-  it('connects to the selected custom Provider origin with only its bound bearer', async () => {
+  it('keeps two PCM turns and a client Action on the linked custom Provider origin', async () => {
     hostedVadBoundary.start.mockClear();
-    const [{ once }, { WebSocket, WebSocketServer }, { TestVoiceAudioContext },
+    const [{ once }, { WebSocket, WebSocketServer },
       { createAccountProviderActionExecuteV1 }, { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 },
       { createPlainAccountEncryptionCurrentnessFixture }, { formatSharedSavedSecretRefV1 },
       { normalizeCustomProviderTemplateV1 }, { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 }] = await Promise.all([
-      import('node:events'), import('ws'), import('@/dev/testkit/harness/voiceWebRtcHarness'),
+      import('node:events'), import('ws'),
       import('@happier-dev/protocol/providers/connections/accountProviderActionV1'),
       import('@happier-dev/protocol/providers/connections/connectionRowsV1'),
       import('@/dev/testkit/fixtures/accountEncryptionCurrentness'),
@@ -516,15 +516,23 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const secretRef = formatSharedSavedSecretRefV1(secretId);
     const bearer = 'loopback-test-bearer';
     const handshakes: Readonly<{ url: string | undefined; protocol: string | undefined }>[] = [];
+    const connected = Promise.withResolvers<WebSocket>();
+    const wire: string[] = [];
     server.on('connection', (socket, request) => {
+      connected.resolve(socket);
       handshakes.push({ url: request.url, protocol: request.headers['sec-websocket-protocol'] });
       socket.on('message', data => {
+        wire.push(String(data));
         if (JSON.parse(String(data)).type === 'session.update') {
           socket.send(JSON.stringify({ type: 'session.updated', event_id: 'configured', session: { id: 'sess_custom' } }));
         }
       });
     });
-    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    const context = new TestVoiceAudioContext();
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
+    const now = Date.now;
+    let elapsedMs = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsedMs);
     vi.stubGlobal('WebSocket', WebSocket);
     let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
     try {
@@ -559,7 +567,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const providerId = openAiEntry().providerId;
       const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
       const provider = voice.providers[providerId]!;
-      await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+      await environment.configureVoice({ ...voice, welcome: { ...voice.welcome, enabled: false }, providers: { ...voice.providers, [providerId]: {
         ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'custom', providerConnectionId: connectionId },
       } } });
 
@@ -568,6 +576,72 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
       expect(handshakes).toEqual([{ url: '/voice/realtime?model=gpt-realtime', protocol: `realtime,openai-insecure-api-key.${bearer}` }]);
       expect(hostedVadBoundary.start).not.toHaveBeenCalled();
+      const socket = await connected.promise;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.send(JSON.stringify(event));
+      const sent = (type: string) => wire.map(frame => JSON.parse(frame)).filter(event => event.type === type);
+      async function sendMicrophone(amplitude: number) {
+        const previousChunks = sent('input_audio_buffer.append').length;
+        context.emitInput(Float32Array.from({ length: 2_400 }, (_, i) => amplitude * Math.sin(i / 10)));
+        await vi.waitFor(() => expect(sent('input_audio_buffer.append').length).toBeGreaterThan(previousChunks));
+        const audio = Buffer.from(sent('input_audio_buffer.append')[previousChunks].audio, 'base64');
+        expect(Array.from({ length: audio.length / 2 }, (_, index) => audio.readInt16LE(index * 2))
+          .some(sample => Math.abs(sample) > 1_000)).toBe(true);
+      }
+      function commitTurn(id: string, transcript: string) {
+        emit({ type: 'input_audio_buffer.speech_stopped', event_id: `${id}_speech_end`, item_id: id });
+        emit({ type: 'input_audio_buffer.committed', event_id: `${id}_commit`, item_id: id });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: `${id}_transcript`, item_id: id, transcript });
+      }
+      function beginReply(id: string) {
+        emit({ type: 'response.created', event_id: `${id}_begin`, response: { id, status: 'in_progress' } });
+      }
+      function playReply(id: string, itemId: string) {
+        const samples = new Int16Array(24_000).fill(8_000);
+        emit({ type: 'response.output_audio.delta', event_id: `${id}_pcm`, response_id: id, item_id: itemId,
+          delta: Buffer.from(samples.buffer).toString('base64') });
+      }
+
+      emit({ type: 'session.created', event_id: 'accepted', session: { id: 'sess_custom' } });
+      await vi.waitFor(() => expect(context.processor.onaudioprocess).not.toBeNull());
+      await sendMicrophone(0.19);
+      emit({ type: 'input_audio_buffer.speech_started', event_id: 'first_speech', item_id: 'first' });
+      commitTurn('first', 'List my sessions');
+      await vi.waitFor(() => expect(sent('response.create')).toHaveLength(1));
+      beginReply('action_reply');
+      emit({ type: 'response.done', event_id: 'action_done', response: { id: 'action_reply', status: 'completed', output: [{
+        type: 'function_call', call_id: 'custom_session_list', name: 'listSessions', arguments: '{"limit":1}',
+      }] } });
+      await vi.waitFor(() => expect(readOpenAiFunctionCallOutputIds(wire)).toEqual(['custom_session_list']));
+      const result = sent('conversation.item.create').find(event => event.item?.call_id === 'custom_session_list');
+      const actionResult = JSON.parse(result.item.output);
+      expect(actionResult, `Custom Session list Action returned ${actionResult.errorCode ?? 'no typed refusal'}`)
+        .toMatchObject({ ok: true, sessions: expect.any(Array) });
+      await vi.waitFor(() => expect(sent('response.create')).toHaveLength(2));
+      beginReply('action_continuation');
+      playReply('action_continuation', 'heard_reply');
+      await vi.waitFor(() => expect(context.sources[0]?.start).toHaveBeenCalledOnce());
+      expect(context.sources[0]!.buffer?.samples[0]).toBeGreaterThan(0.2);
+
+      elapsedMs += 1_500;
+      context.currentTime = 0.25;
+      await sendMicrophone(0.32);
+      emit({ type: 'input_audio_buffer.speech_started', event_id: 'interruption', item_id: 'second' });
+      await vi.waitFor(() => expect(context.sources[0]?.stop).toHaveBeenCalledOnce());
+      elapsedMs += 1_000;
+      commitTurn('second', 'Stop and answer my new question');
+      await vi.waitFor(() => {
+        expect(sent('response.cancel')).toHaveLength(1);
+        expect(sent('conversation.item.truncate')).toEqual([expect.objectContaining({ item_id: 'heard_reply', audio_end_ms: 250 })]);
+      });
+      emit({ type: 'response.done', event_id: 'cancelled_reply', response: { id: 'action_continuation', status: 'cancelled', output: [] } });
+      await vi.waitFor(() => expect(sent('response.create')).toHaveLength(3));
+      beginReply('recovery');
+      playReply('recovery', 'recovered_reply');
+      await vi.waitFor(() => expect(context.sources[1]?.start).toHaveBeenCalledOnce());
+      const recovered = context.sources[1]!;
+      expect(recovered.buffer?.samples[0]).toBeGreaterThan(0.2);
+      expect(handshakes).toHaveLength(1);
+      recovered.onended?.();
       await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
       expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
       voiceRequest.mockClear();
@@ -586,6 +660,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(environment.providerFetch).not.toHaveBeenCalled();
       expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
     } finally {
+      for (const source of context.sources) source.onended?.();
+      clock.mockRestore();
       await composed?.runtime.dispose();
       composed?.hostLease.revoke();
       browser.restore();
