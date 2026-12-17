@@ -346,7 +346,7 @@ describe('Wave R2-A cost contracts (CM2-U4, U6, U8, U9, U10)', () => {
         expect(spyState.useRegistrySourcesCalls).toHaveLength(0);
     });
 
-    it('CM2-U6: McpServerDetailPage gates useRegistrySources for custom and built-in registry servers (1 -> 0)', async () => {
+    it('CM2-U6: MCP server detail leaves the full registry source list idle for every origin', async () => {
         const customServer = McpServerCatalogEntryV1Schema.parse({
             id: 'custom-1', name: 'custom-1', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
             remote: { url: 'https://custom.example/mcp', headers: {} },
@@ -404,7 +404,7 @@ describe('Wave R2-A cost contracts (CM2-U4, U6, U8, U9, U10)', () => {
 
         spyState.useRegistrySourcesCalls = [];
         await renderScreen(<McpServerDetailPage {...baseProps} server={thirdPartyServer} draftServer={thirdPartyServer} />);
-        expect(spyState.useRegistrySourcesCalls.filter((c) => c.enabled !== false)).toHaveLength(1);
+        expect(spyState.useRegistrySourcesCalls.filter((c) => c.enabled !== false)).toHaveLength(0);
     });
 
     it('CM2-U8: McpPluginServerDetailPage uses PluginMcpServerItemsContext first (1 -> 0 reads) and memoizes server identity across rerenders', async () => {

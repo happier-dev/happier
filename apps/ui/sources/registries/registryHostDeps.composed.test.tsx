@@ -212,6 +212,45 @@ it('reads the Environment database picker on its controller when another own Mac
         .map(call => call.machineId))).toEqual(new Set([controller.id]));
 });
 
+it('shows the saved MCP source name without fetching the unrelated Picks catalog', async () => {
+    const sourceId = 'partner-mcp';
+    const sourceUrl = 'https://mcp-catalog.example.test';
+    const sourceTitle = 'Partner MCP Registry';
+    const { McpServerCatalogEntryV1Schema } = await import('@happier-dev/protocol/mcp/servers/settingsV1');
+    const server = McpServerCatalogEntryV1Schema.parse({ id: 'mcp-issue-reader', name: 'issue-reader', transport: 'http', env: {},
+        createdAt: 1, updatedAt: 1, remote: { url: 'https://mcp.example.test/api', headers: {} }, origin: { kind: 'registry', provenance: {
+            sourceId, sourceUrl, format: 'mcp-registry', itemId: 'issue-reader', ref: { kind: 'version', version: '1.0.0' }, importedAt: 1,
+        } } });
+    const picksReads: string[] = [];
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://mcp-named-source.test', {
+        key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{
+            id: sourceId, title: sourceTitle, format: 'mcp-registry', kinds: ['mcpServer'], url: sourceUrl, enabled: true, addedAt: 0,
+        }] },
+    }, 'updated', { handleExternalRequest: async url => {
+        if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) picksReads.push(url);
+        return new Response(null, { status: 503 });
+    }, handleRequest: async path => path === '/v1/account/entity-rows/mcp' ? Response.json({
+        status: 'present', revision: 3, content: { t: 'plain', v: { v: 1, servers: [server], bindings: [] } },
+    }) : null });
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_mcp_named_source');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    onTestFinished(() => account.dispose());
+    const scope = account.accountLifetime.scope;
+    await storage.getState().activateSettingsScope(scope);
+    storage.getState().applySettingsForScope(scope, storage.getState().settings, 1);
+    storage.getState().activateProfileScope(scope);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const { McpServerDetailPage } = await import('@/components/settings/mcpServers/detail/McpServerDetailPage');
+    const { CapabilityDetailHeader } = await import('@/components/capabilities/detail/CapabilityDetailHeader');
+    const screen = await renderScreen(<McpServerDetailPage server={server} draftServer={server} catalogRevision={3} secrets={[]}
+        secretAvailability={{ resolveReference: () => ({ status: 'ready' }) }} scope={scope} configurationSaveState="idle"
+        onCommitConfiguration={() => {}} onRemove={() => {}} onDuplicate={() => {}} approvalNotice={null} onChangeServer={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByType(CapabilityDetailHeader).props.facts.source)
+        .toEqual({ kind: 'registry', label: sourceTitle }));
+    expect(picksReads).toEqual([]);
+});
+
 it('Link preview skips active Machines without usable content and retains its typed registry refusal', async () => {
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-link-carrier.test', {
         key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },

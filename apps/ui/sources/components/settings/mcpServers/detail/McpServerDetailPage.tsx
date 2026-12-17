@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
-import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
+import { BUILT_IN_REGISTRY_SOURCES_V1, registrySourceSupportsKindV1 } from '@happier-dev/protocol/registries';
 
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -10,7 +10,7 @@ import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useRegistrySources } from '@/registries/useRegistrySources';
+import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -124,14 +124,18 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
   const list = detail.tools.list;
   const toolCount =
     list?.snapshot?.tools.length ?? server.toolsSnapshot?.tools.length;
-  // The registry by its name ("MCP Registry"), never its id; a built-in one is named before the list is read.
+  // Built-in names are available before the Account catalog is read.
   const registrySourceId = server.origin?.kind === 'registry' ? server.origin.provenance.sourceId : null;
   const builtInRegistrySource = registrySourceId === null
     ? null
     : (BUILT_IN_REGISTRY_SOURCES_V1.find((source) => source.id === registrySourceId) ?? null);
-  const { sources: registrySources } = useRegistrySources('mcpServer', registrySourceId !== null && builtInRegistrySource === null);
-  const registryTitle = registrySourceId === null ? null
-    : (builtInRegistrySource?.title ?? registrySources.find((source) => source.id === registrySourceId)?.title ?? registrySourceId);
+  const registrySource = useRegistrySourceDescriptor(
+    registrySourceId ?? '',
+    registrySourceId !== null && builtInRegistrySource === null,
+    props.scope ?? undefined,
+  );
+  const registryTitle = builtInRegistrySource?.title
+    ?? (registrySource && registrySourceSupportsKindV1(registrySource, 'mcpServer') ? registrySource.title : registrySourceId);
   const facts = React.useMemo(
     () => ({
       source:
