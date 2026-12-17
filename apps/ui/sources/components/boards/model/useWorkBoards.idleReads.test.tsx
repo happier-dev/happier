@@ -1,6 +1,8 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import type { ReactNode } from 'react';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -119,6 +121,73 @@ describe('Board body reads', () => {
             expect(hook.getCurrent().board).toBe(acknowledged);
         } finally { await hook.unmount(); }
     });
+    it('leaves a hidden Board revision unread while a visible unfocused Board updates', async () => {
+        artifacts.clear();
+        const hiddenId = '22222222-2222-4222-8222-222222222227';
+        const visibleId = '22222222-2222-4222-8222-222222222228';
+        const executor = createDefaultActionExecutor();
+        const context = { serverId: runtime.serverId, surface: 'ui', bypassApprovals: true } as const;
+        for (const id of [hiddenId, visibleId]) {
+            expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id, name: 'Before update' } } }, context))
+                .toMatchObject({ ok: true });
+        }
+        let presented = true;
+        const Retained = ({ children }: { children?: ReactNode }) => (
+            <runtime.Wrapper>
+                <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+                    {children}
+                </PluginSurfaceFocusEligibilityProvider>
+            </runtime.Wrapper>
+        );
+        const Visible = ({ children }: { children?: ReactNode }) => (
+            <runtime.Wrapper>
+                <PluginSurfaceFocusEligibilityProvider active={false} presentationActive>
+                    {children}
+                </PluginSurfaceFocusEligibilityProvider>
+            </runtime.Wrapper>
+        );
+        const hidden = await renderHook(() => useWorkBoard(hiddenId), { wrapper: Retained });
+        const visible = await renderHook(() => useWorkBoard(visibleId), { wrapper: Visible });
+        const inventoryReads = () => requests.filter(request => request === 'GET /v1/artifacts');
+        const exactReads = (id: string) => requests.filter(request => request === `GET /v1/artifacts/${id}`
+            || request === `GET /v1/artifacts/${id}/access/grants`);
+        try {
+            await vi.waitFor(() => {
+                expect(hidden.getCurrent()?.name).toBe('Before update');
+                expect(visible.getCurrent()?.name).toBe('Before update');
+            });
+            presented = false;
+            await hidden.rerender();
+            requests.length = 0;
+            const committed = [hidden.getCurrent()!, visible.getCurrent()!].map(previous => {
+                const current = storage.getState().artifacts[previous.id];
+                if (!current?.isDecrypted) throw new Error('Expected the created Board in the Account store');
+                const board = { ...previous, name: 'After update' };
+                const header = buildWorkBoardArtifactHeaderV1(board);
+                const row = { ...current, header: { ...header, title: board.name }, rawHeader: header,
+                    body: JSON.stringify(board), headerVersion: current.headerVersion + 1, bodyVersion: (current.bodyVersion ?? 1) + 1 };
+                artifacts.replaceStoredRow(createPlainArtifactHttpFixture(row, 'account-a'));
+                return row;
+            });
+            await act(async () => { storage.getState().applyArtifacts(committed); });
+            await vi.waitFor(() => expect(visible.getCurrent()?.name).toBe('After update'));
+            expect(inventoryReads()).toEqual([]);
+            expect(exactReads(visibleId)).toHaveLength(2);
+            expect(exactReads(hiddenId), 'Hidden Board body and audience must wait for presentation').toEqual([]);
+            expect(hidden.getCurrent()?.name).toBe('Before update');
+
+            presented = true;
+            await hidden.rerender();
+            await vi.waitFor(() => expect(hidden.getCurrent()?.name).toBe('After update'));
+            expect(exactReads(hiddenId)).toHaveLength(2);
+            expect(exactReads(visibleId)).toHaveLength(2);
+            expect(inventoryReads()).toEqual([]);
+        } finally {
+            await visible.unmount();
+            await hidden.unmount();
+        }
+    });
+
     it('does not start Board bodies when the last view closes before its inventory returns', async () => {
         const executor = createDefaultActionExecutor();
         const created = await executor.execute('boards.apply', { intent: { kind: 'create', board: { id: '22222222-2222-4222-8222-222222222221', name: 'Closed Board' } } },

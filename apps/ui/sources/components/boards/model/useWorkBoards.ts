@@ -25,6 +25,7 @@ import { loadWorkBoardSummariesWarmCache, saveWorkBoardSummariesWarmCache } from
 import { projectDisplayedWorkBoards, type WorkBoardSaveOutcome, type WorkBoardSaveQueue, type WorkBoardSaveState } from './workBoardSaveQueue';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -300,7 +301,9 @@ export function useWorkBoards(): WorkBoardsV1 {
 }
 
 export function useWorkBoard(boardId: string | null): WorkBoardV1 | null {
-    const store = useBoardStore(boardId ? `board:${boardId}` : 'headers');
+    const presented = useLayoutPresentationActive();
+    // Keep observing header revisions so an updated body is read when the Board reappears.
+    const store = useBoardStore(boardId && presented ? `board:${boardId}` : 'headers');
     const snapshot = React.useCallback(() => boardId ? store.getDisplayedBoard(boardId) : null, [store, boardId]);
     const subscribe = React.useCallback((listener: () => void) => {
         const releaseBoard = store.subscribe(listener);
