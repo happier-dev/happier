@@ -60,13 +60,13 @@ describe('SelectionListSectionHeader', () => {
         const screen = await renderScreen(
             <SelectionListSelectedMarkContext.Provider value="checkbox">
                 <SelectionListSectionHeader title="Sessions" action={{
-                    label: t('selection.selectAll'), selectionState: 'all', onPress: () => {}, testID: 'bulk',
+                    label: t('transcript.selection.selectAll'), selectionState: 'all', onPress: () => {}, testID: 'bulk',
                 }} />
             </SelectionListSelectedMarkContext.Provider>,
         );
         try {
             expect(screen.findByTestId('bulk')?.props.accessibilityLabel)
-                .toBe(`${t('selection.deselectAll')}, Sessions`);
+                .toBe(`${t('transcript.selection.deselectAll')}, Sessions`);
         } finally { await screen.unmount(); }
     });
 

@@ -226,7 +226,7 @@ export function SelectionListSectionHeader(
     const trailing = props.rightAccessory != null && props.rightAccessory !== false;
     const sectionAction = props.action;
     const actionLabel = selectionState === 'all'
-        ? sectionAction?.clearSelectionLabel ?? t('selection.deselectAll')
+        ? sectionAction?.clearSelectionLabel ?? t('transcript.selection.deselectAll')
         : sectionAction?.label;
     const action = sectionAction && !props.measureMode ? (
         <>
