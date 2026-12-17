@@ -194,9 +194,11 @@ export function createIsolatedMemberDriver(
       const prepared = await requireNative().prepareBootstrapAtTarget(prepare);
       return { result: prepared, ...(prepared.ownershipHandles ? { ownershipHandles: prepared.ownershipHandles } : {}) };
     },
-    releaseBootstrap: input => requireNative().releaseBootstrapHere({
-      v: 1, bootstrapOperationId: input.bootstrapOperationId, targetWorkspaceRefId: input.targetWorkspaceRefId, reason: input.reason,
-    }, input.signal),
+    async releaseBootstrap(input) {
+      await requireNative().releaseBootstrapHere({
+        v: 1, bootstrapOperationId: input.bootstrapOperationId, targetWorkspaceRefId: input.targetWorkspaceRefId, reason: input.reason,
+      }, input.signal);
+    },
     observeCommittedTarget: ({ relationship, target, snapshot }) =>
       base.observeCommittedTarget({ relationship, target, snapshot: snapshot ?? retained.execution.getSnapshot?.() }),
     async recoverConflictResolution(request, localOnly) {
@@ -348,9 +350,11 @@ export function createManagedContainerDriver(
       const prepared = await targetAuthority.prepareBootstrapAtTarget({ ...prepare, ...(relationship ? { transientRelationship: relationship } : {}) });
       return { result: prepared, ...(prepared.ownershipHandles ? { ownershipHandles: prepared.ownershipHandles } : {}) };
     },
-    releaseBootstrap: input => targetAuthority.releaseBootstrapHere({
-      v: 1, bootstrapOperationId: input.bootstrapOperationId, targetWorkspaceRefId: input.targetWorkspaceRefId, reason: input.reason,
-    }, input.signal),
+    async releaseBootstrap(input) {
+      await targetAuthority.releaseBootstrapHere({
+        v: 1, bootstrapOperationId: input.bootstrapOperationId, targetWorkspaceRefId: input.targetWorkspaceRefId, reason: input.reason,
+      }, input.signal);
+    },
     observeCommittedTarget: ({ relationship, target, snapshot }) =>
       retained.execution.callTargetPhase
         ? previewViaPhase(serverId, retained, relationship, target)
