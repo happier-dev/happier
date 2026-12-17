@@ -63,6 +63,12 @@ export type RequesterAccountActionContext = Readonly<{
 
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');
 
+export const requesterTelemetryArtifact = Symbol('requesterTelemetryArtifact');
+export type TelemetryArtifactAuthorization = ExternalActionExecutionAuthorizationV1 & {
+  [requesterTelemetryArtifact]?: (authorization: ExternalActionExecutionAuthorizationV1, signal?: AbortSignal) =>
+    Promise<import('@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1').DeploymentArtifactDocumentV1 | null>;
+};
+
 export function createRequesterAccountContextRetiredError(effectAttempted?: false) {
   return createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_context_unavailable',
     error: 'requester_account_context_retired', ...(effectAttempted === false ? { effectAttempted } : {}) });

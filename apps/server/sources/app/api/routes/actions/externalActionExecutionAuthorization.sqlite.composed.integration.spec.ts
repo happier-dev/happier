@@ -8124,20 +8124,19 @@ describe("external Action execution authorization", () => {
 
     it.each(['plain', 'e2ee'] as const)('opens only the Environment Artifact admitted for a signed collector funnel read (%s)', async mode => {
         const fixture = await createFixture({ qualifiedPat: false });
-        const requester = await createFixture({ qualifiedPat: false });
         const contentKey = mode === 'e2ee' ? tweetnacl.randomBytes(32) : undefined;
-        const ownerPublicKey = tweetnacl.box.keyPair().publicKey;
         const { sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
-        if (contentKey) {
-            const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
-            await db.account.update({ where: { id: requester.account.id }, data: {
-                encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerPublicKey),
-            } });
-        }
+        const { createAccountPqMigrationRecipient } = await import('@/testkit/accountEncryption');
+        const { readCurrentAccountResourceRecipientsInTx } = await import('@/app/encryption/accountContentKeyAdmission');
+        const encryptedRequester = contentKey ? await createAccountPqMigrationRecipient('e2ee', 173) : undefined;
+        const requesterId = encryptedRequester?.id ?? (await createFixture({ qualifiedPat: false })).account.id;
+        const ownerRecipient = encryptedRequester ? await inTx(async tx =>
+            (await readCurrentAccountResourceRecipientsInTx(tx, [requesterId])).get(requesterId)?.recipient) : undefined;
+        if (contentKey) expect(ownerRecipient).toBeDefined();
         const serverId = await getOrCreateServerIdentityId();
         const tokenFor = (accountId: string) => auth.createToken(accountId, undefined,
             { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
-        const [custodianToken, token] = await Promise.all([tokenFor(fixture.account.id), tokenFor(requester.account.id)]);
+        const [custodianToken, token] = await Promise.all([tokenFor(fixture.account.id), tokenFor(requesterId)]);
         const { TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
         const defineEnvironment = async (accountId: string, key?: Uint8Array) => {
             const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
@@ -8151,8 +8150,11 @@ describe("external Action execution authorization", () => {
             const artifact = await createArtifact({ actorUserId: accountId, artifactId: crypto.randomUUID(),
                 header: await seal({ kind: 'deployment-environment.v1', title: 'Funnel' }),
                 body: await seal({ body: JSON.stringify(content) }),
-                dataEncryptionKey: key ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', recipientPublicKey: ownerPublicKey,
-                    dataKey: key, randomBytes: tweetnacl.randomBytes }) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+                ...(ownerRecipient && key ? { kind: 'v1:other:deployment-environment.v1',
+                    expectedOwnerContentPublicKeyFingerprint: ownerRecipient.bindingFingerprint } : {}),
+                dataEncryptionKey: key ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self',
+                    contentRoot: encryptedRequester!.recoverySecret, dataKey: key, randomBytes: tweetnacl.randomBytes })
+                    : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
             if (!artifact.ok) throw new Error(artifact.error);
             const reference = { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
             const environment = await db.deploymentEnvironment.create({ data: {
@@ -8162,7 +8164,7 @@ describe("external Action execution authorization", () => {
             } });
             return { environmentId: environment.id, reference, content };
         };
-        const selected = await defineEnvironment(requester.account.id, contentKey);
+        const selected = await defineEnvironment(requesterId, contentKey);
         const foreign = await defineEnvironment(fixture.account.id);
         const actionId = 'action.invoke';
         const envelopeFor = (accountId: string) => ({
@@ -8184,10 +8186,10 @@ describe("external Action execution authorization", () => {
             const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
             const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
             const minted = await app.inject({ method: 'POST', url: mintPath, headers: { authorization: `Bearer ${token}` },
-                payload: { v: 1, machineId: fixture.machine.id, envelope: envelopeFor(requester.account.id) } });
+                payload: { v: 1, machineId: fixture.machine.id, envelope: envelopeFor(requesterId) } });
             expect(minted.statusCode, minted.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            expect(root.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: fixture.account.id });
+            expect(root.binding).toMatchObject({ accountId: requesterId, custodianAccountId: fixture.account.id });
             authorizationRequests.set(root.token, { target: root.binding.target,
                 installationId: fixture.machine.installationId!, requestId: root.binding.requestId });
             expect.soft(root.binding.deploymentTelemetryRead).toMatchObject([
@@ -8200,11 +8202,23 @@ describe("external Action execution authorization", () => {
             const { projectRequesterTelemetryArtifact, readRequesterTelemetryArtifact } = await import(
                 '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection');
             const projection = projectRequesterTelemetryArtifact(http, contentKey);
-            const opened = await readRequesterTelemetryArtifact(projection);
+            let current = true;
+            const rebuilt = await projectExternalActionRequesterHttpAuthorization({
+                authorization: projection, serverId, serverIdentityId: serverId, serverHttpBaseUrl,
+                target: root.binding.target, installationId: fixture.machine.installationId!,
+                privateKey: fixture.keyPair.secretKey, rootAdmitted: true, isCurrent: async () => current,
+            });
+            expect(rebuilt).toMatchObject({ token: root.token, binding: root.binding });
+            const opened = await readRequesterTelemetryArtifact(rebuilt ?? undefined);
             expect(opened).toMatchObject({ artifactId: selected.reference.contentArtifactId, revision: { headerVersion: 1, bodyVersion: 1 } });
             expect(JSON.parse(typeof opened?.body === 'string' ? opened.body : '')).toEqual(selected.content);
             expect(hops).toEqual([{ method: 'POST', path: mintPath },
                 { method: 'GET', path: `/v1/artifacts/${encodeURIComponent(selected.reference.contentArtifactId)}` }]);
+            current = false;
+            const refusedRead = readRequesterTelemetryArtifact(rebuilt ?? undefined);
+            expect(refusedRead).toBeDefined();
+            await expect(refusedRead).rejects.toThrow('action_forbidden');
+            expect(hops).toHaveLength(2);
             const read = (artifactId: string) => {
                 const path = `/v1/artifacts/${encodeURIComponent(artifactId)}`;
                 return app.inject({ method: 'GET', url: path, headers: machineHeaders({

@@ -3,7 +3,7 @@ import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
-import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { requesterTelemetryArtifact, type RequesterAccountActionContext, type TelemetryArtifactAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import axios from '@/api/client/credentialAxios';
 import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1Schema,
@@ -92,11 +92,6 @@ const requesterDeploymentArtifacts = Symbol('requesterDeploymentArtifacts');
 const requesterTokenStorage = Symbol('admittedRequesterTokenStorage');
 const requesterAccountMaterial = Symbol('requesterAccountMaterial');
 const requesterTokenContentAdmitted = Symbol('requesterTokenContentAdmitted');
-const requesterTelemetryArtifact = Symbol('requesterTelemetryArtifact');
-type TelemetryArtifactAuthorization = ExternalActionExecutionAuthorizationV1 & {
-  [requesterTelemetryArtifact]?: (signal?: AbortSignal) => Promise<DeploymentArtifactDocumentV1 | null>;
-};
-
 async function readTelemetryEnvironmentArtifactViaHttp(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   artifactId: string;
@@ -127,9 +122,10 @@ export function projectRequesterTelemetryArtifact(authorization: ExternalActionE
   const mode = binding.accountEncryptionMode;
   if (!reference || !http || !mode) return authorization;
   const carrier: TelemetryArtifactAuthorization = Object.defineProperties({ ...authorization }, Object.getOwnPropertyDescriptors(authorization));
-  const read = (signal?: AbortSignal): Promise<DeploymentArtifactDocumentV1 | null> => readTelemetryEnvironmentArtifactViaHttp({
-    authorization, artifactId: reference.contentArtifactId, encryption: null, contentKey, signal,
-  });
+  const read: NonNullable<TelemetryArtifactAuthorization[typeof requesterTelemetryArtifact]> = (current, signal) =>
+    readTelemetryEnvironmentArtifactViaHttp({
+      authorization: current, artifactId: reference.contentArtifactId, encryption: null, contentKey, signal,
+    });
   Object.defineProperty(carrier, requesterTelemetryArtifact, { value: read, enumerable: false });
   return carrier;
 }
@@ -139,7 +135,8 @@ export function hasRequesterTelemetryArtifact(authorization?: ExternalActionExec
 }
 
 export function readRequesterTelemetryArtifact(authorization?: ExternalActionExecutionAuthorizationV1, signal?: AbortSignal) {
-  return (authorization as TelemetryArtifactAuthorization | undefined)?.[requesterTelemetryArtifact]?.(signal);
+  const carrier: TelemetryArtifactAuthorization | undefined = authorization;
+  return carrier?.[requesterTelemetryArtifact]?.(carrier, signal);
 }
 
 /** Read an admitted own-Account collector Environment Artifact when no scoped codec was used. */

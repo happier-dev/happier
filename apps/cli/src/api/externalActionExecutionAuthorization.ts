@@ -157,7 +157,7 @@ import { MachineSetupPlanInputV1Schema, ManagedEnrollmentInstallationV1Schema, r
   ManagedAcquireInputV1Schema, ProvisionerProbeInputV1Schema, resolveManagedAcquireReviewV1,
   type MachineSetupApplyInputV1, type MachineSetupPlanInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode, requesterTelemetryArtifact, type RequesterAccountAuthorizationHeaders, type TelemetryArtifactAuthorization } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { isExternalActionRequestAbort, refuseExternalActionPhase, traceExternalActionInnerStage, runTracedExternalActionInnerStage, readSessionInputAdmissionDiagnostic } from '@/daemon/externalActions/externalActionPhase';
 import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1, projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
@@ -2909,6 +2909,12 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
   Object.defineProperty(authorization, 'requesterHttpProjection', {
     value: Object.freeze(requesterHttpProjection), enumerable: false,
   });
+  // Carry this exact root's host-local Artifact opener onto the rebuilt HTTP lifetime.
+  const source: TelemetryArtifactAuthorization = input.authorization;
+  const readTelemetryArtifact = source[requesterTelemetryArtifact];
+  if (readTelemetryArtifact) {
+    Object.defineProperty(authorization, requesterTelemetryArtifact, { value: readTelemetryArtifact, enumerable: false });
+  }
   return Object.freeze(authorization);
 }
 
