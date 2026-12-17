@@ -683,20 +683,20 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             const failed = state?.phase === 'error' || state?.phase === 'offline';
             return retryFailedOperation && !failed ? [] : [{ home, state }];
         });
-        const reconnecting = attempts.filter(({ state }) => state?.phase === 'offline'
-            || (state?.phase === 'error' && state.failureReason === 'network'
-                && (!retryFailedOperation || state.failedOperation === undefined || state.failedOperation === 'replace')));
         // Replacement recovery re-arms unavailable Homes through their transport owner.
         // An admitted continuation failure keeps its cursor and retries directly; reconnecting
         // a still-online Home could replace that request with a first-page read.
-        await Promise.allSettled(reconnecting.map(({ home }) => retrySessionListQueryHome(home.serverId)));
-        await Promise.all(attempts.map(({ home }) => (
-            managedOrdinaryHomes.has(home.serverId)
+        await Promise.all(attempts.map(async ({ home, state }) => {
+            const reconnect = state?.phase === 'offline'
+                || (state?.phase === 'error' && state.failureReason === 'network'
+                    && (!retryFailedOperation || state.failedOperation === undefined || state.failedOperation === 'replace'));
+            if (reconnect) await retrySessionListQueryHome(home.serverId).catch(() => undefined);
+            return managedOrdinaryHomes.has(home.serverId)
                 ? refreshOrdinarySessionList(home.serverId)
                 : retryFailedOperation
                     ? controllersRef.current.get(home.serverId)?.retry()
-                    : controllersRef.current.get(home.serverId)?.refresh()
-        )));
+                    : controllersRef.current.get(home.serverId)?.refresh();
+        }));
     }, [readableHomes, readHomeState, managedOrdinaryHomes]);
     const refresh = React.useCallback(() => recover(false), [recover]);
     const retry = React.useCallback(() => recover(true), [recover]);

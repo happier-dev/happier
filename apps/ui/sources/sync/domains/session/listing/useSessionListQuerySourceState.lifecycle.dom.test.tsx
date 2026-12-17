@@ -8,6 +8,7 @@ import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState, type SessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { storage } from '@/sync/domains/state/storageStore';
 import { publishHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useSessionListQuerySourceState, type SessionListQueryHomeInput, type SessionListQuerySourceState } from './useSessionListQuerySourceState';
@@ -413,9 +414,11 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
         } finally { await screen.unmount(); }
     });
 
-    it('retries every offline Home before refreshing the selected query controllers', async () => {
+    it('refreshes a healthy Home while another Home is still reconnecting', async () => {
         const [homeA, homeB] = boundary.serverIds as [string, string, string];
         const screen = await mount(homes(homeA, homeB));
+        const probeReply = createDeferred<void>();
+        let refresh: Promise<void> | undefined;
         try {
             await screen.ready(homeA, homeB);
             boundary.setReachable(homeB, false);
@@ -429,23 +432,39 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
             // A later user retry is distinct from the coalesced transport-loss revalidation.
             vi.useFakeTimers({ toFake: ['Date'] });
             vi.setSystemTime(Date.now() + 1_000);
-            const start = boundary.events.length;
             boundary.setReachable(homeB, true);
-            await act(async () => { await screen.state.current?.refresh(); });
-            await screen.ready(homeA, homeB);
-            const events = boundary.events.slice(start);
-            const reconnect = events.findIndex(event => event.kind === 'connected' && event.origin === boundary.origin(homeB));
-            const retryProbe = events.findIndex(event => event.kind === 'probe' && event.serverId === homeB);
-            const firstRefresh = events.findIndex(event => event.kind === 'query');
-            expect(reconnect).toBeGreaterThanOrEqual(0);
-            expect(retryProbe).toBeGreaterThanOrEqual(0);
-            expect(firstRefresh).toBeGreaterThan(retryProbe);
-            expect(events.filter(event => event.kind === 'connected' && event.origin === boundary.origin(homeA))).toEqual([]);
-            for (const serverId of [homeA, homeB]) {
-                expect(events.some(event => event.kind === 'query' && event.serverId === serverId)).toBe(true);
+            const probeStarted = createDeferred<void>();
+            for (const path of ['/health', '/v1/auth/ping']) {
+                boundary.http.answer(homeB, path, { select() {
+                    probeStarted.resolve();
+                    return { body: {}, status: 200, respondAfter: probeReply.promise };
+                } });
             }
+            const first = boundary.queryRequests.length;
+            const freshRow = boundary.accountId(homeA) + '-refreshed-row';
+            boundary.setRows(homeA, [freshRow]);
+            await act(async () => {
+                refresh = screen.state.current?.refresh();
+                await probeStarted.promise;
+            });
+            await waitForSessionListQueryState(() => {
+                expect(screen.state.current?.statesByServerId[homeA]?.addresses)
+                    .toEqual([{ serverId: homeA, sessionId: freshRow }]);
+            });
+            expect(boundary.queryRequests.slice(first).map(request => request.serverId)).toEqual([homeA]);
+
+            await act(async () => {
+                probeReply.resolve();
+                await refresh;
+            });
+            await screen.ready(homeA, homeB);
+            expect(boundary.queryRequests.slice(first).map(request => request.serverId)).toEqual([homeA, homeB]);
         } finally {
             vi.useRealTimers();
+            await act(async () => {
+                probeReply.resolve();
+                await refresh;
+            });
             await screen.unmount();
         }
     });
