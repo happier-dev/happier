@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Platform, ScrollView, View } from 'react-native';
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
-import { useOptionalPluginUiScrollActivityTracker, type PluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
+import { PluginUiScrollActivityProvider, useOptionalPluginUiScrollActivityTracker, type PluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
+import { useCollectionScrollView } from '../presentation/collection/collectionScrollView.js';
 import { usePageWindow } from '../presentation/collection/pageCollectionVirtualizer.js';
 import { placementHeightAt, placementOffsetAt, useCellPlacement } from '../presentation/collection/pageCellPlacement.js';
 
@@ -958,10 +959,6 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
     return navigate({ ...input, key, from, event });
   }, []);
   const focusRequest = props.focusRequest ?? model.focusRequest;
-  // A grid that scrolls with its page draws only the lines near the page's window (a library of hundreds of cards
-  // mounts what is on screen, not every card). A paging shelf is one line: it has nothing to window.
-  const pageTracker = useOptionalPluginUiScrollActivityTracker();
-  const windowTracker = props.pageScroll === true && !paged ? pageTracker : null;
   useEffect(() => {
     if (focusRequest === null) return;
     if (!keys.includes(focusRequest.key)) return;
@@ -991,7 +988,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
     // table and list do, with no count until its cards arrive.
     const loadingShelf = model.sections.find((section) => section.group !== null && section.group.title !== '')?.group ?? null;
     return (
-      <GridScroller singleChoice={single !== undefined} pageScroll={props.pageScroll === true} viewport={viewport} request={scrollRequest} accessibilityLabel={props.accessibilityLabel}>
+      <GridScroller paged={paged} singleChoice={single !== undefined} pageScroll={props.pageScroll === true} viewport={viewport} request={scrollRequest} accessibilityLabel={props.accessibilityLabel}>
         {loadingShelf === null ? null : (
           <View style={card.shelfHeaderStyle}
             {...(props.testID === undefined ? {} : { testID: `${props.testID}:shelf:${loadingShelf.key}` })}>
@@ -1022,8 +1019,8 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
 
   const selectedKey = props.selectedKey;
   return (
-    <GridScroller singleChoice={single !== undefined} pageScroll={props.pageScroll === true} viewport={viewport} request={scrollRequest} accessibilityLabel={props.accessibilityLabel}>
-      {inner === null ? null : model.sections.map((section, sectionIndex) => {
+    <GridScroller paged={paged} singleChoice={single !== undefined} pageScroll={props.pageScroll === true} viewport={viewport} request={scrollRequest} accessibilityLabel={props.accessibilityLabel}>
+      {(tracker) => inner === null ? null : model.sections.map((section, sectionIndex) => {
         const group = section.group;
         const shelf = group !== null && group.title !== '';
         const rows = gridRows[sectionIndex] ?? [];
@@ -1084,9 +1081,9 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
                 />
               </View>
             )}
-            {windowTracker !== null ? (
+            {!paged && tracker !== null ? (
               <PageWindowedGridRow
-                tracker={windowTracker}
+                tracker={tracker}
                 rows={rows}
                 keyOf={keyOf}
                 cardWidth={geometry.cardWidth}
@@ -1224,17 +1221,27 @@ function GridRow(props: Readonly<{ paged: boolean; snapInterval: number; testID?
 }
 
 /** The grid's own scroller, or, where the grid scrolls with its page, just its content box. */
-function GridScroller(props: Readonly<{ singleChoice?: boolean; pageScroll: boolean; viewport: HappierCollectionViewport; request: Readonly<{ offset: number }>; accessibilityLabel: string; children?: ReactNode }>): ReactElement {
-  const scroll = useRef<ScrollView | null>(null);
-  useLayoutEffect(() => {
-    if (!props.pageScroll) scroll.current?.scrollTo({ y: props.request.offset, animated: false });
-  }, [props.pageScroll, props.request]);
+function GridScroller(props: Readonly<{
+  singleChoice?: boolean;
+  pageScroll: boolean;
+  paged: boolean;
+  viewport: HappierCollectionViewport;
+  request: Readonly<{ offset: number }>;
+  accessibilityLabel: string;
+  children?: ReactNode | ((tracker: PluginUiScrollActivityTracker | null) => ReactNode);
+}>): ReactElement {
+  const pageTracker = useOptionalPluginUiScrollActivityTracker();
+  const { scroll, tracker, onScroll } = useCollectionScrollView(!props.pageScroll, !props.pageScroll && !props.paged, props.viewport, props.request);
+  const windowTracker = props.pageScroll ? pageTracker : tracker;
+  const children = typeof props.children === 'function' ? props.children(windowTracker) : props.children;
   const gutter = useGridGutterPx();
   const content = <View role={props.singleChoice ? 'radiogroup' : 'grid'} accessibilityLabel={props.accessibilityLabel}
-    style={[gridContentStyle, { paddingHorizontal: gutter }]}>{props.children}</View>;
+    style={[gridContentStyle, { paddingHorizontal: gutter }]}>{children}</View>;
   return props.pageScroll ? content
     : <ScrollView ref={scroll} style={fillStyle} scrollEventThrottle={16}
-        onScroll={event => { props.viewport.offsetRef.current = event.nativeEvent.contentOffset.y; }}>{content}</ScrollView>;
+        onLayout={tracker?.onLayout} onContentSizeChange={tracker?.onContentSizeChange} onScroll={onScroll}>
+        {tracker === null ? content : <PluginUiScrollActivityProvider tracker={tracker}>{content}</PluginUiScrollActivityProvider>}
+      </ScrollView>;
 }
 
 /** A group header's one action ("See all"), named with its group for assistive technology. */

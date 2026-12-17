@@ -54,6 +54,7 @@ import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
 import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../environment/types.js';
 import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
+import { useCollectionScrollView } from '../presentation/collection/collectionScrollView.js';
 import { PluginUiScrollActivityProvider } from '../presentationHost/scrollActivity.js';
 import { HappierCollectionDetailWidthContext, HappierCollectionLayoutContext, resolveHappierCollectionLayoutState } from '../presentation/collection/collectionLayout.js';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, resolveHappierCatalogDirectoryRowEdges, resolveHappierCollectionListRowPadding, useHappierCollectionListRow } from '../presentation/collection/CollectionList.js';
@@ -4205,7 +4206,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {...{ dataSet: { happierSelectionMode: multipleSnapshot.isSelectionMode ? 'true' : undefined } }}>
         {/* A page-sized collection scrolls the page's own header and footer with its items. */}
         {pageScroll || pushedPage || panePushed || headerOverList ? null : toolbarHeader}
-        <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} viewport={viewport} request={viewportScrollRequest}>
+        <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} grid={presentation === 'grid'} viewport={viewport} request={viewportScrollRequest}>
         {/* Page-sized content scrolls, so its selection bar floats over the enclosing page frame; otherwise the footer and
             the default bar stand fixed at the collection's bottom and keep their seat. */}
         <HappierPageBarFrameProvider scope={pageScroll ? 'inherit' : 'none'}>
@@ -4752,22 +4753,18 @@ function PageColumn(props: Readonly<{ maxWidthPx: number | undefined; fill?: boo
   );
 }
 
-function PageScroller(props: Readonly<{ enabled: boolean; viewport: HappierCollectionViewport; request: Readonly<{ offset: number }>; children?: ReactNode }>): ReactElement {
-  const host = useOptionalPluginUiPresentationHost();
-  const renderPageScroller = host?.renderPageScroller;
-  const scroll = useRef<ScrollView | null>(null);
-  const tracker = useMemo(() => props.enabled && renderPageScroller === undefined && Platform.OS !== 'web'
-    ? host?.createScrollActivityTracker?.(scroll, false) ?? null : null,
-  [host?.createScrollActivityTracker, props.enabled, renderPageScroller]);
-  useLayoutEffect(() => {
-    if (props.enabled) scroll.current?.scrollTo({ y: props.request.offset, animated: false });
-  }, [props.enabled, props.request]);
+function PageScroller(props: Readonly<{ enabled: boolean; grid: boolean; viewport: HappierCollectionViewport; request: Readonly<{ offset: number }>; children?: ReactNode }>): ReactElement {
+  const renderPageScroller = useOptionalPluginUiPresentationHost()?.renderPageScroller;
+  const ownsScroll = props.enabled && renderPageScroller === undefined;
+  // Web row visibility uses intersection observation. A grid also needs the near window for card mounting.
+  const trackWindow = ownsScroll && (props.grid || Platform.OS !== 'web');
+  const { scroll, tracker, onScroll } = useCollectionScrollView(ownsScroll, trackWindow, props.viewport, props.request);
   if (!props.enabled) return <>{props.children}</>;
   if (renderPageScroller !== undefined) return <>{renderPageScroller(props.children)}</>;
   return (
     <ScrollView ref={scroll} style={Platform.OS === 'web' ? pageScrollerStyle : nativePageContentStyle} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
       onLayout={tracker?.onLayout} onContentSizeChange={tracker?.onContentSizeChange}
-      onScroll={event => { tracker?.onScroll(event); props.viewport.offsetRef.current = event.nativeEvent.contentOffset.y; }}>
+      onScroll={onScroll}>
       {tracker === null ? props.children : <PluginUiScrollActivityProvider tracker={tracker}>{props.children}</PluginUiScrollActivityProvider>}
     </ScrollView>
   );

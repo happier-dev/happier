@@ -5,6 +5,7 @@ import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 const scrollCapture = vi.hoisted(() => ({
+  platform: 'web' as 'web' | 'ios',
   offsets: [] as number[],
   reveals: [] as Array<Readonly<{ sectionIndex: number; itemIndex: number }>>,
   failNextReveal: false,
@@ -23,6 +24,7 @@ vi.mock('react-native', async () => {
     await vi.importActual<typeof import('react-native')>('react-native');
   return {
     ...native,
+    Platform: { ...native.Platform, get OS() { return scrollCapture.platform; } },
     SectionList: function MountedSectionList(
       props: Readonly<{
         sections: readonly Readonly<{
@@ -101,7 +103,7 @@ vi.mock('react-native', async () => {
 });
 
 import type { ReactElement } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View, type NativeScrollEvent } from 'react-native';
 
 import { SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
 import { usePluginUiEphemeralSharedScope } from '../hostApi/context.js';
@@ -581,6 +583,9 @@ function mount(
     openKey?: string | null;
     pane?: ReturnType<typeof createPaneHost>;
     scrollTracker?: PluginUiScrollActivityTracker;
+    createScrollActivityTracker?: PluginUiPresentationHost['createScrollActivityTracker'];
+    renderPageScroller?: PluginUiPresentationHost['renderPageScroller'];
+    wrapCollection?: PluginUiPresentationHost['renderPageScroller'];
     pageChrome?: import('../presentation/layout/pageChrome.js').HappierPageChromeInternal;
     hostApiOverrides?: Parameters<typeof createHostApiStub>[1];
     ephemeralSharedScope?: PluginUiEphemeralSharedScope;
@@ -602,6 +607,9 @@ function mount(
   const openChanges: Array<string | null> = [];
   const host = {
     ...presentationHost(options.motion, options.pane?.binding),
+    ...(options.renderPageScroller === undefined ? {} : { renderPageScroller: options.renderPageScroller }),
+    ...(options.createScrollActivityTracker === undefined ? {}
+      : { createScrollActivityTracker: options.createScrollActivityTracker }),
     focusTarget: (target: { focus: () => void }) => {
       target.focus();
       return true;
@@ -648,7 +656,11 @@ function mount(
       <Slot />
     </>
   );
-  const wrap = () => options.dialog ? <div role="dialog">{content()}</div> : content();
+  const wrap = () => {
+    const inner = content();
+    if (options.wrapCollection !== undefined) return options.wrapCollection(inner);
+    return options.dialog ? <div role="dialog">{inner}</div> : inner;
+  };
   const mounted = mountThroughReactNativeWeb(wrap());
   const query = (testID: string) =>
     mounted.container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
@@ -6813,6 +6825,15 @@ describe('first layout (web)', () => {
   });
 });
 
+function physicalPageTracker(ref: React.RefObject<unknown>): PluginUiScrollActivityTracker {
+  const tracker = pageTracker();
+  return {
+    ...tracker,
+    onScroll: (event) => tracker.scrollToOffset((event.nativeEvent as NativeScrollEvent).contentOffset.y),
+    scrollToOffset: (offset) => (ref.current as ScrollView | null)?.scrollTo({ y: offset, animated: false }),
+  };
+}
+
 // The physical page scroller is the platform boundary: its window and the collection's place in it.
 function pageTracker(viewportHeight = 900) {
   const listeners = new Set<() => void>();
@@ -6958,6 +6979,102 @@ describe('grid', () => {
   const library = (count: number): readonly Entry[] => Array.from({ length: count }, (_, index) => ({
     id: `art-${index}`, title: `Artifact ${index + 1}`, group: 'rest', repo: 'notes', reason: '', age: '1d',
   }));
+
+  it.each([
+    { mode: 'own scroller', platform: 'web', page: false, enclosingPage: false, delegated: false },
+    { mode: 'own scroller inside a page', platform: 'web', page: false, enclosingPage: true, delegated: false },
+    { mode: 'web page fallback', platform: 'web', page: true, enclosingPage: false, delegated: false },
+    { mode: 'web page fallback inside a page', platform: 'web', page: true, enclosingPage: true, delegated: false },
+    { mode: 'delegated web page', platform: 'web', page: true, enclosingPage: true, delegated: true },
+    { mode: 'native page fallback', platform: 'ios', page: true, enclosingPage: false, delegated: false },
+  ] as const)('windows a 500-card grid through its $mode', async ({ platform, page, enclosingPage, delegated }) => {
+    const outer = React.createRef<ScrollView>();
+    const outerTracker = physicalPageTracker(outer);
+    const renderOuter = (children: React.ReactNode) => (
+      <ScrollView testID="outer-page" ref={outer} onScroll={outerTracker.onScroll} scrollEventThrottle={16}>
+        {children}
+      </ScrollView>
+    );
+    const createScrollActivityTracker = vi.fn(physicalPageTracker);
+    const items = library(500);
+    scrollCapture.platform = platform;
+    let frameTime = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => frameTime += 50);
+    // jsdom has no layout or scroll primitive. RNW still owns the responder and delivers real scroll events.
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scroll');
+    Object.defineProperty(HTMLElement.prototype, 'scroll', {
+      configurable: true,
+      value(this: HTMLElement, options: ScrollToOptions) {
+        this.scrollTop = options.top ?? 0;
+        queueMicrotask(() => { if (this.isConnected) this.dispatchEvent(new Event('scroll')); });
+      },
+    });
+    try {
+      const view = mount({ presentation: 'grid', grouped: false, detail: 'none', scroll: page ? 'page' : undefined,
+        items, empty: <Text testID="empty-grid">Empty</Text>, createScrollActivityTracker,
+        scrollTracker: enclosingPage ? outerTracker : undefined,
+        ...(delegated ? { renderPageScroller: renderOuter } : enclosingPage ? { wrapCollection: renderOuter } : {}),
+      });
+      try {
+        view.measure(1440);
+        await act(async () => {});
+        const firstCard = () => view.query('row:art-0:card');
+        const physical = scroller(firstCard())!;
+        expect(physical).not.toBeNull();
+        if (delegated) {
+          expect(physical).toBe(view.query('outer-page'));
+          expect(createScrollActivityTracker).not.toHaveBeenCalled();
+        }
+        const cards = () => [...view.container.querySelectorAll<HTMLElement>('[data-testid$=":card"]')];
+        const atTop = cards();
+        expect(atTop.length).toBeGreaterThan(0);
+        expect(atTop.length).toBeLessThan(50);
+        expect(firstCard()).not.toBeNull();
+        expect(view.query('row:art-499:card')).toBeNull();
+        const lastCardAtTop = atTop.at(-1)!.dataset.testid!;
+        const read = async (position: number) => {
+          await act(async () => {
+            physical.scrollTop = position;
+            physical.dispatchEvent(new Event('scroll'));
+          });
+        };
+        await read(6_000);
+        expect(cards().length).toBeLessThanOrEqual(atTop.length + 12);
+        expect(view.query(lastCardAtTop)).toBeNull();
+        await read(0);
+        expect(cards().length).toBe(atTop.length);
+        expect(view.query(lastCardAtTop)).not.toBeNull();
+
+        if (platform === 'web') {
+          await act(async () => {
+            const tabStop = view.query('row:art-0')!;
+            tabStop.focus();
+            tabStop.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+          });
+          expect(document.activeElement).toBe(view.query('row:art-499'));
+          expect(physical.scrollTop).toBeGreaterThan(6_000);
+        }
+        if (enclosingPage && !delegated) expect(view.query('outer-page')?.scrollTop).toBe(0);
+
+        if (!page && !enclosingPage) {
+          await read(6_000);
+          await view.update({ items: [] });
+          expect(view.query('empty-grid')).not.toBeNull();
+          await view.update({ items });
+          view.measure(1440);
+          await act(async () => {});
+          const grid = view.container.querySelector<HTMLElement>('[role="grid"]');
+          expect(scroller(grid)?.scrollTop).toBe(6_000);
+          expect(view.query(lastCardAtTop)).toBeNull();
+        }
+      } finally { view.unmount(); }
+    } finally {
+      scrollCapture.platform = 'web';
+      clock.mockRestore();
+      if (originalScroll === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'scroll');
+      else Object.defineProperty(HTMLElement.prototype, 'scroll', originalScroll);
+    }
+  });
 
   it('prepares no Grid cards on a page scroll that holds the drawn lines', async () => {
     const tracker = pageTracker(600);
