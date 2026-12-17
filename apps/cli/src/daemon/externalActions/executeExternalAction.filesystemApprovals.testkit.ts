@@ -819,23 +819,58 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   let sessionsRole: Awaited<ReturnType<typeof activateSessionsRoleForMachineClient>> | undefined;
   const syncRuntimes: ProductionDaemonWorkspaceSyncRuntime[] = [];
   const syncDaemonRuntimes: ReturnType<typeof createDaemonWorkspaceSyncRuntime>[] = [];
-  let harnessClosed = false;
-  onTestFinished(async () => {
-    if (harnessClosed) return;
-    spawned.forEach(pty => pty.exit(0)); setupTerminals?.dispose();
-    try {
-      await sessionsRole?.stop();
-      await Promise.all(syncRuntimes.map(syncRuntime => syncRuntime.stop()));
-      await remoteDeploymentRuntime?.stopControlServer();
-      await remoteDeploymentClient?.shutdown();
-      await client.shutdown();
-      releaseProjection?.();
-      await pluginRuntime?.dispose();
-    } finally {
-      resetInMemoryAccountSettingsContextForTests();
-      env.restore(); reloadConfiguration(); await rm(directory, { recursive: true, force: true });
+  const serviceRuntimes = new Set<Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>>();
+  const releaseNativeStops = new Set<() => void>();
+  const machineClients: ApiMachineClient[] = [];
+  const controlRuntimes: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>[] = [];
+  let cancelOperations: (() => Promise<void>) | undefined;
+  let closePromise: Promise<void> | undefined;
+  const close = () => closePromise ??= (async () => {
+    const failures: unknown[] = [];
+    async function settle(steps: readonly (() => void | Promise<void>)[]) {
+      for (const result of await Promise.allSettled(steps.map(async step => await step()))) {
+        if (result.status === 'rejected') failures.push(result.reason);
+      }
     }
-  });
+
+    releaseTrustRead();
+    for (const release of releaseNativeStops) release();
+    await settle(cancelOperations ? [cancelOperations] : []);
+    spawned.forEach(pty => pty.exit(0)); setupTerminals?.dispose();
+    await settle([
+      ...controlRuntimes.map(runtime => () => runtime.stopControlServer()),
+      () => sessionsRole?.stop(),
+    ]);
+    for (const syncRuntime of [...syncRuntimes].reverse()) await settle([() => syncRuntime.stop()]);
+
+    const serviceOwners = new Set([...serviceRuntimes, ...(pluginRuntime ? [pluginRuntime] : [])]
+      .map(fixture => fixture.registry.projectManagedServices));
+    // A borrowed daemon controller retains services across registry disposal.
+    // The test owns only services inside this disposable workspace tree.
+    await settle([...serviceOwners].map(owner => async () => {
+      const scope = { requireComplete: true, workspaceRoot: directory } as const;
+      const services = await owner.listProjectServices(scope);
+      await settle(services.map(service => async () => {
+        if (service.snapshot().state === 'stopped') return;
+        const result = await service.stop();
+        if (result.status !== 'stopped' && result.status !== 'detached') {
+          throw new Error(`Fixture service ${service.instanceId} did not stop (${result.status})`);
+        }
+      }));
+      const remaining = await owner.listProjectServices(scope);
+      const live = remaining.filter(service => service.snapshot().state !== 'stopped');
+      if (live.length) throw new Error(`Fixture still owns services: ${live.map(service => service.instanceId).join(', ')}`);
+    }));
+
+    await settle(machineClients.map(client => () => client.shutdown()));
+    releaseProjection?.();
+    await settle([...serviceRuntimes, ...(pluginRuntime ? [pluginRuntime] : [])].map(fixture => () => fixture.dispose()));
+    resetInMemoryAccountSettingsContextForTests();
+    env.restore(); reloadConfiguration();
+    if (failures.length) throw new AggregateError(failures, 'Filesystem approval fixture teardown failed');
+    await rm(directory, { recursive: true, force: true });
+  })();
+  onTestFinished(close);
   const client = new ApiMachineClient(token, { id: target.machineId, encryptionMode: 'plain', metadata: null,
     metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
       installedCredentials: credentials,
@@ -871,12 +906,14 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         return runtime;
       },
     });
+  machineClients.push(client);
   const manager: unknown = Reflect.get(client, 'rpcHandlerManager');
   if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing production RPC manager');
   const rpc = manager;
   const remoteDeploymentClient = deploymentRuntime ? rpcInstallation.run(sourceInstallation, () => new ApiMachineClient(token, {
     id: deploymentRuntime.machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0,
     daemonState: null, daemonStateVersion: 0 }, undefined, { installedCredentials: credentials })) : undefined;
+  if (remoteDeploymentClient) machineClients.push(remoteDeploymentClient);
   const remoteDeploymentManager: unknown = remoteDeploymentClient && Reflect.get(remoteDeploymentClient, 'rpcHandlerManager');
   if (remoteDeploymentClient && !(remoteDeploymentManager instanceof RpcHandlerManager))
     throw new Error('Missing production deployment RPC manager');
@@ -1406,6 +1443,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     beforeShutdown: async () => {}, onHappySessionWebhook: async () => { throw new Error('Open must never start an Agent'); },
     requestShutdown() {}, processEnv: {} });
   const runtime = await startRuntime(client, target.machineId, resolveOrigin);
+  controlRuntimes.push(runtime);
   if (connectedAccountPurposeBindingRuntime) client.registerConnectedAccountPurposeBindingRuntime({
     ...connectedAccountPurposeBindingRuntime, materializeSessionProcessEnvironment: runtime.materializeSessionProcessEnvironment,
   });
@@ -1414,6 +1452,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       createCurrentMachineExecutionOriginContextResolver({ serverUrl: params.serverHttpBaseUrl,
         resolveCurrentMachineId: () => deploymentRuntime.machineId }))) : undefined;
   if (remoteDeploymentClient && remoteDeploymentRuntime) {
+    controlRuntimes.push(remoteDeploymentRuntime);
     const remoteIngress = remoteDeploymentRuntime.externalActionIngressOwner;
     if (!remoteIngress) throw new Error('Production deployment Action owner was not installed');
     rpcInstallation.run(sourceInstallation, () => {
@@ -1462,6 +1501,11 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     credentials: { ...credentials, token: uiToken }, serverId: homeId }).executor;
   const artifactId = () => { if (!artifact) throw new Error('Missing approval Artifact'); return String(artifact.id); };
   const ownOperations = new Set<string>();
+  cancelOperations = async () => {
+    for (const operationId of ownOperations) {
+      await (actionId === 'projects.service.relocate' ? sourceRpc! : rpc).invokeLocal('actionOperation.cancel.v1', { operationId });
+    }
+  };
   const retainOperation = (value: unknown) => {
     const parsed = ProjectCommandActionOutputV1Schema.safeParse(value);
     if (parsed.success) ownOperations.add(parsed.data.operation.operationId);
@@ -1519,13 +1563,14 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     deliverMachineRpc: (method: string, params: unknown) => rpcInstallation.run(installation, () => rpc.handleRequest({
       method: target.machineId + ':' + method, params, callerAuthority: 'present_user', machineAdmission: admission,
     })),
-    async seedMoveService(endpoint: string | null = null, serviceId = 'web', nativeStop: 'stopped' | 'accepted' = 'stopped', onWorker = false) {
+    async seedMoveService(endpoint: string | null = null, serviceId = 'web', nativeStop: 'stopped' | 'accepted' = 'stopped', onWorker = false, pidFile?: string) {
       if (!pluginRuntime) throw new Error('Missing installed Service owner');
       let phase: 'running' | 'stopped' = 'running';
       let stopCalls = 0;
       let finishStop!: () => void;
       const stopped = new Promise<void>(resolve => { finishStop = resolve; });
-      onTestFinished(() => finishStop());
+      let closing = false;
+      releaseNativeStops.add(() => { closing = true; finishStop(); });
       const serviceWorkspace = onWorker ? workerRef : ref;
       // Native lifecycle IO only: hold the physical Stop acknowledgement until
       // the accepted approval has returned and its ingress custody is disposed.
@@ -1535,8 +1580,18 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         requester: { serverId: homeId, accountId: 'account', machineId: serviceWorkspace.machineId, installationId: onWorker ? installation.installationId : sourceInstallation.installationId },
         processSpec: { mode: { kind: 'native', instance: { adapter: { pluginId: 'fixture.plugin', localId: 'web' }, nativeResourceId: 'web' },
           lifecycle: { inspect: async () => ({ phase, readiness: 'not_reported', endpoint }),
-            stop: async () => { stopCalls++; await stopped; if (nativeStop === 'stopped') phase = 'stopped'; return { status: nativeStop }; } } } },
-        authorizeLaunch: async () => ({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], env: {}, release: async () => {} }),
+            stop: async () => {
+              stopCalls++;
+              await stopped;
+              const status = closing ? 'stopped' : nativeStop;
+              if (status === 'stopped') phase = 'stopped';
+              return { status };
+            } } } },
+        authorizeLaunch: async () => ({ command: process.execPath,
+          args: ['-e', [pidFile ? `const fs = require('node:fs');
+            fs.writeFileSync(process.argv[1] + '.tmp', String(process.pid));
+            fs.renameSync(process.argv[1] + '.tmp', process.argv[1]);` : '', 'setInterval(() => {}, 1000)'].join('\n'),
+            ...(pidFile ? [pidFile] : [])], env: {}, release: async () => {} }),
       });
       const workspace = { serverId: homeId, refId: ref.id };
       const destination = onWorker ? { kind: 'primary' as const }
@@ -1546,7 +1601,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           machineId: serviceWorkspace.machineId, workspaceId: serviceWorkspace.id, cwd: serviceWorkspace.rootPath, declaration: handle.declaration }),
         destination, selectedTarget: { machineId: onWorker ? ref.machineId : workerRef.machineId }, desiredPlacement: { workspace, serviceName: 'web',
           expectedRevision: 'absent', expected: { kind: 'absent' }, value: { runsOn: destination, unavailable: 'fail' } } });
-      return { request, finishStop, snapshot: handle.snapshot, stopCalls: () => stopCalls };
+      return { request, finishStop, snapshot: handle.snapshot, stopCalls: () => stopCalls, stop: () => handle.stop() };
     },
     async seedNativeService() {
       if (!pluginRuntime) throw new Error('Missing installed Service owner');
@@ -1801,7 +1856,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           const sourceServices = input.currentTarget.machineId === ref.machineId ? pluginRuntime
             : await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
               runtimeOptions: { pluginIds: [], resolveCurrentMachineId: () => ref.machineId } });
-          if (sourceServices !== pluginRuntime) onTestFinished(() => sourceServices.dispose());
+          if (sourceServices !== pluginRuntime) serviceRuntimes.add(sourceServices);
           const relocate = createProjectServiceRelocationRoute({ serverBaseUrl: params.serverHttpBaseUrl, credentials,
             projectManagedServices: sourceServices.registry.projectManagedServices,
             resolveWorkspaceSyncHandoffAdapter: () => sourceWorkspaceSync?.handoffAdapter ?? null });
@@ -2201,20 +2256,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     },
     raw: (input: unknown, requestId: string | null = 'original-request') => rpc.handleRequest({ method: target.machineId + ':' + actionId,
       params: input, ...(requestId ? { requestId } : {}), callerAuthority: 'present_user', machineAdmission: admission }),
-    async close() {
-      releaseTrustRead();
-      for (const operationId of ownOperations) await (actionId === 'projects.service.relocate' ? sourceRpc! : rpc).invokeLocal('actionOperation.cancel.v1', { operationId });
-      spawned.forEach(pty => pty.exit(0)); setupTerminals?.dispose();
-      await sessionsRole?.stop();
-      for (const syncRuntime of [...syncRuntimes].reverse()) await syncRuntime.stop();
-      await remoteDeploymentRuntime?.stopControlServer(); await remoteDeploymentClient?.shutdown();
-      await runtime.stopControlServer(); await client.shutdown();
-      releaseProjection?.();
-      await pluginRuntime?.dispose();
-      resetInMemoryAccountSettingsContextForTests();
-      env.restore(); reloadConfiguration(); await rm(directory, { recursive: true, force: true });
-      harnessClosed = true;
-    },
+    close,
   };
   if (worker) await harness.ensureWorkerLink();
   return harness;

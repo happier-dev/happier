@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { cp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { watch } from 'node:fs';
 import { basename, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
@@ -812,8 +813,16 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
   it('refuses an Agent-asked Move at the ask with its typed reason and leaves the Service running', async () => {
     const h = await createHarness('projects.service.relocate', 'allowed', false, 'srv_portableHome', undefined, true, false,
       { authentication: 'terminal', requireMoveChild: true });
-    const service = await h.seedMoveService();
+    const pidFile = process.platform === 'linux' ? join(h.directory, 'source-service.pid') : undefined;
+    const sourcePid = Promise.withResolvers<number>();
+    const watcher = pidFile ? watch(h.directory, (_event, fileName) => {
+      if (fileName !== basename(pidFile)) return;
+      void readFile(pidFile, 'utf8').then(value => sourcePid.resolve(Number(value)), sourcePid.reject);
+    }) : undefined;
+    watcher?.on('error', sourcePid.reject);
+    let service: Awaited<ReturnType<typeof h.seedMoveService>> | undefined;
     try {
+      service = await h.seedMoveService(null, 'web', 'stopped', false, pidFile);
       expect(await h.ensureWorkerLink()).toMatchObject({ state: 'watching' });
       // An Agent in a Session on the SOURCE asks as the installed Account: its
       // root carries transport custody only, so preparation refuses before any Ask.
@@ -823,8 +832,33 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       expect(service.snapshot().state).toBe('running');
       expect(h.copies()).toBe(0);
       expect(h.networkPaths.filter(path => path === 'POST /v1/artifacts')).toHaveLength(0);
+      if (pidFile) {
+        const pid = await sourcePid.promise;
+        expect(Number.isSafeInteger(pid) && pid > 1).toBe(true);
+        const readGeneration = async () => {
+          try {
+            const status = await readFile(`/proc/${pid}/stat`, 'utf8');
+            const fields = status.slice(status.lastIndexOf(')') + 2).split(' ');
+            return fields[0] === 'Z' ? null : fields[19];
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+            throw error;
+          }
+        };
+        const generation = await readGeneration();
+        expect(generation).toMatch(/^\d+$/u);
+        service.finishStop();
+        try {
+          await h.close();
+          expect(await readGeneration(), `SOURCE service PID ${pid} is still live after fixture teardown`)
+            .not.toBe(generation);
+        } finally {
+          if (await readGeneration() === generation) await service.stop();
+        }
+      }
     } finally {
-      service.finishStop();
+      watcher?.close();
+      service?.finishStop();
       await h.close();
     }
   });
