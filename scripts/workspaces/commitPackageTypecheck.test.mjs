@@ -72,8 +72,10 @@ case "$1" in
     printf '%s\\000' nl3 fixture-other /dev/null /tmp /usr/bin 0 0 /other/runner nl1 fixture-scoped /dev/null /tmp /usr/bin 0 '' /deployed/runner ;;
   --select-git-worker)
     case "$*" in
-      *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*)
+      *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*|*'--class=compilation-server --identity-cwd=. --projects=apps/server --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*)
         printf 'windows2-linux\\n'; exit 0 ;;
+      *'--class=compilation --identity-cwd=. --projects=packages/protocol --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*)
+        printf 'linux1\\n'; exit 0 ;;
       *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/commitPackageTypecheck.mjs '*|*'--class=compilation-server --identity-cwd=. --projects=apps/server --identity-arg=node --identity-arg=scripts/workspaces/commitPackageTypecheck.mjs '*)
         printf 'windows2-linux\\n'; exit 0 ;;
       *'--class=compilation --identity-cwd=. --projects=packages/a
@@ -141,22 +143,22 @@ esac
     }] });
     assert.equal(existsSync(sshAttempts), false);
   });
-  const compare = workerCommitTypeCoherence({ repo: linked, state: join(root, 'state'),
-    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: '' } });
-  await assert.rejects(() => compare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}') }),
-    /Full coherence unavailable on nl1 \(worker-git-push-failed\)/u);
-  assert.match((await readFile(sshAttempts, 'utf8')).split('\n', 1)[0], /fixture-worker-b/u);
-  const scopedCompare = workerCommitTypeCoherence({ repo: linked, state: join(root, 'state'),
-    workers: ['nl3', 'nl1', 'windows2-linux'],
-    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: '' } });
-  await writeFile(sshAttempts, '');
-  await assert.rejects(() => scopedCompare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}'), projects: ['apps/cli'] }),
-    /Full coherence unavailable on windows2-linux \(worker-git-push-failed\)/u);
-  assert.match(await readFile(sshAttempts, 'utf8'), /fixture-app/u);
-  for (const projects of [['.'], ['apps/cli', 'apps/server']]) {
-    await assert.rejects(() => scopedCompare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}'), projects }),
-      /Full coherence unavailable on nl1 \(worker-git-push-failed\)/u);
+  const coherence = { repo: linked, state: join(root, 'state') };
+  const compare = workerCommitTypeCoherence({ ...coherence,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: undefined } });
+  for (const [projects, target] of [
+    [[], 'fixture-worker-b'], [['.'], 'fixture-worker-b'], [['apps/cli', 'apps/server'], 'fixture-worker-b'],
+    [['apps/cli'], 'fixture-app'], [['apps/server'], 'fixture-app'], [['packages/protocol'], 'fixture-generic'],
+  ]) {
+    await writeFile(sshAttempts, '');
+    await assert.rejects(() => compare({ base: 'HEAD', tree, projects }), /worker-git-push-failed/u);
+    assert.ok((await readFile(sshAttempts, 'utf8')).includes(target), projects.join(','));
   }
+  const restrictedCompare = workerCommitTypeCoherence({ ...coherence,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' } });
+  await writeFile(sshAttempts, '');
+  await assert.rejects(() => restrictedCompare({ base: 'HEAD', tree, projects: ['apps/cli'] }), /worker-unavailable/u);
+  assert.equal(await readFile(sshAttempts, 'utf8'), '');
   for (const [scope, lane, expected, entry] of [
     ['apps/cli', '', 'fixture-app'],
     ['apps/server', '', 'fixture-app'],

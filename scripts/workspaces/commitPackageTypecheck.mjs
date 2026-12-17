@@ -2472,7 +2472,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const pool = granted ? [granted.worker] : transport ? filterExecutionWorkers(workers ?? [], env)
       : (workers ?? configured).filter(worker => connections.has(worker));
     // The projected pool already applies each target's configured admission classes.
-    const supportedWorkers = exactTests ? LINUX_EXACT_GIT_WORKERS : rollingCli ? LINUX_GIT_WORKERS : null;
+    const supportedWorkers = exactTests ? LINUX_EXACT_GIT_WORKERS
+      : rollingCli || lane === COHERENCE_LANE ? LINUX_GIT_WORKERS : null;
     const remaining = new Set(supportedWorkers ? pool.filter(worker => supportedWorkers.includes(worker)) : pool);
     const lockScope = lane === RUNTIME_ENTRY_LANE
       ? `${WORKER_STATE}/${slug}/lane-${lane}/worktree.lock` : undefined;
@@ -2748,7 +2749,7 @@ export function affectsCoherenceProjects({ closureRoots, packetPaths, paths }) {
 
 /** Run coherence on a worker against both unpublished Git trees. */
 export function workerCommitTypeCoherence({ repo, state, env = process.env,
-  workers = ['nl3', 'nl1'], transport, log = console.error, measureFullCoherenceMemory = false }) {
+  workers, transport, log = console.error, measureFullCoherenceMemory = false }) {
   const git = gitAt(repo);
   return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], scope = bundledPluginSources ? 'full' : 'scoped',
     toolingTree, signal, queueFirst, followHead = false }) => {
