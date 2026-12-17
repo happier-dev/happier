@@ -69,6 +69,17 @@ journal filename during rollback, so ordinary pending mutations remain available
 and recovered transcript rows are held for the next upgrade. If the newer CLI
 finds history in the original file, it moves that history before trying to send
 it. The outbox restores the recorded queue order when it loads both files.
+Live transcript observations use the same released journal key and preserve the
+exact provider identifiers in the message payload. Ready notices keep the
+existing session event representation when delivered through the journal.
+
+A current CLI can include the exact Pending identities it holds in its existing
+provider claim. An identity with live provider acceptance lets the current
+publisher request the next eligible explicit action while the earlier settlement
+waits in the session outbox. The relay replies with status for the requested
+identities. Earlier relays ignore these optional request fields and keep their
+usual rejoin behavior. Earlier clients omit them and receive the same claim
+behavior they used before. Inherited claims still use the existing recovery path.
 
 - New readers accept supported old shapes; new writes use the canonical current shape.
 - Old readers need to accept new writes only when coexistence, independent component rollout, or rollback makes that direction reachable.

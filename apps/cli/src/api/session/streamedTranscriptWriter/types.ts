@@ -13,6 +13,7 @@ export type StreamedTranscriptCommitOptions = {
 
 export type StreamedTranscriptEnqueueOptions = StreamedTranscriptCommitOptions & Readonly<{
   provenance: SessionTranscriptObservationProvenanceV1;
+  awaitDelivery?: boolean;
 }>;
 
 export type StreamedTranscriptWriterSession = Readonly<{
@@ -88,10 +89,15 @@ export type StreamedTranscriptWriter = Readonly<{
     reason: 'tool-call-boundary' | 'turn-end' | 'abort';
     interruptedReason?: string;
   }) => Promise<StreamedTranscriptFlushSummary>;
+  /**
+   * Returns once every terminal snapshot entered the session's commit queue. The summary's
+   * `didDurablyFlush` covers only acknowledgements received by then; the writer keeps a
+   * snapshot whose commit fails and retries it.
+   */
   flushAllThroughDurableAdmission: (opts: {
     reason: 'tool-call-boundary' | 'turn-end' | 'abort';
     interruptedReason?: string;
-  }) => Promise<void>;
+  }) => Promise<StreamedTranscriptFlushSummary>;
 }>;
 
 export type StreamedTranscriptSegmentFlushSummary = Readonly<{

@@ -451,19 +451,14 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                     await runtimeActivity.lifecycle.attachSession(session);
                     const turnDiffBridge = createClaudeRawMessageTurnDiffBridge({
                         getSessionId: () => session.sessionId ?? 'unknown',
-                        sendMessage: (message) => {
-                            session.sendClaudeSessionMessage(message);
-                        },
                     });
                     const scanner = await createSessionScanner({
                         sessionId: null,
                         workingDirectory,
-                        onMessage: (msg) => {
-                            const bridged = turnDiffBridge.observe(msg);
-                            if (bridged) {
-                                session.sendClaudeSessionMessage(bridged);
-                                turnDiffBridge.flushAfterForwardIfNeeded();
-                            }
+                        onMessage: async (msg) => {
+                            const rows: Array<{ message: typeof msg }> = [];
+                            turnDiffBridge.observe(msg, (message) => rows.push({ message }));
+                            await session.enqueueClaudeTranscriptMessages(rows);
                         },
                     });
                     if (offlineSessionId) scanner.onNewSession(offlineSessionId);

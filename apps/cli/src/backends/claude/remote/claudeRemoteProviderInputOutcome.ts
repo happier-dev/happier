@@ -2,6 +2,7 @@ import type {
   SessionProviderInputOutcomeObserver,
   SessionProviderInputOutcomeProducer,
   SessionProviderInputRejectedBeforeEffectReason,
+  SessionTranscriptCommitOrder,
 } from '@/api/session/sessionClient';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import { readPendingLocalId } from '@happier-dev/protocol';
@@ -26,9 +27,14 @@ type BindingClient = Readonly<{
   ) => SessionProviderInputOutcomeObserver;
 }>;
 
-export function createClaudeRemoteProviderInputOutcomeBridge(client: object) {
+export function createClaudeRemoteProviderInputOutcomeBridge(
+  client: object,
+  options?: Readonly<{ transcriptCommitOrder?: SessionTranscriptCommitOrder }>,
+) {
   const observe = (client as BindingClient).bindProviderInputOutcomeProducer?.(
-    CLAUDE_REMOTE_PROVIDER_INPUT_PRODUCER,
+    options?.transcriptCommitOrder
+      ? { ...CLAUDE_REMOTE_PROVIDER_INPUT_PRODUCER, transcriptCommitOrder: options.transcriptCommitOrder }
+      : CLAUDE_REMOTE_PROVIDER_INPUT_PRODUCER,
   ) ?? null;
   const readExactLocalId = (localIds: readonly string[] | null | undefined): string | null => {
     if (localIds?.length !== 1) return null;
@@ -85,7 +91,7 @@ export function createClaudeRemoteProviderInputOutcomeBridge(client: object) {
  */
 export function createClaudeRemoteUnifiedProviderInputOutcomeGeneration(
   client: object,
-  options?: Readonly<{ isCurrentRuntimeMode?: (() => boolean) | undefined }>,
+  options?: Parameters<typeof createClaudeUnifiedProviderInputOutcomeBridge>[1],
 ): ClaudeUnifiedProviderInputOutcomeBridge {
   return createClaudeUnifiedProviderInputOutcomeBridge(client, options);
 }

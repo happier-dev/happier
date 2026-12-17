@@ -1,8 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
+import { createClaudeRemoteUnifiedProviderInputOutcomeGeneration } from '@/backends/claude/remote/claudeRemoteProviderInputOutcome';
 import { createClaudeUnifiedInputArbiter } from '@/backends/claude/unifiedTerminal/createClaudeUnifiedInputArbiter';
 import { createClaudeUnifiedPendingQueuePump } from '@/backends/claude/unifiedTerminal/createClaudeUnifiedPendingQueuePump';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -96,19 +100,40 @@ vi.mock('./connection/createSessionSocketTransport', () => ({
 
 const enqueueSessionTurnMock = vi.fn(async (_mutation: unknown) => {});
 const enqueueTranscriptMessageMock = vi.fn(async (_mutation: unknown) => ({ persisted: true, delivered: true }));
-const flushOutboxMock = vi.fn(async (_reason: unknown) => {});
-const closeOutboxMock = vi.fn(async () => {});
 const setServerContractMock = vi.fn(async (_result: unknown) => {});
+const testOutboxes = new Set<SessionMutationOutbox>();
+let testServerDir: string;
 
-vi.mock('./mutations/createSessionMutationOutbox', () => ({
-  createSessionMutationOutbox: (): SessionMutationOutbox => ({
-    enqueueAgentStateRequestSettlement: async () => ({ persisted: true, delivered: true }),
-    enqueueSessionTurn: (mutation: { action?: unknown }) => enqueueSessionTurnMock(mutation),
-    enqueueTranscriptMessage: (mutation: unknown) => enqueueTranscriptMessageMock(mutation),
-    enqueueRecoveredTranscriptMessages: async () => true,
-    enqueueRuntimeActivitySnapshot: async () => ({ persisted: true, delivered: true }),
-    setSessionSyncPendingInputServerContract: (result: unknown) => setServerContractMock(result),
-    readRuntimeActivitySnapshotTail: () => ({
+vi.mock('./mutations/sessionMutationPersistence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./mutations/sessionMutationPersistence')>();
+  return {
+    ...actual,
+    resolveSessionMutationJournalPaths: (input: Parameters<typeof actual.resolveSessionMutationJournalPaths>[0]) => (
+      actual.resolveSessionMutationJournalPaths({ ...input, activeServerDir: testServerDir })
+    ),
+  };
+});
+
+vi.mock('./mutations/createSessionMutationOutbox', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./mutations/createSessionMutationOutbox')>();
+  return { ...actual, createSessionMutationOutbox: (params: Parameters<typeof actual.createSessionMutationOutbox>[0]): SessionMutationOutbox => {
+    const outbox = actual.createSessionMutationOutbox(params);
+    testOutboxes.add(outbox);
+    return {
+      ...outbox,
+      enqueueSessionTurn: async (mutation) => {
+        await enqueueSessionTurnMock(mutation);
+        await outbox.enqueueSessionTurn(mutation);
+      },
+      enqueueTranscriptMessage: async (mutation, options) => {
+        await enqueueTranscriptMessageMock(mutation);
+        return await outbox.enqueueTranscriptMessage(mutation, options);
+      },
+      setSessionSyncPendingInputServerContract: async (result) => {
+        await setServerContractMock(result);
+        await outbox.setSessionSyncPendingInputServerContract(result);
+      },
+      readRuntimeActivitySnapshotTail: () => ({
       sequence: 1,
       custody: null,
       settlement: {
@@ -118,13 +143,11 @@ vi.mock('./mutations/createSessionMutationOutbox', () => ({
         committedProjection: { state: 'idle', activeCount: 0, observedAt: 1, revision: 1 },
         committedRevision: 1,
       },
-    }),
-    waitForRuntimeActivitySnapshotTailChange: async () => false,
-    awaitReady: async () => {},
-    flush: (reason: unknown) => flushOutboxMock(reason),
-    close: () => closeOutboxMock(),
-  }),
-}));
+      }),
+      waitForRuntimeActivitySnapshotTailChange: async () => false,
+    };
+  } };
+});
 
 let supervisorPhase = 'online';
 let supervisorOnConnected: (() => Promise<void> | void) | null = null;
@@ -217,6 +240,7 @@ async function createClient(
     },
   } as any);
   (client as unknown as { accountIdPromise: Promise<string> }).accountIdPromise = Promise.resolve('account-1');
+  await Promise.all([...testOutboxes].map(outbox => outbox.awaitReady()));
   await supervisorConnectedPromise;
   return client;
 }
@@ -354,7 +378,8 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     await sessionClientModulePromise;
   }, 120_000);
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    testServerDir = await mkdtemp(join(tmpdir(), 'happier-pending-turn-drain-'));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
       features: {
         sharing: {
@@ -391,8 +416,6 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     listDeliveryStatusesMock.mockResolvedValue([]);
     enqueueSessionTurnMock.mockClear();
     enqueueTranscriptMessageMock.mockClear();
-    flushOutboxMock.mockClear();
-    closeOutboxMock.mockClear();
     setServerContractMock.mockClear();
     readCredentialsMock.mockReset();
     readCredentialsMock.mockResolvedValue({
@@ -410,8 +433,11 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
+    await Promise.all([...testOutboxes].map(outbox => outbox.close()));
+    testOutboxes.clear();
+    await rm(testServerDir, { recursive: true, force: true });
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -2381,7 +2407,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
 
   });
 
-  it('abandons the operation-local accepted settlement retry when its originating runtime is replaced', async () => {
+  it('settles an already accepted delivery during runtime termination while the session remains open', async () => {
     const client = await createClient({
       latestTurnStatus: 'completed',
       pendingCount: 1,
@@ -2395,6 +2421,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
       .mockResolvedValueOnce({
         didResolve: true,
         pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
+        message: { localId: 'runtime-fenced-settlement', seq: 42 },
       });
 
     await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
@@ -2406,8 +2433,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     client.beginRuntimeTermination();
     await vi.advanceTimersByTimeAsync(1_250);
 
-    expect(resolveAcceptedPendingDeliveryMock).toHaveBeenCalledTimes(1);
-    expect((client as any).canonicalPendingDeliveryByLocalId.has('runtime-fenced-settlement')).toBe(true);
+    expect(client.getCommittedUserMessageSeq('runtime-fenced-settlement')).toBe(42);
   });
 
   it('rejoins the same operation after a socket ACK timeout without granting unrelated wakes retry authority', async () => {
@@ -2633,7 +2659,6 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
       expect.objectContaining({
         sessionId: 's1',
         localId: 'generic-500-local',
-        attempt: 1,
         error: expect.objectContaining({
           code: 'pending_queue_accepted_settlement_failed',
           settlementError: 'transcript-conflict',
@@ -3638,6 +3663,61 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect((client as any).canonicalPendingDeliveryByLocalId.has('discarded-local')).toBe(false);
   });
 
+  it('delivers the next Send Now after the relay settled the first claim while its reply is still outstanding', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 2,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0, flavor: 'claude' },
+    });
+    await waitForCurrentPendingInputContract(client);
+    const invocations: string[] = [];
+    client.onUserMessage((message) => {
+      if (message.localId) invocations.push(message.localId);
+    });
+    const first = createProviderDeliveryMaterializeResult('first-send-now', 2);
+    const second = createProviderDeliveryMaterializeResult('second-send-now', 4);
+    const explicit = {
+      requestedAction: { v: 1 as const, kind: 'send_now' as const },
+      providerAction: 'interrupt_and_send' as const,
+    };
+    materializeNextMock
+      .mockResolvedValueOnce({ ...first, message: { ...first.message, ...explicit } })
+      .mockResolvedValueOnce({ ...first, didWrite: false, message: { ...first.message, ...explicit } })
+      .mockResolvedValueOnce({ ...second, message: { ...second.message, ...explicit } });
+    const reply = createDeferred<void>();
+    resolveAcceptedPendingDeliveryMock.mockImplementationOnce(async () => {
+      await reply.promise;
+      return {
+        didResolve: true,
+        message: { ...first.message, id: 'relay-first-send-now', seq: 1, deliveryState: null },
+      };
+    });
+
+    try {
+      const request = { reconcileWhenEmpty: 'force' } as const;
+      await expect(client.materializeNextPendingMessageSafely(request)).resolves.toMatchObject({
+        type: 'materialized', localId: first.localId,
+      });
+      createClaudeRemoteUnifiedProviderInputOutcomeGeneration(client, {
+        isCurrentRuntimeMode: () => true,
+      }).observeAccepted({ userMessageLocalIds: [first.localId] });
+      await waitUntil(() => resolveAcceptedPendingDeliveryMock.mock.calls.length === 1);
+      // The first claim remains delivering until the relay commits. Its rejoin is
+      // a no-op for native input even when the client asks about a later action.
+      await expect(client.materializeNextPendingMessageSafely({ ...request })).resolves.toEqual({ type: 'no_pending' });
+      expect(invocations).toEqual([first.localId]);
+      await expect(client.materializeNextPendingMessageSafely({ ...request })).resolves.toMatchObject({
+        type: 'materialized', localId: second.localId,
+      });
+      expect(invocations).toEqual([first.localId, second.localId]);
+      expect(listDeliveryStatusesMock).not.toHaveBeenCalled();
+    } finally {
+      reply.resolve(undefined);
+      await client.close();
+    }
+  });
+
   it('does not let terminal reconciliation erase late acceptance after an uncertain delivery was dismissed', async () => {
     const dismissedLocalId = 'dismissed-uncertain-local';
     const laterLocalId = 'later-local';
@@ -4254,10 +4334,11 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
       deliveryState,
     });
 
-    confirmProviderInputAccepted(client, 'stale-accepted-provider-m1');
-    await waitUntil(() => resolveAcceptedPendingDeliveryMock.mock.calls.length === 1);
-
     listDeliveryStatusesMock.mockResolvedValueOnce([]);
+    const eligibilityChanged = client.waitForPendingEligibilityUpdate(AbortSignal.timeout(1_000));
+    confirmProviderInputAccepted(client, 'stale-accepted-provider-m1');
+    await expect(eligibilityChanged).resolves.toBe(true);
+
     await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
       type: 'materialized',
       localId: 'stale-accepted-provider-m2',

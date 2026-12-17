@@ -1885,7 +1885,7 @@ describe('R3-4: Claude in-band evidence becomes source-backed → predictive sof
     await writeFile(transcriptPath, JSON.stringify(credential('historical-org', '2026-11-02T13:50:20.213Z')) + '\n');
     const session = { sessionId: 'native-session', transcriptPath,
       client: { sessionId: 'identity-observer', sendClaudeSessionMessage: vi.fn(),
-        sendClaudeSessionMessageCommittedExact: vi.fn(async () => {}) } };
+        enqueueClaudeTranscriptMessage: vi.fn(async () => {}) } };
     const projector = createClaudeSessionTranscriptProjector({ session: session as unknown as Session, logPrefix: '[test]' });
     mockNotifyDaemonConnectedServiceTurnLifecycle.mockClear();
     const scanner = await createSessionScanner({ sessionId: 'native-session', transcriptPath, workingDirectory: tmpDir,

@@ -15,7 +15,7 @@ import {
 } from "@/app/session/pending/resolveSessionPendingAccess";
 import type { PendingMessageRow } from "@/app/session/pending/mapPendingMessageRow";
 import { db } from "@/storage/db";
-import { inTx, isTransactionAcquisitionUnavailableError } from "@/storage/inTx";
+import { inTx, isTransactionAcquisitionUnavailableError, type Tx } from "@/storage/inTx";
 import { getActiveDbProvider, isPrismaErrorCode } from "@/storage/prisma";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import {
@@ -33,6 +33,7 @@ import {
     readPendingLocalId,
     SessionMessageDeliveryResolutionV1Schema,
     type AcceptedPendingSettlementRequestV2,
+    type PendingCustodyDeliveryStatus,
     type PendingProviderAction,
     type PendingRequestedActionV1,
     type PendingDeliveryBlockedReason,
@@ -269,10 +270,7 @@ export async function listPendingMessages(params: {
                 where: {
                     sessionId,
                     status: "discarded",
-                    OR: [
-                        { discardedReason: null },
-                        { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
-                    ],
+                    ...visibleDiscardedPendingWhere,
                 },
                 orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
                 select,
@@ -283,6 +281,31 @@ export async function listPendingMessages(params: {
     } catch {
         return { ok: false, error: "internal" };
     }
+}
+
+const visibleDiscardedPendingWhere = {
+    OR: [
+        { discardedReason: null },
+        { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
+    ],
+};
+
+/** Read the Pending list's current delivery statuses for the publisher's held identities. */
+export async function readPendingCustodyDeliveryStatusesInTx(
+    tx: Tx,
+    sessionId: string,
+    localIds: readonly string[],
+): Promise<PendingCustodyDeliveryStatus[]> {
+    if (localIds.length === 0) return [];
+    const rows = await tx.sessionPendingMessage.findMany({
+        where: {
+            sessionId,
+            localId: { in: [...new Set(localIds)] },
+            OR: [{ status: "queued" }, { status: "discarded", ...visibleDiscardedPendingWhere }],
+        },
+        select: { localId: true, status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
+    });
+    return rows.map(row => ({ localId: row.localId, deliveryStatus: normalizePendingDeliveryStatusV1(row) }));
 }
 
 export type EnqueuePendingMessageResult =

@@ -234,6 +234,16 @@ segments and releases only drained writers. Codex tool boundaries wait for admis
 into the existing session commit queue, while acknowledgement settles in the writer;
 turn-end flushes await settlement and return the durable delivery summaries.
 
+Claude's live provider rows, streamed text revisions, and ordered transcript
+notices use the session mutation journal. The SDK runner's existing message queue orders local
+admission at tool boundaries, interruptions, and turn completion. Output keeps
+its place through reconnect once journal admission succeeds, so a held relay
+reply does not hold up admission of subsequent output. Live text previews
+continue over the ephemeral stream. Relay acknowledgement supplies the exact
+committed sequence for consumers of the transcript. The terminal transcript
+scanner uses the same journal for live rows, and recovered history reuses
+matching live custody by exact transcript identity.
+
 In development source, ACP output observations enter the existing session mutation
 journal with explicit external provenance. Assistant and thinking snapshots,
 provider-observed input, media-only rows, and lifecycle mutations share that

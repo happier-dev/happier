@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { RawJSONLines } from '../types';
 import { createClaudeRawMessageTurnDiffBridge } from './createClaudeRawMessageTurnDiffBridge';
 
 describe('createClaudeRawMessageTurnDiffBridge', () => {
-  function replayWriteTurn(bridge: ReturnType<typeof createClaudeRawMessageTurnDiffBridge>): void {
-    expect(bridge.observe({
+  function replayWriteTurn(
+    bridge: ReturnType<typeof createClaudeRawMessageTurnDiffBridge>,
+    sendMessage: (row: RawJSONLines) => void,
+  ): void {
+    bridge.observe({
       type: 'assistant',
       uuid: 'assistant-tool-call-row',
       isSidechain: false,
@@ -22,11 +26,8 @@ describe('createClaudeRawMessageTurnDiffBridge', () => {
           },
         ],
       },
-    } as any)).toMatchObject({
-      type: 'assistant',
-      uuid: 'assistant-tool-call-row',
-    });
-    expect(bridge.observe({
+    }, sendMessage);
+    bridge.observe({
       type: 'user',
       uuid: 'user-tool-result-row',
       isSidechain: false,
@@ -47,11 +48,8 @@ describe('createClaudeRawMessageTurnDiffBridge', () => {
           },
         ],
       },
-    } as any)).toMatchObject({
-      type: 'user',
-      uuid: 'user-tool-result-row',
-    });
-    expect(bridge.observe({
+    }, sendMessage);
+    bridge.observe({
       type: 'assistant',
       uuid: 'assistant-end-turn-row',
       isSidechain: false,
@@ -60,49 +58,40 @@ describe('createClaudeRawMessageTurnDiffBridge', () => {
         stop_reason: 'end_turn',
         content: [],
       },
-    } as any)).toMatchObject({
-      type: 'assistant',
-      uuid: 'assistant-end-turn-row',
-    });
-    bridge.flushAfterForwardIfNeeded();
+    }, sendMessage);
   }
 
   it('emits deterministic synthetic TurnDiff identities when the same Claude turn replays', () => {
     const firstSendMessage = vi.fn();
     const firstBridge = createClaudeRawMessageTurnDiffBridge({
       getSessionId: () => 'happy-session-id',
-      sendMessage: firstSendMessage,
     });
-    replayWriteTurn(firstBridge);
+    replayWriteTurn(firstBridge, firstSendMessage);
 
     const secondSendMessage = vi.fn();
     const secondBridge = createClaudeRawMessageTurnDiffBridge({
       getSessionId: () => 'happy-session-id',
-      sendMessage: secondSendMessage,
     });
-    replayWriteTurn(secondBridge);
+    replayWriteTurn(secondBridge, secondSendMessage);
 
-    expect(firstSendMessage).toHaveBeenCalledTimes(2);
-    expect(secondSendMessage).toHaveBeenCalledTimes(2);
-    expect(firstSendMessage.mock.calls.map((call) => call[0].uuid)).toEqual(
-      secondSendMessage.mock.calls.map((call) => call[0].uuid),
-    );
-    expect(firstSendMessage.mock.calls[0]?.[0].message.content[0].id).toBe(
-      secondSendMessage.mock.calls[0]?.[0].message.content[0].id,
-    );
-    expect(firstSendMessage.mock.calls[1]?.[0].message.content[0].tool_use_id).toBe(
-      firstSendMessage.mock.calls[0]?.[0].message.content[0].id,
-    );
+    const first = firstSendMessage.mock.calls.map(([row]) => row);
+    const second = secondSendMessage.mock.calls.map(([row]) => row);
+    expect(first.map((row) => row.uuid)).toEqual(second.map((row) => row.uuid));
+    expect(first.map((row) => row.uuid).slice(0, 3)).toEqual([
+      'assistant-tool-call-row', 'user-tool-result-row', 'assistant-end-turn-row',
+    ]);
+    const [diffCall, diffResult] = first.slice(3);
+    expect(diffCall.message.content[0].id).toBe(second[3].message.content[0].id);
+    expect(diffResult.message.content[0].tool_use_id).toBe(diffCall.message.content[0].id);
   });
 
   it('drops Claude internal context, local-command and lifecycle records from visible transcript content', () => {
     const sendMessage = vi.fn();
     const bridge = createClaudeRawMessageTurnDiffBridge({
       getSessionId: () => 'happy-session-id',
-      sendMessage,
     });
 
-    const hiddenMessages = [
+    const hiddenMessages: RawJSONLines[] = [
       {
         type: 'user',
         uuid: 'skill-context',
@@ -148,17 +137,15 @@ describe('createClaudeRawMessageTurnDiffBridge', () => {
     ];
 
     for (const message of hiddenMessages) {
-      expect(bridge.observe(message as any)).toBeNull();
+      bridge.observe(message, sendMessage);
     }
     expect(sendMessage).not.toHaveBeenCalled();
 
-    expect(bridge.observe({
+    bridge.observe({
       type: 'user',
       uuid: 'normal-user-1',
       message: { content: 'hello' },
-    } as any)).toMatchObject({
-      type: 'user',
-      uuid: 'normal-user-1',
-    });
+    }, sendMessage);
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'user', uuid: 'normal-user-1' }));
   });
 });

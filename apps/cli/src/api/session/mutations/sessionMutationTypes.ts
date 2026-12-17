@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import {
     isRecoveredHistoryTranscriptObservationProvenance,
+    readNonBlankOpaqueIdentifier,
     SessionRuntimeActivitySnapshotSchema,
     SessionTranscriptObservationProvenanceV1Schema,
 } from '@happier-dev/protocol';
@@ -147,6 +148,8 @@ export function resolveTranscriptMessageAppendMutationId(params: Readonly<{
     localId: string;
 }>): string {
     const sessionId = normalizeRequiredString(params.sessionId, 'sessionId');
+    // The released v1 journal reader derives this key with normalization.
+    // The separately stored localId remains the exact relay identity.
     const localId = normalizeRequiredString(params.localId, 'localId');
     return `transcript:${sessionId}:${localId}`;
 }
@@ -260,11 +263,12 @@ export function createTranscriptMessageAppendMutation(params: Readonly<{
     updatedAt?: number;
     provenance: SessionTranscriptObservationProvenanceV1;
 }>): TranscriptMessageAppendMutationV1 {
-    const localId = normalizeRequiredString(params.localId, 'localId');
+    const localId = readNonBlankOpaqueIdentifier(params.localId);
+    if (localId === null) throw new Error('localId is required');
     const sessionId = normalizeRequiredString(params.sessionId, 'sessionId');
     const createdAt = normalizeObservedAt(params.createdAt ?? Date.now());
     const updatedAt = normalizeObservedAt(params.updatedAt ?? createdAt);
-    const sidechainId = normalizeOptionalString(params.sidechainId);
+    const sidechainId = readNonBlankOpaqueIdentifier(params.sidechainId);
     const provenance = validateTranscriptMessageAppendMutationProvenance({
         sessionId,
         provenance: params.provenance,
@@ -275,7 +279,7 @@ export function createTranscriptMessageAppendMutation(params: Readonly<{
         mutationId: resolveTranscriptMessageAppendMutationId({ sessionId, localId }),
         source: 'transcript_message_append',
         localId,
-        ...(sidechainId !== undefined ? { sidechainId } : {}),
+        ...(sidechainId !== null ? { sidechainId } : {}),
         ...(params.messageRole ? { messageRole: params.messageRole } : {}),
         content: params.content,
         createdAt,

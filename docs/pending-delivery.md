@@ -259,7 +259,31 @@ unavailability, and lost socket acknowledgements through the same exact-`localId
 operation while its session/runtime authority remains current. This retries only
 the idempotent server settlement, never provider input. Existing server-directed
 delays and the acknowledgement-loss retry cadence govern retry waits; reconnect,
-runtime replacement, and close retain their existing cancellation fences.
+runtime replacement, and close use the existing Session lifecycle.
+
+The relay assigns the committed transcript sequence. Claude's Agent SDK, legacy
+remote runner, and Unified Terminal admit transcript observations and exact
+accepted Pending settlements to the same Session mutation outbox. A settlement
+enters after the transcript rows already admitted and depends on its exact Turn
+begin when a Turn is present. Later output stays behind a retryable settlement.
+On reconnect in the same process, the outbox resumes delivery using the current
+transport. Ending the Session client ends this live custody. A process exit or
+downgrade before settlement uses the existing delivery-uncertain recovery.
+
+A current publisher can include exact live acceptance for a held Pending row in
+its next claim. The relay can then select a different eligible explicit Send Now
+or Steer Now while the earlier accepted row awaits settlement. Automatic
+delivery still waits for settlement, with the existing exception for pipelining
+steers behind held native steers. A held row with unknown or inherited custody
+follows the existing rejoin rule. The claim returns held-row statuses and the
+selected body through the same transaction.
+
+The Agent SDK runner publishes buffered tool calls and results before an SDK echo
+or attributed result reports acceptance. Publishing these rows enters the launcher
+queue without waiting for relay acknowledgements. Retained streamed text whose
+first write is already queued keeps that place when relay readiness returns.
+After Send Now interrupts an SDK turn, the launcher records the aborted turn and
+lets the SDK accept the replacement prompt while the ordered transcript drains.
 
 The session runner records each scheduled retry in its file log. When an accepted
 row remains unresolved after a non-retryable outcome, it records a file-only info

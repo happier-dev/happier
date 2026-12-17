@@ -963,21 +963,27 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
     let cleanupBufferedAssistantMessages: ((incoming: unknown) => void) | null = null;
     let lastTurnFlushSummary: StreamedTranscriptFlushSummary | null = null;
 
-	    const flushStreamedTranscriptWriter = async (
-	        reason: 'tool-call-boundary' | 'turn-end' | 'abort',
-	        interruptedReason?: string,
-	    ): Promise<StreamedTranscriptFlushSummary | null> => {
-	        if (!streamedTranscriptWriter) return null;
+    const flushStreamedTranscriptWriter = async (
+        reason: 'tool-call-boundary' | 'turn-end' | 'abort',
+        interruptedReason?: string,
+    ): Promise<StreamedTranscriptFlushSummary | null> => {
+        if (!streamedTranscriptWriter) return null;
+        const flushOpts = {
+            reason,
+            ...(reason === 'abort' && interruptedReason ? { interruptedReason } : {}),
+        };
         try {
-            return await streamedTranscriptWriter.flushAll({
-                reason,
-                ...(reason === 'abort' && interruptedReason ? { interruptedReason } : {}),
-            });
+            return await streamedTranscriptWriter.flushAll(flushOpts);
         } catch (error) {
             logger.debug('[claudeRemoteAgentSdk] Failed flushing streamed transcript writer (non-fatal)', { error, reason });
             return null;
-	        }
-	    };
+        }
+    };
+
+    // The launcher writer settles at Session journal admission.
+    const admitStreamedOutputBeforeAcceptance = streamedTranscriptWriter
+        ? () => flushStreamedTranscriptWriter('tool-call-boundary')
+        : undefined;
 
 	    let didRequestTurnInterrupt = false;
 	    const repairTranscriptAfterAbort = async () => {
@@ -1813,6 +1819,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 detachedTaskInterruptId = null;
             }
             if (interruptedReason) {
+                // A replacement prompt waits for this settlement, so do not wait for earlier rows' acknowledgements.
                 lastTurnFlushSummary = await flushStreamedTranscriptWriter('abort', interruptedReason);
             } else {
                 updateThinking(false);
@@ -1926,7 +1933,50 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                     ...(typeof launchEffort === 'string' ? { reasoningEffort: launchEffort } : {}),
                 });
             }
-            const isAcceptedPromptEcho = promptSettlements.observeProviderMessage(message);
+            // If we reconstructed tool blocks from stream events, prefer the assembled SDK message when it arrives
+            // (avoid double-emitting the same tool_use/tool_result).
+            //
+            // Important: Claude Code can emit system/status/progress messages between stream_event stop and the
+            // assembled assistant/user message. Do not flush pending tool blocks on those intermediary messages.
+            // Publish earlier buffered output before a native echo or result settles Pending input.
+            const incomingMessageType = (message as any)?.type;
+            if (incomingMessageType === 'assistant' || incomingMessageType === 'user' || incomingMessageType === 'result') {
+                flushBufferedStreamEventAssistantMessage(message);
+                for (const [key, pendingToolUseMessage] of Array.from(pendingToolUseMessages.entries())) {
+                    if (messageContainsToolUseId(message, pendingToolUseMessage.toolUseId)) {
+                        pendingToolUseMessages.delete(key);
+                    } else if (
+                        incomingMessageType === 'user'
+                        && pendingToolResultMessages.get(key)?.toolUseId !== pendingToolUseMessage.toolUseId
+                        && !messageContainsToolResultForToolUseId(message, pendingToolUseMessage.toolUseId)
+                    ) {
+                        // Keep buffering until the assembled call arrives or a matching result proves it ran.
+                        continue;
+                    } else {
+                        const deduped = stripSeenToolBlocksFromMessage(pendingToolUseMessage.message, seen);
+                        if (deduped) {
+                            emitMessage(deduped, { defaultUuid: pendingToolUseMessage.toolUseId });
+                            recordSeenToolBlocks(deduped, seen);
+                        }
+                        pendingToolUseMessages.delete(key);
+                    }
+                }
+                for (const [key, pendingToolResultMessage] of Array.from(pendingToolResultMessages.entries())) {
+                    if (messageContainsToolResultForToolUseId(message, pendingToolResultMessage.toolUseId)) {
+                        pendingToolResultMessages.delete(key);
+                    } else {
+                        const deduped = stripSeenToolBlocksFromMessage(pendingToolResultMessage.message, seen);
+                        if (deduped) {
+                            emitMessage(deduped, { defaultUuid: pendingToolResultMessage.toolUseId });
+                            recordSeenToolBlocks(deduped, seen);
+                        }
+                        pendingToolResultMessages.delete(key);
+                    }
+                }
+            }
+
+            const promptAcceptance = promptSettlements.observeProviderMessage(message, admitStreamedOutputBeforeAcceptance);
+            const isAcceptedPromptEcho = typeof promptAcceptance === 'boolean' ? promptAcceptance : await promptAcceptance;
             const inboundType = (() => {
                 if (!message || typeof message !== 'object') return 'unknown';
                 const raw = (message as any).type;
@@ -1942,6 +1992,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 && isClaudeRequestInterruptedMessage(message)
             ) {
                 foregroundTurn.interrupt.observedInterruption = true;
+                // The text this interrupt cut short precedes the marker, so queue it first.
+                await flushStreamedTranscriptWriter('abort', foregroundTurn.interrupt.reason);
             }
             shapeLogger.log(`inbound:${inboundType}`, message);
             if (inboundType === 'stream_event') {
@@ -2196,49 +2248,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 continue;
             }
 
-            // If we reconstructed tool blocks from stream events, prefer the assembled SDK message when it arrives
-            // (avoid double-emitting the same tool_use/tool_result).
-            //
-            // Important: Claude Code can emit system/status/progress messages between stream_event stop and the
-            // assembled assistant/user message. Do not flush pending tool blocks on those intermediary messages.
-            const incomingMessageType = (message as any)?.type;
-            if (incomingMessageType === 'assistant' || incomingMessageType === 'user' || incomingMessageType === 'result') {
-                flushBufferedStreamEventAssistantMessage(message);
-            }
-            if (incomingMessageType === 'assistant' || incomingMessageType === 'user' || incomingMessageType === 'result') {
-                for (const [key, pendingToolUseMessage] of Array.from(pendingToolUseMessages.entries())) {
-                    if (messageContainsToolUseId(message, pendingToolUseMessage.toolUseId)) {
-                        pendingToolUseMessages.delete(key);
-                    } else if (incomingMessageType === 'user' && !messageContainsToolResultForToolUseId(message, pendingToolUseMessage.toolUseId)) {
-                    // Not a boundary that implies the tool ran (tool_result) and not the assembled tool_use;
-                    // keep buffering so we can still dedupe when the assistant tool_use arrives.
-                        continue;
-                    } else {
-                        const deduped = stripSeenToolBlocksFromMessage(pendingToolUseMessage.message, seen);
-                        if (deduped) {
-                            emitMessage(deduped, { defaultUuid: pendingToolUseMessage.toolUseId });
-                            recordSeenToolBlocks(deduped, seen);
-                        }
-                        pendingToolUseMessages.delete(key);
-                    }
-                }
-            }
-
-            if (incomingMessageType === 'assistant' || incomingMessageType === 'user' || incomingMessageType === 'result') {
-                for (const [key, pendingToolResultMessage] of Array.from(pendingToolResultMessages.entries())) {
-                    if (messageContainsToolResultForToolUseId(message, pendingToolResultMessage.toolUseId)) {
-                        pendingToolResultMessages.delete(key);
-                    } else {
-                        const deduped = stripSeenToolBlocksFromMessage(pendingToolResultMessage.message, seen);
-                        if (deduped) {
-                            emitMessage(deduped, { defaultUuid: pendingToolResultMessage.toolUseId });
-                            recordSeenToolBlocks(deduped, seen);
-                        }
-                        pendingToolResultMessages.delete(key);
-                    }
-                }
-            }
-
                 const sdkMessage = message as SDKMessage;
                 if (isCompactHookLocalCommandStdout(sdkMessage)) continue;
                 const deduped = stripSeenToolBlocksFromMessage(sdkMessage, seen);
@@ -2484,6 +2493,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 if (retainForeground) {
                     // Preserve output from earlier or partially answered work until the submitted
                     // prompts have outcomes. Session backlog alone does not identify those prompts.
+                    // Finish local transcript admission before continuing the already submitted prompts.
                     lastTurnFlushSummary = interruptedReason
                         ? await flushStreamedTranscriptWriter('abort', interruptedReason)
                         : await flushStreamedTranscriptWriter('turn-end');

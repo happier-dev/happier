@@ -2,8 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationV1Schema } from '@happier-dev/protocol';
 import { ApiSessionClient } from './session/sessionClient';
 import type { RawJSONLines } from '@/backends/claude/types';
+import { buildClaudeJsonlLocalId } from '@/backends/claude/utils/claudeJsonlMessageKey';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from './encryption';
 import { __resetToolTraceForTests } from '@/agent/tools/trace/toolTrace';
 import {
@@ -11,6 +13,7 @@ import {
     createApiSessionSocketStub,
     flushApiSessionClientMessageCommitQueue,
     resolveApiSessionSocketDefaultAck,
+    resolveApiSessionTranscriptObservationAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -2314,12 +2317,7 @@ describe('ApiSessionClient connection handling', () => {
         replaceSocketPair({
             sessionSocket: createConfiguredSocket({
                 connected: false,
-                emitWithAckResult: {
-                    ok: true,
-                    id: 'msg-1',
-                    seq: 1,
-                    localId: 'queued-local-id',
-                },
+                emitWithAck: resolveApiSessionTranscriptObservationAck,
             }),
             userSocket: mockUserSocket,
         });
@@ -2349,18 +2347,72 @@ describe('ApiSessionClient connection handling', () => {
         await (client as any).sessionConnectionSupervisor.start();
 
         await vi.waitFor(() => {
-            expect(getLastCommittedMessagePayload(mockSocket)).toEqual(
+            expect(mockSocket.emitWithAck).toHaveBeenCalledWith(
+                SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
                 expect.objectContaining({
-                    sid: mockSession.id,
-                    message: expect.any(String),
+                    sessionId: mockSession.id,
+                    content: expect.anything(),
                     localId: expect.any(String),
                 }),
             );
         });
     });
 
+    it.each(['native', 'streamed'] as const)('makes admitted Claude reply text available to the active turn before relay acknowledgement (%s)', async (source) => {
+        replaceSocketPair({ sessionSocket: createConfiguredSocket({ connected: false }) });
+        const client = createClient('fake-token', mockSession);
+        const turnToken = client.beginTurnAssistantTextSnapshot({ startSeqExclusive: 42 });
+        const observeEarlierReply = (seq: number) => emitEncryptedSessionMessageUpdate(mockSocket, {
+            session: mockSession,
+            updateId: `older-reply-update-${seq}`,
+            messageId: `older-reply-${seq}`,
+            seq,
+            plaintext: {
+                role: 'agent',
+                content: { type: 'output', data: {
+                    type: 'assistant', message: { content: [{ type: 'text', text: 'Earlier reply' }] },
+                } },
+            },
+        });
+        observeEarlierReply(43);
+        expect(client.getTurnAssistantTextSnapshot({ turnToken })?.text).toBe('Earlier reply');
+
+        if (source === 'native') {
+            await client.enqueueClaudeTranscriptMessages([{
+                message: {
+                    type: 'assistant',
+                    uuid: 'local-ready-preview',
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'text', text: 'Ready from Claude before reconnect' }],
+                    },
+                },
+            }]);
+        } else {
+            await expect(client.enqueueAgentMessageCommitted('claude', {
+                type: 'message',
+                message: 'Ready from Claude before reconnect',
+            }, {
+                localId: 'streamed-ready-preview',
+                provenance: { kind: 'non_dependent', source: 'external' },
+                awaitDelivery: false,
+            })).resolves.toMatchObject({ persisted: true, delivered: false });
+        }
+
+        observeEarlierReply(44);
+        expect(client.getTurnAssistantTextSnapshot({ turnToken, startSeqExclusive: 42 })).toMatchObject({
+            text: 'Ready from Claude before reconnect',
+            seq: null,
+        });
+    });
+
     it('merges optional meta into outbound Claude session messages', async () => {
-        connectSessionSocket();
+        replaceSocketPair({
+            sessionSocket: createConfiguredSocket({
+                connected: true,
+                emitWithAck: resolveApiSessionTranscriptObservationAck,
+            }),
+        });
         const client = createClient('fake-token', mockSession);
 
         const payload: RawJSONLines = {
@@ -2376,7 +2428,15 @@ describe('ApiSessionClient connection handling', () => {
 
         await flushClientQueue(client);
 
-        const decrypted = getLastDecryptedOutboundMessage(mockSession);
+        const localId = buildClaudeJsonlLocalId(payload);
+        const observation = await vi.waitFor(() => {
+            const call = mockSocket.emitWithAck.mock.calls.find(
+                ([event, request]: readonly unknown[]) => event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1
+                    && SessionTranscriptObservationV1Schema.parse(request).localId === localId,
+            );
+            return SessionTranscriptObservationV1Schema.parse(call?.[1]);
+        });
+        const decrypted = decryptOutboundMessagePayload(mockSession, { message: observation.content });
 
         expect(decrypted.meta).toMatchObject({
             sentFrom: 'cli',

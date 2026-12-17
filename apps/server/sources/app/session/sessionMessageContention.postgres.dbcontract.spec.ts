@@ -13,7 +13,7 @@ import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherP
 import { deleteOwnedSession } from "@/app/session/delete/deleteOwnedSession";
 import { removeSessionCloudCopyInTx } from "@/app/session/delete/removeSessionCloudCopyInTx";
 import { materializeNextPendingMessageForCurrentPublisherInTx } from "@/app/session/pending/materializeNextPendingMessage";
-import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
+import { enqueuePendingMessage, readPendingCustodyDeliveryStatusesInTx } from "@/app/session/pending/pendingMessageService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { lockShareableSessionInTx } from "@/app/share/lockShareableSessionInTx";
 import { db, initDbPostgres } from "@/storage/db";
@@ -528,6 +528,66 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         }
     });
 
+    it("reads only selected Pending work and held statuses even with a thousand queued rows", async () => {
+        const { scope, binding, socket, publisher } = await createRegisteredPublisher();
+        const pending = { sessionId: scope.sessionId, content: { t: "encrypted" as const, c: "ciphertext" }, messageRole: "user" };
+        const held = randomUUID();
+        await db.sessionPendingMessage.create({ data: {
+            ...pending, position: 0, localId: held, deliveryState: "delivering", providerAction: "interrupt_and_send",
+            requestedAction: { v: 1, kind: "send_now" },
+        } });
+        const claim = async (position: number) => {
+            const localId = randomUUID();
+            await db.sessionPendingMessage.create({ data: {
+                ...pending, position, localId, requestedAction: { v: 1, kind: "send_now" },
+            } });
+            await db.session.update({ where: { id: scope.sessionId }, data: { pendingCount: position + 1 } });
+            const reads: { rows: number; bodies: number }[] = [];
+            const response = await publisher.runAsCurrentPublisherInTx({
+                socket, binding, deadlineAtMs: Date.now() + 5_000,
+                action: async (current, tx) => {
+                    // Measure rows returned by Prisma on the same live PostgreSQL transaction as the claim.
+                    const model = new Proxy(tx.sessionPendingMessage, { get(delegate, property, receiver) {
+                        const read = Reflect.get(delegate, property, receiver);
+                        if (property !== "findFirst" && property !== "findMany" && property !== "findUniqueOrThrow") return read;
+                        return async (query: unknown) => {
+                            const result: unknown = await Reflect.apply(read, delegate, [query]);
+                            const rows = Array.isArray(result) ? result : result ? [result] : [];
+                            reads.push({ rows: rows.length, bodies: rows.filter(row => "content" in row).length });
+                            return result;
+                        };
+                    } });
+                    const observed = new Proxy(tx, { get(client, property, receiver) {
+                        return property === "sessionPendingMessage" ? model : Reflect.get(client, property, receiver);
+                    } });
+                    return {
+                        claim: await materializeNextPendingMessageForCurrentPublisherInTx({
+                            ...scope, tx: observed, trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
+                            deliveryTiming: "after_foreground_ready", foregroundState: "active_steerable", acceptedCustodyLocalIds: [held],
+                        }),
+                        held: await readPendingCustodyDeliveryStatusesInTx(observed, scope.sessionId, [held]),
+                    };
+                },
+            });
+            expect(response).toMatchObject({ status: "current", value: {
+                claim: { ok: true, didMaterialize: true, message: { localId, providerAction: "interrupt_and_send" } },
+                held: [{ localId: held, deliveryStatus: { status: "delivering" } }],
+            } });
+            await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId: scope.sessionId, localId } } });
+            return reads;
+        };
+        const short = await claim(1);
+        await db.sessionPendingMessage.createMany({
+            data: Array.from({ length: 1_000 }, (_, i) => ({
+                ...pending, position: i + 1, localId: randomUUID(), requestedAction: { v: 1, kind: "enqueue" },
+            })),
+        });
+        const backlog = await claim(1_001);
+        expect(backlog).toEqual(short);
+        expect(backlog.reduce((total, read) => total + read.bodies, 0)).toBe(1);
+        expect(backlog.every(read => read.rows <= 1)).toBe(true);
+    });
+
     it("claims the row revision committed by an older server's role backfill", async () => {
         const { scope, binding, socket, publisher } = await createRegisteredPublisher();
         const localId = randomUUID();
@@ -540,14 +600,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             action: (current, tx) => {
                 // Observe the real Prisma boundary so the predecessor commits between candidate read and lock.
                 const pending = new Proxy(tx.sessionPendingMessage, { get(model, property, receiver) {
-                    if (property !== "findMany") return Reflect.get(model, property, receiver);
-                    return async (query: Parameters<typeof model.findMany>[0]) => {
-                        const rows = await model.findMany(query);
-                        if (!backfill) {
+                    if (property !== "findFirst") return Reflect.get(model, property, receiver);
+                    return async (query: NonNullable<Parameters<typeof model.findFirst>[0]>) => {
+                        const row = await model.findFirst(query);
+                        if (row && query.select?.requestedAction && !backfill) {
                             backfill = new Date(Date.now() + 1);
                             await db.sessionPendingMessage.update({ where, data: { messageRole: "user", updatedAt: backfill } });
                         }
-                        return rows;
+                        return row;
                     };
                 } });
                 const observed = new Proxy(tx, { get(client, property, receiver) {

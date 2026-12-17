@@ -181,8 +181,9 @@ function createSession(overrides: Readonly<{
       sessionId: 'happy-session-id',
       keepAlive: vi.fn(),
       sendSessionEvent: vi.fn(),
+      enqueueSessionEvent: vi.fn(async () => {}),
       sendClaudeSessionMessage: vi.fn(),
-      sendClaudeSessionMessageCommittedExact: vi.fn(async () => {}),
+      enqueueClaudeTranscriptMessages: vi.fn(async () => {}),
       sendRecoveredClaudeTranscriptMessages: vi.fn(async () => true),
       getMetadataSnapshot: vi.fn(() => metadata),
       // SessionClient's metadata updater is intentionally untyped at this test boundary.
@@ -1518,15 +1519,15 @@ describe('claudeUnifiedTerminalLauncher', () => {
       },
     });
 
-    expect(session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenCalledTimes(1);
+    expect(session.client.enqueueClaudeTranscriptMessages).toHaveBeenCalledTimes(1);
     expect(session.client.recordClaudeJsonlMessageConsumed).toHaveBeenCalledWith(expect.objectContaining({
       type: 'user',
       uuid: 'user-echo',
     }));
-    expect(session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenCalledWith(expect.objectContaining({
+    expect(session.client.enqueueClaudeTranscriptMessages).toHaveBeenCalledWith([{ message: expect.objectContaining({
       type: 'assistant',
       uuid: 'assistant-reply',
-    }));
+    }) }]);
   });
 
   it('suppresses historical persisted user echoes during unified resume replay without suppressing fresh terminal input', async () => {
@@ -1574,15 +1575,15 @@ describe('claudeUnifiedTerminalLauncher', () => {
       type: 'user',
       uuid: 'historical-user-echo',
     }));
-    expect(session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenCalledTimes(2);
-    expect(session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    expect(session.client.enqueueClaudeTranscriptMessages).toHaveBeenCalledTimes(2);
+    expect(session.client.enqueueClaudeTranscriptMessages).toHaveBeenNthCalledWith(1, [{ message: expect.objectContaining({
       type: 'user',
       uuid: 'fresh-terminal-user',
-    }));
-    expect(session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    }) }]);
+    expect(session.client.enqueueClaudeTranscriptMessages).toHaveBeenNthCalledWith(2, [{ message: expect.objectContaining({
       type: 'assistant',
       uuid: 'assistant-reply',
-    }));
+    }) }]);
   });
 
   it('uses durable committed custody for historical resume backfill rows', async () => {
@@ -1610,7 +1611,7 @@ describe('claudeUnifiedTerminalLauncher', () => {
       message: expect.objectContaining({ type: 'assistant', uuid: 'historical-row' }),
       observedAt: Date.parse('2026-08-04T10:11:12.345Z'),
     }]);
-    expect(session.client.sendClaudeSessionMessageCommittedExact).not.toHaveBeenCalled();
+    expect(session.client.enqueueClaudeTranscriptMessages).not.toHaveBeenCalled();
   });
 
   it('does not persist Claude compact summary or compact local-command artifacts from unified transcripts', async () => {
@@ -1666,7 +1667,7 @@ describe('claudeUnifiedTerminalLauncher', () => {
       },
     });
 
-    expect(session.client.sendClaudeSessionMessageCommittedExact).not.toHaveBeenCalled();
+    expect(session.client.enqueueClaudeTranscriptMessages).not.toHaveBeenCalled();
   });
 
   it('does not emit a stale compaction started event after a compact boundary completed event', async () => {
@@ -1699,11 +1700,11 @@ describe('claudeUnifiedTerminalLauncher', () => {
       },
     });
 
-    const compactionEvents = vi.mocked(session.client.sendSessionEvent).mock.calls
+    const compactionEvents = vi.mocked(session.client.enqueueSessionEvent!).mock.calls
       .map(([event]) => event)
-      .filter((event) => (event as { type?: unknown }).type === 'context-compaction');
+      .filter((event) => event.type === 'context-compaction');
 
-    expect(compactionEvents.map((event) => (event as { phase?: unknown }).phase)).toEqual(['completed']);
+    expect(compactionEvents.map((event) => event.phase)).toEqual(['completed']);
   });
 
   it('starts the canonical Claude turn only after a new-turn terminal injection is accepted', async () => {
@@ -2051,15 +2052,15 @@ describe('claudeUnifiedTerminalLauncher', () => {
       type: 'user',
       uuid: 'cli-positional-user',
     }));
-    expect(session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenCalledTimes(2);
-    expect(session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    expect(session.client.enqueueClaudeTranscriptMessages).toHaveBeenCalledTimes(2);
+    expect(session.client.enqueueClaudeTranscriptMessages).toHaveBeenNthCalledWith(1, [{ message: expect.objectContaining({
       type: 'user',
       uuid: 'cli-positional-user',
-    }));
-    expect(session.client.sendClaudeSessionMessageCommittedExact).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    }) }]);
+    expect(session.client.enqueueClaudeTranscriptMessages).toHaveBeenNthCalledWith(2, [{ message: expect.objectContaining({
       type: 'assistant',
       uuid: 'cli-positional-assistant',
-    }));
+    }) }]);
   });
 
   it('allows the first session-queue prompt before Claude lifecycle starts', async () => {
@@ -4217,7 +4218,7 @@ describe('claudeUnifiedTerminalLauncher', () => {
     },
   );
 
-  it('registers UI abort as a terminal-host turn interrupt for CLI-started unified sessions', async () => {
+  it('interrupts a CLI-started unified turn and admits its abort notice to the transcript journal', async () => {
     setProcessTty(false);
     const session = createSession();
     const turnInterrupt = vi.fn(async () => {});
@@ -4266,7 +4267,8 @@ describe('claudeUnifiedTerminalLauncher', () => {
     expect(session.abortCurrentTaskTurn).toHaveBeenCalledTimes(1);
     expect(session.client.sessionTurnLifecycle?.cancelTurn).toHaveBeenCalledWith({ provider: 'claude' });
     expect(runnerSignal?.aborted).toBe(false);
-    expect(session.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'Aborted by user' });
+    expect(session.client.enqueueSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'Aborted by user' });
+    expect(session.client.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'message', message: 'Aborted by user' });
   });
 
   it('does not stop the unified terminal host when UI abort is requested before an interrupt handler is ready', async () => {

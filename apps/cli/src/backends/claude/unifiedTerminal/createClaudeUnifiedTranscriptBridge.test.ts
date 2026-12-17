@@ -574,7 +574,7 @@ describe('createClaudeUnifiedTranscriptBridge', () => {
     permissionBridge.activate();
     const committed: RawJSONLines[] = [];
     // The send callback is the server transport boundary; scanner, permission state and queue stay real.
-    const queue = new OutgoingMessageQueue(async (message: RawJSONLines) => { committed.push(message); });
+    const queue = new OutgoingMessageQueue(rows => { committed.push(...rows.map(({ message }) => message)); });
     const bridge = createClaudeUnifiedTranscriptBridge({
       sessionId: 'pending_question',
       transcriptPath,

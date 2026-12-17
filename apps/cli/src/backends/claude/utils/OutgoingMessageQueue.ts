@@ -7,17 +7,14 @@
 
 import { AsyncLock } from '@/utils/lock';
 import { logger } from '@/ui/logger';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import type { ClaudeTranscriptObservation } from '@/api/session/sessionClientPort';
+import type { RawJSONLines } from '../types';
 
-interface QueueItem {
-    id: number;                    // Incremental ID for ordering
-    logMessage: any;               
-    meta?: Record<string, unknown>;
-    delayed: boolean;              // Whether this message should be delayed
-    delayMs: number;               // Delay duration (e.g., 250ms)
-    toolCallIds?: string[];        // Tool calls to track for early release
-    released: boolean;             // Whether delay has been released
-    sent: boolean;                 // Whether message has been sent
-}
+type QueueItem = { id: number; released: boolean } & (
+    | { kind: 'observation'; observation: ClaudeTranscriptObservation; toolCallIds?: string[] }
+    | { kind: 'ordered_task'; run: () => Promise<void> }
+);
 
 export class OutgoingMessageQueue {
     private queue: QueueItem[] = [];
@@ -26,7 +23,7 @@ export class OutgoingMessageQueue {
     private processTimer?: NodeJS.Timeout;
     private delayTimers = new Map<number, NodeJS.Timeout>();
     
-    constructor(private sendFunction: (message: any, meta?: Record<string, unknown>) => void | Promise<void>) {}
+    constructor(private admit: (observations: readonly ClaudeTranscriptObservation[]) => void | Promise<void>) {}
     
     /**
      * Add message to queue
@@ -35,7 +32,7 @@ export class OutgoingMessageQueue {
      *   This ensures the release and enqueue happen within the same lock acquisition,
      *   preventing head-of-line blocking race conditions.
      */
-    enqueue(logMessage: any, options?: {
+    enqueue(message: RawJSONLines, options?: {
         delay?: number,
         toolCallIds?: string[],
         releaseToolCallIds?: string[],
@@ -45,7 +42,7 @@ export class OutgoingMessageQueue {
             if (options?.releaseToolCallIds && options.releaseToolCallIds.length > 0) {
                 for (const toolCallId of options.releaseToolCallIds) {
                     for (const existing of this.queue) {
-                        if (existing.toolCallIds?.includes(toolCallId) && !existing.released) {
+                        if (existing.kind === 'observation' && existing.toolCallIds?.includes(toolCallId) && !existing.released) {
                             existing.released = true;
 
                             const timer = this.delayTimers.get(existing.id);
@@ -60,24 +57,21 @@ export class OutgoingMessageQueue {
 
             const item: QueueItem = {
                 id: this.nextId++,
-                logMessage,
-                meta: options?.meta,
-                delayed: !!options?.delay,
-                delayMs: options?.delay || 0,
+                kind: 'observation',
+                observation: { message, meta: options?.meta },
                 toolCallIds: options?.toolCallIds,
-                released: !options?.delay,  // Not delayed = already released
-                sent: false
+                released: !options?.delay,
             };
             
             this.queue.push(item);
             
             // If delayed, set timer to release it
-            if (item.delayed) {
+            if (options?.delay) {
                 const timer = setTimeout(() => {
                     void this.releaseItem(item.id).catch((error) => {
                         logger.debug('[OutgoingMessageQueue] Failed releasing delayed item (non-fatal)', { error });
                     });
-                }, item.delayMs);
+                }, options.delay);
                 this.delayTimers.set(item.id, timer);
             }
         }).catch((error) => {
@@ -88,6 +82,33 @@ export class OutgoingMessageQueue {
         this.scheduleProcessing();
     }
     
+    /**
+     * Admit another transcript observation after every message enqueued before it. Relay
+     * delivery runs in the Session outbox. The task's result or error reaches the caller.
+     */
+    runInOrder<T>(task: () => Promise<T>): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+            const orderedTask = async (): Promise<void> => {
+                try {
+                    resolve(await task());
+                } catch (error) {
+                    reject(error);
+                }
+            };
+            void this.lock.inLock(async () => {
+                this.queue.push({
+                    id: this.nextId++,
+                    kind: 'ordered_task',
+                    released: true,
+                    run: orderedTask,
+                });
+                // Process now rather than on a timer: destroy() at launch teardown clears timers,
+                // and this caller awaits the result.
+                await this.processQueueInternal();
+            }).catch(reject);
+        });
+    }
+
     /**
      * Release specific item by ID
      */
@@ -115,7 +136,7 @@ export class OutgoingMessageQueue {
     async releaseToolCall(toolCallId: string): Promise<void> {
         await this.lock.inLock(async () => {
             for (const item of this.queue) {
-                if (item.toolCallIds?.includes(toolCallId) && !item.released) {
+                if (item.kind === 'observation' && item.toolCallIds?.includes(toolCallId) && !item.released) {
                     item.released = true;
                     
                     // Clear timer if exists
@@ -136,34 +157,29 @@ export class OutgoingMessageQueue {
      * (Internal implementation without lock)
      */
     private async processQueueInternal(): Promise<void> {
-        // Sort by ID to ensure order
-        this.queue.sort((a, b) => a.id - b.id);
-        
-        // Process from front of queue
         while (this.queue.length > 0) {
             const item = this.queue[0];
-            
-            // If not released yet, stop processing (maintain order)
-            if (!item.released) {
-                break;
+            if (!item.released) break;
+            if (item.kind === 'ordered_task') {
+                this.queue.shift();
+                await item.run();
+                continue;
             }
-            
-            // Send if not already sent
-            if (!item.sent) {
-                try {
-                    if (item.logMessage.type !== 'system') {
-                        await this.sendFunction(item.logMessage, item.meta);
-                    }
-                } catch (error) {
-                    // Best-effort: avoid crashing the entire runner if the transport fails.
-                    // Drop the item and proceed so the queue doesn't wedge.
-                    logger.debug('[OutgoingMessageQueue] Send failed (non-fatal)', { error });
-                }
-                item.sent = true;
+            const ready: ClaudeTranscriptObservation[] = [];
+            let count = 0;
+            for (const candidate of this.queue) {
+                if (!candidate.released || candidate.kind !== 'observation') break;
+                count += 1;
+                if (candidate.observation.message.type !== 'system') ready.push(candidate.observation);
             }
-            
-            // Remove from queue
-            this.queue.shift();
+            try {
+                if (ready.length > 0) await this.admit(ready);
+            } catch (error) {
+                logger.warnFile('[OutgoingMessageQueue] Failed to admit Claude transcript observations', {
+                    count: ready.length, error: serializeAxiosErrorForLog(error),
+                });
+            }
+            this.queue.splice(0, count);
         }
     }
     

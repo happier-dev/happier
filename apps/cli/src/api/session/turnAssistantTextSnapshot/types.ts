@@ -1,4 +1,4 @@
-export type TurnAssistantTextSnapshotSource = 'ephemeral' | 'committed' | 'transcript';
+export type TurnAssistantTextSnapshotSource = 'ephemeral' | 'transcript' | 'admitted' | 'committed';
 
 export type TurnAssistantTextSnapshot = Readonly<{
   turnToken: string;
@@ -28,6 +28,7 @@ export type TurnAssistantTextSnapshotStore = Readonly<{
     startSeqExclusive?: number | null;
     startedAtMs?: number;
   }) => string;
+  getActiveTurnToken: () => string | null;
   observe: (candidate: TurnAssistantTextCandidate) => void;
   getForTurn: (params: {
     turnToken?: string | null;
