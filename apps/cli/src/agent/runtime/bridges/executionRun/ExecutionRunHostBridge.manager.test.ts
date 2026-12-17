@@ -3,7 +3,6 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
-import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 
@@ -59,6 +58,7 @@ import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClien
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
@@ -4061,18 +4061,27 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
       seq: 1, createdAt: 1, updatedAt: 1,
     });
-    // Selected Artifact headers use the narrow batch read; bodies are still ordinary GETs.
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-      if (new URL(String(url)).pathname.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], String(url), body);
-      if (new URL(String(url)).pathname !== '/v1/artifacts/read') throw new Error(`Unexpected Account write: ${String(url)}`);
-      const input = ArtifactReadHeadersBatchInputV1Schema.parse(body);
-      return { status: 200, data: ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers',
-        items: input.artifactIds.map(artifactId => ({ artifactId, ok: true, artifact: artifactHeader(artifactId) })) }) };
+    const artifact = (id: string) => {
+      const content = id === 'rpc-session-doc' ? markdown : id === 'rpc-account-doc' ? 'RPC_ACCOUNT_PERSONA'
+        : id === 'rpc-profile-doc' ? 'RPC_PROFILE_PERSONA' : null;
+      if (content === null) return null;
+      return { ...artifactHeader(id), body: encodePlainArtifactStoredContent({
+        body: JSON.stringify({ v: 1, markdown: content, createdAtMs: 1, updatedAtMs: 1 }),
+      }) };
+    };
+    const readHomePath = (url: string) => {
+      const address = new URL(url);
+      expect(new URL(normalizeServerHttpBaseUrl(url)).origin).toBe(new URL(normalizeServerHttpBaseUrl(serverUrl)).origin);
+      return address.pathname;
+    };
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = readHomePath(String(url));
+      if (path.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], String(url), body);
+      if (path !== '/v1/artifacts/read') throw new Error(`Unexpected Account write: ${path}`);
+      return artifactReadResponse(body, artifact);
     });
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const address = new URL(String(url));
-      expect(new URL(normalizeServerHttpBaseUrl(String(url))).origin).toBe(new URL(normalizeServerHttpBaseUrl(serverUrl)).origin);
-      const path = address.pathname;
+      const path = readHomePath(String(url));
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       if (path === '/v1/artifacts') return { status: 200, data: ['rpc-account-doc', 'rpc-profile-doc', 'rpc-session-doc'].map(id => artifactHeader(id)) };
@@ -4089,13 +4098,9 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       }
       if (path.startsWith('/v1/artifacts/')) {
         const id = path.slice('/v1/artifacts/'.length);
-        const content = id === 'rpc-session-doc' ? markdown : id === 'rpc-account-doc' ? 'RPC_ACCOUNT_PERSONA'
-          : id === 'rpc-profile-doc' ? 'RPC_PROFILE_PERSONA' : (() => { throw new Error(`Unexpected Artifact: ${id}`); })();
-        return { status: 200, data: { id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
-          header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Instructions' }),
-          body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: content, createdAtMs: 1, updatedAtMs: 1 }) }),
-          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
-          seq: 1, createdAt: 1, updatedAt: 1 } };
+        const data = artifact(id);
+        if (!data) throw new Error(`Unexpected Artifact: ${id}`);
+        return { status: 200, data };
       }
       throw new Error(`Unexpected Account read: ${path}`);
     });
@@ -4124,6 +4129,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       expect(startResult.ok, JSON.stringify({ startResult, reads: http.mock.calls.map(([url]) => String(url)) })).toBe(true);
       if (!startResult.ok) throw new Error(startResult.error);
       const started = startResult.started;
+      expect(manager.get(started.runId)).toMatchObject({ status: 'running' });
       markdown = 'RPC_TARGET_PERSONA_CURRENT';
       const welcomed = await manager.applyAction(started.runId, { actionId: 'voice_agent.welcome', input: {} });
       expect(welcomed.ok).toBe(true);
@@ -4137,6 +4143,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       await captured.manager?.dispose();
       clearActiveAccountSettingsSnapshot();
       http.mockRestore();
+      post.mockRestore();
       admission.mockRestore();
     }
   });
