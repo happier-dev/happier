@@ -1,6 +1,7 @@
 import type { Readable } from 'node:stream';
 
-import { SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS } from '@/auth/cliApiToken';
+import { SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS } from '@/auth/sensitiveCliFlags';
+import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 
 const AUTH_SECRET_FLAGS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
   SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS.flatMap(entry => 'stdinField' in entry ? [[entry.stdinField, entry.flag]] : []),
@@ -8,18 +9,25 @@ const AUTH_SECRET_FLAGS: Readonly<Record<string, string>> = Object.freeze(Object
 
 export class AuthSecretsStdinError extends Error {}
 
+function appendSecretFlag(output: string[], flag: string, secret: string): void {
+  // A separate argv token beginning with a hyphen is parsed as another option.
+  if (secret.startsWith('-')) output.push(`${flag}=${secret}`);
+  else output.push(flag, secret);
+}
+
 export async function expandAuthSecretsFromStdin(
   args: readonly string[],
   input: Readable = process.stdin,
 ): Promise<string[]> {
   const jsonFlag = '--secrets-json-stdin';
   const recoveryKeyFlag = '--recovery-key-stdin';
-  const jsonCount = args.filter((arg) => arg === jsonFlag).length;
-  const recoveryKeyCount = args.filter((arg) => arg === recoveryKeyFlag).length;
+  const options = argvBeforeOptionTerminator(args);
+  const jsonCount = options.filter((arg) => arg === jsonFlag).length;
+  const recoveryKeyCount = options.filter((arg) => arg === recoveryKeyFlag).length;
   if (!jsonCount && !recoveryKeyCount) return [...args];
   if (jsonCount + recoveryKeyCount !== 1) throw new AuthSecretsStdinError('Use one auth secrets stdin option.');
   if (recoveryKeyCount) {
-    if (args.some((arg) => arg === '--recovery-key' || arg.startsWith('--recovery-key='))) {
+    if (options.some((arg) => arg === '--recovery-key' || arg.startsWith('--recovery-key='))) {
       throw new AuthSecretsStdinError('Do not combine --recovery-key with --recovery-key-stdin.');
     }
   }
@@ -31,8 +39,10 @@ export async function expandAuthSecretsFromStdin(
   }
 
   const entered = Buffer.concat(chunks).toString('utf8');
+  const output = options.filter((arg) => arg !== jsonFlag && arg !== recoveryKeyFlag);
   if (recoveryKeyCount) {
-    return [...args.filter((arg) => arg !== recoveryKeyFlag), '--recovery-key', entered];
+    appendSecretFlag(output, '--recovery-key', entered);
+    return output.concat(args.slice(options.length));
   }
 
   let value: unknown;
@@ -50,7 +60,6 @@ export async function expandAuthSecretsFromStdin(
     throw new AuthSecretsStdinError('Auth secrets stdin must be {"v":1,"secrets":{...}}.');
   }
 
-  const output = args.filter((arg) => arg !== '--secrets-json-stdin');
   for (const [key, secret] of Object.entries(record.secrets as Record<string, unknown>)) {
     const flag = AUTH_SECRET_FLAGS[key];
     if (!flag || typeof secret !== 'string' || secret.length === 0) {
@@ -59,7 +68,7 @@ export async function expandAuthSecretsFromStdin(
     if (output.some((arg) => arg === flag || arg.startsWith(`${flag}=`))) {
       throw new AuthSecretsStdinError(`Do not combine ${flag} with its stdin secret field.`);
     }
-    output.push(flag, secret);
+    appendSecretFlag(output, flag, secret);
   }
-  return output;
+  return output.concat(args.slice(options.length));
 }

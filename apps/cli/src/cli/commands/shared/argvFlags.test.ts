@@ -46,6 +46,13 @@ describe('long option parsing', () => {
     expect(readFlagValueUnlessFlagToken(['command', '--ui', '--json'], '--ui')).toBeNull();
   });
 
+  it('names an unknown inline option without exposing its value', () => {
+    const secret = '--synthetic=unsupported-password';
+    const argv = ['command', `--password=${secret}`];
+    expect(() => assertCommandArguments(argv, { usage: 'command', startIndex: 1 }))
+      .toThrow(expect.objectContaining({ code: 'invalid_arguments', message: expect.not.stringContaining(secret) }));
+  });
+
   it('can preserve caller-owned flag bytes for Protocol validation', () => {
     expect(readRawFlagValue(['command', '--request-id', ' correlation '], '--request-id'))
       .toBe(' correlation ');

@@ -674,10 +674,12 @@ describe('trusted interactive CLI Account Security vertical', () => {
     }
   }, 120_000);
 
-  it('preserves the exact password bytes materialized from stdin, including surrounding spaces', async () => {
+  it.each([
+    { input: 'surrounding spaces', newPassword: '  replacement password with spaces  ' },
+    { input: 'a leading hyphen', newPassword: '--replacement password with spaces  ' },
+  ])('preserves exact stdin password bytes with $input', async ({ newPassword }) => {
     const app = fastify();
     const currentPassword = '  current password with spaces  ';
-    const newPassword = '  replacement password with spaces  ';
     app.get('/v1/account/security', async () => ({
       v: 1,
       encryptionMode: 'plain',
@@ -770,7 +772,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     env.patch({ HAPPIER_PUBLIC_SERVER_URL: 'https://public.account.test', HAPPIER_LOCAL_SERVER_URL: 'http://account.test' });
     reloadConfiguration();
     const app = fastify();
-    const secret = new Uint8Array(32).fill(17);
+    const secret = new Uint8Array(32).fill(source === 'stdin' ? 0xf8 : 17);
     let preparedEnvelope: unknown;
     app.get('/v1/account/security', async () => ({
       v: 1,
@@ -1055,6 +1057,54 @@ describe('trusted interactive CLI Account Security vertical', () => {
       output.restore();
       restore();
       await app.close();
+    }
+  });
+
+  it('reaches the Home recovery challenge with a valid leading-hyphen key from JSON stdin', async () => {
+    const app = fastify();
+    app.post('/v1/auth/challenge', async (_request, reply) => reply.code(503).send({ error: 'unavailable' }));
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const output = captureConsoleText();
+    const recoveryKey = Buffer.alloc(32, 0xf8).toString('base64url');
+    try {
+      const expanded = await expandAuthSecretsFromStdin(
+        ['recovery-key', 'login', '--json', '--secrets-json-stdin'],
+        Readable.from([JSON.stringify({ v: 1, secrets: { recoveryKey } })]),
+      );
+      await handleAuthCommand(expanded);
+      expect(JSON.parse(output.text())).toMatchObject({
+        ok: false,
+        kind: 'auth_recovery_key_login',
+        error: { code: 'authentication_failed', phase: 'challenge_redemption' },
+      });
+      expect(output.text()).not.toContain(recoveryKey);
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it.each([
+    { input: 'without a terminator', suffix: [] },
+    { input: 'with a terminator', suffix: ['--'] },
+  ])('rejects unsupported stdin secrets without revealing them ($input)', async ({ suffix }) => {
+    const output = captureConsoleText();
+    const password = '--synthetic=unsupported-password';
+    try {
+      const expanded = await expandAuthSecretsFromStdin(
+        ['devices', 'list', '--json', '--secrets-json-stdin', ...suffix],
+        Readable.from([JSON.stringify({ v: 1, secrets: { password } })]),
+      );
+      await handleAuthCommand(expanded);
+      expect(JSON.parse(output.text())).toMatchObject({
+        ok: false,
+        kind: 'auth_devices_list',
+        error: { code: 'invalid_arguments', message: expect.stringContaining('--password') },
+      });
+      expect(output.text()).not.toContain(password);
+    } finally {
+      output.restore();
     }
   });
 

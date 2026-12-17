@@ -177,7 +177,7 @@ export function assertCommandArguments(argv: readonly string[], policy: CommandA
       if (equalsIndex >= 0) throw invalidCommandArguments(policy.usage, `Option ${flag} does not accept a value.`);
       continue;
     }
-    if (!valueFlags.has(flag)) throw invalidCommandArguments(policy.usage, `Unknown option: ${argument}`);
+    if (!valueFlags.has(flag)) throw invalidCommandArguments(policy.usage, `Unknown option: ${flag}`);
     if (equalsIndex >= 0) {
       if (!inlineValueFlags.has(flag)) throw invalidCommandArguments(policy.usage, `Option ${flag} does not accept an inline value.`);
       const rawValue = argument.slice(equalsIndex + 1);

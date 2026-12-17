@@ -2,37 +2,36 @@ import { redactProcessArgv } from '@/processes/redaction/redactProcessCommand';
 import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 
+import { SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS } from '@/auth/sensitiveCliFlags';
+import { assertCommandArguments, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
+
 import { expandAuthSecretsFromStdin } from './stdinSecrets';
 
 describe('auth stdin secret document', () => {
-  it('materializes representative auth secrets without requiring secret-bearing process argv', async () => {
-    const password = 'password-from-stdin';
-    const recoveryKey = 'recovery-from-stdin';
-    const invitationToken = 'invitation-from-stdin';
-    const verificationToken = 'verification-from-stdin';
+  it('preserves leading-hyphen values for every JSON stdin secret alias', async () => {
+    const secrets = {
+      password: '--help',
+      currentPassword: '-fixture-current',
+      newPassword: '--new-password=fixture-new',
+      recoveryKey: '-fixture-recovery',
+      resetToken: '-fixture-reset',
+      invitationToken: '-fixture-invitation',
+      verificationToken: '-fixture-verification',
+    };
     const processArgv = ['happier', 'auth', 'password', 'enroll', '--secrets-json-stdin'];
     const expanded = await expandAuthSecretsFromStdin(
       processArgv.slice(2),
-      Readable.from([JSON.stringify({
-        v: 1,
-        secrets: { password, recoveryKey, invitationToken, verificationToken,
-          currentPassword: 'fixture-current', newPassword: 'fixture-new', resetToken: 'fixture-reset' },
-      })]),
+      Readable.from([JSON.stringify({ v: 1, secrets })]),
     );
+    const valueFlags = SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS.flatMap((entry) => 'stdinField' in entry ? [entry.flag] : []);
 
-    expect(processArgv.join(' ')).not.toContain(password);
-    expect(processArgv.join(' ')).not.toContain(recoveryKey);
-    expect(processArgv.join(' ')).not.toContain(invitationToken);
-    expect(processArgv.join(' ')).not.toContain(verificationToken);
-    expect(expanded).toEqual(expect.arrayContaining([
-      '--password', password,
-      '--key', recoveryKey,
-      '--invitation-token', invitationToken,
-      '--verification-token', verificationToken,
-      '--current-password', 'fixture-current',
-      '--new-password', 'fixture-new',
-      '--token', 'fixture-reset',
-    ]));
+    expect(() => assertCommandArguments(expanded, { usage: '', startIndex: 2, valueFlags, maxPositionals: 0 }))
+      .not.toThrow();
+    for (const entry of SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS) {
+      if ('stdinField' in entry) {
+        expect(readRawFlagValue(expanded, entry.flag)).toBe(secrets[entry.stdinField]);
+      }
+    }
   });
 
   it('rejects unknown fields and argv/stdin ambiguity', async () => {
