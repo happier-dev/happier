@@ -400,7 +400,7 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
-  it('mounts Social tiles as they come near view, not every frame of a large Work', async () => {
+  it('draws only the Social tiles near view while a large Work scrolls, and keeps the chosen ones', async () => {
     const work = createPricingWork();
     const page = work.roots[0]!;
     const copies = Array.from({ length: 30 }, (_, index) => `copy-${index}`);
@@ -424,11 +424,24 @@ describe('DesignCanvasEditor', () => {
       expect(tiles).toHaveLength(67);
       const drawn = () => tiles.filter(tile => tile.querySelector('.dpc-preview')).map(tile => tile.dataset.exportPlacement);
       expect(drawn()).toEqual([]);
-      const near = [...watched].filter(([node]) => tiles.slice(0, 4).some(tile => tile.contains(node)));
-      await act(async () => {
-        for (const [target, seen] of near) seen([{ isIntersecting: true, target } as IntersectionObserverEntry], {} as IntersectionObserver);
+      const keys = (from: number, to: number) => tiles.slice(from, to).map(tile => tile.dataset.exportPlacement);
+      const scrollTo = (from: number, to: number) => act(async () => {
+        for (const [target, report] of watched) {
+          const index = tiles.findIndex(tile => tile.contains(target));
+          if (index >= 0) report([{ isIntersecting: index >= from && index < to, target } as IntersectionObserverEntry], {} as IntersectionObserver);
+        }
       });
-      expect(drawn()).toEqual(tiles.slice(0, 4).map(tile => tile.dataset.exportPlacement));
+      await scrollTo(0, 4);
+      expect(drawn()).toEqual(keys(0, 4));
+      await act(async () => tiles[2]!.click());
+      const chosen = () => tiles.filter(tile => tile.getAttribute('aria-checked') === 'true').map(tile => tile.dataset.exportPlacement);
+      expect(chosen()).toEqual([keys(0, 1)[0], keys(2, 3)[0]]);
+      // Tiles that scroll away release their renderers; scrolling back draws them again.
+      await scrollTo(30, 36);
+      expect(drawn()).toEqual(keys(30, 36));
+      await scrollTo(0, 4);
+      expect(drawn()).toEqual(keys(0, 4));
+      expect(chosen()).toEqual([keys(0, 1)[0], keys(2, 3)[0]]);
     } finally {
       await editor.unmount();
       vi.unstubAllGlobals();
@@ -949,6 +962,17 @@ describe('DesignCanvasEditor', () => {
         expect(await text(await download('Download JPEG', 'pricing.jpg', 'image/jpeg'))).toBe('4320×2700 #102030');
         expect(qualityUsed).toHaveBeenLastCalledWith(0.65);
         await vi.waitFor(() => expect(facts()).toBe(`pricing.jpg · 1 image · 4320 × 2700 · ${new TextEncoder().encode('4320×2700 #102030').length} B`));
+
+        // A browser that fails to encode the preview once: the download that then works also brings the preview back.
+        toBlob.mockImplementationOnce(done => done(null));
+        await pick('Image scale', '1×');
+        const pane = () => editor.container.querySelector('.dce-xpv');
+        await vi.waitFor(() => expect(pane()?.textContent).toContain('Preview unavailable'));
+        expect(facts()).toBe('pricing.jpg · 1 image · 1440 × 900');
+        expect(await text(await download('Download JPEG', 'pricing.jpg', 'image/jpeg'))).toBe('1440×900 #102030');
+        await vi.waitFor(() => expect(facts()).toBe(`pricing.jpg · 1 image · 1440 × 900 · ${new TextEncoder().encode('1440×900 #102030').length} B`));
+        expect(pane()?.textContent).not.toContain('Preview unavailable');
+        expect(pane()?.querySelector('img[alt="Export preview"]')).not.toBeNull();
         expect(drawn.mock.calls.every(([, , , width, height]) => work.viewports
           .some(view => [1, 2, 3].some(scale => view.width * scale === width && view.height * scale === height)))).toBe(true);
       } finally {

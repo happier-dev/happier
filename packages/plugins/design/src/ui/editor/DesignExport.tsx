@@ -14,7 +14,7 @@ import type { DesignCanvasEditorProps } from './DesignCanvasEditor.js';
 import { DesignMenu } from './DesignMenu.js';
 import { DesignSwitch, Segmented, Slider } from './designEffectControls.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
-import { useFirstSeen } from './useFirstSeen.js';
+import { useNearView } from './useFirstSeen.js';
 import { designFramePlacements, designLayerName, designViewports, type DesignFramePlacement } from './designWorkProjection.js';
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
@@ -284,10 +284,9 @@ function RasterPreview({ image, transparent }: { image: Blob; transparent: boole
   );
 }
 
-/** Draws a frame once it comes near view, so a large Work mounts only the previews a person reaches. */
+/** Draws a frame while it is near view in its strip, so scrolling through a large Work keeps only nearby previews mounted. */
 function NearFramePreview({ height, ...preview }: ComponentProps<typeof DesignFramePreview>) {
-  const [near, setNear] = useState(false);
-  const ref = useFirstSeen(() => setNear(true));
+  const { ref, near } = useNearView('.dce-xtiles, .dce-xstrip');
   return <div ref={ref} style={{ height }}>{near ? <DesignFramePreview {...preview} height={height} /> : null}</div>;
 }
 
@@ -396,7 +395,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
       ? frameSizes.map(size => ({ frameId, viewportId: size.id, name: size.id }))
       : [{ frameId, viewportId: viewport.id, name: viewport.id }];
 
-  // A single image is shown as the file it saves. Download hands over those same bytes until an input changes.
+  // A single image is shown as the file it saves: preview and Download settle the same encode until an input changes.
   const single = pane === 'Image' && imageFormat !== 'pdf' && imagePlacements.length === 1 ? imagePlacements[0] : undefined;
   const encodeInputs = [work, rasterMedia?.assets, rasterMedia?.fontFaces, repoTokenModes,
     JSON.stringify([single?.frameId, single?.viewportId, modeId, type, scale, quality, transparent])];
@@ -407,20 +406,19 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
     if (last && isCurrent(last.inputs)) return last.image;
     const image = Promise.resolve().then(() => raster(item.frameId, item.viewportId, chosenRaster));
     encoded.current = { inputs: encodeInputs, image };
-    // A failed encode is not kept, so Download tries again.
-    image.catch(() => { if (encoded.current?.image === image) encoded.current = undefined; });
+    image.then(
+      result => { if (encoded.current?.image === image) setPreview({ inputs: encodeInputs, image: result }); },
+      () => {
+        if (encoded.current?.image !== image) return;
+        // A failed encode is not kept, so Download tries again and its result replaces this one.
+        encoded.current = undefined;
+        setPreview({ inputs: encodeInputs, failed: true });
+      },
+    );
     return image;
   }
   useEffect(() => {
-    if (!single) return;
-    let live = true;
-    encodeSingle(single).then(
-      image => live && setPreview({ inputs: encodeInputs, image }),
-      () => live && setPreview({ inputs: encodeInputs, failed: true }),
-    );
-    return () => {
-      live = false;
-    };
+    if (single) encodeSingle(single);
   }, [Boolean(single), ...encodeInputs]); // eslint-disable-line react-hooks/exhaustive-deps -- these name every input `raster` reads
   const shown = single && preview && isCurrent(preview.inputs) ? preview : undefined;
 
