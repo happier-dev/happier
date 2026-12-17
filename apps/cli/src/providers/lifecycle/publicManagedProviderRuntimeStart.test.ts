@@ -1322,7 +1322,10 @@ it('reports a failed Gateway disposal beside the typed readiness refusal', async
   });
 
   expect(result).toMatchObject({ ok: false, code: 'managed_provider_start_failed',
-    startupFailure: { failureCause: { errorCode: 'plugin_managed_service_health_timeout' } } });
+    startupFailure: { failureCause: {
+      phase: 'providers.cliproxyapi.readiness',
+      errorCode: 'plugin_managed_service_health_timeout',
+    } } });
   expect(warning).toHaveBeenCalledWith('[Provider] Managed runtime rollback failed', {
     startFailureCode: 'managed_provider_start_failed', errorClass: 'Error', errorCode: 'EIO',
   });

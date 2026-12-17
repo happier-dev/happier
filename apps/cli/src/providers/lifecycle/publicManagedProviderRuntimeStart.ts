@@ -2,6 +2,7 @@ import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/n
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { constants } from 'node:os';
 import { readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readCarriedActionFailureCause } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type {
   ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -80,7 +81,8 @@ function readStartupFailure(error: unknown): PublicManagedProviderRuntimeStartup
     ? readNativeStartupFailureDetail(terminal.lastStderrLine).providerErrorMessage : undefined;
   return Object.freeze({
     phase: 'runtime_start', errorClass: diagnostic.errorClass,
-    failureCause: normalizeActionExecutorThrownError(cause, 'providers.runtime_start').failureCause,
+    failureCause: readCarriedActionFailureCause(error)
+      ?? normalizeActionExecutorThrownError(cause, 'providers.runtime_start').failureCause,
     ...(message ? { message } : {}),
     ...(stderrLine ? { stderrLine } : {}),
     ...(errorCode ? { errorCode } : {}),
