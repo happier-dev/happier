@@ -102,6 +102,7 @@ import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalA
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { registerMachineWorkspaceSyncRpcHandlers, resolvePrivateWorkspaceSyncTargetExecution } from '@/api/machine/rpcHandlers.workspaceSync';
+import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 
 const socketIo = vi.hoisted(() => vi.fn());
@@ -1118,6 +1119,9 @@ describe('Project Open RPC', () => {
     const homeId = installed.homeServerIdentityId;
     const requesterIdentity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: homeId,
       requester: { serverId: homeId, accountId: 'bob', machineId: 'machine', installationId: installed.installation.installationId } };
+    const relationshipCredentialPath = requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir,
+      sessionId: deriveWorkspaceSyncRelationshipId('requester-open'), scope: 'workspace_sync_relationship',
+      attribution: requesterIdentity.requester });
     const member = deriveAgentIsolationMemberIdentity(requesterIdentity);
     memberPreparation = createAgentIsolationMemberPreparationBoundary({ activeServerDir: configuration.activeServerDir,
       requesterIdentity, custodianAccountId: 'requester', encryptionMode: 'plain', uid: 2401 });
@@ -1530,6 +1534,7 @@ describe('Project Open RPC', () => {
         await expect(access(join(targetRoot, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
         const graph = rows.find(row => row.key.kind === 'relationship-graph');
         if (graph?.content) expect(cipher.open(graph.key, graph.content).value).toMatchObject({ relationships: [] });
+        await expect(access(relationshipCredentialPath)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(productionSync?.handoffAdapter.listPrivateExecutions?.()).toEqual([]);
         return;
       }
@@ -1555,6 +1560,7 @@ describe('Project Open RPC', () => {
         const graph = rows.find(row => row.key.kind === 'relationship-graph');
         if (!graph?.content) throw new Error('Expected the acknowledged rollback graph');
         expect(cipher.open(graph.key, graph.content).value).toMatchObject({ relationships: [] });
+        await expect(access(relationshipCredentialPath)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(productionSync?.handoffAdapter.listPrivateExecutions?.()).toEqual([]);
         expect(nativeSyncBoundary.commands.some(command => command.t === 'terminate')).toBe(true);
         return;
@@ -1569,6 +1575,7 @@ describe('Project Open RPC', () => {
         if (!retained?.relationshipId) throw new Error('The remote SOURCE must bind real TARGET custody');
         expect(retained.relationshipId).toBe(deriveWorkspaceSyncRelationshipId(retained.input.operationId));
         expect(retained.phase).toBe('relationship');
+        await expect(access(relationshipCredentialPath)).resolves.toBeUndefined();
         // A retry of an unconfirmed Open names the same private root, so it adopts this row.
         expect(retained.input.targetWorkspaceRefId).toBe('bob-sync');
         return;

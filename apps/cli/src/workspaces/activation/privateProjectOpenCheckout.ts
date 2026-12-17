@@ -273,7 +273,7 @@ export async function retainPrivateSyncCapture(input: Readonly<{
   execution?: Partial<Pick<WorkspaceSyncPrivateExecution, 'getSnapshot' | 'replaceSnapshot' | 'callTargetPhase'
     | 'recoverConflictResolutionAtTarget'>>;
   assertTransferCurrent(): Promise<void>;
-  onRelationshipRetained?(relationshipId: string): void;
+  onRelationshipRetained?(relationshipId: string, cleanupCredentialCustody: () => Promise<void>): void;
   release(): Promise<void>;
 }>): Promise<WorkspaceSyncPrivateExecution> {
   const { adapter, checkout, executionIdentity, credentials, relationshipCustody } = input;
@@ -283,13 +283,13 @@ export async function retainPrivateSyncCapture(input: Readonly<{
     accountRowsCustody: input.accountRowsCustody, assertTransferCurrent: input.assertTransferCurrent,
     createNativeSync: ({ configuration, network }) => checkout.startSync(configuration, network),
     retainRelationship: async relationshipId => {
-      await createWorkspaceSyncRelationshipCredentialCustody({ happyHomeDir: relationshipCustody.happyHomeDir,
+      const credentialCustody = await createWorkspaceSyncRelationshipCredentialCustody({ happyHomeDir: relationshipCustody.happyHomeDir,
         relationshipId, attribution: executionIdentity.requester, credentials, executionIdentity,
         homeServerIdentityId: relationshipCustody.homeServerIdentityId, machineAdmission: relationshipCustody.machineAdmission });
       // The bound capture owns its member even when graph publication
       // succeeds but its acknowledgement is lost.
       checkout.retainForRelationship();
-      input.onRelationshipRetained?.(relationshipId);
+      input.onRelationshipRetained?.(relationshipId, credentialCustody.cleanup);
     },
     release: input.release,
   });

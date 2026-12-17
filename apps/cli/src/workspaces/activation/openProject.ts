@@ -232,7 +232,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
   let privateCheckout: Awaited<ReturnType<typeof preparePrivateProjectOpenCheckout>> | undefined;
   let retainedRequesterCustody: RetainedRequesterAccountCustody | undefined;
   let privateSyncOperationId: string | undefined;
-  let relationshipRetained = false;
+  let cleanupRetainedRelationshipCustody: (() => Promise<void>) | undefined;
+  let confirmedSyncRefusal = false;
   let managedTargetLifetime: AbortController | undefined;
   let managedTargetRetained = false;
   try {
@@ -531,7 +532,6 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         && credentials && retainedRequesterCustody && executionIdentity.kind === 'isolated') {
         const checkout = privateCheckout;
         const custody = retainedRequesterCustody;
-        privateSyncOperationId = sync.request.operationId;
         const { retainPrivateSyncCapture } = await import('./privateProjectOpenCheckout');
         await retainPrivateSyncCapture({ adapter: sync.adapter, checkout, context, snapshot, credentials, executionIdentity,
           syncInput: { ...sync.request, action: input.materialization.workspaceAction,
@@ -544,13 +544,16 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
             if (!await custody.isCurrent()) throw Object.assign(new Error('Requester Account custody is unavailable'),
               { code: 'requester_authority_unavailable' });
           },
-          onRelationshipRetained: () => { relationshipRetained = true; },
+          onRelationshipRetained: (_relationshipId, cleanupCredentialCustody) => {
+            cleanupRetainedRelationshipCustody = cleanupCredentialCustody;
+          },
           release: async () => {
             // A finite copy remains Open-owned through native checkout readback.
             // A bound relationship owns the same native lifetime thereafter.
-            if (relationshipRetained) { try { await checkout.release(); } finally { await custody.release(); } }
+            if (cleanupRetainedRelationshipCustody) { try { await checkout.release(); } finally { await custody.release(); } }
           },
         });
+        privateSyncOperationId = sync.request.operationId;
       }
       const mutateProjectRows = createProjectAccountSnapshotMutation(requester.rows);
       const acceptDestination = async (rootPath: string, parentRootPath?: string, listProject = false) => {
@@ -794,7 +797,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       ...(!privateExecutionDiagnostic(error, codeOf(error))
         ? { error: error instanceof Error ? error.stack ?? error.message : String(error) } : {}) });
     if (isPluginError(error) && error.data.failureCause?.phase === 'project_open.checkout_ref') return refused(error.code, error);
-    if (error instanceof WorkspaceSyncPreparationRefusal && !context.signal.aborted) return refused(error.code, error.cause);
+    if (error instanceof WorkspaceSyncPreparationRefusal && !context.signal.aborted) {
+      confirmedSyncRefusal = true;
+      return refused(error.code, error.cause);
+    }
     // Raised while materializing, before any Account row is submitted: the checkout is kept and nothing else
     // happened, so the outcome is known even though the clone ran.
     if (codeOf(error) === 'repository_subfolder_missing') return refused('repository_subfolder_missing', error);
@@ -803,13 +809,21 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     if (!managedTargetRetained) managedTargetLifetime?.abort();
     try {
       try {
-        const retained = privateSyncOperationId
-          ? runtime.workspaceSyncAdapter?.resolvePrivateExecution?.({ operationId: privateSyncOperationId }) : undefined;
-        if (retained?.relationshipId) await retained.bindRelationship?.(retained.relationshipId, 'relationship');
-        if (!relationshipRetained) {
+        const adapter = runtime.workspaceSyncAdapter;
+        const releaseRefusedRelationship = confirmedSyncRefusal && !context.signal.aborted;
+        if (privateSyncOperationId && !releaseRefusedRelationship) {
+          const retained = adapter?.resolvePrivateExecution?.({ operationId: privateSyncOperationId });
+          if (retained?.relationshipId) await retained.bindRelationship?.(retained.relationshipId, 'relationship');
+        }
+        if (releaseRefusedRelationship || !cleanupRetainedRelationshipCustody) {
           try {
-            if (privateSyncOperationId) await runtime.workspaceSyncAdapter?.releasePrivateExecution?.(privateSyncOperationId);
-          } finally { await retainedRequesterCustody?.release(); }
+            if (privateSyncOperationId && adapter?.releasePrivateExecution) {
+              await adapter.releasePrivateExecution(privateSyncOperationId);
+              await cleanupRetainedRelationshipCustody?.();
+            }
+          } finally {
+            if (!cleanupRetainedRelationshipCustody) await retainedRequesterCustody?.release();
+          }
         }
       } finally { await privateCheckout?.dispose(); }
     } catch (error) {
