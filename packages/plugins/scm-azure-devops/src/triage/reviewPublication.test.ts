@@ -827,6 +827,10 @@ describe('Azure DevOps Reviews publication', () => {
             commonRefCommit: { commitId: iterationCommonCommit },
             sourceRefCommit: { commitId: HEAD_COMMIT },
             targetRefCommit: { commitId: BASE_COMMIT },
+          }, {
+            id: 2,
+            commonRefCommit: { commitId: BASE_COMMIT },
+            sourceRefCommit: { commitId: ADVANCED_BASE },
           }] },
         };
         if (candidate.method === 'GET' && path.endsWith('/iterations/3/changes')) return {
@@ -866,6 +870,8 @@ describe('Azure DevOps Reviews publication', () => {
     expect(settled?.kind === 'failed' ? settled.code : settled?.kind, 'The iteration diff decides the anchor outcome')
       .toBe(outcome.kind === 'failed' ? outcome.code : outcome.kind);
     expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome }] } });
+    expect(requests.filter(({ method, url }) => method === 'GET' && new URL(url).pathname.endsWith('/iterations')))
+      .toHaveLength(1);
     const writes = providerWrites(requests).filter(candidate => !isFileDiffRead(candidate));
     if (outcome.kind === 'published') {
       expect(requests.filter(isFileDiffRead)).toEqual([expect.objectContaining({
@@ -888,6 +894,23 @@ describe('Azure DevOps Reviews publication', () => {
         expect(result).toMatchObject({ failure: { class: 'unknown', code: 'azure-devops/not-found-or-forbidden' } });
       }
     }
+  });
+
+  it('refuses inline publication if the current iteration list has an omitted row', async () => {
+    const { context, requests } = harness({
+      respond: ({ method, url }) => method === 'GET' && new URL(url).pathname.endsWith('/iterations')
+        ? { body: { value: [{ id: 3 }, { id: 0 }] } }
+        : undefined,
+    });
+
+    const result = await createAzureDevOpsPullRequestThreadComment(request(plan()), context);
+
+    expect(result).toMatchObject({
+      kind: 'settled',
+      publication: { entries: [{ outcome: { kind: 'failed', code: 'azure-devops/malformed-response' } }] },
+    });
+    expect(requests.filter(({ url }) => new URL(url).pathname.includes('/iterations/'))).toEqual([]);
+    expect(providerWrites(requests)).toEqual([]);
   });
 
   it('uses Azure Server legacy inline context without probing unsupported iteration resources', async () => {

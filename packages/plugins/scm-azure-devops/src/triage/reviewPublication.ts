@@ -27,10 +27,11 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from '../azureDevopsContracts.js';
 import { AZURE_CHANGES_PAGE_SIZE_V1 } from './detail/reads.js';
-import { readAzureChangeEntryRows, readAzureCollectionRows, readCommitId } from './decode.js';
+import { readAzureChangeEntryRows, readAzureCollectionRows } from './decode.js';
 import { AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID } from './descriptor.js';
 import { createAzureSourceFailure, projectAzureSourceFailure } from './failureProjection.js';
 import { isAzureDevOpsAmbiguousWriteFailure } from './failures.js';
+import { readAzureIterationObservation } from './iterationRead.js';
 import {
   admitAzureMutation,
   observeAzureMutation,
@@ -217,23 +218,12 @@ type CurrentChangedFiles = Readonly<{
 async function readCurrentChangedFiles(
   mutation: AzureMutationContext,
 ): Promise<Readonly<{ ok: true } & CurrentChangedFiles> | Readonly<{ ok: false; failure: AzureDevOpsFailure }>> {
-  const iterations = await mutation.client.request({
-    route: { resource: 'iterations', ...mutation.address }, signal: mutation.signal,
-  });
-  if (!iterations.ok) return iterations;
-  const iterationRows = readAzureCollectionRows(iterations.body);
-  if (iterationRows === null) {
-    return { ok: false, failure: malformed('Azure DevOps returned an unusable iteration collection.') };
+  const observation = await readAzureIterationObservation(mutation.address, mutation);
+  if (!observation.ok) return observation;
+  if (observation.value.omittedRowCount > 0) {
+    return { ok: false, failure: malformed('Azure DevOps returned an incomplete iteration row.') };
   }
-  let iteration: Readonly<{ id: number; comparison: IterationComparison }> | null = null;
-  for (const raw of iterationRows) {
-    const value = record(raw);
-    const id = positiveInteger(value?.id);
-    if (id === null) return { ok: false, failure: malformed('Azure DevOps returned an incomplete iteration row.') };
-    if (iteration === null || id > iteration.id) {
-      iteration = { id, comparison: { base: readCommitId(value?.commonRefCommit), head: readCommitId(value?.sourceRefCommit) } };
-    }
-  }
+  const iteration = observation.value.current;
   if (iteration === null) return { ok: false, failure: malformed('Azure DevOps returned no current pull-request iteration.') };
   const iterationId = iteration.id;
 

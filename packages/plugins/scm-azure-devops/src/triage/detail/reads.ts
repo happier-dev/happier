@@ -1,5 +1,6 @@
 import { readAzureChangeEntryRows, readAzureCollectionRows } from '../decode.js';
 import { createAzureDevOpsFailure } from '../failures.js';
+import { readAzureIterationObservation } from '../iterationRead.js';
 import type {
   AzureDevOpsApiClient,
   AzureDevOpsFailure,
@@ -122,31 +123,13 @@ export async function readAzureIterations(
   input: Readonly<{ project: string; repositoryId: string; pullRequestId: number }>,
   dependencies: AzureDetailReadDependenciesV1,
 ): Promise<AzureDetailReadResultV1<AzureIterationsReadV1>> {
-  const response = await requestJson(dependencies, {
-    resource: 'iterations',
-    project: input.project,
-    repositoryId: input.repositoryId,
-    pullRequestId: input.pullRequestId,
-  });
-  if (!response.ok) return response;
-  const collection = readCollection(response.value.body, 'iteration');
-  if (!collection.ok) return collection;
-
-  const projected = projectAzureIterationRows(collection.value, AZURE_DETAIL_BOUNDS_V1);
-  // The current iteration is the highest real id Azure returned. A pull request
-  // whose iteration list is empty has none, and saying so beats guessing `1`.
-  const currentIterationId = projected.rows.reduce<number | null>(
-    (highest, row) => (highest === null || row.id > highest ? row.id : highest),
-    null,
-  );
+  const observation = await readAzureIterationObservation(input, dependencies);
+  if (!observation.ok) return observation;
+  const { rows, current, omittedRowCount } = observation.value;
+  const projected = projectAzureIterationRows(rows, AZURE_DETAIL_BOUNDS_V1);
   return {
     ok: true,
-    value: Object.freeze({
-      rows: projected.rows,
-      currentIterationId,
-      omittedRowCount: projected.omittedRowCount,
-      projectionTruncated: projected.projectionTruncated,
-    }),
+    value: Object.freeze({ ...projected, currentIterationId: current?.id ?? null, omittedRowCount }),
   };
 }
 

@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 
 import { readAzureChangeEntryRows } from '../decode.js';
+import type { AzureIterationRow } from '../iterationRead.js';
 
 /**
  * The Azure DevOps detail boundary projector.
@@ -176,14 +177,11 @@ export type AzureProjectedIterationRowV1 = Readonly<{
 }>;
 
 export function projectAzureIterationRows(
-  rows: readonly unknown[],
+  rows: readonly AzureIterationRow[],
   bounds: AzureDetailBoundsV1,
-): AzurePageProjectionV1<AzureProjectedIterationRowV1> {
-  return projectRows(rows, (raw) => {
-    // A 1-based real iteration only. `0` is the comparison baseline, and a row
-    // claiming it would let a caller path-address a resource that does not exist.
-    const id = readPositiveInteger(raw.id);
-    if (id === null) return null;
+): Pick<AzurePageProjectionV1<AzureProjectedIterationRowV1>, 'rows' | 'projectionTruncated'> {
+  let projectionTruncated = false;
+  const projected = rows.map(({ id, raw }) => {
     const description = bounded(raw.description, bounds.textUtf8Bytes);
     const author = readIdentityName(raw.author, bounds);
     const reason = bounded(raw.reason, bounds.textUtf8Bytes);
@@ -191,18 +189,17 @@ export function projectAzureIterationRows(
     const truncated = (description?.truncated ?? false)
       || (author?.truncated ?? false)
       || (reason?.truncated ?? false);
-    return {
-      row: Object.freeze({
-        id,
-        ...(description === null ? {} : { description: description.value }),
-        ...(createdAtMs === null ? {} : { createdAtMs }),
-        ...(author === null ? {} : { author: author.value }),
-        ...(reason === null ? {} : { reason: reason.value }),
-        ...(truncated ? { truncated: true as const } : {}),
-      }),
-      truncated,
-    };
+    projectionTruncated ||= truncated;
+    return Object.freeze({
+      id,
+      ...(description === null ? {} : { description: description.value }),
+      ...(createdAtMs === null ? {} : { createdAtMs }),
+      ...(author === null ? {} : { author: author.value }),
+      ...(reason === null ? {} : { reason: reason.value }),
+      ...(truncated ? { truncated: true as const } : {}),
+    });
   });
+  return { rows: Object.freeze(projected), projectionTruncated };
 }
 
 /* ------------------------------------------------------------------- commits */

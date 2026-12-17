@@ -213,6 +213,7 @@ describe('Azure iterations read', () => {
     expect(settled.currentIterationId).toBe(2);
     // The `0` row is counted as omitted, not silently discarded.
     expect(settled.omittedRowCount).toBe(1);
+    expect(seam.urls.filter(url => new URL(url).pathname.endsWith('/iterations'))).toHaveLength(1);
   });
 
   it('publishes no current iteration when Azure returned none', async () => {
