@@ -7,6 +7,12 @@ import { renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { GuardStopWarningPushDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 
 const os = vi.hoisted(() => {
@@ -17,24 +23,29 @@ const os = vi.hoisted(() => {
     }) };
 });
 // Only native IPC and notification permission are replaced; the channel and producer run for real.
-vi.mock('@/utils/platform/desktopHost', () => ({ isDesktopHost: () => true, desktopHostKind: () => 'tauri', invokeDesktopHost: os.invoke,
+vi.mock('@/utils/platform/desktopHost', () => ({ isDesktopHost: () => true, desktopHostKind: () => 'tauri', getDesktopHostWindowLabel: () => 'main', invokeDesktopHost: os.invoke,
     listenDesktopHostEvent: async () => () => {} }));
 vi.mock('@tauri-apps/plugin-notification', () => ({
     isPermissionGranted: async () => true, requestPermission: async () => 'granted', sendNotification: vi.fn(),
 }));
 
+installDisconnectedServerSocketBoundary();
+const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
+// Only the Machine network boundary is replaced; the shared Guard store remains real.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: transport.rpc }));
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+const { machineGuardStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
 const { GuardStopWarningDesktopBanners } = await import('./GuardStopWarningDesktopBanners');
 let homeId: string;
 beforeEach(async () => {
-    await homes.reset();
+    await homes.reset(); machineGuardStore.reset(); transport.rpc.mockReset();
     homeId = await homes.addHome({ name: 'Banner Home', serverUrl: 'https://guard-banner.test', accountId: 'owner', currentAccount: true });
     storage.getState().activateProfileScope({ serverId: homeId, accountId: 'owner' });
 });
 
 const before = storage.getState();
-afterEach(async () => { setScreenSharingPrivacyActive(false); storage.setState(before); os.invoke.mockClear(); os.listeners.clear(); await homes.reset(); });
+afterEach(async () => { machineGuardStore.reset(); setScreenSharingPrivacyActive(false); storage.setState(before); os.invoke.mockClear(); os.listeners.clear(); await homes.reset(); });
 
 function stopping(stopAt: number): Session {
     return createSessionFixture({ id: 'tidy', active: true, serverId: homeId,
@@ -49,6 +60,40 @@ function stoppingNamed(stopAt: number): Session {
 }
 
 describe('GuardStopWarningDesktopBanners', () => {
+    it('announces terminal warnings away from the terminal view through the shared watch and exact terminal actions', async () => {
+        let stopAt = Date.now() + 5 * 60_000;
+        const terminal = { terminalId: 'desktop-terminal', terminalKey: 'machine-shell:m:1', label: 'Build shell',
+            idleMs: 120_000, eligible: false, commandRunning: true, status: 'stops_at' as const, reasons: [] };
+        transport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
+            if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since === undefined) return { changed: true, since: stopAt,
+                view: createMachineGuardViewFixture({ idleTerminals: [{ ...terminal, stopAt }] }) };
+            if (method === RPC_METHODS.DAEMON_GUARD_WATCH) return new Promise(() => {});
+            throw new Error(`unexpected ${method}`);
+        });
+        await publishMachineInventoryForTest({ serverId: homeId, accountId: 'owner' }, [createMachineFixture({ id: 'm',
+            active: true, activeAt: Date.now(), storageMode: 'plain', isShared: false,
+            metadata: { host: 'devbox', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/u/.happier', homeDir: '/u' },
+            access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } })]);
+        const screen = await renderScreen(<GuardStopWarningDesktopBanners />);
+        const shows = () => os.invoke.mock.calls.filter(([command]) => command === 'desktop_notification_show');
+        try {
+            await vi.waitFor(() => expect(shows()).toHaveLength(1), { timeout: 1_000 });
+            const notification = (shows()[0][1] as { notification: { accountId: string; data: unknown } }).notification;
+            expect(notification.accountId).toBe('owner');
+            const data = GuardStopWarningPushDataV1Schema.parse(notification.data);
+            expect(data).toMatchObject({ rule: 'idle_terminals', terminalId: terminal.terminalId, machineId: 'm', stopAt,
+                actions: { keepRunning: { input: { terminalId: terminal.terminalId } },
+                    stopNow: { actionId: 'machines.terminal.close', input: { terminalId: terminal.terminalId } } } });
+            const key = { serverId: homeId, expectedAccountId: 'owner', machineId: 'm' };
+            await act(async () => { machineGuardStore.refreshMachine(key); });
+            await vi.waitFor(() => expect(machineGuardStore.getView(key).pending).toBe(false));
+            expect(shows()).toHaveLength(1);
+            stopAt += 60_000;
+            await act(async () => { machineGuardStore.refreshMachine(key); });
+            await vi.waitFor(() => expect(shows()).toHaveLength(2));
+        } finally { await screen.unmount(); }
+    });
+
     it('announces the same warning separately after its Home changes Account', async () => {
         const stopAt = Date.now() + 8 * 60_000;
         storage.getState().activateProfileScope({ serverId: homeId, accountId: 'owner' });
