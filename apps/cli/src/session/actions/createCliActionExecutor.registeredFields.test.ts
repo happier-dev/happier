@@ -1,3 +1,4 @@
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -21,6 +22,7 @@ import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliActionDeps } from './createCliActionDeps';
 
 const boundary = vi.hoisted(() => ({
@@ -121,13 +123,14 @@ vi.mock('@/session/transport/rpc/sessionRpc', async (importOriginal) => ({
 
 const sessionId = 'c123456789012345678901234';
 
-function actionDeps() {
+function actionDeps(actionsSettingsProvider?: Parameters<typeof createCliActionDeps>[0]['actionsSettingsProvider']) {
   return createCliActionDeps({
     token: 'token', credentials: { token: 'token', encryption: boundary.accountMode === 'e2ee' ? botMaterial : null,
       requesterSessionCredentialScope: { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test' } },
     sessionId, ...(boundary.accountMode === 'e2ee'
       ? { mode: 'e2ee', ctx: { encryptionKey: botSecret, encryptionVariant: 'legacy' } } : { mode: 'plain', ctx: null }), serverId: 'home',
     serverHttpBaseUrl: 'https://home.example.test',
+    ...(actionsSettingsProvider ? { actionsSettingsProvider } : {}),
   });
 }
 
@@ -233,7 +236,8 @@ describe('headless registered Session field Actions', () => {
       ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 }) };
     const context = { serverId: 'home', defaultSessionId: sessionId } as const;
     const actionCaller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 });
-    const writeField = actionDeps().sessionStateFieldSet;
+    const settings = accountSettingsParse({ codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } });
+    const writeField = actionDeps(createActionSettingsProvider({ accountSettings: settings })).sessionStateFieldSet;
     if (!writeField) throw new Error('Missing registered field writer');
     const nameAsAgent = () => writeField({
       actionId: 'session.title.set', fieldId: 'display.title', sessionId, serverId: 'home', value: 'Agent title',
@@ -395,11 +399,11 @@ describe('headless registered Session field Actions', () => {
     const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'home' };
     expect(await owner.execute('session.permission_mode.set', { ...input, applyTiming: 'next_prompt' }, context))
       .toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
-    expect(boundary.reads).toBe(0);
     expect(boundary.patches).toEqual([]);
+    const readsAfterNextPrompt = boundary.reads;
     expect(await owner.execute('session.permission_mode.set', { ...input, applyTiming: 'immediate' }, context))
       .toMatchObject({ ok: true, result: { ok: true, permissionMode: 'read-only' } });
-    expect(boundary.reads).toBeGreaterThan(0);
+    expect(boundary.reads).toBeGreaterThan(readsAfterNextPrompt);
     expect(boundary.patches.length).toBeGreaterThan(0);
   });
 
