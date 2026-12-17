@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
 import { inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
@@ -45,14 +45,26 @@ for (const mode of ['live', 'artifact']) {
   });
 }
 
-test('protocol preparation leaves a checkout without a generator unchanged', async t => {
+test('protocol preparation leaves a Yarn checkout without a generator unchanged when executor Protocol dist is missing', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-protocol-no-generator-'));
   t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), '{"private":true,"packageManager":"yarn@1.22.22"}');
   const packageRoot = join(root, 'packages/protocol');
   await mkdir(packageRoot, { recursive: true });
   const manifest = '{"exports":{"./historical":"./historical.js"}}\n';
   await writeFile(join(packageRoot, 'package.json'), manifest);
-  const result = spawnSync(process.execPath, [entry, '--prepare-protocol-exports', root], { encoding: 'utf8' });
+  // Model an executor whose cli-common is ahead of its Protocol publication.
+  const missingDist = join(root, 'missing-dist.mjs');
+  await writeFile(missingDist, `
+    import { registerHooks } from 'node:module';
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        return nextResolve(specifier === '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1'
+          ? new URL('./dist/connectivity/iroh/endpointDescriptorV1.js', import.meta.url).href : specifier, context);
+      }
+    });
+  `);
+  const result = spawnSync(process.execPath, ['--import', pathToFileURL(missingDist).href, entry, '--prepare-protocol-exports', root], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(await readFile(join(packageRoot, 'package.json'), 'utf8'), manifest);
 });

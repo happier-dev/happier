@@ -8,7 +8,6 @@ import { writeJsonAtomic } from '../fs/json.mjs';
 import { getRootDir } from '../paths/paths.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from '../stack/dirs.mjs';
-import { hasRetainedServerData } from './retained_server_data.mjs';
 import { HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { assertPinnedHostMemoryFloor } from '../proc/admission_client.mjs';
 
@@ -67,6 +66,7 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
   }
   const qaExplicitlySet = own.config.runtimePlacement?.qa != null;
   if (preserveLocalPlacement && own.config.runtimePlacement?.server?.mode !== 'prefer-target') {
+    const { hasRetainedServerData } = await import('./retained_server_data.mjs');
     const explicitLocalQa = qaExplicitlySet && own.config.runtimePlacement.qa.mode === 'local';
     const localData = await hasRetainedServerData(getServerLightDataDirFromEnvOrDefault({ stackBaseDir: authority.consumerStackBaseDir, env }));
     if (localData || explicitLocalQa) {
