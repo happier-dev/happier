@@ -160,8 +160,9 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
   await assertWorkerDisk(scratch);
   const started = performance.now();
   try {
-    await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal });
-    console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`);
+    const { clone, materialize, policies } = await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal });
+    console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
+      + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s`);
     await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
       serverSource, retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
@@ -222,7 +223,9 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
     // Drop this phase's bytes before the next phase can wait for admission.
     // The existing command scratch owner also covers a killed payload. Payloads may
     // leave read-only directories (a daemon's skills cache), which the owner unseals.
+    const cleanupStarted = performance.now();
     removeOwnedDirectorySync(source);
+    console.log(`[exact-tree] ${name} cleanup=${seconds(performance.now() - cleanupStarted)}s`);
   }
 }
 

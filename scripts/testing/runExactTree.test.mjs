@@ -1000,6 +1000,12 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   assert.equal(output.match(/^COLD_INSTALL_TOOLING_READY$/gmu)?.length, 2, output);
   for (const [phase, tree] of [['RED', request.red], ['GREEN', request.green]]) {
     assert.match(output, new RegExp(`\\[exact-tree\\] ${phase} wait=[^\\n]*\\n[\\s\\S]*?\\[exact-tree\\] ${phase} tree=${tree} checkout=`, 'u'));
+    const records = output.split('\n').filter(line => line.startsWith(`[exact-tree] ${phase} `));
+    const checkout = records.find(line => line.includes(' checkout='));
+    for (const stage of ['clone', 'materialize', 'policies']) {
+      assert.match(checkout, new RegExp(` ${stage}=[0-9.]+s`, 'u'));
+    }
+    assert.ok(records.some(line => / cleanup=[0-9.]+s/u.test(line)), phase);
   }
   const scratch = output.match(/^SCRATCH=(.+)$/mu)?.[1];
   assert.ok(scratch, output);

@@ -3085,16 +3085,18 @@ function exactGateWorktreeSlots(state) {
 export async function prepareExactGateWorktree({ repo, state, ref, tree, signal }) {
   // The existing worker store supplies the objects. The command scratch
   // owner can remove the entire checkout without a linked registration.
-  for (const [cwd, args] of [
-    [repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, state]],
-    [state, ['-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', ref, '--']],
-  ]) {
+  const gitStep = async (cwd, args) => {
+    const started = performance.now();
     const result = await runCaptureResult('git', args, { cwd, env: gitEnv(), signal, ownedProcessGroup: true });
     signal?.throwIfAborted();
     if (!result.ok) throw new Error(`Could not materialize exact tree ${tree}: ${result.err.trim()}`);
-  }
+    return performance.now() - started;
+  };
+  const clone = await gitStep(repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, state]);
+  const materialize = await gitStep(state, ['-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', ref, '--']);
+  const started = performance.now();
   prepareExactTreeFeaturePolicies(state, process.env, null);
-  return state;
+  return { clone, materialize, policies: performance.now() - started };
 }
 
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit',
