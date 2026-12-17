@@ -645,8 +645,12 @@ function followBundledCommandImport(_path, importer, callback) {
   return true;
 }
 
-async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket }) {
-  const readView = createRevisionViewReader(repo, { trackedOnly: true });
+function generatorReadsPath(generator, path) {
+  return generator.includes(JSON.stringify(path)) || generator.includes("'" + path + "'");
+}
+
+async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket, observe }) {
+  const readView = createRevisionViewReader(repo, { trackedOnly: true, observe });
   const result = new Set();
   const entry = BUNDLED_MANIFEST_GRAPH.entry;
   const pluginRoots = [...bundled.values()].map(({ root }) => root);
@@ -658,6 +662,7 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
   for (const view of views) {
     const rev = view.tree;
     const generator = view.read(entry) ?? '';
+    if (observe && view === candidate) observe.generator = generator;
     // These imports use the source runtime's canonical workspace loader, so
     // they are roots alongside the static imports of the generator itself.
     const generatorRoots = [entry, ...[...generator.matchAll(
@@ -666,8 +671,7 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
       const resolved = view.resolveImport(entry, name + '/' + subpath);
       return resolved.kind === 'file' ? [resolved.path] : [];
     })];
-    const directInput = paths.some(path => generator.includes(JSON.stringify(path)) || generator.includes("'" + path + "'"));
-    if (directInput) return new Set(bundled.keys());
+    if (paths.some(path => generatorReadsPath(generator, path))) return new Set(bundled.keys());
     const runtimePaths = [];
     for (const path of paths) {
       if (!mixedPacket || !await sameSdkFacadeRuntime(git, base, tree, path)) runtimePaths.push(path);
@@ -1510,8 +1514,8 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
 // actual merged trees so imports added by the packet participate in replay.
 async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return;
-  const moved = commitChangedPaths({ repo, base: previous.sourceTree, tree })
-    .map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
+  const changes = commitChangedPaths({ repo, base: previous.sourceTree, tree });
+  const moved = changes.map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
   if (!moved.length) return { reuse: true };
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
   if (selectBundledManifestChecks(moved).generatorChanged
@@ -1521,39 +1525,38 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   const other = moved.filter(path => !isPluginSource(path) && !isSdkActionDtoOutput(path));
   if (recordedGeneratedInputsChanged(direct, other)
     || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return;
+  // Reuse a completed full dependency walk only for edits to existing
+  // shared sources it never read. Added or removed paths can change resolution.
+  if (previous.walk && changes.every(({ status }) => status === 'M')
+    && moved.every(path => !isPluginSource(path) && !previous.walk.files.has(path)
+      && !generatorReadsPath(previous.walk.generator, path))) return { reuse: true };
   let bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
   // The writer reads published manifests outside its selected workspaces.
   // A new importer of this packet's shared source can change that selection.
   const pluginChanges = moved.filter(isPluginSource);
   if (pluginChanges.length && !previous.selected) return;
-  let plan, inspect;
+  let plan;
   if (previous.selected && (pluginChanges.length || previous.selected.size !== bundled.size)) {
     plan = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges: true });
     if (!plan || plan.selected.symmetricDifference(previous.selected).size) return { plan };
-    if (recordedGeneratedInputsChanged(plan.capturePaths, pluginChanges)) {
-      // A full pass with no writes already proved the retained peer declarations.
-      // Reinspect changed plugins and their readers, then rebuild the aggregate.
-      if (previous.files.length || plan.selected.size !== bundled.size || pluginChanges.length !== moved.length
-        || paths.some(isPluginProductOutput) || selectBundledManifestChecks(paths).generatorChanged) return { plan };
-      inspect = selectBundledManifestChecks(pluginChanges).selected;
-      if (!inspect.size || !inspect.isSubsetOf(plan.selected)) return { plan };
-    }
+    // A strict subset selects a different writer that omits native and Agent
+    // projections. Even a clean prior render proves only the old inputs.
+    if (recordedGeneratedInputsChanged(plan.capturePaths, pluginChanges)) return { plan };
     bundled = new Map([...bundled].filter(([name]) => plan.selected.has(name.replace(/^@happier-dev\//u, ''))));
     if (bundled.size !== plan.selected.size) return { plan };
   }
   if (!bundled.size) return { plan };
+  const observe = !plan && previous.selected ? { files: new Set(), missingDirectories: new Set() } : undefined;
   const affected = await bundledPluginsReadingSharedSource({
-    repo, git, base: previous.sourceTree, tree, paths: moved, bundled,
+    repo, git, base: previous.sourceTree, tree, paths: moved, bundled, observe,
   });
-  if (!inspect) return { plan, reuse: !affected.size };
-  for (const name of affected) inspect.add(name.replace(/^@happier-dev\//u, ''));
-  return { plan, inspect };
+  return { plan, reuse: !affected.size, walk: observe && { files: observe.files, generator: observe.generator } };
 }
 
 export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous }) {
   const git = gitAt(repo);
   const replay = await planBundledReplay({ repo, git, base, tree, paths, previous });
-  if (replay?.reuse) return previous;
+  if (replay?.reuse) return replay.walk ? { ...previous, sourceTree: tree, walk: replay.walk } : previous;
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
   const entryPacket = paths.some(isBundledProductEntry);
@@ -1580,7 +1583,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   // A new parent can retire the selected workspace while admission waits.
   if (scopedOnly && (!scoped || plan.selected.size !== 1)) return { requiresFullPreparation: true };
   const workspaceArgs = scoped
-    ? [...(replay?.inspect ?? publication.selected)].sort().flatMap(name => ['--workspace', name]) : [];
+    ? [...publication.selected].sort().flatMap(name => ['--workspace', name]) : [];
 
   const inputs = [...new Set([...generatedOutputInputs(git, tree, { translations: true }), ...(plan?.capturePaths ?? []),
     'packages/plugins', 'apps/ui/sources/agents/registry', 'apps/ui/sources/voice/registry',

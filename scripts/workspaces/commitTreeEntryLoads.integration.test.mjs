@@ -452,8 +452,8 @@ test('bundled manifest regeneration reports the failure from its private project
 
 test('scoped bundled manifest freshness captures plugin dependencies without judging their assets', async t => {
   const c = await sharedCheckout(t);
-  const input = 'packages/plugins/seo-dataforseo/src/manifest.ts';
-  const dependencyAsset = 'apps/cli/assets/bundled-plugin-manifests/seo.json';
+  const input = 'packages/plugins/channel-email/src/manifest.ts';
+  const dependencyAsset = 'apps/cli/assets/bundled-plugin-manifests/channels.json';
   const tree = c.packet({ [input]: `${c.read(input)}\n// A source-only comment.\n`,
     [dependencyAsset]: 'fixture stale dependency asset\n' });
   let inputs;
@@ -462,7 +462,7 @@ test('scoped bundled manifest freshness captures plugin dependencies without jud
       repo: c.dir, tree, paths: [input], env: process.env, recordInputs: captured => { inputs = captured; },
     }), []);
   } finally {
-    assert.ok(inputs?.includes('packages/plugins/seo'), 'capture must include the selected plugin dependency');
+    assert.ok(inputs?.includes('packages/plugins/channels'), 'capture must include the selected plugin dependency');
     assert.ok(!inputs.includes('packages/plugins/deploy-cloudflare'), 'capture must exclude unrelated plugins');
   }
 });
@@ -1423,10 +1423,12 @@ test('the Settings English projection prepares embedded feature policy on a Sett
   assert.deepEqual(result.files, [[output, 'prepared']]);
 });
 
-test('a bundled product render rechecks the changed plugin and its readers after a full pass with no writes', async t => {
+test('a bundled product render keeps full-only native outputs on retry after a clean full pass', async t => {
   const shared = 'packages/protocol/src/shared.ts';
+  const cli = 'apps/cli/src/pluginTitle.ts';
   const design = 'packages/plugins/design/src/manifest.ts';
   const output = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
+  const native = 'packages/protocol/src/agents/codex/nativeHomePolicy.ts';
   const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-selection-')), 'runs');
   t.after(() => fs.rmSync(path.dirname(log), { recursive: true, force: true }));
   const { repo, tree: base, write, git } = miniatureRevision(t, {
@@ -1438,16 +1440,24 @@ test('a bundled product render rechecks the changed plugin and its readers after
     ...Object.fromEntries(['design', 'reader', 'peer'].map(id =>
       ['packages/plugins/' + id + '/package.json', JSON.stringify({ name: '@happier-dev/plugins-' + id })])),
     [shared]: 'export const value = 0;',
-    [design]: 'export const title = "initial";',
+    'apps/cli/src/unrelated.ts': 'export const unrelated = 0;',
+    'apps/cli/src/banner.ts': '',
+    [cli]: 'export const title = "initial";',
+    [design]: 'export { title } from "../../../../apps/cli/src/pluginTitle.ts";',
     'packages/plugins/reader/src/manifest.ts': 'export { title } from "../../design/src/manifest.ts";',
     'packages/plugins/peer/src/manifest.ts': 'export const title = "peer";',
     [output]: 'initial',
+    [native]: 'initial',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
       import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
       import '../../../../packages/protocol/src/shared.ts';
-      import { title } from '../../../../packages/plugins/reader/src/manifest.ts';
+      import { title as label } from '../../../../packages/plugins/reader/src/manifest.ts';
+      const title = label + readFileSync('apps/cli/src/banner.ts', 'utf8');
       const selected = process.argv.filter((_, i) => process.argv[i - 1] === '--workspace');
       appendFileSync(${JSON.stringify(log)}, selected.sort().join(',') + '\\n');
+      // Only a full publication writes the Protocol native-home projection.
+      const native = ${JSON.stringify(native)};
+      if ((!selected.length || selected.length === 3) && title !== readFileSync(native, 'utf8')) writeFileSync(native, title);
       const file = ${JSON.stringify(output)};
       if (title !== readFileSync(file, 'utf8')) writeFileSync(file, title);
     `,
@@ -1460,17 +1470,39 @@ test('a bundled product render rechecks the changed plugin and its readers after
       repo, base, tree: git('write-tree'), paths: [shared], env: process.env, previous,
     });
   };
+  const expected = title => new Map([output, native].map(file => [file, Buffer.from(title).toString('base64')]));
   const initial = await render(shared, 'export const value = 1;');
   assert.deepEqual(initial.files, []);
+  const first = await render('apps/cli/src/unrelated.ts', 'export const unrelated = 1;', initial);
+  assert.deepEqual(first.files, []);
+  const trace = log + '.trace';
+  const originalTrace = process.env.GIT_TRACE2_EVENT;
+  let second;
+  try {
+    process.env.GIT_TRACE2_EVENT = trace;
+    second = await render('apps/cli/src/unrelated.ts', 'export const unrelated = 2;', first);
+  } finally {
+    if (originalTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = originalTrace;
+  }
+  assert.deepEqual(second.files, []);
+  const reads = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(event => event.event === 'start' && event.argv[1] === 'cat-file');
+  assert.equal(reads.length, 0, 'unrelated source edits must not reread the plugin graph');
+  const literal = await render('apps/cli/src/banner.ts', '// banner', second);
+  assert.deepEqual(new Map(literal.files), expected('initial// banner'));
+  write('apps/cli/src/banner.ts', '');
+  git('add', 'apps/cli/src/banner.ts');
+  const cliChange = await render(cli, 'export const title = "updated by CLI";', second);
+  assert.deepEqual(new Map(cliChange.files), expected('updated by CLI'));
+  write(cli, 'export const title = "initial";');
+  git('add', cli);
   const changed = await render(design, 'export const title = "latest";', initial);
-  assert.deepEqual(changed.files, [[output, Buffer.from('latest').toString('base64')]]);
+  assert.deepEqual(new Map(changed.files), expected('latest'));
   const next = await render(design, 'export const title = "next";', changed);
-  assert.deepEqual(next.files, [[output, Buffer.from('next').toString('base64')]]);
-  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), [
-    'plugins-design,plugins-peer,plugins-reader',
-    'plugins-design,plugins-reader',
-    'plugins-design,plugins-peer,plugins-reader',
-  ]);
+  assert.deepEqual(new Map(next.files), expected('next'));
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'),
+    Array(5).fill('plugins-design,plugins-peer,plugins-reader'));
 });
 
 test('a bundled product render refusal reports the plugin failure record', async t => {
