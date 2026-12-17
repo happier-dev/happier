@@ -19,6 +19,36 @@ function extractStageSection(dockerfile, stageMarker) {
   return nextFromIndex >= 0 ? after.slice(0, nextFromIndex) : after;
 }
 
+function collectCopiedSources(...stages) {
+  return stages.flatMap((stage) => [...stage.matchAll(/^COPY\s+([^\s]+)\s+[^\s]+$/gm)]
+    .map(([, input]) => input.replace(/\/$/, '')));
+}
+
+function includesSource(copiedSources, source) {
+  return copiedSources.some((input) => source === input || source.startsWith(`${input}/`));
+}
+
+function assertStaticSourceClosure(builderName, copiedSources, entrypoint) {
+  const pendingSources = [path.join(repoRoot, entrypoint)];
+  const checkedSources = new Set();
+  while (pendingSources.length > 0) {
+    const file = pendingSources.pop();
+    if (checkedSources.has(file)) continue;
+    checkedSources.add(file);
+    const source = path.relative(repoRoot, file).split(path.sep).join('/');
+    assert.ok(includesSource(copiedSources, source),
+      `${builderName} must copy ${source}, a source dependency of ${entrypoint}`);
+    const parsed = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+    for (const statement of parsed.statements) {
+      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
+      if (statement.isTypeOnly || statement.importClause?.isTypeOnly) continue;
+      const specifier = statement.moduleSpecifier;
+      if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith('.')) continue;
+      pendingSources.push(path.resolve(path.dirname(file), specifier.text));
+    }
+  }
+}
+
 test("Dockerfile deps stages include the pnpm setup, workspace graph and postinstall in minimal build contexts", () => {
   const dockerfilePath = path.join(repoRoot, "Dockerfile");
   const raw = fs.readFileSync(dockerfilePath, "utf8");
@@ -72,17 +102,26 @@ test("the webapp builder supplies the plugin sources consumed by Protocol postin
   const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
   const buildIndex = builder.indexOf("RUN pnpm --filter @happier-dev/protocol run postinstall:real");
   assert.ok(buildIndex >= 0, "the webapp builder must build Protocol before Expo export");
-  const copyInputs = [...builder.slice(0, buildIndex).matchAll(/^COPY\s+([^\s]+)\s+[^\s]+$/gm)]
-    .map(([, input]) => input.replace(/\/$/, ""));
+  const copyInputs = collectCopiedSources(builder.slice(0, buildIndex));
 
   const protocolRoot = path.join(repoRoot, "packages/protocol");
   const { pluginRoots } = await readPluginHostInputManifests(protocolRoot);
   assert.ok(pluginRoots.length > 0, "Protocol must discover the bundled plugins from the CLI manifest");
   for (const root of pluginRoots) {
     const source = path.relative(repoRoot, path.join(root, "src")).split(path.sep).join("/");
-    assert.ok(copyInputs.some((input) => source === input || source.startsWith(`${input}/`)),
+    assert.ok(includesSource(copyInputs, source),
       `webapp builder must copy ${source} before Protocol postinstall`);
   }
+});
+
+test("the webapp builder supplies the workspace compiler source closure before Protocol postinstall", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const deps = extractStageSection(raw, "FROM --platform=$BUILDPLATFORM ${NODE_ALPINE_IMAGE} AS deps-alpine-build");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const buildIndex = builder.indexOf("RUN pnpm --filter @happier-dev/protocol run postinstall:real");
+  assert.ok(buildIndex >= 0, "the webapp builder must build Protocol before Expo export");
+  assertStaticSourceClosure("webapp builder", collectCopiedSources(deps, builder.slice(0, buildIndex)),
+    "scripts/workspaces/buildTypeScriptPackageDist.mjs");
 });
 
 test("server images share the production dependency closure and retain their declared runtime workspaces", async () => {
@@ -93,33 +132,12 @@ test("server images share the production dependency closure and retain their dec
 
   const builder = extractStageSection(raw, "FROM deps-debian AS server-builder");
   assert.match(builder, /COPY packages \.\/packages/);
-  const copiedSources = `${deps}\n${builder}`.split('\n').flatMap((line) => {
-    const match = /^COPY\s+([^\s]+)\s+[^\s]+\s*$/.exec(line);
-    return match ? [match[1].replace(/\/$/, '')] : [];
-  });
+  const copiedSources = collectCopiedSources(deps, builder);
   const admissionLauncher = 'apps/stack/bin/hstack-exec';
-  assert.ok(copiedSources.some((input) => admissionLauncher === input || admissionLauncher.startsWith(`${input}/`)),
+  assert.ok(includesSource(copiedSources, admissionLauncher),
     'server builder must copy the canonical workspace compiler admission process entry point');
   // The image runs the stack source bundle; its owner must be fully present in the builder.
-  const sourceBundleOwnerPath = path.join(repoRoot, 'apps/stack/scripts/build/build_source_runtime.mjs');
-  const pendingSources = [sourceBundleOwnerPath];
-  const checkedSources = new Set();
-  while (pendingSources.length > 0) {
-    const file = pendingSources.pop();
-    if (checkedSources.has(file)) continue;
-    checkedSources.add(file);
-    const source = path.relative(repoRoot, file).split(path.sep).join('/');
-    assert.ok(copiedSources.some((input) => source === input || source.startsWith(`${input}/`)),
-      `server builder must copy the source-bundle owner's transitive source dependency ${source}`);
-    const parsed = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
-    for (const statement of parsed.statements) {
-      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-      if (statement.isTypeOnly || statement.importClause?.isTypeOnly) continue;
-      const specifier = statement.moduleSpecifier;
-      if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith('.')) continue;
-      pendingSources.push(path.resolve(path.dirname(file), specifier.text));
-    }
-  }
+  assertStaticSourceClosure("server builder", copiedSources, 'apps/stack/scripts/build/build_source_runtime.mjs');
   const generateIndex = builder.indexOf("pnpm --filter @happier-dev/server run generate:providers");
   const bundleIndex = builder.indexOf("apps/stack/scripts/build/build_source_runtime.mjs");
   assert.ok(generateIndex >= 0 && generateIndex < bundleIndex,

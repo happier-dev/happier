@@ -51,14 +51,6 @@ COPY scripts/pipeline/expo/eas-postinstall.mjs scripts/pipeline/expo/
 RUN node scripts/ci/setup-pnpm.mjs
 RUN --mount=type=cache,target=/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile --store-dir /pnpm/store --prefer-offline
-COPY apps/cli/scripts/build-owned/bundledPluginMembership.ts ./apps/cli/scripts/build-owned/bundledPluginMembership.ts
-COPY scripts/plugins/publishable.mjs ./scripts/plugins/publishable.mjs
-COPY apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs ./apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs
-COPY apps/cli/scripts/buildPublication.mjs ./apps/cli/scripts/buildPublication.mjs
-COPY apps/stack/bin/hstack-exec ./apps/stack/bin/hstack-exec
-COPY apps/stack/scripts/utils ./apps/stack/scripts/utils
-COPY apps/stack/scripts/build/sourceWebExportArgs.mjs ./apps/stack/scripts/build/sourceWebExportArgs.mjs
-COPY apps/stack/scripts/provision/linux-inotify.mjs ./apps/stack/scripts/provision/linux-inotify.mjs
 
 # Shared deps (debian) for server builds (needs toolchain for native deps)
 FROM ${NODE_DEBIAN_IMAGE} AS deps-debian
@@ -160,8 +152,11 @@ COPY .github/feature-policy ./.github/feature-policy
 COPY apps/ui ./apps/ui
 # Protocol postinstall follows the bundled plugin entry graphs into workspace packages.
 COPY packages ./packages
-COPY scripts/pipeline/release/precompress-ui-web-assets.mjs ./scripts/pipeline/release/precompress-ui-web-assets.mjs
-COPY apps/stack/scripts/build/precompress_ui_web_assets.mjs ./apps/stack/scripts/build/precompress_ui_web_assets.mjs
+# Workspace postinstall builds use the CLI and Stack build tools, including workspace compiler admission.
+COPY scripts ./scripts
+COPY apps/cli/scripts ./apps/cli/scripts
+COPY apps/stack/bin ./apps/stack/bin
+COPY apps/stack/scripts ./apps/stack/scripts
 
 RUN pnpm --filter @happier-dev/protocol run postinstall:real \
     && pnpm --filter @happier-dev/release-runtime run postinstall:real \
