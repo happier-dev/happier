@@ -516,7 +516,7 @@ const LOCAL_SETTINGS_KEY = 'local-settings';
 const WEB_LOCAL_SETTINGS_KEY = `mmkv.default\\${LOCAL_SETTINGS_KEY}`;
 
 export function subscribeToBrowserLocalSettingsChanges(onChange: () => void): void {
-    if (!isWebRuntime()) return;
+    if (!isWebRuntime() || typeof window.addEventListener !== 'function') return;
     window.addEventListener('storage', (event) => {
         if (event.key !== WEB_LOCAL_SETTINGS_KEY && event.key !== null) return;
         if (event.storageArea !== window.localStorage) return;

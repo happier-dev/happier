@@ -31,6 +31,7 @@ import {
 } from '@/sync/domains/session/activeViewingSession';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { storage } from './domains/state/storage';
+import { whenStorageStateSubscriberRegistered } from './domains/state/storageStateReaderBridge';
 import { ApiMessage } from './api/types/apiTypes';
 import type { ApiEphemeralActivityUpdate } from './api/types/apiTypes';
 import { Session, Machine, MetadataSchema, type Metadata } from './domains/state/storageTypes';
@@ -1519,9 +1520,8 @@ class Sync {
                   () => { if (isHidden()) reconcile('notification-permission'); },
                   { onWatchingChanges: () => { observingPermissionChanges = true; } },
               );
-              // The Sync singleton can initialize before storage during module evaluation.
-              queueMicrotask(() => {
-                  storage.subscribe((state, previous) => {
+              whenStorageStateSubscriberRegistered((subscribe) => {
+                  subscribe((state, previous) => {
                       if (state.localSettings.localNotificationsEnabled !== previous.localSettings.localNotificationsEnabled && isHidden()) {
                           reconcile('notification-settings');
                       }
