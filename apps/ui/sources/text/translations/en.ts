@@ -12503,7 +12503,10 @@ const enSessionInfo = {
   stopSession: 'Stop session',
   stopSessionConfirm: 'Are you sure you want to stop this session?',
   sessionStopped: "Session stopped",
-  stopSessionHoldFailed: 'Couldn’t save the hold until Resume. Try Stop again before sending another message.',
+  stopSessionHoldFailedTitle: 'Stop wasn’t saved',
+  stopSessionHoldFailed: 'The agent may start again with your next message. Choose Keep stopped first.',
+  inactiveNextMessageCanRestart: 'Stopped · Next message can restart it',
+  keepSessionStopped: 'Keep stopped',
   stopSessionControlUnavailable:
     'Happier could not reach the session controls. Make sure the session machine and daemon are online, then try again.',
   /** The short label where the Session is already in view (a row's swipe action). */

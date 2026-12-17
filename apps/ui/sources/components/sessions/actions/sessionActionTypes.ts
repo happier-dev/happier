@@ -110,6 +110,7 @@ export type SessionActionOperationResult = Readonly<Pick<ActionExecuteFailure, '
     details?: unknown;
     recovery?: SessionStopRecovery;
     stopOutcome?: SessionStopOutcome;
+    holdFailure?: string;
     filesNotRemoved?: SessionDeleteResult['filesNotRemoved'];
     reports?: SessionArchiveActionResultV1['reports'];
     reportsError?: SessionArchiveActionResultV1['reportsError'];

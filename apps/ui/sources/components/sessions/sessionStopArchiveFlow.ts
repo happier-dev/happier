@@ -1,4 +1,5 @@
-import type { SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -11,8 +12,9 @@ import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePre
 import { resolveDisplayMachineIdForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
-type SessionMutationResult = Readonly<{
+type SessionMutationResult = Readonly<Pick<ActionExecuteFailure, 'failureCause' | 'effectAttempted' | 'requestId'> & {
     success: boolean;
+    stopped?: boolean;
     message?: string;
     code?: string;
     recovery?: SessionStopRecovery;
@@ -26,8 +28,11 @@ export function readSessionStopActionResponse(value: unknown): SessionMutationRe
     if (!value || typeof value !== 'object' || Array.isArray(value)
         || !('success' in value) || typeof value.success !== 'boolean') return null;
     const recovery = 'recovery' in value ? value.recovery : undefined;
+    const outcome = 'stopOutcome' in value ? SessionStopOutcomeSchema.safeParse(value.stopOutcome) : undefined;
     return {
         success: value.success,
+        ...('stopped' in value && typeof value.stopped === 'boolean' ? { stopped: value.stopped } : {}),
+        ...(outcome?.success ? { stopOutcome: outcome.data } : {}),
         ...('message' in value && typeof value.message === 'string' ? { message: value.message } : {}),
         ...('code' in value && typeof value.code === 'string' ? { code: value.code } : {}),
         ...('holdFailure' in value && typeof value.holdFailure === 'string' ? { holdFailure: value.holdFailure } : {}),
@@ -63,8 +68,7 @@ export function resolveSessionStopFailureMessage(
     result: SessionMutationResult,
     fallbackMessage: string,
 ): string {
-    // A requested Stop is accepted only when its hold was recorded; the failed hold is shown beside it.
-    if (result.code === 'session_stop_requested' && result.holdFailure) return t('sessionInfo.stopSessionHoldFailed');
+    if (didSessionStopHoldFail(result)) return t('sessionInfo.stopSessionHoldFailed');
     if (result.recovery === 'retry_when_runtime_available') {
         return t('sessionInfo.stopSessionControlUnavailable');
     }
@@ -74,6 +78,21 @@ export function resolveSessionStopFailureMessage(
 
 export function isSessionArchivePending(address: SessionAddress): boolean {
     return readSessionArchivePending(storage.getState(), address);
+}
+
+function didSessionStopHoldFail(result: SessionMutationResult): boolean {
+    const stop = readSessionStopActionResponse(result.details) ?? result;
+    if (!stop.holdFailure) return false;
+    if (result.code === 'session_stop_requested' && stop.recovery === 'wait_for_inactive') return true;
+    return result.code === stop.holdFailure
+        && (stop.stopped === true || stop.stopOutcome?.status === 'already_stopped');
+}
+
+const SESSION_STOP_HOLD_WRITE_FAILURE = Symbol('sessionStopHoldWriteFailure');
+
+export function readSessionStopFailureTitle(error: unknown): string | undefined {
+    return error instanceof HappyError && error.cause === SESSION_STOP_HOLD_WRITE_FAILURE
+        ? t('sessionInfo.stopSessionHoldFailedTitle') : undefined;
 }
 
 function canAttemptArchiveAfterUnavailableStop(address: SessionAddress, result: SessionMutationResult): boolean {
@@ -131,7 +150,9 @@ export async function stopSessionAndRunAction(params: StopSessionAndRunActionPar
     const canProceed = params.endAction && (targetMissing || params.endAction.canRunAfterStopFailure?.(stopResult));
     if (!stopResult.success && !isAcceptedPendingSessionStop(stopResult) && !canProceed) {
         throw new HappyError(resolveSessionStopFailureMessage(stopResult, params.stopErrorMessage), false, {
-            code: stopResult.code, details: stopResult.details,
+            code: stopResult.code, details: stopResult.details, failureCause: stopResult.failureCause,
+            effectAttempted: stopResult.effectAttempted, requestId: stopResult.requestId,
+            ...(didSessionStopHoldFail(stopResult) ? { cause: SESSION_STOP_HOLD_WRITE_FAILURE } : {}),
         });
     }
     const endAction = params.endAction;

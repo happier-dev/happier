@@ -9622,7 +9622,10 @@ export const ru: TranslationStructure = {
     stopSession: "Остановить сессию",
     stopSessionConfirm: "Вы уверены, что хотите остановить эту сессию?",
     sessionStopped: "Сессия остановлена",
-    stopSessionHoldFailed: 'Не удалось сохранить остановку до возобновления. Нажмите «Остановить» ещё раз перед отправкой следующего сообщения.',
+    stopSessionHoldFailedTitle: 'Остановка не сохранена',
+    stopSessionHoldFailed: 'Агент может запуститься снова после следующего сообщения. Сначала выберите Оставить остановленной.',
+    inactiveNextMessageCanRestart: 'Остановлена · Следующее сообщение может её возобновить',
+    keepSessionStopped: 'Оставить остановленной',
     stopSessionControlUnavailable: 'Happier не удалось подключиться к управлению сессией. Убедитесь, что машина сессии и демон в сети, и попробуйте снова.',
     /** The short label where the Session is already in view (a row's swipe action). */
     archive: "В архив",

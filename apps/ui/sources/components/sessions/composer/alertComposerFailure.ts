@@ -2,6 +2,7 @@ import { ActionFailureCauseV1Schema, isActionApprovalDeclinedErrorCode } from '@
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
+import { readSessionStopFailureTitle } from '@/components/sessions/sessionStopArchiveFlow';
 import { readRestartResultBodyKey } from '@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -33,6 +34,12 @@ function showComposerSendFailure(error: Readonly<{
 
 /** A thrown Send or Action failure; the HappyError keeps the Action's `errorCode` and `details`. */
 export function alertComposerError(error: unknown): void {
+    const stopTitle = readSessionStopFailureTitle(error);
+    if (stopTitle && error instanceof HappyError) {
+        alertActionFailure({ title: stopTitle, reason: error.message, code: error.code ?? null,
+            requestId: error.requestId, failureCause: error.failureCause, context: readSafeFailureDetails(error.details) });
+        return;
+    }
     const fallback = getErrorMessage(error) || t('errors.failedToSendMessage');
     const message = resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true });
     const { reason, code } = presentApprovalFailure(error, message, t('common.requestFailed'));

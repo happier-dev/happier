@@ -11132,7 +11132,10 @@ export const zhHans: TranslationStructure = {
     stopSession: "停止会话",
     stopSessionConfirm: "您确定要停止此会话吗？",
     sessionStopped: "会话已停止",
-    stopSessionHoldFailed: '无法保存“恢复前保持停止”的状态。发送下一条消息前，请再次点击停止。',
+    stopSessionHoldFailedTitle: '未保存停止状态',
+    stopSessionHoldFailed: '发送下一条消息可能会重新启动智能体。请先选择保持停止。',
+    inactiveNextMessageCanRestart: '已停止 · 下一条消息可能会重新启动',
+    keepSessionStopped: '保持停止',
     stopSessionControlUnavailable: 'Happier 无法连接到会话控制。请确认会话所在的机器和守护进程均在线，然后重试。',
     /** The short label where the Session is already in view (a row's swipe action). */
     archive: "归档",

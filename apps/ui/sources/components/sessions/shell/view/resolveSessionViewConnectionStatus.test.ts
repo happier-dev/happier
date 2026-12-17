@@ -97,6 +97,38 @@ describe('resolveSessionViewConnectionStatus', () => {
         expect(metadata.sessionExplicitStopV1.requestId).toBe('person-stop-1');
     });
 
+    it('offers keeping an inactive Session stopped from its reopened owner view, until a hold is saved', () => {
+        const ownerMetadata = { flavor: 'codex', codexSessionId: 'native-session-1' };
+        const heldMetadata = writeSessionExplicitStopV1ToMetadata(ownerMetadata,
+            { v: 1, cause: 'explicit_stop', requestId: 'retried-stop', requestedAtMs: 2000 });
+        const stopped = {
+            ...baseInput,
+            inactiveResumeAvailable: true,
+            inactiveStatusText: 'Stopped',
+            sessionStatusState: 'disconnected',
+            sessionUnservable: true,
+        } as const;
+        const reopenWith = (ownerMetadataView: unknown, archivedAt: number | null = null) =>
+            resolveSessionViewConnectionStatus({
+                ...stopped,
+                inactiveStop: {
+                    session: { metadataLayoutVersion: 1, metadata: ownerMetadata, ownerMetadataView, archivedAt },
+                    wakeOnMessageText: 'Next message can restart the Session',
+                    canStop: true,
+                },
+            });
+
+        expect(reopenWith(ownerMetadata)).toMatchObject({
+            text: 'Next message can restart the Session',
+            inactiveAction: 'stop',
+        });
+        expect(reopenWith(heldMetadata)).toMatchObject({ text: 'Stopped', inactiveAction: 'resume' });
+        expect(reopenWith(null)).toMatchObject({ text: 'Stopped', inactiveAction: 'resume' });
+        expect(reopenWith({ ...ownerMetadata, sessionExplicitStopV1: false }))
+            .toMatchObject({ text: 'Stopped', inactiveAction: 'resume' });
+        expect(reopenWith(ownerMetadata, 1500)).toMatchObject({ text: 'Stopped', inactiveAction: 'resume' });
+    });
+
     it.each(['restarting', 'pending_confirmation'] as const)(
         'prioritizes non-terminal connected-service restart state %s as the main status',
         (status) => {

@@ -48,6 +48,7 @@ import {
     archiveSessionWithPendingState,
     isSessionArchivePending,
     isSessionActiveArchiveResult,
+    readSessionStopActionResponse,
     stopSessionAndMaybeArchive,
 } from '@/components/sessions/sessionStopArchiveFlow';
 
@@ -158,6 +159,10 @@ function readSessionLifecycleActionOutcome(
     // The title Action acknowledges a metadata write; lifecycle transports retain
     // their success/recovery envelope for the incumbent stop/archive flow.
     if (actionId === 'session.title.set') return { success: true };
+    if (actionId === 'session.stop') {
+        return readSessionStopActionResponse(result)
+            ?? { success: false, code: 'invalid_action_output', message: 'invalid_action_output' };
+    }
     if (actionId === 'session.archive') {
         const archived = SessionArchiveActionResultV1Schema.safeParse(result);
         return archived.success ? archived.data : { success: false, code: 'invalid_action_output', message: 'invalid_action_output' };

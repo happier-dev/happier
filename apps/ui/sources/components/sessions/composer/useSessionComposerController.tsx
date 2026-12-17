@@ -63,6 +63,8 @@ import { type PluginContributedActionController, type PluginContributedActionDes
 import { useSessionConnectedServicesAuthSwitch } from "@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch";
 import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabilities/useSessionCapabilitiesChip";
 import { executeSessionLifecycleAction } from "@/components/sessions/actions/sessionActionExecution";
+import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { stopSessionAndRunAction } from '@/components/sessions/sessionStopArchiveFlow';
 import type { CurrentUiContextCommandInvocation } from "@/components/appShell/currentUiContext/CurrentUiContextCommands";
 import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult } from "@/sync/ops/connectedServices/sessionAuthSwitch";
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -6135,6 +6137,13 @@ export function useSessionComposerController({
             endedReasonText: inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawn') : null,
             inactiveResumeAvailable: !launchStarting && !isSessionActive && isResumable && isMachineReachable
                 && hasWriteAccess && canOpenSession && !sessionMachineAccessRemoved,
+            inactiveStop: inactiveUi.inactiveStatusTextKey === 'session.inactiveResumable' ? {
+                session,
+                wakeOnMessageText: t('sessionInfo.inactiveNextMessageCanRestart'),
+                canStop: !!sessionAccountLifetime && !embedded
+                    && isSessionAccessOwner(session.access, session.accessLevel)
+                    && createSessionActionTarget({ session, serverId: sessionRouteServerId ?? null }).canStop,
+            } : undefined,
             // The inactive cause's explanation rides the line while the composer shows it.
             inactiveDetail: shouldShowInput ? bottomNotice?.body ?? null : null,
             sessionStatusResuming,
@@ -6181,6 +6190,10 @@ export function useSessionComposerController({
             connectedServicesRestartState,
             inactiveStatusText,
             inactiveUi.inactiveStatusTextKey,
+            session,
+            sessionAccountLifetime,
+            sessionRouteServerId,
+            embedded,
             launchStarting,
             launchOutcomeShown,
             isSessionActive,
@@ -6326,6 +6339,21 @@ export function useSessionComposerController({
             providerBindingStatus.refresh,
             restartSessionRunnerOnRequestedRoute,
         ]);
+        const keepSessionStopped = useEventCallback(async () => {
+            const lifetime = sessionAccountLifetime;
+            if (!lifetime?.isCurrent()) return;
+            try {
+                await stopSessionAndRunAction({
+                    stopSession: () => executeSessionLifecycleAction('session.stop', sessionId, {
+                        serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                        stopIntent: 'explicit_stop',
+                    }),
+                    stopErrorMessage: t('sessionInfo.failedToStopSession'),
+                });
+            } catch (error) {
+                presentSessionActionOutcome(error, lifetime);
+            }
+        });
         // One object per set of facts: the composer chrome is memoized, so a fresh line with a fresh
         // action closure on every host render would re-render all of it.
         const agentInputConnectionStatus = React.useMemo(() => (
@@ -6344,6 +6372,11 @@ export function useSessionComposerController({
                                     : t(`session.pendingActivation.actions.${connectionStatus.pendingQueueAction === 'keep_queued' ? 'keepQueued' : connectionStatus.pendingQueueAction === 'choose_account' ? 'chooseAccount' : connectionStatus.pendingQueueAction}`),
                                 onPress: () => fireAndForget(handlePendingQueueAction(connectionStatus.pendingQueueAction!), { tag: 'SessionView.pendingQueueAction' }),
                             } }
+                            : connectionStatus.inactiveAction === 'stop'
+                                ? { ...connectionStatus, action: {
+                                    label: t('sessionInfo.keepSessionStopped'),
+                                    onPress: () => fireAndForget(keepSessionStopped(), { tag: 'SessionView.keepStopped' }),
+                                } }
                             : connectionStatus.inactiveAction === 'resume'
                                 ? { ...connectionStatus, action: {
                                     label: t('session.pendingActivation.actions.resume'),
@@ -6351,7 +6384,7 @@ export function useSessionComposerController({
                                 } }
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
-        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, handlePendingQueueAction, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, providerBindingBanner, router]);
+        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, handlePendingQueueAction, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.

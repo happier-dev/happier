@@ -9395,7 +9395,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         stopSession: '停止工作階段',
         stopSessionConfirm: '您確定要停止此工作階段嗎？',
         sessionStopped: "工作階段已停止",
-        stopSessionHoldFailed: '無法儲存「繼續前保持停止」的狀態。傳送下一則訊息前，請再次按下停止。',
+        stopSessionHoldFailedTitle: '未儲存停止狀態',
+        stopSessionHoldFailed: '傳送下一則訊息可能會重新啟動代理程式。請先選擇保持停止。',
+        inactiveNextMessageCanRestart: '已停止 · 下一則訊息可能會重新啟動',
+        keepSessionStopped: '保持停止',
         /** The short label where the Session is already in view (a row's swipe action). */
         archive: '封存',
         archiveSession: '封存工作階段',

@@ -1,5 +1,6 @@
 import type { SessionConnectedServicesAuthSwitchRestartState } from '@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch';
 import type { SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import { readSessionStopHoldAdmission } from '@/sync/domains/session/control/sessionStopHold';
 
 import type { SessionGuardComposerState } from './resolveSessionGuardComposerState';
 
@@ -20,8 +21,8 @@ export type SessionViewConnectionStatus = Readonly<{
     providerBindingAction?: SessionViewProviderBindingAction;
     /** The pending queue's one recovery, when its waiting state won the line. */
     pendingQueueAction?: SessionViewPendingQueueAction;
-    /** An inactive Session can resume even when there is no queued input. */
-    inactiveAction?: 'resume';
+    /** Recovery for an inactive Session, even when there is no queued input. */
+    inactiveAction?: 'resume' | 'stop';
     /** The Account is signed out of this Session's Home: the line's one way forward is to sign in again. */
     accountAction?: 'sign_in';
 }>;
@@ -103,6 +104,11 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     endedReasonText?: string | null;
     /** Current write, native-resume and reachable-machine facts from the Session owner. */
     inactiveResumeAvailable?: boolean;
+    inactiveStop?: Readonly<{
+        session: Parameters<typeof readSessionStopHoldAdmission>[0];
+        wakeOnMessageText: string;
+        canStop: boolean;
+    }>;
     /** Why the Session is inactive and what to do, read on the line rather than in a card beside it. */
     inactiveDetail?: string | null;
     sessionStatusResuming: boolean;
@@ -247,13 +253,17 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         && input.connectedServicesRestartState?.status !== 'failed'
         && !input.sessionStatusResuming
         && Boolean(inactiveStatusText);
+    const inactiveRecoveryAvailable = !restartActive && !input.sessionStatusResuming && !sessionNeedsPersonNow
+        && input.inactiveResumeAvailable && input.usageLimitRecoveryCardShown !== true;
+    const unheldStop = showsInactive && inactiveRecoveryAvailable && input.inactiveStop
+        && readSessionStopHoldAdmission(input.inactiveStop.session) === 'eligible' ? input.inactiveStop : null;
     const statusText = restartPending
         ? input.restartingText
         : input.connectedServicesRestartState?.status === 'failed'
             ? input.switchFailedText
             : input.sessionStatusResuming
                 ? input.sessionStatusText
-                : (inactiveStatusText || input.sessionStatusText);
+                : (unheldStop?.wakeOnMessageText || inactiveStatusText || input.sessionStatusText);
     return {
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
         // and resuming speaks alone: the resume is what delivers the queue.
@@ -264,9 +274,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         ...(!restartActive && !input.sessionStatusResuming && (sessionFailed || (input.sessionUnservable !== true && sessionNeedsPersonNow)) && binding?.action
             ? { providerBindingAction: binding.action, detail: binding.detail ?? binding.text } : {}),
         // The usage-limit card owns resuming while it shows; the line offers no second Resume.
-        ...(!restartActive && !input.sessionStatusResuming && !sessionNeedsPersonNow && input.inactiveResumeAvailable
-            && input.usageLimitRecoveryCardShown !== true
-            ? { inactiveAction: 'resume' as const } : {}),
+        ...(inactiveRecoveryAvailable ? { inactiveAction: unheldStop?.canStop ? 'stop' as const : 'resume' as const } : {}),
         color: input.sessionStatusColor,
         dotColor: input.sessionStatusDotColor,
         isPulsing: restartPending
