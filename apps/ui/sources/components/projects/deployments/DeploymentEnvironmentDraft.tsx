@@ -36,7 +36,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { createHappierNodeOutlet, HappierDecisionBlock, HappierField, HappierFieldRow, HappierInlineStateRow, HappierNodeOutletView, HappierPressable, HappierRadioChoiceList, HappierSectionRule, HappierToggle, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { createHappierNodeOutlet, HappierDecisionBlock, HappierField, HappierFieldRow, HappierInlineStateRow, HappierNodeOutletView, HappierPressable, HappierRadioChoiceList, HappierSectionRule, HappierToggle, type HappierNodeOutlet, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -380,7 +380,11 @@ export type DeploymentDraftFrame = Readonly<{
   /** Change on the summary's Runs on: back to Where, dropping a prepared review. */
   toWhere: () => void;
 }>;
-export type DeploymentDraftStepsHost = Readonly<{ onFrame: (frame: DeploymentDraftFrame) => void; onExit: () => void }>;
+export type DeploymentDraftStepsHost = Readonly<{
+  onFrame: (frame: DeploymentDraftFrame) => void;
+  onExit: () => void;
+  footerLogOutlet?: HappierNodeOutlet;
+}>;
 
 /**
  * A new Environment (lab d1 `draft`): its name, the Machine that runs it, what runs and who may deploy. It is
@@ -2829,6 +2833,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
                   platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment}
                   onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead}
+                  footerLogOutlet={props.steps?.footerLogOutlet}
                   {...(handoff.redeploy ? { earlier: redeployEarlier } : {})} />
               </ItemGroup>
             </View>

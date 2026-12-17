@@ -8,6 +8,7 @@ import {
   HappierPressable,
   type HappierFactStripFact,
   type HappierFactStripTextProps,
+  type HappierNodeOutlet,
 } from '@happier-dev/plugin-ui/presentation';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
@@ -113,9 +114,10 @@ export const DeploymentServingReceipt = React.memo(
       serverId: string;
       /**
        * Hosted inside ModalCardFrame (deploy-flow-final-1203 f-e1..f-e16): the modal already renders the sheet title,
-       * subtitle, and footer ("Deploy log"), so omit the duplicate inner header/label and frame the URL/run boxes cleanly.
+       * subtitle and footer, so omit the duplicate inner header/label and frame the URL/run boxes cleanly.
        */
       framedInModal?: boolean;
+      footerLogOutlet?: HappierNodeOutlet;
     }>,
   ) {
     const { theme } = useUnistyles();
@@ -154,9 +156,24 @@ export const DeploymentServingReceipt = React.memo(
     const built = !run && !props.still && receipt ? receiptLine(receipt, builtOn) : null;
     const hasLog = (receipt?.facts.logs.length ?? 0) > 0;
     const disclosure = built?.railpack ? undefined : props.logDisclosure;
+    const logLabel = built && (built.railpack || hasLog)
+      ? t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')
+      : null;
+    const logExpanded = disclosure?.expanded;
+    const onPressLog = disclosure?.onPress ?? props.onOpenReceipt;
+    const logLink = React.useMemo(() => logLabel ? (
+      <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
+        label={logLabel} expanded={logExpanded} onPress={onPressLog} />
+    ) : null, [logLabel, logExpanded, onPressLog]);
+    const footerLogOutlet = framed ? props.footerLogOutlet : undefined;
+    const footerLog = footerLogOutlet && !built?.railpack ? logLink : null;
+    React.useLayoutEffect(() => { footerLogOutlet?.set(footerLog); }, [footerLogOutlet, footerLog]);
+    React.useLayoutEffect(() => () => { footerLogOutlet?.set(null); }, [footerLogOutlet]);
+    const inlineLog = footerLog === null ? logLink : null;
     // With nothing serving, the deploy is the card's title (lab siaR3 q8a/q8c); while something serves, its address is.
     const runLeads = run !== null && !address;
     if (framed && !run) {
+      const incompleteSteps = built?.steps.some(step => step.state !== 'succeeded');
       return (
         <View
           style={styles.framedServing}
@@ -244,16 +261,13 @@ export const DeploymentServingReceipt = React.memo(
           </HappierPressable>
           {/* A healthy result is quiet (f-e15): only its log is one press away. A step that failed or never finished
               keeps its strip, so what needs the person shows where it happened (UI-FIDELITY-R4 R4-7). */}
-          {built && (built.steps.some((step) => step.state !== 'succeeded') || built.railpack || hasLog) ? (
+          {built && (incompleteSteps || inlineLog) ? (
             <View style={styles.framedBuilt} testID="project-deployments.environment.serving.built">
-              {built.steps.some((step) => step.state !== 'succeeded') ? (
+              {incompleteSteps ? (
                 <DeploymentStepStrip variant={props.phone ? 'dots' : 'full'} steps={built.steps}
                   testID="project-deployments.environment.serving.steps" />
               ) : null}
-              {built.railpack || hasLog ? <View style={styles.framedLog}><TextLinkButton testID="project-deployments.environment.serving.log"
-                tone="quiet" size="meta"
-                label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
-                expanded={disclosure?.expanded} onPress={disclosure?.onPress ?? props.onOpenReceipt} /></View> : null}
+              {inlineLog ? <View style={styles.framedLog}>{inlineLog}</View> : null}
             </View>
           ) : null}
           {disclosure?.expanded ? disclosure.content : null}
@@ -433,9 +447,7 @@ export const DeploymentServingReceipt = React.memo(
                     {built.image ? <>{`${built.text} · `}<Text variant="meta" style={styles.receiptIdentifier}>
                       {built.image}</Text></> : built.text}
                   </Text> : null}
-                  {built.railpack || hasLog ? <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
-                    label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
-                    expanded={disclosure?.expanded} onPress={disclosure?.onPress ?? props.onOpenReceipt} /> : null}
+                  {logLink}
                 </View>
                 {built.steps.length > 0 ? (
                   <View style={styles.receiptSteps}>

@@ -8,6 +8,7 @@ import {
   projectDeploymentDomainDnsReadinessV1,
   readOpenedDeploymentHistoryReceiptFactsV1,
 } from '@happier-dev/deployments';
+import type { HappierNodeOutlet } from '@happier-dev/plugin-ui/presentation';
 import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
 import { t } from '@/text';
@@ -117,6 +118,7 @@ type FirstDeployCardProps = Readonly<{
   logLineStart?: number;
   /** Hosted inside ModalCardFrame: suppress duplicate inner title/lead header and serving chrome. */
   framedInModal?: boolean;
+  footerLogOutlet?: HappierNodeOutlet;
   /** Framed, the sheet's head says what the card's own run header would (lab f-e1, f-e3, f-e9), so the card draws none. */
   onFramedHead?: (head: DeploymentFirstDeployFramedHead | null) => void;
 }>;
@@ -173,6 +175,10 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const activeValue = active.snapshot.value;
   const activeReceipt = activeValue?.content ? activeValue : null;
   const [openLogId, setOpenLogId] = React.useState<string | null>(null);
+  const activeReceiptId = activeReceipt?.deployment.id ?? null;
+  const toggleReceiptLog = React.useCallback(() => {
+    setOpenLogId(id => id === activeReceiptId ? null : activeReceiptId);
+  }, [activeReceiptId]);
   const domains = useDeploymentEnvironmentDomains(
     controller,
     props.environmentId,
@@ -459,10 +465,11 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       platformTitle={props.platformTitle}
       serverId={props.serverId}
       framedInModal={props.framedInModal}
+      footerLogOutlet={props.footerLogOutlet}
       onOpenReceipt={props.onOpenEnvironment}
       logDisclosure={serving && activeReceipt?.facts.logs.length ? {
         expanded: openLogId === activeReceipt.deployment.id,
-        onPress: () => setOpenLogId(id => id === activeReceipt.deployment.id ? null : activeReceipt.deployment.id),
+        onPress: toggleReceiptLog,
         content: <DeploymentStepLogs key={activeReceipt.deployment.id} testID="newApp.deploy.live.receiptLog"
           title={t('projects.deployments.deployLog')} machineName={subject.builder?.name ?? '—'}
           machineNames={NO_MACHINE_NAMES} machineId={undefined} steps={NO_STEPS} facts={activeReceipt.facts}

@@ -16,6 +16,8 @@ import {
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
+  createHappierNodeOutlet,
+  HappierNodeOutletView,
   HappierRadioChoiceList,
   type HappierRadioChoiceOption,
 } from '@happier-dev/plugin-ui/presentation';
@@ -750,6 +752,7 @@ function FirstDeploySceneModal(
 
   // The sheet's head is the card's own run heading, else the result over what went where, as Deploy an app says it.
   const [runHead, setRunHead] = React.useState<DeploymentFirstDeployFramedHead | null>(null);
+  const [footerLogOutlet] = React.useState(createHappierNodeOutlet);
   const title = runHead?.title ?? t(config.state === 'succeeded' ? 'newApp.deploy.liveTitle' : 'newApp.deploy.liveDeploying', { name: 'storefront' });
   const subtitle = runHead?.lead ?? t('newApp.deploy.setupTitle', { name: 'Production', target: config.builder.name });
 
@@ -778,29 +781,29 @@ function FirstDeploySceneModal(
           }
         : {}),
       footer: (
-        <ModalCardFooterActions
-          note={config.note}
-        >
-          {config.secondaryLabel ? (
-            <RoundButton
-              testID="deploy-scene.secondary"
-              size="small"
-              display="secondary"
-              title={config.secondaryLabel}
-              onPress={onClose}
-            />
-          ) : null}
-          {config.primaryLabel ? (
-            <RoundButton
-              testID="deploy-scene.primary"
-              title={config.primaryLabel}
-              onPress={onClose}
-            />
-          ) : null}
-        </ModalCardFooterActions>
+        <HappierNodeOutletView outlet={footerLogOutlet} render={lead => (
+          <ModalCardFooterActions lead={lead} note={config.note}>
+            {config.secondaryLabel ? (
+              <RoundButton
+                testID="deploy-scene.secondary"
+                size="small"
+                display="secondary"
+                title={config.secondaryLabel}
+                onPress={onClose}
+              />
+            ) : null}
+            {config.primaryLabel ? (
+              <RoundButton
+                testID="deploy-scene.primary"
+                title={config.primaryLabel}
+                onPress={onClose}
+              />
+            ) : null}
+          </ModalCardFooterActions>
+        )} />
       ),
     });
-  }, [config, onClose, props.scene, setChrome, subtitle, title]);
+  }, [config, footerLogOutlet, onClose, props.scene, setChrome, subtitle, title]);
 
   return (
     <CorePluginUiPresentationScope>
@@ -812,6 +815,7 @@ function FirstDeploySceneModal(
           phone={phone}
           platformTitle={config.platformTitle}
           framedInModal
+          footerLogOutlet={footerLogOutlet}
           subject={{
             appName: 'storefront',
             builder: config.builder,

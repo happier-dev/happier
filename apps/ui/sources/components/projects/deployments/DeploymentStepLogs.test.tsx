@@ -152,8 +152,12 @@ it('shows a failed first deploy from opened History without demanding its exact 
   }
 });
 
-it('opens the serving deployment log inside the wizard and leaves the Environment link separate', async () => {
+it.each([false, true])('opens the serving deployment log without leaving the wizard (framed: %s)', async (framed) => {
   const { DeploymentFirstDeployCardView } = await import('./DeploymentFirstDeployCard');
+  const { createHappierNodeOutlet, HappierNodeOutletView } = await import('@happier-dev/plugin-ui/presentation');
+  const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame');
+  const { ModalCardFooterActions } = await import('@/modal/components/card/ModalCardFooterActions');
+  const footerLogOutlet = createHappierNodeOutlet();
   const serverId = await homes.addHome({ name: 'First deploy', serverUrl: 'https://first-deploy-success.test', accountId: 'alice',
     serverIdentityId: `srv_${'j'.repeat(32)}`, currentAccount: true });
   const fixture = createDeploymentReceiptDetailV1();
@@ -194,15 +198,27 @@ it('opens the serving deployment log inside the wizard and leaves the Environmen
       sourceRevision: 'wizard-deploy-log', text: 'Uploaded index.html', truncated: false, nextCursor: null,
     } },
   });
-  const screen = await renderScreen(<DeploymentFirstDeployCardView serverId={serverId} environmentId={deployment.environmentId}
+  const card = <DeploymentFirstDeployCardView serverId={serverId} environmentId={deployment.environmentId}
     accountId="alice" phone={false} platformTitle={null} controller={controller} readLogs={readLogs}
     demand={{ mounted: true, visible: true, focused: true }}
     subject={{ appName: 'Store', builder: null, what: null, environmentTitle: 'Production' }}
-    onOpenEnvironment={openEnvironment} onPhase={onPhase} />);
+    onOpenEnvironment={openEnvironment} onPhase={onPhase}
+    {...(framed ? { framedInModal: true, footerLogOutlet } : {})} />;
+  const screen = await renderScreen(framed ? (
+    <ModalCardFrame footer={<HappierNodeOutletView outlet={footerLogOutlet}
+      render={lead => <ModalCardFooterActions lead={lead} />} />}>
+      {card}
+    </ModalCardFrame>
+  ) : card);
+  const log = 'project-deployments.environment.serving.log';
   try {
     await vi.waitFor(() => expect(onPhase).toHaveBeenLastCalledWith('live', null));
-    await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.serving.log')).not.toBeNull());
-    await screen.pressByTestIdAsync('project-deployments.environment.serving.log');
+    await vi.waitFor(() => expect(screen.findByTestId(log)).not.toBeNull());
+    if (framed) {
+      expect(screen.findByTestId('modal-card-footer')?.findAllByProps({ testID: log }).length).toBeGreaterThan(0);
+      expect(screen.findByTestId('project-deployments.environment.serving.card')?.findAllByProps({ testID: log })).toEqual([]);
+    }
+    await screen.pressByTestIdAsync(log);
     expect(openEnvironment).not.toHaveBeenCalled();
     await vi.waitFor(() => expect((screen.findByType(NativeLogLines)?.props as React.ComponentProps<typeof NativeLogLines> | undefined)
       ?.lines.map(line => line.plainText)).toContain('Uploaded index.html'));

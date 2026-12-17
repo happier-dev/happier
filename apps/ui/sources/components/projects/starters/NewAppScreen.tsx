@@ -14,7 +14,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
-import { HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { createHappierNodeOutlet, HappierNodeOutletView, HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
@@ -307,7 +307,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setStep('start');
     setDeployFrame(null);
   }, []);
-  const deploySteps = React.useMemo(() => ({ onFrame: setDeployFrame, onExit: leaveDeploy }), [leaveDeploy]);
+  const [footerLogOutlet] = React.useState(createHappierNodeOutlet);
+  const deploySteps = React.useMemo(() => ({
+    onFrame: setDeployFrame,
+    onExit: leaveDeploy,
+    ...(dialog ? { footerLogOutlet } : {}),
+  }), [dialog, footerLogOutlet, leaveDeploy]);
   const startDeploy = React.useCallback((next: NewAppDeploySource) => {
     setDeploySource(next);
     setDeployFrame(null);
@@ -1468,30 +1473,33 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               />
             ),
             footer: <>
-              <ModalCardFooterActions
-                note={footerNoteForDialog}
-                noteAction={footerNoteActionForDialog}
-                status={footerStatus}
-                statusTestID="newApp.footerStatus"
-              >
-                {autoSecondary?.map((action) => (
-                  <RoundButton key={action.testID} testID={action.testID} display="inverted"
-                    title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
-                ))}
-                {deploySecondary ? (
-                  <RoundButton testID={deploySecondary.testID} display="secondary" title={deploySecondary.title}
-                    onPress={() => deploySecondaryRef.current?.press()} />
-                ) : null}
-                {primary ? (
-                  <RoundButton
-                    testID={primary.testID}
-                    title={primary.title}
-                    disabled={primary.disabled}
-                    loading={'loading' in primary ? primary.loading : false}
-                    onPress={() => primaryRef.current?.onPress()}
-                  />
-                ) : null}
-              </ModalCardFooterActions>
+              <HappierNodeOutletView outlet={footerLogOutlet} render={lead => (
+                <ModalCardFooterActions
+                  lead={lead}
+                  note={footerNoteForDialog}
+                  noteAction={footerNoteActionForDialog}
+                  status={footerStatus}
+                  statusTestID="newApp.footerStatus"
+                >
+                  {autoSecondary?.map((action) => (
+                    <RoundButton key={action.testID} testID={action.testID} display="inverted"
+                      title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
+                  ))}
+                  {deploySecondary ? (
+                    <RoundButton testID={deploySecondary.testID} display="secondary" title={deploySecondary.title}
+                      onPress={() => deploySecondaryRef.current?.press()} />
+                  ) : null}
+                  {primary ? (
+                    <RoundButton
+                      testID={primary.testID}
+                      title={primary.title}
+                      disabled={primary.disabled}
+                      loading={'loading' in primary ? primary.loading : false}
+                      onPress={() => primaryRef.current?.onPress()}
+                    />
+                  ) : null}
+                </ModalCardFooterActions>
+              )} />
               <DeployAskReveal reveal={revealDeployAsk} phone={phone} />
             </>,
           }
@@ -1525,6 +1533,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       headingDescription,
       footerNoteForDialog,
       footerNoteActionForDialog,
+      footerLogOutlet,
     ],
   );
   useModalCardChrome(props.setChrome, dialogChrome);
