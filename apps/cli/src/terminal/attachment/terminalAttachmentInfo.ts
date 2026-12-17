@@ -1,9 +1,11 @@
 import { chmod, mkdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { readManagedCliLauncherSelection, withFirstPartyActivationLock } from '@happier-dev/cli-common/firstPartyRuntime';
 
 import { buildTerminalHostHandleFromAttachmentMetadata } from '@/agent/runtime/terminal/attachmentMetadata';
 import type { Metadata } from '@/api/types';
+import { configuration } from '@/configuration';
 import type { TerminalAttachmentId, TerminalHostHandle } from '@/integrations/terminalHost/_types';
 import { isTerminalHostKind } from '@/integrations/terminalHost/registry';
 import { isTerminalMode } from '@/terminal/runtime/terminalConfig';
@@ -186,10 +188,10 @@ function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAt
     if (!isNativeProcessIdentity(process)) return null;
   }
   if ('nativeClientDescendants' in candidate) {
-    if (candidate.version !== 3) return null;
+    if (candidate.version !== 3 || parsed.version !== 4) return null;
     const { nativeClientProcess, nativeClientDescendants } = candidate;
     if (!nativeClientProcess || !Array.isArray(nativeClientDescendants)
-      || !nativeClientDescendants.every(member => isRetainedProcessDescendant(member, parsed.version === 4)
+      || !nativeClientDescendants.every(member => isRetainedProcessDescendant(member)
         && (member.pid !== nativeClientProcess.pid
           || member.processInstanceFingerprint !== nativeClientProcess.processInstanceFingerprint))
       || new Set(nativeClientDescendants.map(member => member.pid)).size !== nativeClientDescendants.length) return null;
@@ -211,10 +213,10 @@ function isNativeProcessIdentity(value: unknown): value is OwnedTerminalProcessI
     && typeof process.processInstanceFingerprint === 'string' && Boolean(process.processInstanceFingerprint.trim());
 }
 
-function isRetainedProcessDescendant(value: unknown, acceptsUnreadableBirth: boolean): value is RetainedProcessDescendant {
+function isRetainedProcessDescendant(value: unknown): value is RetainedProcessDescendant {
   if (!value || typeof value !== 'object') return false;
   const member = value as Partial<RetainedProcessDescendant>;
-  if (acceptsUnreadableBirth && member.processInstanceFingerprint === null) {
+  if (member.processInstanceFingerprint === null) {
     return typeof member.pid === 'number' && Number.isSafeInteger(member.pid) && member.pid > 1
       && !('ancestryUnverified' in member);
   }
@@ -246,10 +248,24 @@ export async function withBorrowedTerminalClientCustody(input: Readonly<{
       retainedDescendants: current.nativeClientDescendants ?? [],
       retainDescendants: async descendants => {
         if (JSON.stringify(descendants) === JSON.stringify(current.nativeClientDescendants ?? [])) return false;
+        const next = { ...current, nativeClientDescendants: descendants, version: 4 };
+        if (current.nativeClientDescendants) {
+          await writeJsonAtomic(path, next);
+        } else {
+          // An incumbent updater can restore a v3 reader after starting this binary.
+          // Serialize the format change with commit/restore, and refuse a candidate
+          // still running after its managed installation has selected another version.
+          await withFirstPartyActivationLock({ happyHomeDir: input.happyHomeDir, operation: async () => {
+            const selection = readManagedCliLauncherSelection({
+              homeDir: input.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, execPath: process.execPath,
+            });
+            if (selection && selection.currentVersionId !== configuration.currentCliVersion) {
+              throw new Error('cli_activation_not_selected');
+            }
+            await writeJsonAtomic(path, next);
+          } });
+        }
         current = { ...current, nativeClientDescendants: descendants };
-        // Released v3 readers ignore descendants. Rejecting this checkpoint
-        // prevents them from settling or overwriting custody they cannot read.
-        await writeJsonAtomic(path, { ...current, version: 4 });
         return true;
       },
     });
