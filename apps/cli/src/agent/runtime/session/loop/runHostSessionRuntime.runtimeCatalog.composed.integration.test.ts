@@ -587,6 +587,8 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
     sendAgentMessage: vi.fn(),
     enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true, delivered: false })),
     sendSessionEvent: vi.fn(),
+    // The simulated Home acknowledges the current publisher's divider.
+    commitRouteModelTransitionDivider: vi.fn<ApiSessionClient['commitRouteModelTransitionDivider']>(async () => {}),
     // The transcript transport admits Ready into durable custody before notification.
     enqueueSessionEventCommitted: vi.fn<ApiSessionClient['enqueueSessionEventCommitted']>(async () => ({
       persisted: true,
@@ -10202,6 +10204,13 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect(reopened).toEqual([expect.objectContaining({ kind: 'resume', importHistory: false })]);
     expect(dispatchedModels).toEqual([initial.modelId, selection.modelId, selection.modelId]);
+    expect(harness.session.commitRouteModelTransitionDivider).toHaveBeenCalledExactlyOnceWith(
+      'ordinary-send-after-restart-1',
+      { v: 2, kind: 'route_model', agentId: 'qwen', from: initial, to: selection },
+      expect.any(AbortSignal),
+    );
+    expect(harness.session.commitRouteModelTransitionDivider.mock.invocationCallOrder[0])
+      .toBeLessThan(harness.runtime.sendTurnPrompt.mock.invocationCallOrder[1]!);
     expect(harness.session.enqueueSessionEventCommitted).toHaveBeenCalledWith(expect.objectContaining({
       type: 'prompt-composition', composition: expect.objectContaining({
         inputId: 'ordinary-send-after-restart-1', requestIdentity: expect.objectContaining({ selection }),
@@ -10253,6 +10262,13 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect(harness.runtime.sendTurnPrompt).toHaveBeenCalled();
     expect(harness.runtime.steerPrompt).not.toHaveBeenCalled();
+    expect(harness.session.commitRouteModelTransitionDivider).toHaveBeenCalledExactlyOnceWith(
+      'ordinary-send-after-arm',
+      { v: 2, kind: 'route_model', agentId: 'qwen', from: initial, to: selection },
+      expect.any(AbortSignal),
+    );
+    expect(harness.session.commitRouteModelTransitionDivider.mock.invocationCallOrder[0])
+      .toBeLessThan(harness.runtime.sendTurnPrompt.mock.invocationCallOrder[0]!);
     expect(harness.session.enqueueSessionEventCommitted).toHaveBeenCalledWith(expect.objectContaining({
       type: 'prompt-composition', composition: expect.objectContaining({
         inputId: 'ordinary-send-after-arm', requestIdentity: expect.objectContaining({ selection }),
