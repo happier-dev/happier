@@ -163,6 +163,36 @@ it('preserves admitted native model ranks in the spawn catalog and ordinary choi
   });
 });
 
+it('uses the Cloud model probe for an authored Session draft and preserves its typed refusal', async () => {
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } } as const;
+  const connectedServices = { v: 2, bindingsByServiceId: {
+    'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: 'requester-profile' },
+  } } as const;
+  const executor = createActionExecutor({
+    ...createDeps(),
+    resolveSessionSpawnAgentInventorySelection: () => ({ agentId: 'cursor', backendTargetKey: 'agent:happier.agent.cursor/cursor' }),
+    // The Machine inventory transport distinguishes the Cloud probe from the local inventory.
+    agentsModelsList: async ({ probe }) => {
+      if (probe?.runtimeDescriptorV1?.agent.source !== 'cloud') {
+        return { source: 'dynamic', items: [{ modelId: 'local-only', label: 'Local only' }] };
+      }
+      expect(probe.runtimeDescriptorV1.agentId).toBe('happier.agent.cursor/cursor');
+      expect(probe.connectedServices).toEqual(connectedServices);
+      return { ok: false, errorCode: 'cloud_model_catalog_unavailable', error: 'Cloud models are unavailable' };
+    },
+  });
+  const draftInput = { agentTarget, executionTarget: { serverId: 'local', machineId: 'm1' },
+    directory: { kind: 'managed' }, connectedServices };
+  const query = { actionId: 'session.spawn_new', fieldPath: 'modelSelection' };
+  const local = await executor.execute('action.options.resolve', { ...query, draftInput });
+  expect(local).toMatchObject({ ok: true, result: { options: [{ value: 'local-only' }] } });
+
+  const cloud = await executor.execute('action.options.resolve', { ...query, draftInput: {
+    ...draftInput, configuration: { providerEnvironment: { selection: { savedEnvironmentId: 'env_fixture' } } },
+  } });
+  expect(cloud).toMatchObject({ ok: false, errorCode: 'cloud_model_catalog_unavailable', error: 'Cloud models are unavailable' });
+});
+
 it('keeps a deliberately complete discovery read beyond the ordinary search limit', async () => {
   const base = actionSpecToActionDefinitionV1(getActionSpec('action.spec.search'));
   const declarations = Array.from({ length: 201 }, (_, index): ActionDefinitionV1 => ({

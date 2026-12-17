@@ -5,6 +5,7 @@ import { createProtocolStoredReadSchema } from '../../plugins/actions/protocolCo
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { ExternalSessionsSourceSchema } from '../external/sourceCatalog.js';
 import {
+  buildQualifiedPluginContributionKey,
   PluginContributionIdentityV1Schema,
   resolveAgentIdFromPersistedContributionIdentityV1,
   resolvePersistedContributionIdentityV1FromAgentId,
@@ -35,6 +36,11 @@ export type RuntimeDescriptorEnvelopeV1<
 } & Record<string, unknown>>;
 
 export type RuntimeDescriptorV1 = RuntimeDescriptorEnvelopeV1;
+
+/** The qualified Cloud source selector used before a runtime has opened. */
+export function buildCloudAgentInventoryDescriptorV1(identity: PluginContributionIdentityV1): RuntimeDescriptorEnvelopeV1<string, { source: 'cloud' }> {
+  return { v: 1, agentId: buildQualifiedPluginContributionKey(identity), agent: { source: 'cloud' } };
+}
 export type PersistedRuntimeDescriptorV1 =
   | RuntimeDescriptorV1
   | Readonly<{

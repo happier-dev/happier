@@ -9,6 +9,7 @@ import { useMachineFavorites } from '@/sync/store/settingsWriters';
 import { sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildCloudAgentInventoryDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { CONNECTED_SERVICES_BINDINGS_KEY, parseConnectedServicesBindingsByServiceIdFromAgentOptionState } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { createApprovalProfileComposerChip } from '@/components/approvals/createApprovalProfileComposerChip';
@@ -1670,7 +1671,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
     const cloudModelsOffered = selectedBackendEntry?.agentCatalogEntry.capabilities?.cloudModels === true;
     const cloudModelDescriptor = React.useMemo(() => cloudSelected && cloudModelsOffered && canonicalAgentTarget
-        ? { v: 1 as const, agentId: buildQualifiedPluginContributionKey(canonicalAgentTarget.identity), agent: { source: 'cloud' as const } }
+        ? buildCloudAgentInventoryDescriptorV1(canonicalAgentTarget.identity)
         : null, [canonicalAgentTarget, cloudSelected, cloudModelsOffered]);
     const automationAvailability = resolveAutomationAuthoringAvailability({
         automationsEnabled: automationsSupport?.enabled === true,

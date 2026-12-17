@@ -4,7 +4,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/execu
 import { resolveReviewEngineInventoryTarget } from '../actions/executor/reviewEngineInventoryTarget.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
+import { isSessionSpawnNewActionIdV1, REVIEW_IMPORT_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 import type { PublicActionResultById } from '../actions/actionSpecs.js';
 import { AgentInventoryProbeInputSchema } from '../actions/actionSpecs.js';
 import { projectAgentModelInventoryLimit } from '../actions/specs/agentCatalog.js';
@@ -16,6 +16,9 @@ import { resolveTeamCredentialModelOptionsV1 } from './teamCredentialModelOption
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { BackendTargetKeyV2InputSchema } from '../backends/targets/backendTargetRefV2.js';
 import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
+import { buildCloudAgentInventoryDescriptorV1 } from '../sessions/metadata/runtimeDescriptorV1.js';
+import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema,
+  readAgentSessionCloudLaunchV1 } from '../runtime/agentSessionConfigurationV1.js';
 import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionAuthoringV1Schema, setSessionCapabilitySelectionItemV1 } from '../reach/sessionCapabilitySelectionV1.js';
 import { SpawnCapabilitiesPreviewOutputV1Schema } from '../actions/specs/sessionCapabilities.js';
 import { resolveReviewNarratorPolicy, ReviewEngineCapabilitiesSchema, ReviewEngineListItemSchema,
@@ -58,6 +61,17 @@ import { SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1, SAVED_HEALTH_CHECKS_OPTIONS_SOURCE
 import { resolveMachineSetupSoftwareOptions } from './machineSetupSoftwareOptions.js';
 import { DesktopDisplaysListResultSchema } from '../actions/specs/desktopShell.js';
 import { BrowserExtensionsListResultV1Schema } from '../actions/browserExtensionActions.js';
+
+function readSpawnDraftCloudModelDescriptor(input: Record<string, unknown>) {
+  const configuration = readRecord(input.configuration);
+  const selection = readAgentSessionCloudLaunchV1({
+    providerEnvironment: AgentSessionProviderEnvironmentV1Schema.safeParse(configuration.providerEnvironment).data,
+    providerSessionResume: AgentSessionProviderResumeV1Schema.safeParse(configuration.providerSessionResume).data,
+  });
+  if (!selection) return undefined;
+  const target = AgentExecutionTargetV1Schema.safeParse(input.agentTarget);
+  return target.success ? buildCloudAgentInventoryDescriptorV1(target.data.identity) : undefined;
+}
 
 export function normalizeResolvedOptions(
   value: unknown,
@@ -899,7 +913,8 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: normalizeResolvedOptions(result, { allowEmptyValue: true }) };
   }
 
-  const readInventoryProbe = () => AgentInventoryProbeInputSchema.safeParse({
+  const readInventoryProbe = (draftRuntimeDescriptor?: ReturnType<typeof readSpawnDraftCloudModelDescriptor>) => AgentInventoryProbeInputSchema.safeParse({
+    ...(draftRuntimeDescriptor ? { runtimeDescriptorV1: draftRuntimeDescriptor } : {}),
     ...readRecord(input.probe),
     ...(directory ? { cwd: directory } : {}),
     ...(hasOwn(input, 'profileId') && input.profileId != null ? { profileId: input.profileId } : {}),
@@ -917,7 +932,9 @@ export async function resolveInputOptions(params: Readonly<{
       ? { backendTargetKey: selectionArgs.backendTargetKey } : selectionArgs;
     // Use the native producer for this exact launch context, including the selected
     // Connected Account. A generic inventory read has no such account binding.
-    const probe = readInventoryProbe();
+    const explicitDescriptor = input.runtimeDescriptorV1 ?? readRecord(input.probe).runtimeDescriptorV1;
+    const probe = readInventoryProbe(actionId !== null && isSessionSpawnNewActionIdV1(actionId) && explicitDescriptor === undefined
+      ? readSpawnDraftCloudModelDescriptor(input) : undefined);
     if (!probe.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     const limit = typeof input.limit === 'number' && !(ctx.surface === 'voice' && params.includeSpawnModelCatalog && params.query?.query?.trim())
       ? input.limit : undefined;
