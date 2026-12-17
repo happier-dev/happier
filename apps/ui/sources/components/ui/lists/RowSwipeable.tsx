@@ -1,6 +1,6 @@
 import * as React from 'react';
-import type { SharedValue } from 'react-native-reanimated';
-import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import type { ViewProps } from 'react-native';
+import Animated, { type SharedValue, useAnimatedProps, useAnimatedStyle, useDerivedValue } from 'react-native-reanimated';
 import Swipeable, { type SwipeableProps } from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -31,8 +31,14 @@ export function RowSwipeable({ renderLeftActions, renderRightActions, ...props }
 
 function RevealedActions(props: Readonly<{ progress: SharedValue<number>; children: React.ReactNode }>) {
   const { progress } = props;
-  const revealStyle = useAnimatedStyle(() => ({ opacity: progress.value === 0 ? 0 : 1 }), [progress]);
-  return <Animated.View style={[styles.actions, revealStyle]}>{props.children}</Animated.View>;
+  const hidden = useDerivedValue(() => progress.value === 0, [progress]);
+  const revealStyle = useAnimatedStyle(() => ({ opacity: hidden.value ? 0 : 1 }), [hidden]);
+  const accessibilityProps = useAnimatedProps<ViewProps>(() => ({
+    accessibilityElementsHidden: hidden.value,
+    importantForAccessibility: hidden.value ? 'no-hide-descendants' : 'auto',
+    'aria-hidden': hidden.value,
+  }), [hidden]);
+  return <Animated.View animatedProps={accessibilityProps} style={[styles.actions, revealStyle]}>{props.children}</Animated.View>;
 }
 
 const styles = StyleSheet.create({

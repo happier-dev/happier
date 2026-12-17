@@ -19,11 +19,13 @@ type ConnectedHomeActionsInput = Readonly<{
     onShowAllHomes?: () => Promise<void>;
 }>;
 
-/**
- * Why the connected Home did not open, read once from the switch's typed verdict: `title` names the failed open and
- * heads the result, so it never says "ready"; `cause` is the reason beneath it, with its Details and recovery.
- */
-export type ConnectedHomeOpenFailureCopy = Readonly<{
+type ConnectedHomeActionFailureVerdict = Readonly<{
+    command: 'open' | 'showAll';
+    failure: HomeAdmissionFailure;
+}>;
+
+/** The failed command heads the result, with its cause, details and recovery beneath. */
+export type ConnectedHomeActionFailureCopy = Readonly<{
     title: string;
     cause: string;
     diagnosticCode: string;
@@ -31,10 +33,12 @@ export type ConnectedHomeOpenFailureCopy = Readonly<{
     updateGuide?: Readonly<{ testID: string; label: string; onPress: () => void }>;
 }>;
 
-function resolveConnectedHomeOpenFailure(profile: ServerProfile, failure: HomeAdmissionFailure): ConnectedHomeOpenFailureCopy {
+function resolveConnectedHomeActionFailure(profile: ServerProfile, verdict: ConnectedHomeActionFailureVerdict): ConnectedHomeActionFailureCopy {
     const place = resolveHomeNameOrHost(profile);
-    const title = t('sidebarFooter.homeOpenFailedTitle', { home: place });
-    const copy = resolveHomeAdmissionFailureCopy(failure, { home: place, place });
+    const title = verdict.command === 'open'
+        ? t('homeAdd.homeOpenFailedTitle', { home: place })
+        : t('homeAdd.showAllHomesFailedTitle');
+    const copy = resolveHomeAdmissionFailureCopy(verdict.failure, { home: place, place, failedTitle: title });
     // A verdict without words of its own (a failed attempt) keeps the title as its line.
     const cause = copy.reason ?? copy.title;
     return { title, cause, diagnosticCode: copy.diagnosticCode,
@@ -45,21 +49,21 @@ function resolveConnectedHomeOpenFailure(profile: ServerProfile, failure: HomeAd
 /** Open the connected Home, or show every Home: one press at a time, a failed switch said once, with its cause. */
 export function useConnectedHomeActions(props: ConnectedHomeActionsInput) {
     const [opening, setOpening] = React.useState(false);
-    const [verdict, setOpenFailure] = React.useState<HomeAdmissionFailure | null>(null);
-    const openFailure = React.useMemo(() => verdict ? resolveConnectedHomeOpenFailure(props.profile, verdict) : null,
+    const [verdict, setFailure] = React.useState<ConnectedHomeActionFailureVerdict | null>(null);
+    const failure = React.useMemo(() => verdict ? resolveConnectedHomeActionFailure(props.profile, verdict) : null,
         [props.profile, verdict]);
     const home = resolveHomeDisplayLabel(props.profile, props.profile.id);
     const open = React.useCallback(async () => {
         if (opening) return;
         setOpening(true);
-        setOpenFailure(null);
+        setFailure(null);
         try {
             const result = await props.onOpen?.();
             // `blocked`: the saved Home is gone from this device, so nothing was tried.
-            if (result === 'blocked') setOpenFailure(readHomeOpenFailure(null));
+            if (result === 'blocked') setFailure({ command: 'open', failure: readHomeOpenFailure(null) });
             else props.onOpened();
         } catch (error) {
-            setOpenFailure(readHomeOpenFailure(error));
+            setFailure({ command: 'open', failure: readHomeOpenFailure(error) });
         } finally {
             setOpening(false);
         }
@@ -67,20 +71,20 @@ export function useConnectedHomeActions(props: ConnectedHomeActionsInput) {
     const showAll = React.useCallback(async () => {
         if (opening || !props.onShowAllHomes) return;
         setOpening(true);
-        setOpenFailure(null);
+        setFailure(null);
         try {
             await props.onShowAllHomes();
         } catch (error) {
-            setOpenFailure(readHomeOpenFailure(error));
+            setFailure({ command: 'showAll', failure: readHomeOpenFailure(error) });
         } finally {
             setOpening(false);
         }
     }, [opening, props]);
-    return { home, opening, openFailure, open, showAll };
+    return { home, opening, failure, open, showAll };
 }
 
-/** The cause under the address, with its Details and recovery; the failed open itself heads the result. */
-export function ConnectedHomeOpenFailure(props: Readonly<{ failure: ConnectedHomeOpenFailureCopy | null }>) {
+/** The cause of the failed command, with its Details and recovery. */
+export function ConnectedHomeActionFailure(props: Readonly<{ failure: ConnectedHomeActionFailureCopy | null }>) {
     const failure = props.failure;
     if (!failure) return null;
     return <SurfaceStateCard testID="add-home.open-failed" kind="unavailable" size="line" lineLayout="cause"
@@ -90,16 +94,16 @@ export function ConnectedHomeOpenFailure(props: Readonly<{ failure: ConnectedHom
 
 /** Shown when a Home joined an already usable set, so changing the device's focus is explicit. */
 export function ConnectedHomePane(props: ConnectedHomeActionsInput) {
-    const { home, opening, openFailure, open, showAll } = useConnectedHomeActions(props);
+    const { home, opening, failure, open, showAll } = useConnectedHomeActions(props);
     return <View testID="add-home.connected" style={styles.body}>
-        <Text accessibilityRole="header">{openFailure?.title ?? t('homeAdd.connectedToHome', { home })}</Text>
+        <Text accessibilityRole="header">{failure?.title ?? t('homeAdd.connectedToHome', { home })}</Text>
         <View style={styles.actions}>
             <RoundButton testID="add-home.open-home" size="small" title={t('homeAdd.openHome', { home })}
                 loading={opening} onPress={() => { void open(); }} />
             {props.onShowAllHomes ? <RoundButton testID="add-home.show-all-homes" size="small" display="secondary"
                 title={t('homeAdd.showAllHomes')} disabled={opening} onPress={() => { void showAll(); }} /> : null}
         </View>
-        <ConnectedHomeOpenFailure failure={openFailure} />
+        <ConnectedHomeActionFailure failure={failure} />
     </View>;
 }
 

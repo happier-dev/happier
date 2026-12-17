@@ -270,6 +270,22 @@ describe('Add a Home as a flow sheet', () => {
     await screen.unmount();
   });
 
+  it('names the failed Show all Homes action in the connected Home pane', async () => {
+    const { ConnectedHomePane } = await import('./ConnectedHomePane');
+    const screen = await renderScreen(<ConnectedHomePane
+      profile={{ id: 'named-home', name: 'Selected Home', serverUrl: 'https://selected.example.test', createdAt: 0, updatedAt: 0, lastUsedAt: 0 }}
+      onOpened={vi.fn()}
+      onShowAllHomes={async () => { throw new Error('device storage unavailable'); }}
+    />);
+
+    await screen.pressByTestIdAsync('add-home.show-all-homes');
+
+    expect(screen.find((node) => node.props.accessibilityRole === 'header').props.children).toBe("Couldn't show all Homes");
+    expect(screen.getTextContent()).not.toContain("Couldn't open Selected Home");
+    expect(screen.findByTestId('add-home.open-failed')).not.toBeNull();
+    await screen.unmount();
+  });
+
   it('puts the Service path\'s Check in the footer, not beside its field', async () => {
     vi.stubGlobal('location', { protocol: 'https:' });
     vi.stubGlobal('fetch', network.fetch);

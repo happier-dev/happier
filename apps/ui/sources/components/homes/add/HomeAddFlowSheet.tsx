@@ -39,7 +39,7 @@ import {
   type AddHomePathAvailability,
   type ServerHomePlace,
 } from './addHomeFlowModel';
-import { ConnectedHomeOpenFailure, useConnectedHomeActions } from './ConnectedHomePane';
+import { ConnectedHomeActionFailure, useConnectedHomeActions } from './ConnectedHomePane';
 import type { useAddHomeFlow } from './useAddHomeFlow';
 
 type AddHomeFlow = ReturnType<typeof useAddHomeFlow>;
@@ -411,7 +411,7 @@ function AddHomeSheetResult(
   );
   // After a Keep, this device connects somewhere else than the field says: say so once, under the field.
   const connectionAddress = resolveHomeDeviceOnlyAddress(profile);
-  const { opening, openFailure } = actions;
+  const { opening, failure } = actions;
   // The Home by its name; an unnamed Home is "your Home", and its address appears once, in the field.
   const name = useHomeDisplayName(profile);
   const buttonHome = name ?? t('common.homeProductName');
@@ -420,10 +420,10 @@ function AddHomeSheetResult(
       kind: 'card',
       header: 'question',
       screenKey: 'result',
-      // The result heads with what Open did: a failed open never reads "ready" over its cause.
-      title: openFailure?.title ?? (name ? t('addFlows.homeReady', { home: name }) : t('addFlows.homeReadyUnnamed')),
+      // The result heads with the failed command when it has a cause to show.
+      title: failure?.title ?? (name ? t('addFlows.homeReady', { home: name }) : t('addFlows.homeReadyUnnamed')),
       // null, not undefined: the chrome merge keeps an undefined subtitle's earlier ready line.
-      subtitle: openFailure ? null : name ? t('homeAdd.connectedToHome', { home: name }) : t('addFlows.homeConnectedUnnamed'),
+      subtitle: failure ? null : name ? t('homeAdd.connectedToHome', { home: name }) : t('addFlows.homeConnectedUnnamed'),
       headerTop: (
         <HappierFlowResultLine
           stepCount={ADD_HOME_FLOW_STEPS.length}
@@ -455,7 +455,7 @@ function AddHomeSheetResult(
         </ModalCardFooterActions>
       ),
     });
-  }, [buttonHome, name, openFailure, opening, setChrome, theme]);
+  }, [buttonHome, name, failure, opening, setChrome, theme]);
   const facts = props.signedInWith
     ? [{ key: 'signedInWith', label: t('addFlows.resultSignedInWith'), value: props.signedInWith }]
     : [];
@@ -464,7 +464,7 @@ function AddHomeSheetResult(
       <CopyValueField
         testID="add-home.address"
         // Lab s7: the Home's connected dot before its address.
-        leading={openFailure ? undefined : <PaneConfirmed label={t('status.connected')} dotOnly />}
+        leading={failure ? undefined : <PaneConfirmed label={t('status.connected')} dotOnly />}
         value={address}
         accessibilityLabel={connectionAddress ? t('homeAdd.sharedAddressLabel') : t('setupOnboarding.homeAddressStep.title')}
       />
@@ -476,7 +476,7 @@ function AddHomeSheetResult(
       {facts.length > 0 ? (
         <FactStrip testID="add-home.facts" facts={facts} layout="columns" />
       ) : null}
-      <ConnectedHomeOpenFailure failure={openFailure} />
+      <ConnectedHomeActionFailure failure={failure} />
     </View>
   );
 }

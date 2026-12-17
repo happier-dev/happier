@@ -18,7 +18,7 @@ type HomeAdmissionFailureCopy = Readonly<{
  */
 export function resolveHomeAdmissionFailureCopy(
     verdict: HomeAdmissionFailure,
-    names: Readonly<{ home: string; place: string }>,
+    names: Readonly<{ home: string; place: string; failedTitle?: string }>,
 ): HomeAdmissionFailureCopy {
     switch (verdict.kind) {
         case 'auth_failed':
@@ -41,7 +41,7 @@ export function resolveHomeAdmissionFailureCopy(
         case 'transient':
             return { title: t('sidebarFooter.homeUnreachableTitle', { home: names.place }), diagnosticCode: verdict.code };
         case 'failed':
-            return { title: t('sidebarFooter.homeOpenFailedTitle', { home: names.place }), diagnosticCode: verdict.code };
+            return { title: names.failedTitle ?? t('homeAdd.homeOpenFailedTitle', { home: names.place }), diagnosticCode: verdict.code };
         case 'fail_closed':
         case 'refused':
             if (verdict.code === 'encryption-material-unavailable') {

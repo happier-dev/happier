@@ -10,6 +10,8 @@ export type HomeAddTranslation = Readonly<{
     sharedAddressLabel: string;
     openHome: (params: Readonly<{ home: string }>) => string;
     showAllHomes: string;
+    homeOpenFailedTitle: (params: Readonly<{ home: string }>) => string;
+    showAllHomesFailedTitle: string;
     otherSignInService: string;
     otherSignInServiceSubtitle: string;
     signInServiceAddress: string;
@@ -25,6 +27,8 @@ export const en: HomeAddTranslation = {
     sharedAddressLabel: 'Address for other devices',
     openHome: ({ home }) => `Open ${home}`,
     showAllHomes: 'Show all Homes',
+    homeOpenFailedTitle: ({ home }) => `Couldn't open ${home}`,
+    showAllHomesFailedTitle: "Couldn't show all Homes",
     otherSignInService: 'Another sign-in service',
     otherSignInServiceSubtitle: 'A self-hosted or company service',
     signInServiceAddress: 'Service address',

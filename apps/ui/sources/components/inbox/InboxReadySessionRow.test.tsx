@@ -119,6 +119,24 @@ describe('InboxReadySessionRow', () => {
         expect(await isSwipeActionPainted(swipeable.props.renderRightActions({ value: 0.2 }))).toBe(true);
     });
 
+    it('excludes the swipe action from accessibility at rest and exposes it once revealed', async () => {
+        const { tree } = await renderRow();
+        const swipeable = tree.root.findByType('Swipeable');
+
+        for (const [progress, hidden] of [[0, true], [0.2, false]] as const) {
+            let actions!: renderer.ReactTestRenderer;
+            await renderer.act(async () => { actions = renderer.create(swipeable.props.renderRightActions({ value: progress })); });
+            const group = actions.root.findByType('Animated.View' as unknown as React.ElementType);
+            expect(group.props.animatedProps).toMatchObject({
+                accessibilityElementsHidden: hidden,
+                importantForAccessibility: hidden ? 'no-hide-descendants' : 'auto',
+                'aria-hidden': hidden,
+            });
+            await renderer.act(async () => { actions.unmount(); });
+        }
+        await renderer.act(async () => { tree.unmount(); });
+    });
+
     it('offers a labelled mark-read control on web, where the swipe does not exist', async () => {
         platformState.os = 'web';
         const { tree, onMarkRead } = await renderRow();
