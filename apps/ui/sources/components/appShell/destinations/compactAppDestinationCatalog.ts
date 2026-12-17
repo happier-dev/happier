@@ -951,16 +951,29 @@ export function isPushedPhoneDestination(destination: CompactAppDestination): bo
     return destination.id === SESSIONS_LIBRARY_DESTINATION_ID || destination.id === BROWSE_EXISTING_SESSIONS_DESTINATION_ID;
 }
 
+function isCompactAppDestinationRoot(destination: CompactAppDestination, pathname: string): boolean {
+    if (isPushedPhoneDestination(destination) || destination.placement.kind !== 'rail' || destination.activation !== 'navigate') return false;
+    const actual = normalizePathname(pathname.split(/[?#]/, 1)[0]!);
+    return [destination.routePath, ...(destination.kind === 'builtin' ? destination.mainScreenRoutePaths ?? [] : [])]
+        .some((path) => normalizePathname(path.split('?')[0]!) === actual);
+}
+
 /**
  * A main screen (owner 11-10): the page is a rail destination's own route (Boards, not a board; the Store, not a
  * listing). The tab bar is its way around, so it draws no Back. Pushed pages keep theirs.
  */
 export function isAppDestinationRootPath(catalog: readonly CompactAppDestination[], pathname: string): boolean {
     const current = resolveCurrentAppDestination(catalog, pathname);
-    if (!current || isPushedPhoneDestination(current) || current.placement.kind !== 'rail' || current.activation !== 'navigate') return false;
-    const actual = normalizePathname(pathname.split(/[?#]/, 1)[0]!);
-    return [current.routePath, ...(current.kind === 'builtin' ? current.mainScreenRoutePaths ?? [] : [])]
-        .some((path) => normalizePathname(path.split('?')[0]!) === actual);
+    return current !== null && isCompactAppDestinationRoot(current, pathname);
+}
+
+/** More's destinations keep the bar, including pushed collections. Inner Settings pages keep their own bottom
+ * unless Settings itself is pinned (owner 11-10). Hidden flows leave the bottom to their own steps.
+ */
+export function keepsPhoneMainTabBar(destination: CompactAppDestination, pathname: string, pinned: boolean): boolean {
+    return isCompactAppDestinationVisible(destination)
+        && (destination.kind !== 'builtin' || destination.column !== 'settings' || pinned
+            || isCompactAppDestinationRoot(destination, pathname));
 }
 
 function decodeSegment(segment: string): string | null {
