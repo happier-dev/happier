@@ -9540,6 +9540,69 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('keeps the open page and its draft while the Home is offline, then recovers in place', async () => {
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const mounts: string[] = [];
+        function DraftPanel() {
+            const [draft, setDraft] = React.useState('');
+            React.useEffect(() => { mounts.push('mount'); return () => { mounts.push('unmount'); }; }, []);
+            return React.createElement('TextInput', { testID: 'offline-draft', value: draft, onChangeText: setDraft });
+        }
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(DraftPanel) };
+        let offline = false;
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, path => {
+            if (path === '/health' || path === '/v1/auth/ping') {
+                return offline ? Promise.reject(new TypeError('Failed to fetch')) : Response.json({});
+            }
+            if (offline && path === '/v1/account/encryption/currentness') return Promise.reject(new TypeError('Failed to fetch'));
+            return undefined;
+        }, { serverIdentityId: 'srv_server_1', requestOwnsReachabilityProbes: true });
+        const projection = withExactGeneratedMountedTarget({
+            projection: generatedReactNativeProjection, pluginId: 'acme.browser',
+            occurrenceId: 'browser-offline-draft-generation-44', projectionGeneration: 44,
+            displayName: 'Browser Inspector', version: '3.2.1',
+            declaresContributionPoints: false,
+        }).projection;
+        const screen = await renderScreen(<PluginSurfacePlacementHost
+            placement={generatedReactNativePlacement({ occurrenceId: 'browser-offline-draft-generation-44' })}
+            resourceBrowserTarget={target} machineId="machine_1" serverId="server_1"
+            pluginUiProjection={projection} platform="web" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('offline-draft'), surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toBeNull());
+            await act(async () => { screen.findByTestId('offline-draft')!.props.onChangeText('123:half-typed'); });
+            offline = true;
+            await act(async () => {
+                await invalidateAllServerReachabilitySupervisors();
+                invalidateAccountEncryptionModeCache();
+            });
+            await waitForHomeGovernance(() => expect(storage.getState().endpointStatus).toBe('offline'));
+            await flushHookEffects();
+            // The Home outage is the shell's notice; the page and its open form stay.
+            expect(screen.findHostByTestId('plugin-surface-unavailable')).toBeNull();
+            expect(screen.findByTestId('offline-draft')?.props.value).toBe('123:half-typed');
+            expect(mounts).toEqual(['mount']);
+
+            offline = false;
+            await act(async () => {
+                await invalidateAllServerReachabilitySupervisors();
+                invalidateAccountEncryptionModeCache();
+            });
+            await waitForHomeGovernance(() => expect(storage.getState().endpointStatus).toBe('online'));
+            await flushHookEffects();
+            expect(screen.findByTestId('offline-draft')?.props.value).toBe('123:half-typed');
+            expect(mounts).toEqual(['mount']);
+            // It works again: the same form accepts input and its Machine is usable.
+            await act(async () => { screen.findByTestId('offline-draft')!.props.onChangeText('123:finished'); });
+            expect(screen.findByTestId('offline-draft')?.props.value).toBe('123:finished');
+            await vi.waitFor(() => expect((reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext })
+                .renderContext.surface.machineExecutionReady).toBe(true));
+        } finally { await screen.unmount(); }
+    });
+
     it('shares retained rows between independently compiled renderers of the selected Account plugin', async () => {
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { usePluginUiEphemeralSharedScope } = await import('@happier-dev/plugin-ui/hostApi');

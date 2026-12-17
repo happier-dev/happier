@@ -3861,7 +3861,9 @@ function PluginSurfaceHostMount(props: Readonly<(
     if (!accountEncryptionMode && (compactSurface || accountLocalInteractionEnabled)) {
         // The shell owns the Home notice. A compact surface leaves its slot empty.
         if (compactSurface) return null;
+        // An offline Home is an outage, not a refusal: the open page and its form stay until it returns.
         return accountModePending || accountEncryptionModeReadiness.status === 'loading' || accountModeReadRetrying
+            || accountModeHomeEndpoint === 'offline'
             ? <PluginSurfacePresentation lifetime={controller}
                 notice={(retained) => retained
                     ? <PluginSurfaceLoadingMarker reason={accountEncryptionModeReadiness.status === 'loading'
