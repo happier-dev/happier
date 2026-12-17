@@ -52,15 +52,17 @@ function rateLimitDelay(error, stderr) {
   return 60_000;
 }
 
+export async function readHostedRun(run, { repository, command }) {
+  const response = await command(['api', `repos/${repository}/actions/runs/${run.id}`, '--include']);
+  return JSON.parse(response.replace(httpResponseHead, ''));
+}
+
 export async function awaitHostedRun(run, { repository, env, command, resolveCommand } = {}) {
   const request = command ?? createGitHubCommand(env);
-  const path = `repos/${repository}/actions/runs/${run.id}`;
   for (;;) {
     let current;
     try {
-      const lookup = resolveCommand ? await resolveCommand() : request;
-      const response = await lookup(['api', path, '--include']);
-      current = JSON.parse(response.replace(httpResponseHead, ''));
+      current = await readHostedRun(run, { repository, command: resolveCommand ? await resolveCommand() : request });
     } catch (error) {
       // GitHub can return 404 immediately after dispatch or 5xx mid-run.
       const stderr = String(error.stderr ?? '');

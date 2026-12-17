@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
+import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError, readHostedRun } from '../deploy/dispatch-and-await-run.mjs';
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
 import { hasAdditionalReleaseValidationSuites, resolveReleaseValidationPlan } from '../release-validation/resolve-validation-plan.mjs';
 import { defaultDistTagForChannel } from '../npm/dist-tag.mjs';
@@ -590,6 +590,7 @@ export async function runReleaseOperation(input, {
       const run = await dispatchNodes(group, context);
       return detach ? null : readNodeResults(run, group, context);
     },
+    inspectHostedRun: async (run, { repository }) => readHostedRun(run, { repository, command: await resolveCommand() }),
     reattach: async (run, group, context) => {
       if (group[0].workflow === 'release-verify.yml') return awaitValidation(run, group, context);
       const settled = await awaitHostedRun(run, { repository: context.admitted.repository, resolveCommand });

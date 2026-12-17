@@ -228,6 +228,7 @@ test('dev release can finish with iOS still running and desktop unavailable', as
   const resumed = await runRelease({
     mode: 'hosted', operationDir, admit: () => ({ ...request, uiExpoAction: 'full', desktopMode: 'build_and_publish' }),
     resume, inspectCandidate: () => null,
+    inspectHostedRun: async () => ({ status: 'in_progress', conclusion: null }),
     dispatch: async (nodes) => Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha }])),
     reattach: async (run) => { reattached.push(run.id); throw new Error('unexpected reattach'); },
   });

@@ -476,10 +476,12 @@ writes only its public verdict. Resume reads the checkpoint when available.
   requires a fresh attempt.
 
 Resume re-verifies exact-source CI and source checks before starting unfinished
-trusted nodes. It reattaches to recorded hosted runs and reuses verified immutable
-candidates, completed deploys and completed native submissions. Unfinished work
-without reusable evidence can run again. Source, signing inputs or candidate
-bytes that change require a new approved release.
+trusted nodes. It can reattach to a recorded hosted run while it is active and
+reuse its verified result after success. If the hosted run has already ended
+without success, the unfinished node runs under the resumed attempt's control.
+Resume also reuses verified immutable candidates, completed deploys and completed
+native submissions. Source, signing inputs or candidate bytes that change require
+a new approved release.
 
 Issue availability follows `stage:source` → `stage:dev` → `stage:stable`.
 Historical `stage:preview` remains recognized. Snapshots identify eligible
@@ -596,7 +598,7 @@ pass their IDs from the operation status, for example `--nodes npm:publish`. The
 also completes their unfinished prerequisites and keeps the remaining nodes in the checkpoint.
 The operation checkpoint is saved at
 `~/.happier/release-operations/<operation>/release-status.json`.
-It records hosted runs by ID so resume can reattach, and a published immutable
+It records hosted runs by ID so resume can find their outcome, and a published immutable
 candidate is verified before it is reused. For a hosted release, the coordinator
 reads the graph operation checkpoint from the original release run. If that
 run recorded only a failed source admission, retrying the same bound operation
@@ -894,8 +896,8 @@ release run, or dispatch `release.yml` again with `resume_run_id` set to that
 run's ID; the coordinator loads the original request and checkpoint and resumes
 the remaining nodes.
 
-The runner verifies and reuses the saved immutable version. It reattaches to any
-running jobs by their recorded IDs and reruns the unfinished promotion from
+The runner verifies and reuses the saved immutable version. The resume rules
+above apply to recorded hosted promotion runs. Unfinished promotions use the
 existing bytes. Rolling publication still requires a forward version.
 
 ## Deploy branches → production infrastructure

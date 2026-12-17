@@ -8,7 +8,7 @@ import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 
 export async function runRelease({
-  admit, prepare = (request) => request, execute, dispatch, reattach, operationDir, mode, platform = process.platform,
+  admit, prepare = (request) => request, execute, dispatch, inspectHostedRun, reattach, operationDir, mode, platform = process.platform,
   env = process.env, dryRun = false, resume, admittedNodeIds, requestedNodeIds, inspectCandidate,
 }) {
   const request = await admit();
@@ -63,6 +63,16 @@ export async function runRelease({
     }
   }
 
+  // The checkpoint records the dispatch, but the run may have failed since then.
+  const reattachableRuns = new Map();
+  for (const { id } of pending.values()) {
+    const run = resume?.hostedRuns?.[id];
+    if (!run || completed.has(id) || reattachableRuns.has(run.id)) continue;
+    const { status, conclusion } = await inspectHostedRun(run, admitted);
+    reattachableRuns.set(run.id, status === 'completed' && conclusion !== 'success' ? undefined : run);
+  }
+  const hostedRunFor = (id) => reattachableRuns.get(resume?.hostedRuns?.[id]?.id);
+
   const recordStatus = Boolean(verifySource) || nodes.length > 0 || (mode === 'hosted' && admitted.run !== undefined);
   if (recordStatus) mkdirSync(operationDir, { recursive: true });
   const output = join(operationDir, 'release-status.json');
@@ -86,7 +96,7 @@ export async function runRelease({
       observe(node.id, 'success', { verified: true, ...completed.get(node.id) });
       pending.delete(node.id);
     } else {
-      const hostedRun = resume?.hostedRuns?.[node.id];
+      const hostedRun = hostedRunFor(node.id);
       observe(node.id, 'pending', hostedRun ? { hostedRun } : {});
       // A detached optional follow-up stays independent when resuming the parent.
       if (hostedRun && node.detach && node.bestEffort && !requestedNodeIds) pending.delete(node.id);
@@ -189,7 +199,7 @@ export async function runRelease({
     const groups = new Map();
     for (const node of pending.values()) {
       if (sourceFailure || (!sourceVerified && !canBuildBeforeSourceValidation(node)) || hasFailedInput(node)) continue;
-      const run = resume?.hostedRuns?.[node.id];
+      const run = hostedRunFor(node.id);
       const local = !run && localNodeIds.has(node.id);
       // A placement run fails as a unit. Batch phases for one product so a failed
       // sibling cannot discard independently ready products' artifacts.

@@ -164,6 +164,7 @@ test('F4 resumes from the local status projection, reattaches to npm, and does n
     admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production',
       versions: { cli: '1.2.3' }, bumpPlan: { publish_cli: false, publish_cli_binaries: false } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
+    inspectHostedRun: async () => ({ status: 'completed', conclusion: 'success' }),
     reattach: async (run, group) => {
       const [node] = group;
       const saved = observed.surfaces.find(({ id }) => id === node.id);
@@ -222,6 +223,7 @@ test('F4 selected-node resume reattaches to npm and preserves the pending termin
     mode: 'local', platform: 'darwin', operationDir: operation.operationDir, resume,
     admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production', versions: { cli: '1.2.3' } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
+    inspectHostedRun: async () => ({ status: 'in_progress', conclusion: null }),
     reattach: async (run, group) => {
       assert.deepEqual(run, npmRun);
       assert.deepEqual(group.map(({ id }) => id), ['npm:publish']);
