@@ -32,6 +32,7 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
@@ -210,6 +211,7 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     }, [machineId, repairAccountId, repairReadyFor, repairServerId]);
     const byHome = choice && choice.machineId === machineId ? choice.home : enrolled;
     const changed = machineId !== null && byHome !== enrolled;
+    const accountMode = useAccountEncryptionMode({ enabled: machineId !== null && byHome });
     const billing = changed && byHome
         ? resolveManagedServerBilling({ offer, activeManagedServers: offer.kind === 'hosted' ? offer.activeManagedServers ?? 0 : 0 })
         : null;
@@ -386,7 +388,8 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     const token = offer.kind === 'unavailable' || machine === null || !byHome || !provider ? null : (
         <CorePluginUiPresentationScope>
             <HomeTokenInformation testID={`${testID}.token`} offer={offer} providerName={provider.name} purpose="server"
-                machineName={machine.name} canControlPower={canControlPower} />
+                machineName={machine.name} canControlPower={canControlPower}
+                sessionsEndToEndEncrypted={accountMode === 'e2ee'} />
         </CorePluginUiPresentationScope>
     );
     // A purchase this app cannot make shows no price: the notice says what the Home needs instead.

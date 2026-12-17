@@ -36,7 +36,7 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [adding, setAdding] = React.useState(false);
   const [token, setToken] = React.useState('');
-  const { read, retry, choose, save: saveToken, saving, saveFailed, offer } = useHostedWorkerSecretChoice({
+  const { read, retry, choose, save: saveToken, saving, saveFailed, offer, sessionsEndToEndEncrypted } = useHostedWorkerSecretChoice({
     lifetime, consent: HOME_DEPLOY_TOKEN_CONSENT, value: props.value, onChange: props.onChange,
   });
   const value = props.value;
@@ -96,7 +96,7 @@ export function DeploymentHostedCredentialField(props: Readonly<{
         {/* Read before Save: the Home must read this one token to deploy, so it is the stated exception to E2EE. */}
         <CorePluginUiPresentationScope>
           <HomeTokenInformation testID="project-deployments.platform.homeToken.information" offer={offer}
-            providerName={props.platform} purpose="deploy" />
+            providerName={props.platform} purpose="deploy" sessionsEndToEndEncrypted={sessionsEndToEndEncrypted} />
         </CorePluginUiPresentationScope>
         {saveFailed ? <SurfaceStateCard testID="project-deployments.platform.homeToken.saveFailed" size="line" kind="error"
           title={t('projects.deployments.platformLink.homeTokenSaveFailed')} diagnosticCode={saveFailed} /> : null}

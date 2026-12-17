@@ -102,7 +102,7 @@ export function useHostedWorkerSecretChoice(
   // answer; a failed read ends that wait and the owner still decides at Save. A reconnect reads the mode again, so the
   // last answer stands meanwhile and never takes the field away from someone typing.
   const refusedOnE2ee = !isHostedWorkerConsentAllowedOnE2eeAccount(props.consent);
-  const accountMode = usePluginSurfaceAccountEncryptionMode({ accountLifetime: refusedOnE2ee ? lifetime : null });
+  const accountMode = usePluginSurfaceAccountEncryptionMode({ accountLifetime: lifetime });
   const [answered, setAnswered] = React.useState<Readonly<{
     lifetime: ServerAccountScopeLifetime;
     mode: 'plain' | 'e2ee' | null;
@@ -188,5 +188,5 @@ export function useHostedWorkerSecretChoice(
     return true;
   };
 
-  return { read: shownRead, retry, choose, save, saving, saveFailed, offer, newTokenRefused };
+  return { read: shownRead, retry, choose, save, saving, saveFailed, offer, newTokenRefused, sessionsEndToEndEncrypted: answer?.mode === 'e2ee' };
 }

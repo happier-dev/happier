@@ -59,6 +59,8 @@ const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/m
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
 const { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
 const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 await import('@/sync/ops/actions/defaultActionExecutor');
@@ -133,13 +135,14 @@ afterEach(() => {
 
 let mounts = 0;
 async function mount(state: HomeState, provider: Readonly<{ name: string; canControlPower: boolean }> | null = null,
-  cloud = false, linkedRemoteHost = false, repairSupported = true) {
+  cloud = false, linkedRemoteHost = false, repairSupported = true, signedInMode: 'e2ee' | null = null) {
   // One Home per mount: the request log spans the file, so each test reads only its own Home's requests.
   const mountIndex = ++mounts;
   const serverUrl = cloud ? 'https://api.happier.dev' : `https://always-on-${state.toLowerCase()}-${mountIndex}.example`;
   const serverId = await homes.addHome({
     name: `Always-On ${state}`, serverUrl, accountId: 'alice',
     serverIdentityId: `srv_${mountIndex.toString(16).padStart(32, 'a')}`, currentAccount: true,
+    ...(signedInMode ? { accountEncryptionMode: signedInMode } : {}),
   });
   homes.answer(serverId, '/v1/account/plan', { body: plan(state, repairSupported) });
   homes.answer(serverId, REPAIR_STATUS_PATH, { body: state === 'proReadyRepair'
@@ -163,10 +166,14 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
     id: 'vps', accountId: 'alice', machine: machineRow,
   }) } });
   await publishMachineInventoryForTest(account.accountLifetime.scope, [machineRow]);
-  const screen = await renderScreen(
-    <MachineLookedAfterBySection serverId={serverId} machineId="vps" machineName="hetzner-vps" online provider={provider}
-      accountScope={account.accountLifetime.scope} />,
-  );
+  const section = <MachineLookedAfterBySection serverId={serverId} machineId="vps" machineName="hetzner-vps" online provider={provider}
+    accountScope={account.accountLifetime.scope} />;
+  const credentials = signedInMode ? await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId }) : null;
+  if (signedInMode && !credentials) throw new Error('The fixture Home has no signed-in Account');
+  // The Home fixture has already installed these credentials. Present the same
+  // AuthContext without starting an unrelated connection and credential refresh.
+  const screen = await renderScreen(credentials
+    ? <InjectedAuthProvider credentials={credentials}>{section}</InjectedAuthProvider> : section);
   const settle = <T,>(check: () => T) => waitForHomeGovernance(async () => { await act(async () => {}); return check(); });
   // "Who looks after it" (lab f-f5): the caretakers as choice rows, each saying what it does.
   const field = () => {
@@ -485,6 +492,17 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(token).toContain('How Fathom Cloud protects this Hetzner token');
     expect(token).toContain('start, reboot and checks for hetzner-vps');
     expect(token).toContain('Fathom Cloud can read it to act for you; it is not end-to-end encrypted');
+    // The Account's mode is not known here, so nothing is claimed about its sessions.
+    expect(token).not.toContain('stay end-to-end encrypted');
+  });
+
+  it('says the sessions stay end-to-end encrypted once the signed-in Account\'s Home says so', async () => {
+    const view = await mount('proWithRoom', { name: 'Hetzner', canControlPower: true }, false, false, true, 'e2ee');
+    await view.choose({ kind: 'home' });
+    await view.settle(() => {
+      expect(homes.requests.some(request => request.serverUrl === view.serverUrl && request.path === '/v1/account/encryption')).toBe(true);
+      expect(view.text('machine-detail.alwaysOn.token')).toContain('stay end-to-end encrypted');
+    });
   });
 
   it('a Machine with no provider stays watch-only and keeps no token', async () => {

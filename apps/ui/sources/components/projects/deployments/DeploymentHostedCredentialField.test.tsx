@@ -37,9 +37,9 @@ function entry(id: string, name: string, extra: Readonly<Record<string, unknown>
 }
 
 async function open(listed: () => readonly ReturnType<typeof entry>[],
-  intercept?: (path: string, init?: RequestInit) => Promise<Response | null>) {
+  intercept?: (path: string, init?: RequestInit) => Promise<Response | null>, mode: 'plain' | 'e2ee' = 'plain') {
   const consentedReads: string[] = [];
-  home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
+  home = await createSecretSettingsTestHarness({ mode, settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
     const intercepted = await intercept?.(path, init);
     if (intercepted) return intercepted;
     if (path !== CONSENTED || (init?.method && init.method !== 'GET')) return null;
@@ -102,6 +102,17 @@ it('retries first Cloud secret delegation after a specific Terms tick', async ()
   }
 });
 
+it('says the sessions stay end-to-end encrypted on an Account that is', async () => {
+  const view = await open(() => [], undefined, 'e2ee');
+  try {
+    await view.settle(() => expect(view.screen.getTextContent()).toContain('stay end-to-end encrypted'));
+    expect(view.screen.getTextContent()).toContain('can read it to deploy; it is not end-to-end encrypted');
+  } finally {
+    await view.screen.unmount();
+    view.context.dispose();
+  }
+});
+
 it('saves a new token readable by the Home only after saying so, and chooses it', async () => {
   const view = await open(() => home!.creations.map(created => entry(created.resourceId, created.displayName,
     { revision: 1, hostedWorkerConsents: [DEPLOY_CONSENT] })));
@@ -109,12 +120,13 @@ it('saves a new token readable by the Home only after saying so, and chooses it'
     const save = () => view.screen.root.findAll(node => node.props.testID === 'project-deployments.platform.homeToken.save'
       && typeof node.props.onPress === 'function')[0]!;
     await view.settle(() => expect(save()).toBeDefined());
-    // The disclosure is read before Save: this one token is the Home's to read, sessions stay end-to-end encrypted.
+    // The disclosure is read before Save: this one token is the Home's to read.
     const home_ = resolveHomeSentenceLabel(getServerProfileById(home!.scope.serverId), home!.scope.serverId);
     const text = view.screen.getTextContent();
     expect(text).toContain(`How ${home_} protects this Vercel token`);
     expect(text).toContain(`${home_} can read it to deploy; it is not end-to-end encrypted`);
-    expect(text).toContain('stay end-to-end encrypted');
+    // This Account is not end-to-end encrypted, so its sessions are not said to be.
+    expect(text).not.toContain('stay end-to-end encrypted');
     expect(save().props.disabled).toBe(true);
     const token = view.screen.findAllByType(FieldTextInput)[0]!;
     expect(token.props.secureTextEntry).toBe(true);

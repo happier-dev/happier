@@ -359,6 +359,8 @@ export function LookedAfterByChoiceRows(
 export type HomeTokenInformationProps = Readonly<{
   offer: AlwaysOnOffer;
   testID?: string;
+  /** Whether the Account the token is kept for is end-to-end encrypted. Unless it is known to be, nothing is claimed. */
+  sessionsEndToEndEncrypted?: boolean;
 } & (
   | ({
       /** The provider whose token the Home keeps ("Hetzner"). */
@@ -435,8 +437,7 @@ export function HomeTokenInformation(
                 ? t(`${T}.readable.statusNotice`, '{home} can read it to send only those messages; it is not end-to-end encrypted', { home })
                 : t(`${T}.readable.act`, '{home} can read it to act for you; it is not end-to-end encrypted', { home }),
           },
-          // A status-notice token is only accepted on an Account without end-to-end encryption: its sessions are not.
-          ...(props.purpose === 'statusNotice' ? [] : [{
+          ...(props.sessionsEndToEndEncrypted !== true ? [] : [{
             label: t(`${T}.sessions`, 'your sessions'),
             glyph: glyph('conversations'),
             value: t(`${T}.sessions.value`, 'stay end-to-end encrypted'),

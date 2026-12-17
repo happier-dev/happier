@@ -487,7 +487,7 @@ describe('Looked after by', () => {
   });
 
   it('a deploy token says what it deploys to and that the Home can read it', () => {
-    const view = mount(<HomeTokenInformation offer={SELF_HOSTED} providerName="Vercel" purpose="deploy" />);
+    const view = mount(<HomeTokenInformation offer={SELF_HOSTED} providerName="Vercel" purpose="deploy" sessionsEndToEndEncrypted />);
     const block = view.container.querySelector('[data-testid="home-token-information"]')!;
     expect(block.textContent).toContain('How home.fathom.dev protects this Vercel token');
     expect(block.textContent).toContain('deploys to Vercel, even when your devices are off');
@@ -501,6 +501,8 @@ describe('Looked after by', () => {
     const view = mount(<HomeTokenInformation offer={SELF_HOSTED} providerName="Vercel" purpose="oneOffMachine" machineName="docs-preview-box" />);
     const block = view.container.querySelector('[data-testid="home-token-information"]')!;
     expect(block.textContent).toContain('create, wake and stop docs-preview-box');
+    // Nothing said the Account is end-to-end encrypted, so the block does not claim it.
+    expect(block.textContent).not.toContain('stay end-to-end encrypted');
     expect(block.textContent).toContain('it is not end-to-end encrypted');
     expect(block.textContent).not.toContain('reboot');
     view.unmount();
