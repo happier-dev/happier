@@ -63,7 +63,9 @@ export async function runMcpServeCommand(
   const defaultSessionId = readFlagValue(options, '--session');
   const credentials = await deps.readStoredCredentials();
   if (!credentials) {
-    throw new Error('not_authenticated');
+    throw Object.assign(new Error('Run happier auth login for the selected Home and restart the MCP client.'), {
+      code: 'not_authenticated',
+    });
   }
   if (credentials.credentialProvenance === 'api_token') {
     // A PAT has no Account E2EE material and does not advertise daemon plugin

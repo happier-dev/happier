@@ -104,17 +104,23 @@ export async function handleMcpCliCommand(context: CommandContext): Promise<void
   try {
     await handleMcpCommand(args, undefined, context.explicitServerSelection);
   } catch (error) {
-    if (json) {
+    if (json || kind === 'mcp_serve') {
       const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
       const mapped = mapUnknownErrorToControlError(error);
-      await printJsonEnvelope(
-        {
-          ok: false,
-          kind,
-          error: { code: mapped.code, ...(mapped.message ? { message: mapped.message } : {}) },
-        },
-        { exitCode: mapped.unexpected ? 2 : 1 },
-      );
+      const failure = {
+        ok: false as const,
+        kind,
+        error: { code: mapped.code, ...(mapped.message ? { message: mapped.message } : {}) },
+      };
+      const exitCode = mapped.unexpected ? 2 : 1;
+      if (json) {
+        await printJsonEnvelope(failure, { exitCode });
+      } else {
+        // A stdio client owns stdout from launch, even when startup fails before initialize.
+        console.error(JSON.stringify({ v: 1, ...failure }));
+        const currentExitCode = typeof process.exitCode === 'number' ? process.exitCode : 0;
+        process.exitCode = Math.max(exitCode, currentExitCode);
+      }
       return;
     }
     console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
