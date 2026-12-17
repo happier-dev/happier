@@ -15,7 +15,7 @@ import type { TranscriptRowShellItem } from './transcriptRowShellSignature';
  * crossover does not step. See `pendingQueueContentClipping`.
  */
 const ONE_SHORT_PENDING_MESSAGE_NATIVE_PX = 62;
-/** The same row on web, which paints the copy/send action row unconditionally. */
+/** The action band painted for a reorderable native queue and on web. */
 const PENDING_MESSAGE_ACTION_ROW_PX = 22;
 /** `transcriptPendingQueueMaxHeightPx` account default: the compact BACKLOG strip. */
 const PENDING_QUEUE_BACKLOG_STRIP_PX = 80;
@@ -82,7 +82,7 @@ describe('pending-queue estimate is chrome-aware', () => {
     });
 
     it('never exceeds the block header plus its own scroll cap, however long the queue is', () => {
-        const bounded = PENDING_QUEUE_HEADER_PX + PENDING_QUEUE_CAP_PX;
+        const bounded = PENDING_QUEUE_HEADER_PX + PENDING_QUEUE_CAP_PX + PENDING_MESSAGE_ACTION_ROW_PX;
 
         expect(estimatePendingQueue([
             pendingMessage({ id: 'p1', text: 'a'.repeat(300) }),
