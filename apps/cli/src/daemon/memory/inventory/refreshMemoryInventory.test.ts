@@ -3,7 +3,6 @@ import v8 from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import * as accountScopedCipher from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createPlainSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1,
   SessionOwnerMetadataV1Schema, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
@@ -114,10 +113,8 @@ describe('refreshMemoryInventoryOnce', () => {
     });
     const session = row('local', { encryptionMode: 'e2ee', metadataLayoutVersion: 1, ownerMetadata: envelope('here') });
     const read = createMemorySessionLocalityReader({ credentials, machineId: 'here' });
-    // Measure the Account crypto boundary used by layout-one envelopes rather
-    // than the CLI's legacy cipher facade. This spy calls through, preserving
-    // real authentication and schema parsing.
-    const opens = vi.spyOn(accountScopedCipher, 'openAccountScopedBlobCiphertext');
+    // Count authenticated opens of the v1 ciphertext at the crypto primitive.
+    const opens = vi.spyOn(nacl.secretbox, 'open');
     try {
       expect(read.isOnMachine(session, 'e2ee')).toBe(true);
       expect(read.isOnMachine({ ...session, updatedAt: 200, ownerMetadata: { ...session.ownerMetadata! } }, 'e2ee')).toBe(true);
@@ -167,7 +164,7 @@ describe('refreshMemoryInventoryOnce', () => {
     expect(local).toBe(1_000);
     expect(retainedBytes).toBeLessThan(1_000_000);
     // Unchanged rows still reuse the remembered decision.
-    const opens = vi.spyOn(accountScopedCipher, 'openAccountScopedBlobCiphertext');
+    const opens = vi.spyOn(nacl.secretbox, 'open');
     try {
       expect(sessions.filter(session => read.isOnMachine(session, 'e2ee')).length).toBe(1_000);
       expect(opens).toHaveBeenCalledTimes(0);

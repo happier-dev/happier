@@ -7,7 +7,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
 const credentials: Credentials = {
   token: 'token-1',
-  encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+  encryption: null,
 };
 
 function createPlainSession(sessionId: string, seq = 1) {
@@ -89,10 +89,12 @@ describe('resolveReplaySeedDraft auth propagation', () => {
 
   it('propagates fork-chain session fetch auth failures', async () => {
     const sessionId = 'sess-auth-fetch';
+    let sessionReads = 0;
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       if (respondAccountEncryptionCurrentness(url, res)) return;
       if (req.method === 'GET' && url.pathname === `/v2/sessions/${sessionId}`) {
+        sessionReads++;
         res.statusCode = 401;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({}));
@@ -123,10 +125,12 @@ describe('resolveReplaySeedDraft auth propagation', () => {
       response: { status: 401 },
       code: 'not_authenticated',
     });
+    expect(sessionReads).toBe(1);
   });
 
   it('propagates fork-chain transcript fetch auth failures', async () => {
     const sessionId = 'sess-auth-transcript';
+    let transcriptReads = 0;
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       if (respondAccountEncryptionCurrentness(url, res)) return;
@@ -137,6 +141,7 @@ describe('resolveReplaySeedDraft auth propagation', () => {
         return;
       }
       if (req.method === 'GET' && url.pathname === `/v1/sessions/${sessionId}/messages`) {
+        transcriptReads++;
         res.statusCode = 403;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({}));
@@ -167,6 +172,7 @@ describe('resolveReplaySeedDraft auth propagation', () => {
       response: { status: 403 },
       code: 'not_authenticated',
     });
+    expect(transcriptReads).toBe(1);
   });
 
   it('propagates voice replay transcript auth failures', async () => {

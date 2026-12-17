@@ -90,13 +90,29 @@ function createBuiltInForkResolution(): ForkBackendResolution {
   };
 }
 
-async function withReplayHome<T>(machineId: string, run: () => Promise<T>): Promise<T> {
+async function withReplayHome<T>(
+  machineId: string,
+  run: () => Promise<T>,
+  selectedMessage?: Readonly<{ sessionId: string; seq: number }>,
+): Promise<T> {
   const server = createServer((request, response) => {
     let body: object;
     if (request.method === 'GET' && request.url === `/v1/access-keys/child-session/${machineId}`) {
       body = { accessKey: 'fixture-key' };
     } else if (request.method === 'POST' && request.url === '/v2/sessions/lookup-by-tags') {
       body = { sessions: [] };
+    } else if (request.method === 'GET' && selectedMessage) {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname !== `/v1/sessions/${selectedMessage.sessionId}/messages`
+        || url.searchParams.get('beforeSeq') !== String(selectedMessage.seq + 1)
+        || url.searchParams.get('limit') !== '1') {
+        response.writeHead(404).end();
+        return;
+      }
+      body = { messages: [{
+        id: 'selected-agent-row', seq: selectedMessage.seq, createdAt: 2,
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Completed turn' } } },
+      }] };
     } else {
       response.writeHead(404).end();
       return;
@@ -198,7 +214,7 @@ describe('createReplayForkSession', () => {
           ok: false, errorCode: 'agent_session_fork_unavailable', effectAttempted: false,
         });
       },
-    ));
+    ), { sessionId: parentSessionId, seq: request.forkPoint.upToSeqInclusive });
     expect(spawnSession).not.toHaveBeenCalled();
     expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
   });

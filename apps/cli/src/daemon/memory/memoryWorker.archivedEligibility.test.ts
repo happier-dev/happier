@@ -449,6 +449,12 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
       return { sessions: [sessionRow('stale_archived')], nextCursor: null, hasNext: false };
     });
     const worker = await startWorker({});
+    // Start the retained-row test after the initial inventory has published.
+    await vi.waitFor(() => {
+      expect(worker.getWorkerStatus()).toMatchObject({
+        state: 'idle', currentPhase: null, lastInventoryAtMs: expect.any(Number),
+      });
+    });
     const tier1DbPath = worker.getTier1DbPath()!;
     await seedIndexedSession(tier1DbPath, 'stale_archived');
 
@@ -459,9 +465,8 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
     expect(worker.getSettings().includeArchivedSessions).toBe(true);
     expect(await searchIndexedSessionIds(tier1DbPath)).toContain('stale_archived');
 
-    // Settle the initial policy demand while the boundary is still failing.
-    await vi.advanceTimersByTimeAsync(6_000);
     const archivedReads = calls.filter(call => call.archivedOnly).length;
+    expect(archivedReads).toBeGreaterThan(0);
     archivedListingFails = false;
     await vi.advanceTimersByTimeAsync(6_000);
 
@@ -473,6 +478,7 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
 
     await worker.reloadSettings();
 
+    expect(calls.filter(call => call.archivedOnly).length).toBeGreaterThan(archivedReads);
     expect(worker.getSettings().includeArchivedSessions).toBe(false);
     expect(await searchIndexedSessionIds(tier1DbPath)).not.toContain('stale_archived');
     worker.stop();
