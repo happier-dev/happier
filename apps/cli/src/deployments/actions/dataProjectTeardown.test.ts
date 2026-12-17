@@ -273,7 +273,7 @@ describe('provider data teardown provenance enforcement (release blocker)', () =
         const provider = await createPluginTestkit({ manifest: neon.manifest, module: neon, services: {
             http: createPluginHttpFixture({ async request(req) {
                 const url = new URL(req.url);
-                requests.push({ method: req.method, path: url.pathname });
+                requests.push({ method: req.method ?? 'GET', path: url.pathname });
                 if (req.method === 'DELETE' && url.pathname === '/api/v2/projects/proj-existing') {
                     throw new Error('MUST NEVER DELETE LINKED NEON PROJECT');
                 }
@@ -416,7 +416,7 @@ describe('provider data teardown provenance enforcement (release blocker)', () =
         const provider = await createPluginTestkit({ manifest: neon.manifest, module: neon, services: {
             http: createPluginHttpFixture({ async request(req) {
                 const url = new URL(req.url);
-                requests.push({ method: req.method, path: url.pathname });
+                requests.push({ method: req.method ?? 'GET', path: url.pathname });
                 if (req.method === 'DELETE' && url.pathname === '/api/v2/projects/proj-created') {
                     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ project: { id: 'proj-created' } })) };
                 }
@@ -532,7 +532,7 @@ describe('provider data teardown provenance enforcement (release blocker)', () =
         const provider = await createPluginTestkit({ manifest: supabase.manifest, module: supabase, services: {
             http: createPluginHttpFixture({ async request(req) {
                 const url = new URL(req.url);
-                requests.push({ method: req.method, path: url.pathname });
+                requests.push({ method: req.method ?? 'GET', path: url.pathname });
                 if (req.method === 'DELETE' && url.pathname === '/v1/projects/proj-existing') {
                     throw new Error('MUST NEVER DELETE LINKED SUPABASE PROJECT');
                 }
