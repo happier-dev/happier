@@ -43,6 +43,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1, type RequesterLaunchCatalogRevisions } from "@/settings/secrets/savedSecretOperationContext";
 import { createRequesterApprovalProfilePublication } from '@/settings/profiles/hydrateProfileCatalog';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
+import { subscribeProtectedSessionLiveSettings, type ProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -422,6 +423,7 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   readHomeSessionDefaults?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['readHomeSessionDefaults'];
   subscribeConnectedAccounts: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeConnectedAccounts'];
   subscribeEncryptionCurrentness?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeWitness'];
+  subscribeLiveSessionSettings?(listener: (settings: ProtectedSessionLiveSettings | null) => void): () => void;
   hasCurrentConnectedAccountChangesObserver: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['hasCurrentConnectedAccountChangesObserver'];
   subscribeSessionFollowSources: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeSessionFollowSources'];
   /** Admitted custody, local Home and encryption identity; never a Machine re-admission. */
@@ -637,7 +639,7 @@ async function prepareRequesterSessionBootstrapForAccount(
     const settingsPublication: ReturnType<typeof createRequesterAccountSettingsPublication> = settingsWithheld
       // A newer version is just as unreadable here, so only the Account and Home identity can change.
       ? { ensureCurrent: isWithheldCurrent, refresh: async (_minSettingsVersion, signal) => await isWithheldCurrent(signal),
-        subscribe: () => () => undefined, dispose: () => undefined }
+        subscribe: () => () => undefined, subscribeConvergence: () => () => undefined, dispose: () => undefined }
       : createRequesterAccountSettingsPublication({ observation: accountObservation, currentness, operationContext: savedSecretOperationContext });
     const approvalProfilePublication = createRequesterApprovalProfilePublication({ observation: accountObservation,
       operationContext: savedSecretOperationContext, signal: lifetime.signal });
@@ -719,6 +721,10 @@ async function prepareRequesterSessionBootstrapForAccount(
       readHomeSessionDefaults: accountObservation.readHomeSessionDefaults,
         subscribeConnectedAccounts: accountObservation.subscribeConnectedAccounts,
       subscribeEncryptionCurrentness: accountObservation.subscribeWitness,
+      ...(!settingsWithheld ? {
+        subscribeLiveSessionSettings: (listener: (settings: ProtectedSessionLiveSettings | null) => void) =>
+          subscribeProtectedSessionLiveSettings(settingsPublication, savedSecretOperationContext.readSnapshot, listener),
+      } : {}),
       hasCurrentConnectedAccountChangesObserver: accountObservation.hasCurrentConnectedAccountChangesObserver,
       subscribeSessionFollowSources: accountObservation.subscribeSessionFollowSources,
       refreshAccountSettings: settingsPublication.refresh,

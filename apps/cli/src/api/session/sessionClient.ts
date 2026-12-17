@@ -3,7 +3,7 @@ import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sess
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import type { ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { materializeDiscussionInputAttachments, DiscussionAttachmentPreparationError,
@@ -563,6 +563,7 @@ export type ApiSessionClientOptions = Readonly<{
     /** Account already admitted for this Session client’s exact credential and Home. */
     authenticatedAccountId?: string;
     initialProtectedSessionSettings?: ProtectedSessionLiveSettings;
+    observeProtectedSessionSettings?: ObserveProtectedSessionLiveSettings;
     readProtectedSessionSettings?: (minimumVersion: number | null, signal: AbortSignal) => Promise<ProtectedSessionLiveSettings | null>;
     protectedLaunchPlacement?: SessionHostRequesterSettings['launchPlacement'] | null;
     actionsSettingsProvider?: import('@/settings/actionsSettingsProvider').RuntimeActionSettingsProvider;
@@ -706,9 +707,12 @@ export class ApiSessionClient extends EventEmitter {
     private isLocalRpcMethodAvailable: ((method: string) => boolean) | null = null;
     private pendingWakeSeq = 0;
     private accountSettingsSyncBarrier: Promise<boolean> | null = null;
+    private pendingClaimUsedSettingsBarrier = false;
     private readonly protectedSettingsAccountId: string | undefined;
     private readonly readProtectedSessionSettings: ApiSessionClientOptions['readProtectedSessionSettings'];
     private protectedSessionSettings: ProtectedSessionLiveSettings | null;
+    private protectedSettingsCarrier: 'legacy' | 'observed' | 'withdrawn' = 'legacy';
+    private releaseProtectedSessionSettings?: () => void;
     private protectedSettingsRefusal?: SessionInputDispatchAdmissionError;
     private protectedSettingsRefreshAbort: AbortController | null = null;
     /** One Home read that confirms disk-started Settings for current-authority readers. */
@@ -2186,8 +2190,15 @@ export class ApiSessionClient extends EventEmitter {
             getPendingClaimForegroundState: () => this.materializationRuntime.getPendingClaimForegroundState(
                 this.agentState?.capabilities?.inFlightSteerAvailable === true,
             ),
-            resolvePendingClaimDeliveryTiming: (requested) =>
-                this.accountSettingsSyncBarrier !== null ? 'after_runtime_idle' : requested,
+            resolvePendingClaimDeliveryTiming: (requested) => {
+                if (this.protectedSettingsCarrier === 'observed' && !this.getProtectedSessionSettings()) {
+                    this.pendingClaimUsedSettingsBarrier = true;
+                    return 'after_runtime_idle';
+                }
+                if (this.accountSettingsSyncBarrier === null) return requested;
+                if (requested !== 'after_runtime_idle') this.pendingClaimUsedSettingsBarrier = true;
+                return 'after_runtime_idle';
+            },
             getPendingQueueState: () => this.materializationRuntime.getPendingQueueState(),
             applyPendingQueueState: (state) => this.materializationRuntime.applyPendingQueueState(state),
             onPendingQueueStateChanged: () => {
@@ -2349,6 +2360,9 @@ export class ApiSessionClient extends EventEmitter {
         this.holdAccountEncryptionCurrentness(userSocket, options.transport.serverUrl);
         this.sessionConnectionSupervisor = sessionConnectionSupervisor;
         this.readServerFeaturesSnapshot = options.getServerFeaturesSnapshot ?? getServerFeaturesSnapshot;
+        this.releaseProtectedSessionSettings = options.observeProtectedSessionSettings?.(settings => {
+            this.receiveProtectedSessionSettings(settings);
+        });
         void this.sessionConnectionSupervisor.start();
         // A recovered request has no in-process Action continuation. Retire it
         // during owner startup, even if the user never invokes another Action.
@@ -2466,6 +2480,11 @@ export class ApiSessionClient extends EventEmitter {
             : null;
         if (this.readProtectedSessionSettings) {
             if (isSettingsEnvelope && bodyRecord?.id !== this.protectedSettingsAccountId) return;
+            if (this.protectedSettingsCarrier === 'observed') {
+                if (settingsVersion === null) this.protectedSessionSettings = null;
+                else this.accountSettingsHighestObservedVersion = Math.max(this.accountSettingsHighestObservedVersion, settingsVersion);
+                return;
+            }
             void this.refreshProtectedSessionSettings(settingsVersion,
                 () => socket === this.userSocket && socket.connected === true);
             return;
@@ -2555,19 +2574,49 @@ export class ApiSessionClient extends EventEmitter {
                 || this.accountSettingsSyncBarrier !== current
             ) return;
             this.accountSettingsSyncBarrier = null;
-            this.wakePendingMaterialization();
+            if (this.pendingClaimUsedSettingsBarrier) {
+                this.pendingClaimUsedSettingsBarrier = false;
+                this.wakePendingMaterialization();
+            }
         });
     }
 
     /** Undefined for ordinary clients, null while protected settings cannot be used. */
     getProtectedSessionSettings(): ProtectedSessionLiveSettings | null | undefined {
         if (!this.readProtectedSessionSettings) return undefined;
+        if (this.protectedSettingsCarrier === 'observed') {
+            const settings = this.protectedSessionSettings;
+            return settings && settings.settingsVersion >= this.accountSettingsHighestObservedVersion ? settings : null;
+        }
         return this.accountSettingsSyncBarrier === null ? this.protectedSessionSettings : null;
+    }
+
+    private receiveProtectedSessionSettings(settings: ProtectedSessionLiveSettings | null | undefined): void {
+        if (this.closed || settings === undefined && this.protectedSettingsCarrier !== 'observed') return;
+        this.protectedSettingsCarrier = settings === undefined ? 'withdrawn' : 'observed';
+        this.protectedSettingsRefreshAbort?.abort();
+        this.accountSettingsSyncBarrier = null;
+        if (!settings) {
+            this.protectedSessionSettings = null;
+            this.protectedSettingsRefusal = SessionInputDispatchAdmissionError.requesterSettingsUnavailable();
+            return;
+        }
+        if (settings.settingsVersion < this.accountSettingsHighestObservedVersion) return;
+        this.protectedSettingsRefusal = undefined;
+        const previousTiming = this.protectedSessionSettings?.sessionPendingQueueDeliveryTiming;
+        this.protectedSessionSettings = settings;
+        this.accountSettingsHighestObservedVersion = settings.settingsVersion;
+        const usedBarrier = this.pendingClaimUsedSettingsBarrier;
+        this.pendingClaimUsedSettingsBarrier = false;
+        if (settings.sessionPendingQueueDeliveryTiming !== 'after_runtime_idle' &&
+            (usedBarrier || previousTiming !== settings.sessionPendingQueueDeliveryTiming)) {
+            this.wakePendingMaterialization();
+        }
     }
 
     private async refreshProtectedSessionSettings(minimumVersion: number | null, sourceIsCurrent?: () => boolean): Promise<void> {
         const read = this.readProtectedSessionSettings;
-        if (!read || this.closed) return;
+        if (!read || this.closed || this.protectedSettingsCarrier === 'observed') return;
         const acceptedVersion = this.protectedSessionSettings?.settingsVersion ?? -1;
         const version = Math.max(acceptedVersion, this.accountSettingsHighestObservedVersion, minimumVersion ?? -1);
         if (minimumVersion !== null && (minimumVersion < version
@@ -2575,7 +2624,8 @@ export class ApiSessionClient extends EventEmitter {
         this.accountSettingsHighestObservedVersion = version;
         const epoch = this.sessionConnectionEpoch;
         this.protectedSettingsRefreshAbort?.abort();
-        this.protectedSettingsRefusal = undefined;
+        // A failed fallback read cannot replace the carrier's established withdrawal.
+        if (this.protectedSettingsCarrier !== 'withdrawn') this.protectedSettingsRefusal = undefined;
         const attempt = new AbortController();
         this.protectedSettingsRefreshAbort = attempt;
         const signal = AbortSignal.any([attempt.signal, this.socketAckAbortController.signal]);
@@ -2588,6 +2638,8 @@ export class ApiSessionClient extends EventEmitter {
                 logger.warnLocalFile('[accountSettings] Protected Session Settings projection is unavailable or below its observed version');
                 return false;
             }
+            this.protectedSettingsCarrier = 'legacy';
+            this.protectedSettingsRefusal = undefined;
             this.protectedSessionSettings = settings;
             this.accountSettingsHighestObservedVersion = settings.settingsVersion;
             return true;
@@ -2603,6 +2655,7 @@ export class ApiSessionClient extends EventEmitter {
         this.accountSettingsSyncBarrier = current;
         if (await current && isCurrent() && this.accountSettingsSyncBarrier === current) {
             this.accountSettingsSyncBarrier = null;
+            this.pendingClaimUsedSettingsBarrier = false;
             this.wakePendingMaterialization();
         }
     }
@@ -2703,6 +2756,7 @@ export class ApiSessionClient extends EventEmitter {
         }
         if (!sourceIsCurrent() || this.accountSettingsSyncBarrier !== current) return;
         this.accountSettingsSyncBarrier = null;
+        this.pendingClaimUsedSettingsBarrier = false;
         this.accountSettingsHighestObservedVersion = Math.max(
             this.accountSettingsHighestObservedVersion,
             getActiveAccountSettingsSnapshot()?.settingsVersion ?? -1,
@@ -5705,6 +5759,8 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async close() {
+        this.releaseProtectedSessionSettings?.();
+        this.releaseProtectedSessionSettings = undefined;
         this.usageLimitRecoveryRuntime.dispose();
         this.nativeUsageLimitReadiness = null;
         // Withdraw native controls before asynchronous disposal so startup

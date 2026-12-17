@@ -98,6 +98,7 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
               if (scope) {
                 scope.protectedRequesterLaunch = {
                   projection: settings,
+                  observeLiveSettings: accountCurrentness.observeRequesterSettings(childCredentials),
                   ...(accountSettingsContext ? { initialLiveSettings: projectProtectedSessionLiveSettings({
                     ...accountSettingsContext,
                     settings: {

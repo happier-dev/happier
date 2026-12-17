@@ -665,8 +665,6 @@ export function createSessionClientInteractionApi(
         didMaterialize: boolean;
         result: MaterializeNextPendingResult;
     }> => {
-        const deliveryTiming = target ? opts.deliveryTiming
-            : deps.resolvePendingClaimDeliveryTiming?.(opts.deliveryTiming) ?? opts.deliveryTiming;
         const contractResult = deps.getSessionSyncPendingInputServerContractResult();
         const socket = deps.getSocket();
         const hasCurrentContractAuthority = (): boolean => (
@@ -744,6 +742,8 @@ export function createSessionClientInteractionApi(
                 return { didMaterialize: false, result: { type: 'retryable_transport' } };
             }
         }
+        const deliveryTiming = target ? opts.deliveryTiming
+            : deps.resolvePendingClaimDeliveryTiming?.(opts.deliveryTiming) ?? opts.deliveryTiming;
         let materializeResult: PendingQueueMaterializeNextResult;
         let targetAuthorAccountId: string | null = null;
         let claimCustodyLocalIds: readonly string[] = [];

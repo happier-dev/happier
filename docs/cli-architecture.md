@@ -9713,6 +9713,17 @@ The metadata authorities are:
   Session user-input admission, Account settings) fail with
   `session_owner_authority_required` before any effect.
 
+In 0.3 development source, the daemon can lend a protected Session its
+requester's Pending delivery, ready preview and autonomous check-in preferences
+over the peer-verified account-currentness stream. The stream binds the same
+Home, Account, Session and bearer admitted at launch. The requester's Settings
+publication advances the settled revision on unrelated saves without waking
+Pending. A claim held by the Settings barrier can wake once the policy allows
+delivery. Withdrawal clears the projected preferences immediately. Hosts
+without the stream use the typed admitted-facts RPC. If the daemon that adopts
+a Session lacks its requester admission, the preferences stay unavailable
+until the Session relaunches with that admission.
+
 In 0.3 development source, a current-publisher metadata precondition requires
 the existing registration's `publisherGeneration`. Ordinary heartbeats advance
 reachability without replacing that registration; publisher replacement or a

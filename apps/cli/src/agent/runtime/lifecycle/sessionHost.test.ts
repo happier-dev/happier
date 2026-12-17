@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { rm } from 'node:fs/promises';
+import axios from 'axios';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -33,7 +34,7 @@ import { bindHostedSessionStop, registerRunnerTerminationHandlers } from './runn
 import { startSessionHost, type SessionHost } from './sessionHost';
 import { createSessionHostAccountCurrentness } from './sessionHostAccountCurrentness';
 import { createSessionHostHomeFeatures, readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
-import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readAccountSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { Expo } from 'expo-server-sdk';
@@ -47,6 +48,10 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { writeCredentialsTokenOnly } from '@/persistence';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { subscribeProtectedSessionLiveSettings, type ProtectedSessionLiveSettings } from './sessionHostRequesterSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
@@ -558,6 +563,74 @@ describe('session host', () => {
       const closed = once(home, 'close');
       home.close();
       await closed;
+    }
+  });
+
+  it('carries real requester Settings convergence over the admitted local peer and withdraws on EOF', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const hostAccount = createSessionHostAccountCurrentness();
+    const accountId = 'protected-settings-requester';
+    const serverId = configuration.activeServerId;
+    const sessionId = 'protected-settings-session';
+    const origin = channel.serverUrl;
+    const ownerToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+    const credentials = { token: ownerToken, encryption: null };
+    const child = { token: 'exact-protected-bearer', encryption: null, requesterSessionCredentialScope: {
+      serverId, serverHttpBaseUrl: origin,
+      requesterSession: { sessionId, attribution: { accountId, serverId, machineId: 'machine', installationId: 'installation' } },
+    } };
+    const witness = { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null } as const;
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname.endsWith('/currentness')) return { status: 200, data: witness };
+      throw new Error('Unexpected extra Home request');
+    });
+    const observation = acquireRequesterAccountEncryptionCurrentness({ accountId, token: ownerToken, serverBaseUrl: origin });
+    let publication: ReturnType<typeof createRequesterAccountSettingsPublication> | undefined;
+    let connection: ReturnType<typeof publishLocalSessionHostAccountCurrentness> | undefined;
+    try {
+      const currentness = await observation.read();
+      await channel.settleTransport();
+      const rawSettings = { sessionPendingQueueDeliveryTiming: 'after_runtime_idle', analyticsOptOut: false };
+      const context = runWithServerHttpBaseUrl(origin, () => createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl: origin, isCurrent: async () => observation.isCurrent(currentness),
+        snapshot: { source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
+      }));
+      const owner = publication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: context });
+      await startHost(async () => {}, process.pid, undefined, (scope, signal) => hostAccount.hold(scope, signal));
+      connection = publishLocalSessionHostAccountCurrentness({ hostPid: process.pid,
+        scope: { accountId, serverId, requester: { sessionId, bearerDigest: createHash('sha256').update(child.token).digest('hex') } },
+        subscribe: observation.subscribeWitness,
+        subscribeRequesterSettings: listener => subscribeProtectedSessionLiveSettings(owner, context.readSnapshot, settings => listener({ settings })),
+      });
+      await expect(connection.admitted).resolves.toBe(true);
+      await runWithServerHttpBaseUrl(origin, async () => {
+        expect(hostAccount.observeRequesterSettings({ ...child, token: 'other-bearer' })).toBeUndefined();
+        expect(hostAccount.observeRequesterSettings({ ...child, requesterSessionCredentialScope: {
+          ...child.requesterSessionCredentialScope, requesterSession: { ...child.requesterSessionCredentialScope.requesterSession,
+            attribution: { ...child.requesterSessionCredentialScope.requesterSession.attribution, accountId: 'other-requester' } },
+        } })).toBeUndefined();
+        let received: ProtectedSessionLiveSettings | null | undefined;
+        const release = hostAccount.observeRequesterSettings(child)?.(settings => { received = settings; });
+        expect(release).toBeTypeOf('function');
+        try {
+          await expect.poll(() => received).toMatchObject({ settingsVersion: 1, sessionPendingQueueDeliveryTiming: 'after_runtime_idle' });
+          await channel.pushSettings(accountId, { ...rawSettings, analyticsOptOut: true }, 2);
+          await expect.poll(() => received).toMatchObject({ settingsVersion: 2, sessionPendingQueueDeliveryTiming: 'after_runtime_idle' });
+          await channel.pushSettings(accountId, { ...rawSettings, sessionPendingQueueDeliveryTiming: 'after_foreground_ready' }, 3);
+          await expect.poll(() => received).toMatchObject({ settingsVersion: 3, sessionPendingQueueDeliveryTiming: 'after_foreground_ready' });
+          await channel.disconnect();
+          await expect.poll(() => received).toBeNull();
+          connection?.release();
+          await expect.poll(() => received).toBeUndefined();
+        } finally { release?.(); }
+      });
+    } finally {
+      connection?.release();
+      publication?.dispose();
+      await observation.dispose();
+      await channel.close();
+      http.mockRestore();
     }
   });
 

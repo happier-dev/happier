@@ -16,6 +16,10 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
 }>) {
   const context = input.operationContext;
   const subscriptions = new Set<() => void>();
+  const convergence = new Set<(version: number | null) => void>();
+  const publishConvergence = (version: number | null) => {
+    for (const listener of convergence) listener(version);
+  };
   const retirement = new AbortController();
   let publication = new AbortController();
   let highestVersion = context.readSnapshot()?.settingsVersion ?? 0;
@@ -25,7 +29,7 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
   const invalidate = () => { publication.abort(); publication = new AbortController(); ready = false; pending = null; };
   const observe = (event: RequesterAccountSettingsObservation, reobserve = false) => {
     if (retirement.signal.aborted) return;
-    if (event.kind === 'disconnected') { needsFreshSettingsWitness = true; invalidate(); return; }
+    if (event.kind === 'disconnected') { needsFreshSettingsWitness = true; invalidate(); publishConvergence(null); return; }
     const update = event.kind === 'settings' ? AccountSettingsV2GetResponseSchema.safeParse(event.update) : null;
     highestVersion = Math.max(highestVersion, context.readSnapshot()?.settingsVersion ?? 0);
     const version = normalizeAccountSettingsVersionHint(update?.success ? update.data.version
@@ -33,10 +37,10 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
     if (version !== null) {
       if (version < highestVersion || !reobserve && ready && version === highestVersion) return;
       highestVersion = version;
-    } else if (event.kind !== 'reconnected') { needsFreshSettingsWitness = true; invalidate(); return; }
+    } else if (event.kind !== 'reconnected') { needsFreshSettingsWitness = true; invalidate(); publishConvergence(null); return; }
     if (event.kind === 'reconnected') needsFreshSettingsWitness = true;
     invalidate();
-    if (update && !update.success) return;
+    if (update && !update.success) { publishConvergence(null); return; }
     const captured = publication;
     const current = () => !retirement.signal.aborted && !captured.signal.aborted && publication === captured;
     pending = (async () => {
@@ -60,8 +64,12 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
       highestVersion = next.settingsVersion;
       needsFreshSettingsWitness = false;
       ready = true;
+      publishConvergence(input.observation.isCurrent(input.currentness) ? highestVersion : null);
       return true;
-    })().catch(error => ({ error }));
+    })().catch(error => ({ error })).then(result => {
+      if (current() && result !== true) publishConvergence(null);
+      return result;
+    });
   };
   const unsubscribe = input.observation.subscribeAccountSettings(observe);
   const ensureCurrent = async (signal?: AbortSignal): Promise<boolean> => {
@@ -103,6 +111,23 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
       subscriptions.add(release);
       return release;
     },
-    dispose() { retirement.abort(); invalidate(); unsubscribe(); for (const release of subscriptions) release(); },
+    subscribeConvergence(listener: (version: number | null) => void) {
+      if (retirement.signal.aborted) { listener(null); return () => undefined; }
+      convergence.add(listener);
+      const snapshot = context.readSnapshot();
+      listener(ready && snapshot?.source === 'network' && input.observation.isCurrent(input.currentness)
+        ? snapshot.settingsVersion : null);
+      const releaseWitness = input.observation.subscribeWitness(() => {
+        if (!input.observation.isCurrent(input.currentness)) listener(null);
+      });
+      const release = () => { subscriptions.delete(release); convergence.delete(listener); releaseWitness(); };
+      subscriptions.add(release);
+      return release;
+    },
+    dispose() {
+      retirement.abort(); invalidate(); unsubscribe(); publishConvergence(null);
+      for (const release of subscriptions) release();
+      convergence.clear();
+    },
   });
 }

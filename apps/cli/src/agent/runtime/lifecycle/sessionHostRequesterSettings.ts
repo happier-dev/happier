@@ -7,6 +7,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { AccountSettingsStaleError } from '@/settings/accountSettings/accountSettingsRefreshError';
+import type { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 
 const revision = z.number().check(z.int(), z.nonnegative());
 const id = z.string().check(z.minLength(1));
@@ -19,6 +20,11 @@ export const ProtectedSessionLiveSettingsSchema = lazyZodSchema(() => z.strictOb
 }));
 
 export type ProtectedSessionLiveSettings = z.infer<typeof ProtectedSessionLiveSettingsSchema>;
+
+/** Null withdraws Settings while the daemon observes the Account. Undefined retires the carrier. */
+export type ObserveProtectedSessionLiveSettings = (
+  listener: (settings: ProtectedSessionLiveSettings | null | undefined) => void,
+) => () => void;
 
 export const ProtectedSessionRunSettingsSchema = lazyZodSchema(() => {
   const fields = ACCOUNT_SETTING_ARTIFACTS.shape;
@@ -57,6 +63,27 @@ export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
     ...(!snapshot.settingsWithheld && snapshot.settings.coordinationAutonomousCheckIn
       ? { coordinationAutonomousCheckIn: snapshot.settings.coordinationAutonomousCheckIn } : {}),
   };
+}
+
+/** Forward each settled revision. Only a change to the consumed keys reopens the policy projection. */
+export function subscribeProtectedSessionLiveSettings(
+  publication: Pick<ReturnType<typeof createRequesterAccountSettingsPublication>, 'subscribe' | 'subscribeConvergence'>,
+  readSnapshot: () => ActiveAccountSettingsSnapshot | null,
+  listener: (settings: ProtectedSessionLiveSettings | null) => void,
+): () => void {
+  let projection: ProtectedSessionLiveSettings | null = null;
+  const readProjection = () => {
+    const snapshot = readSnapshot();
+    projection = snapshot?.source === 'network' ? projectProtectedSessionLiveSettings(snapshot) : null;
+  };
+  readProjection();
+  const releaseKeys = publication.subscribe(readProjection, {
+    settings: ['sessionPendingQueueDeliveryTiming', 'notificationsSettingsV1', 'coordinationAutonomousCheckIn'],
+  });
+  const releaseConvergence = publication.subscribeConvergence(version => {
+    listener(version !== null && projection ? { ...projection, settingsVersion: version } : null);
+  });
+  return () => { releaseKeys(); releaseConvergence(); };
 }
 
 export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {

@@ -2272,6 +2272,7 @@ export async function executeSpawnSessionRequest(
                     versionFloor: Math.max(admittedRequesterSettings?.settingsVersion ?? 0, options.accountSettingsVersionHint ?? 0),
                 }
                 : undefined;
+            const subscribeLiveSessionSettings = requesterSettings ? protectedBootstrap?.subscribeLiveSessionSettings : undefined;
             // The caller-demand signal releases speculative warmth only. A retained
             // Start can continue after each of its clients has disconnected.
             const launchSignal = params.signal && preparationSignal
@@ -2287,7 +2288,13 @@ export async function executeSpawnSessionRequest(
                 ...(requesterSettings ? { sessionHostRequesterSettings: projectSessionHostRequesterSettings(
                     requesterSettings, requesterRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2, protectedBootstrap?.settingsWithheld,
                 ) } : {}),
-                ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness } : {}),
+                ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness: {
+                  ...sessionHostProtectedCurrentness,
+                  ...(subscribeLiveSessionSettings ? {
+                    subscribeRequesterSettings: (listener: (frame: import('@/session/transport/rpc/localSessionRpcChannel').SessionHostRequesterSettingsFrame) => void) =>
+                      subscribeLiveSessionSettings(settings => listener({ settings })),
+                  } : {}),
+                } } : {}),
                 ...(birthAccountCheckpoint && committedLaunchSession?.created ? {
                     sessionHostAccountChangesCheckpoint: { ...birthAccountCheckpoint, sessionId: committedLaunchSession.sessionId },
                 } : {}),

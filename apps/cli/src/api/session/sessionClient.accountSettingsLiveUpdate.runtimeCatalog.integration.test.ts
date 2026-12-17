@@ -16,6 +16,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { ApiSessionClientOptions } from './sessionClient';
+import type { ObserveProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { buildPromptLibraryPhysicalKeyV1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { createMockSession } from '@/testkit/backends/sessionFixtures';
@@ -76,6 +77,80 @@ describe('ApiSessionClient live account settings convergence', () => {
             capabilities: { session: { pendingInput: { protocolVersion: 1 } } } })));
     });
 
+
+    it.each(['ordinary', 'protected'] as const)(
+        'does no Pending wake or protected Settings RPC for an unrelated save across three %s Sessions',
+        async (kind) => {
+            const credentials = { token: 'fake-token', encryption: null } as const;
+            const before = { sessionPendingQueueDeliveryTiming: 'after_runtime_idle' as const, analyticsOptOut: false };
+            const after = { ...before, analyticsOptOut: true };
+            const initialProjection = {
+                settingsVersion: 4, sessionPendingQueueDeliveryTiming: before.sessionPendingQueueDeliveryTiming,
+                readyIncludeMessageText: false,
+            };
+            const readProtectedSessionSettings = vi.fn(async () => ({ ...initialProjection, settingsVersion: 5 }));
+            const observers: Parameters<ObserveProtectedSessionLiveSettings>[0][] = [];
+            const sockets: ReturnType<typeof createClient>[] = [];
+            for (const id of ['one', 'two', 'three']) {
+                const connected = deferred<void>();
+                const fixture = createClient({
+                    authenticatedAccountId: 'account-1',
+                    onSessionFollowInvalidated: () => connected.resolve(),
+                    ...(kind === 'protected' ? {
+                        initialProtectedSessionSettings: initialProjection, readProtectedSessionSettings,
+                        observeProtectedSessionSettings: (listener: Parameters<ObserveProtectedSessionLiveSettings>[0]) => {
+                            observers.push(listener);
+                            listener(initialProjection);
+                            return () => {};
+                        },
+                    } : {}),
+                }, id);
+                await connected.promise;
+                sockets.push(fixture);
+            }
+            if (kind === 'ordinary') {
+                setActiveAccountSettingsSnapshot({ source: 'network', rawSettings: before, settings: accountSettingsParse(before),
+                    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+            }
+            const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+                if (new URL(String(url)).pathname === '/v2/account/settings') {
+                    return { status: 200, data: { content: { t: 'plain', v: after }, version: 5 } };
+                }
+                return { status: 404, data: {} };
+            });
+            const wakes = sockets.map(({ client }) => vi.spyOn(client, 'wakePendingMaterialization'));
+
+            for (const { userSocket } of sockets) {
+                userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 5 }, 'unrelated-save'));
+            }
+
+            if (kind === 'ordinary') {
+                await vi.waitFor(() => expect(getActiveAccountSettingsSnapshot()).toMatchObject({
+                    settingsVersion: 5, settings: { analyticsOptOut: true },
+                }));
+                expect(http.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v2/account/settings')).toBe(true);
+            } else {
+                for (const { client } of sockets) expect(client.getProtectedSessionSettings()).toBeNull();
+                for (const listener of observers) listener({ ...initialProjection, settingsVersion: 5 });
+                for (const { client } of sockets) expect(client.getProtectedSessionSettings()).toMatchObject({ settingsVersion: 5 });
+            }
+            // The test transports complete immediately. Drain their queued event handlers
+            // before counting work started by the save.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect({
+                protectedSettingsRpcs: readProtectedSessionSettings.mock.calls.length,
+                pendingWakes: wakes.map(wake => wake.mock.calls.length),
+            }).toEqual({ protectedSettingsRpcs: 0, pendingWakes: [0, 0, 0] });
+            if (kind === 'protected') {
+                const relevant = { ...initialProjection, settingsVersion: 6, sessionPendingQueueDeliveryTiming: 'after_foreground_ready' } as const;
+                for (const listener of observers) listener(relevant);
+                for (const { client } of sockets) expect(client.getProtectedSessionSettings()).toEqual(relevant);
+                expect(wakes.map(wake => wake.mock.calls.length)).toEqual([1, 1, 1]);
+                for (const listener of observers) listener(null);
+                for (const { client } of sockets) expect(client.getProtectedSessionSettings()).toBeNull();
+            }
+        },
+    );
     it('applies a plain settings update with token-only credentials', async () => {
         const { client, userSocket } = createClient();
         await vi.waitFor(() => expect((client as never as { currentConnectionState: { phase: string } }).currentConnectionState.phase).toBe('online'));
@@ -130,21 +205,28 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(getActiveAccountSettingsSnapshot()).toBeNull();
     });
 
-    it('settles causal input with the protected requester preference and holds when it is unavailable', async () => {
+    it.each(['rpc', 'observation'] as const)('settles causal input with protected requester Settings from %s and holds on withdrawal', async (transport) => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         let refreshFailure: Error | undefined;
-        const projection = {
+        let projection = {
             settingsVersion: 4, sessionPendingQueueDeliveryTiming: 'after_foreground_ready' as const,
             readyIncludeMessageText: false, coordinationAutonomousCheckIn: { afterTurns: 9 },
         };
+        let observeSettings: Parameters<ObserveProtectedSessionLiveSettings>[0] | undefined;
+        const readProtectedSessionSettings = vi.fn(async () => {
+            if (refreshFailure) throw refreshFailure;
+            return projection;
+        });
         const { client, userSocket, sessionSocket } = createClient({
             authenticatedAccountId: 'requester',
             metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials },
             initialProtectedSessionSettings: projection,
-            readProtectedSessionSettings: async () => {
-                if (refreshFailure) throw refreshFailure;
-                return projection;
-            },
+            readProtectedSessionSettings,
+            ...(transport === 'observation' ? { observeProtectedSessionSettings: (listener: Parameters<ObserveProtectedSessionLiveSettings>[0]) => {
+                observeSettings = listener;
+                listener(projection);
+                return () => {};
+            } } : {}),
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
                 features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
             }) }),
@@ -188,17 +270,36 @@ describe('ApiSessionClient live account settings convergence', () => {
         setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
             settingsVersion: 5, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(installation) });
         refreshFailure = new PluginError({ code: 'requester_admitted_facts_unavailable', message: 'Requester facts withheld' });
-        userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 5 }, 'withheld-refresh'));
+        if (transport === 'observation') observeSettings?.(null);
+        else userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 5 }, 'withheld-refresh'));
         await vi.waitFor(() => expect(client.getProtectedSessionSettings()).toBeNull());
         sessionSocket.emitWithAck.mockClear();
         await vi.waitFor(async () => await expect(reconcile()).rejects.toMatchObject({
             code: 'requester_admitted_facts_unavailable', retryable: true,
         }));
         refreshFailure = new Error('Requester facts transport disconnected');
+        if (transport === 'observation') observeSettings?.(undefined);
         userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 6 }, 'unreachable-refresh'));
-        await vi.waitFor(async () => await expect(reconcile()).resolves.toBe('outcomeUnknown'));
+        if (transport === 'observation') {
+            // Let the unavailable daemon RPC settle after the carrier is gone.
+            // The typed withdrawal survives this distinct, later Account event.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(readProtectedSessionSettings).toHaveBeenCalledWith(6, expect.any(AbortSignal));
+            await expect(reconcile()).rejects.toMatchObject({ code: 'requester_admitted_facts_unavailable', retryable: true });
+        } else await vi.waitFor(async () => await expect(reconcile()).resolves.toBe('outcomeUnknown'));
         expect(sessionSocket.emitWithAck).not.toHaveBeenCalledWith('session-pending-admission-settlement-v1', expect.anything());
         expect(reads.mock.calls.some(([url]) => String(url).includes('/account/settings'))).toBe(false);
+        if (transport === 'observation') {
+            refreshFailure = undefined;
+            projection = { ...projection, settingsVersion: 7, coordinationAutonomousCheckIn: { afterTurns: 11 } };
+            userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 7 }, 'requester-settings-recovered'));
+            await vi.waitFor(() => expect(client.getProtectedSessionSettings()).toEqual(projection));
+            await expect(reconcile()).resolves.toBe('admitted');
+            expect(sessionSocket.emitWithAck).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
+                expect.objectContaining({ decision: expect.objectContaining({ kind: 'admit',
+                    validation: expect.objectContaining({ autonomousCheckIn: { afterTurns: 11 } }),
+                }) }));
+        }
     });
 
     it('classifies a live Account hint through the changes owner before demanding unrelated catalogs', async () => {
@@ -312,7 +413,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         else process.env.HAPPY_ENABLE_V2_CHANGES = previousEnableV2Changes;
     });
 
-    function createClient(options: Partial<ApiSessionClientOptions> = {}) {
+    function createClient(options: Partial<ApiSessionClientOptions> = {}, sessionId?: string) {
         const sessionSocket = createApiSessionSocketStub({ connected: true });
         const userSocket = createApiSessionSocketStub({ connected: true });
         // The managed Account stream opens its underlying socket on demand.
@@ -320,6 +421,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         bindApiSessionSocketMock(mockIo, sessionSocket);
         const accountTransport = createAccountSessionClientTransport('fake-token');
         const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createMockSession({
+            ...(sessionId ? { id: sessionId } : {}),
             pendingCount: 1,
             pendingVersion: 3,
             latestTurnStatus: 'in_progress',
@@ -551,7 +653,73 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect((client as never as { accountSettingsSyncBarrier: unknown }).accountSettingsSyncBarrier).toBeNull();
     });
 
-    it('only clears and wakes for the latest successful live settings event', async () => {
+    it.each(['ordinary', 'protected'] as const)('wakes Pending once when Settings convergence releases a blocked claim for %s Sessions', async (kind) => {
+        const response = deferred<{ status: number; data: unknown }>();
+        const connected = deferred<void>();
+        const before = { sessionPendingQueueDeliveryTiming: 'after_foreground_ready' as const, analyticsOptOut: false };
+        const projection = { settingsVersion: 4, sessionPendingQueueDeliveryTiming: before.sessionPendingQueueDeliveryTiming,
+            readyIncludeMessageText: false };
+        let observeSettings: Parameters<ObserveProtectedSessionLiveSettings>[0] | undefined;
+        const protectedRpc = vi.fn(async () => { await response.promise; return { ...projection, settingsVersion: 5 }; });
+        const features = FeaturesResponseSchema.parse({
+            features: { sharing: { pendingQueueV2: { enabled: true } } },
+            capabilities: { session: { pendingInput: { protocolVersion: 1 } } },
+        });
+        const { client, userSocket, sessionSocket } = createClient({
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+            onSessionFollowInvalidated: () => connected.resolve(),
+            ...(kind === 'protected' ? {
+                initialProtectedSessionSettings: projection, readProtectedSessionSettings: protectedRpc,
+                observeProtectedSessionSettings: (listener: Parameters<ObserveProtectedSessionLiveSettings>[0]) => {
+                    observeSettings = listener;
+                    listener(projection);
+                    return () => {};
+                },
+            } : {}),
+        });
+        await connected.promise;
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        if (kind === 'ordinary') setActiveAccountSettingsSnapshot({ source: 'network', rawSettings: before, settings: accountSettingsParse(before),
+            settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+            if (new URL(String(url)).pathname === '/v2/account/settings') return await response.promise;
+            return { status: 404, data: {} };
+        });
+        const emitWithAck = sessionSocket.emitWithAck.getMockImplementation();
+        sessionSocket.emitWithAck.mockImplementation(async (event: string, input: unknown) => {
+            if (event !== 'pending-materialize-next') return await emitWithAck?.(event, input);
+            return {
+                ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 0,
+                pendingVersion: 3, localId: 'held-input', deferredReason: 'waiting_for_runtime_activity',
+            };
+        });
+        const wake = vi.spyOn(client, 'wakePendingMaterialization');
+
+        userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 5 }, 'save-while-claiming'));
+        if (kind === 'ordinary') await vi.waitFor(() => expect(http).toHaveBeenCalledWith(
+            expect.stringContaining('/v2/account/settings'), expect.anything(),
+        ));
+        else await vi.waitFor(() => expect(client.getProtectedSessionSettings()).toBeNull());
+        try {
+            await expect(client.materializeNextPendingMessageSafely({
+                deliveryTiming: 'after_foreground_ready', reconcileWhenEmpty: 'force',
+            })).resolves.toEqual({ type: 'deferred', reason: 'runtime_activity_active' });
+            expect(sessionSocket.emitWithAck).toHaveBeenCalledWith('pending-materialize-next', expect.objectContaining({
+                deliveryTiming: 'after_runtime_idle',
+            }));
+            expect(wake).not.toHaveBeenCalled();
+        } finally {
+            response.resolve({
+                status: 200, data: { content: { t: 'plain', v: { ...before, analyticsOptOut: true } },
+                    version: 5 },
+            });
+            observeSettings?.({ ...projection, settingsVersion: 5 });
+        }
+        await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+        if (kind === 'protected') expect(protectedRpc).not.toHaveBeenCalled();
+    });
+
+    it('only clears the Settings barrier for the latest successful live settings event', async () => {
         const older = deferred<{ status: number; data: unknown }>();
         const newer = deferred<{ status: number; data: unknown }>();
         const responses = [older, newer];
@@ -577,8 +745,7 @@ describe('ApiSessionClient live account settings convergence', () => {
                 version: 4,
             },
         });
-        await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
-        expect((client as never as { accountSettingsSyncBarrier: unknown }).accountSettingsSyncBarrier).toBeNull();
+        await vi.waitFor(() => expect((client as never as { accountSettingsSyncBarrier: unknown }).accountSettingsSyncBarrier).toBeNull());
 
         older.resolve({
             status: 200,
@@ -589,7 +756,8 @@ describe('ApiSessionClient live account settings convergence', () => {
         });
         await Promise.resolve();
         await Promise.resolve();
-        expect(wake).toHaveBeenCalledTimes(1);
+        expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(4);
+        expect(wake).not.toHaveBeenCalled();
     });
 
     it('does not let an older malformed event invalidate a newer observed settings refresh', async () => {
@@ -614,8 +782,9 @@ describe('ApiSessionClient live account settings convergence', () => {
             data: { content: { t: 'plain', v: {} }, version: 5 },
         });
 
-        await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
-        expect((client as never as { accountSettingsSyncBarrier: unknown }).accountSettingsSyncBarrier).toBeNull();
+        await vi.waitFor(() => expect((client as never as { accountSettingsSyncBarrier: unknown }).accountSettingsSyncBarrier).toBeNull());
+        expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(5);
+        expect(wake).not.toHaveBeenCalled();
     });
 
     it('rejects reconnect convergence from a disconnected originating session socket', async () => {

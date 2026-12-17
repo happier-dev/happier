@@ -9,7 +9,10 @@ import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountE2eeCustody } from '@/persistence';
 import { bindAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
-import { describeProtectedSessionHostAccountCurrentness, type SessionHostAccountCurrentnessScope, type SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
+import { describeProtectedSessionHostAccountCurrentness, type SessionHostAccountCurrentnessScope, type SessionHostDeliveryPresenceFrame,
+  type SessionHostRequesterSettingsFrame } from '@/session/transport/rpc/localSessionRpcChannel';
+
+import type { ObserveProtectedSessionLiveSettings } from './sessionHostRequesterSettings';
 
 import { readStoredCredentialLaunchIdentity } from './sessionHostCredentialHold';
 
@@ -34,6 +37,16 @@ function matches(left: Scope, right: Scope): boolean {
   return 'credentialEpoch' in right && left.credentialEpoch === right.credentialEpoch;
 }
 
+function resolveRequesterScope(credentials: StoredCredentials, serverId: string, serverBaseUrl: string): Scope | undefined {
+  const protectedScope = credentials.requesterSessionCredentialScope;
+  const requester = protectedScope?.requesterSession;
+  if (!protectedScope || !requester || protectedScope.serverId !== serverId || requester.attribution.serverId !== serverId
+    || normalizeServerHttpBaseUrl(protectedScope.serverHttpBaseUrl) !== serverBaseUrl) return;
+  return describeProtectedSessionHostAccountCurrentness({
+    accountId: requester.attribution.accountId, serverId, sessionId: requester.sessionId, token: credentials.token,
+  });
+}
+
 const requesterCustodyObserver = new AsyncLocalStorage<(credentials: StoredCredentials) => void>();
 
 /** Observe the already verified result of the protected credential file owner. */
@@ -43,7 +56,12 @@ export function observeProtectedSessionHostAccountCurrentness(credentials: Store
 
 /** The peer-checked daemon connection lends an observation to an exact admitted local bearer. */
 export function createSessionHostAccountCurrentness() {
-  type Stream = { scope: Scope; signal: AbortSignal; witness: Witness; deliveryPresence?: SessionHostDeliveryPresenceFrame };
+  type SettingsListener = Parameters<ObserveProtectedSessionLiveSettings>[0];
+  type Stream = {
+    scope: Scope; signal: AbortSignal; witness: Witness; deliveryPresence?: SessionHostDeliveryPresenceFrame;
+    settings?: SessionHostRequesterSettingsFrame;
+    settingsListeners?: Set<SettingsListener>;
+  };
   const streams = new Map<string, Stream>();
   const bindings = new Map<string, Binding>();
   const apply = (held: Binding['held'], witness: Witness) => {
@@ -57,15 +75,11 @@ export function createSessionHostAccountCurrentness() {
   function attach(account: Account | null, credentials: StoredCredentials) {
     const serverId = configuration.activeServerId;
     const serverBaseUrl = normalizeServerHttpBaseUrl(resolveServerHttpBaseUrl());
-    const protectedScope = credentials.requesterSessionCredentialScope;
-    const requester = protectedScope?.requesterSession;
     let scope: Scope;
-    if (requester && protectedScope) {
-      if (protectedScope.serverId !== serverId || requester.attribution.serverId !== serverId
-        || normalizeServerHttpBaseUrl(protectedScope.serverHttpBaseUrl) !== serverBaseUrl) return;
-      scope = describeProtectedSessionHostAccountCurrentness({
-        accountId: requester.attribution.accountId, serverId, sessionId: requester.sessionId, token: credentials.token,
-      });
+    if (credentials.requesterSessionCredentialScope?.requesterSession) {
+      const requester = resolveRequesterScope(credentials, serverId, serverBaseUrl);
+      if (!requester) return;
+      scope = requester;
     } else {
       const identity = readStoredCredentialLaunchIdentity(credentials);
       if (!account || identity?.accountId !== account.accountId || identity.credentialEpoch !== account.credentialEpoch) return;
@@ -109,6 +123,21 @@ export function createSessionHostAccountCurrentness() {
   }
   return {
     attach,
+    observeRequesterSettings(credentials: StoredCredentials): ObserveProtectedSessionLiveSettings | undefined {
+      const scope = resolveRequesterScope(credentials, configuration.activeServerId,
+        normalizeServerHttpBaseUrl(resolveServerHttpBaseUrl()));
+      if (!scope) return;
+      const key = streamKey(scope);
+      const stream = streams.get(key);
+      if (!stream || stream.signal.aborted || !matches(stream.scope, scope)) return;
+      return listener => {
+        if (streams.get(key) !== stream || stream.signal.aborted) return () => undefined;
+        const listeners = stream.settingsListeners ??= new Set();
+        listeners.add(listener);
+        if (stream.settings) listener(stream.settings.settings);
+        return () => { listeners.delete(listener); };
+      };
+    },
     async withProtectedCustody<T>(run: () => Promise<T>): Promise<T> {
       let release: (() => void) | undefined;
       try {
@@ -119,18 +148,32 @@ export function createSessionHostAccountCurrentness() {
     },
     hold(scope: Scope, signal: AbortSignal) {
       const key = streamKey(scope);
+      const replaced = streams.get(key);
       const current: Stream = { scope, signal, witness: null };
       streams.set(key, current);
+      const retireSettings = (stream: Stream | undefined) => {
+        for (const listener of stream?.settingsListeners ?? []) listener(undefined);
+        stream?.settingsListeners?.clear();
+      };
+      retireSettings(replaced);
       for (const binding of bindings.values()) if (streamKey(binding.scope) === key) apply(binding.held, null);
       signal.addEventListener('abort', () => {
         if (streams.get(key) !== current) return;
         streams.delete(key);
+        retireSettings(current);
         for (const binding of bindings.values()) if (streamKey(binding.scope) === key) apply(binding.held, null);
       }, { once: true });
-      return (witness: Witness | SessionHostDeliveryPresenceFrame) => {
+      return (witness: Witness | SessionHostDeliveryPresenceFrame | SessionHostRequesterSettingsFrame) => {
         if (streams.get(key) !== current || signal.aborted) return;
         if (witness && 'presence' in witness) {
           if ('credentialEpoch' in scope) current.deliveryPresence = witness;
+          return;
+        }
+        if (witness && 'settings' in witness) {
+          if ('requester' in scope) {
+            current.settings = witness;
+            for (const listener of current.settingsListeners ?? []) listener(witness.settings);
+          }
           return;
         }
         current.witness = witness;

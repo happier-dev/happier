@@ -2106,6 +2106,7 @@ export class ApiClient {
         readProtectedSessionSettings: async (minimumVersion: number | null, signal: AbortSignal) =>
           await protectedLaunch?.readLiveSettings?.(minimumVersion, signal) ?? null,
         initialProtectedSessionSettings: protectedLaunch?.initialLiveSettings,
+        observeProtectedSessionSettings: protectedLaunch?.observeLiveSettings,
       } : {}),
       workingDirectory: sessionOptions.workingDirectory,
       metadataAuthority: restrictedRuntime ? { kind: 'shared_editor' } : sessionOptions.metadataAuthority

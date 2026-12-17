@@ -9,7 +9,7 @@ import type { TranscriptRecoveryCoordinator } from '@/api/session/recovery/Trans
 import type { ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import type { HostedSessionHttpTransport } from '@/utils/proxy/agents';
-import type { ProtectedSessionLiveSettings, SessionHostRequesterSettings } from './sessionHostRequesterSettings';
+import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from './sessionHostRequesterSettings';
 
 /**
  * The Session a piece of runner work belongs to. One process can host several
@@ -61,6 +61,7 @@ export type HostedSessionScope = {
   protectedRequesterLaunch?: {
     readonly projection: SessionHostRequesterSettings;
     readonly initialLiveSettings?: ProtectedSessionLiveSettings;
+    readonly observeLiveSettings?: ObserveProtectedSessionLiveSettings;
     readLiveSettings?: (minimumVersion: number | null, signal: AbortSignal) => Promise<ProtectedSessionLiveSettings | null>;
   };
   /** Work a planned host hand-over saves before it releases this Session's held Agents. */

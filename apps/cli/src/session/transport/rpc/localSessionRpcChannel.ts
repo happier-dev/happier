@@ -1,4 +1,4 @@
-import type { SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { ProtectedSessionLiveSettingsSchema, type SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { FeaturesResponse } from '@happier-dev/protocol';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
@@ -839,8 +839,10 @@ const SessionHostDeliveryPresenceFrameSchema = z.strictObject({
   presence: z.nullable(AccountActivityDeliveryPresenceV1Schema),
 });
 export type SessionHostDeliveryPresenceFrame = z.infer<typeof SessionHostDeliveryPresenceFrameSchema>;
+const SessionHostRequesterSettingsFrameSchema = z.strictObject({ settings: z.nullable(ProtectedSessionLiveSettingsSchema) });
+export type SessionHostRequesterSettingsFrame = z.infer<typeof SessionHostRequesterSettingsFrameSchema>;
 const SessionHostAccountObservationSchema = z.union([
-  z.nullable(AccountEncryptionCurrentnessResponseSchema), SessionHostDeliveryPresenceFrameSchema,
+  z.nullable(AccountEncryptionCurrentnessResponseSchema), SessionHostDeliveryPresenceFrameSchema, SessionHostRequesterSettingsFrameSchema,
 ]);
 type AccountCurrentnessListener = (observation: z.infer<typeof SessionHostAccountObservationSchema>) => void;
 const SESSION_HOST_CLOSING = 'session_host_closing';
@@ -857,6 +859,7 @@ type LocalSessionHostDescriptorV1 = Readonly<{
   v: typeof DESCRIPTOR_VERSION;
   kind: 'session_host';
   accountDeliveryPresence?: true;
+  requesterLiveSettings?: true;
   endpoint: Readonly<{ kind: 'unix' | 'named_pipe'; path: string }>;
   pid: number;
 }>;
@@ -1086,7 +1089,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
       return witness => {
         const observation = SessionHostAccountObservationSchema.parse(witness);
         publish(observation);
-        return !(observation && 'presence' in observation);
+        return !(observation && ('presence' in observation || 'settings' in observation));
       };
     }));
     return;
@@ -1203,7 +1206,7 @@ export async function serveLocalSessionHost(admission: LocalSessionHostAdmission
   try {
     await writeDescriptor(resolveHostDescriptorPath(process.pid), {
       v: DESCRIPTOR_VERSION, kind: 'session_host', endpoint: { kind: current.endpoint.kind, path: endpointPath }, pid: process.pid,
-      ...(admission.holdAccountCurrentness ? { accountDeliveryPresence: true } : {}),
+      ...(admission.holdAccountCurrentness ? { accountDeliveryPresence: true, requesterLiveSettings: true } : {}),
     });
   } catch (error) {
     current.host = undefined;
@@ -1264,6 +1267,7 @@ export function publishLocalSessionHostAccountCurrentness(input: Readonly<{
   scope: SessionHostAccountCurrentnessScope;
   subscribe(listener: AccountEncryptionCurrentnessListener, retire: () => void): () => void;
   subscribeDeliveryPresence?(listener: (frame: SessionHostDeliveryPresenceFrame) => void): () => void;
+  subscribeRequesterSettings?(listener: (frame: SessionHostRequesterSettingsFrame) => void): () => void;
 }>) {
   return publishSessionHostObservation(HOST_ACCOUNT_CURRENTNESS_PATH, input);
 }
@@ -1281,6 +1285,7 @@ function publishSessionHostObservation<Witness>(path: string, input: Readonly<{
   scope: unknown;
   subscribe(listener: (witness: Witness) => void, retire: () => void): () => void;
   subscribeDeliveryPresence?(listener: (frame: SessionHostDeliveryPresenceFrame) => void): () => void;
+  subscribeRequesterSettings?(listener: (frame: SessionHostRequesterSettingsFrame) => void): () => void;
 }>): Readonly<{ admitted: Promise<boolean>; closed: Promise<void>; release(): void }> {
   const descriptor = readHostDescriptor(input.hostPid);
   if (!descriptor) return { admitted: Promise.resolve(false), closed: Promise.resolve(), release() {} };
@@ -1288,6 +1293,7 @@ function publishSessionHostObservation<Witness>(path: string, input: Readonly<{
   const closed = Promise.withResolvers<void>();
   let detach: (() => void) | undefined;
   let detachDeliveryPresence: (() => void) | undefined;
+  let detachRequesterSettings: (() => void) | undefined;
   const outgoing = httpRequest({
     socketPath: descriptor.endpoint.path, path, method: 'POST',
     agent: process.platform === 'win32' ? createLocalSessionRpcAgent(descriptor.endpoint.path, 'win32', false) : false,
@@ -1302,6 +1308,7 @@ function publishSessionHostObservation<Witness>(path: string, input: Readonly<{
   outgoing.once('close', () => {
     detach?.();
     detachDeliveryPresence?.();
+    detachRequesterSettings?.();
     admitted.resolve(false);
     closed.resolve();
   });
@@ -1311,6 +1318,9 @@ function publishSessionHostObservation<Witness>(path: string, input: Readonly<{
     const write = (value: unknown) => outgoing.write(JSON.stringify(value) + '\n');
     if (descriptor.accountDeliveryPresence === true) {
       detachDeliveryPresence = input.subscribeDeliveryPresence?.(write);
+    }
+    if (descriptor.requesterLiveSettings === true) {
+      detachRequesterSettings = input.subscribeRequesterSettings?.(write);
     }
     detach = input.subscribe(write, release);
   } catch {
