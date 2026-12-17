@@ -192,6 +192,12 @@ export function readBundledPluginManifest(locator: BundledManifestLocator, runti
         const manifest = shareRepeatedJsonSubtrees(deferSummaryActions(manifestPath, summary, deferredGetterHolders), deferredGetterHolders);
         if (manifest && typeof manifest === 'object') {
             attachPrecomputedDeclarationFields(manifest, { canonicalDeclarationDigest: summary.canonicalDeclarationDigest });
+            const definitions = summary.workflowDefinitionsById;
+            if (definitions) {
+                for (const workflow of (manifest as CanonicalPluginManifest).contributes.workflows ?? []) {
+                    attachPrecomputedDeclarationFields(workflow, { definition: definitions[workflow.id] });
+                }
+            }
         }
         return manifest;
     });

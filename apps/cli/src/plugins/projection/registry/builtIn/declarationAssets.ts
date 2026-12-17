@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import type { ParsedPluginManifestV2, PluginActionContributionV2 } from '@happier-dev/protocol';
@@ -14,6 +15,11 @@ export function renderBundledDeclarationAsset(manifestText: string): string {
   // This text is the canonical publisher's already-admitted manifest.
   const parsedManifest = JSON.parse(manifestText) as ParsedPluginManifestV2;
   const canonicalDeclarationDigest = computePluginManifestDigestV2(parsedManifest);
+  // Keep the authored declaration intact for digest and retained runner agreement.
+  const workflows = parsedManifest.contributes?.workflows ?? [];
+  const workflowDefinitionsById = workflows.length ? Object.fromEntries(workflows.map(workflow => [
+    workflow.id, normalizePluginWorkflowContributionV1(workflow, parsedManifest.id).definition,
+  ])) : undefined;
   const manifest = parsedManifest as unknown as Record<string, unknown> & { contributes?: { actions?: unknown } };
   const values: Record<typeof SCHEMA_SECTIONS[number], SchemaValues> = { inputSchema: {}, resultSchema: {} };
   const inputHintsByActionId: Record<string, unknown> = {};
@@ -32,7 +38,7 @@ export function renderBundledDeclarationAsset(manifestText: string): string {
     }
   }
   return renderIndexedBundledDeclaration({
-    summary: { v: 1, declarationDigest, canonicalDeclarationDigest, manifest, inputHintsByActionId },
+    summary: { v: 1, declarationDigest, canonicalDeclarationDigest, manifest, inputHintsByActionId, workflowDefinitionsById },
     inputSchema: { valuesByActionId: values.inputSchema },
     resultSchema: { valuesByActionId: values.resultSchema },
   });

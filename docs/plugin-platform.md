@@ -2645,8 +2645,13 @@ The CLI publisher emits one file per plugin under
 `apps/cli/assets/bundled-plugin-manifests/`. Development source, packaged CLI
 and captured source roots all use that format. The publisher replaces each file
 atomically. The summary contains metadata, the canonical declaration digest and
-Action input hints. The Action input and result schemas occupy separate indexed
-sections in the same file.
+Action input hints. For bundled Workflows the publisher also qualifies local
+Actions and validates the graph with `normalizePluginWorkflowContributionV1`.
+The summary carries the resulting definitions separately so the authored manifest
+and digest stay unchanged. Cold discovery uses these definitions directly.
+Earlier summaries still normalize on demand. Installed plugins continue to
+qualify and validate at load. The Action input and result schemas occupy
+separate indexed sections in the same file.
 
 When shared Action schema subtrees make the file smaller, those two sections
 reference a common `$defs` table stored after the schema maps. Summary admission

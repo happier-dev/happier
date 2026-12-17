@@ -1,4 +1,4 @@
-import { defineDeferredDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
+import { defineDeferredDeclarationField, readPrecomputedDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
 import * as workflowNormalizer from './loadWorkflowNormalizer.cjs';
 import { projectPluginContributionRegistry, type PluginContributionRegistry } from './registry';
 export type {
@@ -20,6 +20,8 @@ function deferBundledWorkflowNormalization(value: unknown, pluginId: string): un
   if (!value || typeof value !== 'object' || Array.isArray(value) || !('definition' in value)) {
     return loadNormalizePluginWorkflowContributionV1()(value, pluginId);
   }
+  const published = readPrecomputedDeclarationField(value, 'definition');
+  if (published) return { ...value, definition: published.value };
   const raw = value as Readonly<Record<string, unknown>>;
   const deferred: Record<string, unknown> = {};
   for (const key of Object.keys(raw)) {

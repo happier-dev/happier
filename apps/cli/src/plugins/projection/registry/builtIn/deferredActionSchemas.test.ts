@@ -18,8 +18,8 @@ import { resolveBundledPluginEnablement } from './enablement';
 import { renderBundledDeclarationAsset } from './declarationAssets';
 import { decodeIndexedBundledDeclarationManifest, readIndexedBundledDeclarationManifest } from './declarationAssetFormat.mjs';
 import { BundledPluginDeclarationChangedError, readBundledPluginCanonicalDeclarationDigest, readBundledPluginManifest } from './manifestFile';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
+import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 
 const DEFERRED_KEYS = ['inputSchema', 'resultSchema'] as const;
 
@@ -140,6 +140,17 @@ describe('bundled plugin summary with on-demand Action schemas', () => {
     }
   });
 
+  it('projects the same qualified Workflow definitions as normalizing the authored declarations', () => {
+    const workflows = getResolvedContributionRegistry().workflows ?? [];
+    expect(workflows.length).toBeGreaterThan(0);
+    for (const { pluginId, definition } of workflows) {
+      const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(entry => entry.pluginId === pluginId)!;
+      const authored = readFileDeclaration(locator.manifestRelativePath).contributes.workflows.find(entry => entry.id === definition.id);
+      expect(JSON.stringify(definition.definition), definition.id)
+        .toBe(JSON.stringify(normalizePluginWorkflowContributionV1(authored, pluginId).definition));
+    }
+  });
+
   it('projects the same registry Action schemas and hints as the declarations', () => {
     const registry = getResolvedContributionRegistry();
     const declarations = new Map(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.map(locator => [locator.pluginId, readFileDeclaration(locator.manifestRelativePath)]));
@@ -199,9 +210,7 @@ describe('bundled plugin summary with on-demand Action schemas', () => {
       expect(() => admitted.contributes.actions[firstAction]!.inputSchema).toThrow(BundledPluginDeclarationChangedError);
       expect(read().contributes.actions[firstAction]!.inputSchema).toEqual(schema);
       expect(readBundledPluginCanonicalDeclarationDigest({ manifestRelativePath: relativePath }, root)).toBe(
-        computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(
-          createCanonicalJsonSigningInput(raw as Parameters<typeof createCanonicalJsonSigningInput>[0]),
-        )),
+        computePluginManifestDigestV2(readIndexedBundledDeclarationManifest(active) as CanonicalPluginManifest),
       );
     } finally {
       rmSync(root, { recursive: true, force: true });

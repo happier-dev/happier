@@ -8,6 +8,7 @@ export type DeclarationSummary = Readonly<{
     declarationDigest: string;
     canonicalDeclarationDigest: string;
     manifest: Record<string, unknown>;
+    workflowDefinitionsById?: Readonly<Record<string, unknown>>;
     inputHintsByActionId: Readonly<Record<string, unknown>>;
 }>;
 export function renderIndexedBundledDeclaration(projection: Readonly<{

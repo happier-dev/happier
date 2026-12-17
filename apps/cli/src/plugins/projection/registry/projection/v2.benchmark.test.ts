@@ -138,6 +138,7 @@ it.skipIf(process.env.HAPPIER_PROJECTION_BENCHMARK !== 'handler')('profiles the 
     try {
         await session.post('Profiler.enable');
         await session.post('Profiler.start');
+        await session.post('Profiler.startPreciseCoverage', { callCount: true });
         const started = performance.now();
         runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir: configuration.happyHomeDir, generation: 1,
             resolveServerFeaturesSnapshot: () => undefined,
@@ -179,6 +180,16 @@ it.skipIf(process.env.HAPPIER_PROJECTION_BENCHMARK !== 'handler')('profiles the 
             activatedPluginIds: [...currentRuntime.activatedPluginIds], composition: measureProjectionPayload(response) };
         await writeFile(join(artifactDir, 'measurement.json'), JSON.stringify(measurement, null, 2));
         console.log('PROJECTION_HANDLER_BENCHMARK', JSON.stringify(measurement));
+        const { result } = await session.post('Profiler.takePreciseCoverage');
+        await session.post('Profiler.stopPreciseCoverage');
+        const qualifications = result.flatMap(script => script.functions)
+            .filter(fn => fn.functionName === 'normalizePluginWorkflowContributionV1')
+            .reduce((count, fn) => count + fn.ranges[0]!.count, 0);
+        expect(response).toHaveProperty(
+            ['projection', 'familiesById', 'workflows', 'entriesById', 'happier.design/panel', 'definition', 'definition', 'blocks'],
+            expect.arrayContaining([expect.objectContaining({ actionId: 'happier.design/actions/work/read' })]),
+        );
+        expect(qualifications).toBe(0);
         expect(warmResponse).toBe(response);
     } finally {
         const { profile } = await session.post('Profiler.stop');
