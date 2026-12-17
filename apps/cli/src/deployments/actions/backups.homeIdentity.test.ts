@@ -3,6 +3,9 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActions/deploymentActionDeps';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
@@ -59,6 +62,49 @@ it('normalizes restore before preparing its destructive review and rejects forei
   expect(await executor.execute('deployments.backups.restore', { ...input, serverId: 'foreign' }, context))
     .toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
   expect(reviewed).toHaveLength(1);
+});
+
+it('opens retained Restore review once under the requester and refuses an installed Account record', async () => {
+  const custodian = 'installed-account';
+  const requester = 'requesting-account';
+  const target = { serverId: 'canonical-home', machineId: 'machine', installationId: 'installed' };
+  const operationId = 'installed-private-prepare';
+  const operations = createHostActionOperationRuntime({ ...target, custodyBinding: {
+    serverId: target.serverId, installationId: target.installationId,
+  }, resolveAccountId: async () => custodian });
+  operations.store.create({ operationId, scope: { accountId: custodian, machineId: target.machineId },
+    actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, title: 'Prepare restore', cancellation: 'supported', inputIdentity: '{}' });
+  operations.store.succeed(operationId, { kind: 'prepared', operationId, evidence: {} });
+
+  const context = (actorAccountId: string) => ({
+    surface: 'cli' as const, authority: 'present_user' as const, serverId: target.serverId,
+    runtimeAccountId: actorAccountId, machineAdmission: { actorAccountId, custodianAccountId: custodian,
+      machineId: target.machineId, installationId: target.installationId, role: 'manage' as const,
+      encryptionMode: 'plain' as const },
+  });
+  expect(await operations.readRestorePreparation({ operationId, context: context(custodian) }))
+    .toMatchObject({ operationId, state: 'succeeded' });
+
+  const reviews: Array<{ id: string; accountId: string | undefined }> = [];
+  let nativeAcquisitions = 0;
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: custodian })).toString('base64url')}.signature`, encryption: null };
+  const executor = createActionExecutor(createRequesterBoundDeploymentActionDeps({ ...target,
+    credentials, serverHttpBaseUrl: 'https://backup-home.test',
+    resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+    async readOperation(id, caller) {
+      reviews.push({ id, accountId: caller.runtimeAccountId });
+      return operations.readRestorePreparation({ operationId: id, context: caller });
+    },
+    runtime: { async acquire() { nativeAcquisitions++; throw new Error('Review cannot run a native Restore'); } },
+  }));
+  const outcome = await executor.execute(DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, { ...target,
+    environmentId: 'environment', targetLinkId: 'link', deploymentId: 'deployment',
+    expectedRevision: 1, mode: 'confirm', prepareOperationId: operationId,
+    source: { kind: 'repository', snapshotId: 'snapshot' },
+  }, context(requester));
+  expect(reviews).toEqual([{ id: operationId, accountId: requester }]);
+  expect(outcome).toMatchObject({ ok: false, errorCode: 'restore_prepare_required' });
+  expect(nativeAcquisitions).toBe(0);
 });
 
 it('refuses an unresolved or ambiguous Home mapping before entering the host', async () => {

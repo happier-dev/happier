@@ -32,7 +32,7 @@ type DeploymentDeps = ReturnType<typeof createDaemonDeploymentActionDeps>;
 type DaemonDeploymentDeps = Pick<DeploymentDeps,
   | 'deploymentAction' | 'deploymentTelemetrySet' | 'deploymentRestore' | 'deploymentBackupAction' | 'projectReadinessRead'
   | 'deploymentTemplateInstantiate' | 'deploymentMoveToRepository' | 'prepareDeploymentTemplateInstantiation' | 'resolveEnvironmentApprovalScope'
-  | 'prepareDeploymentAction' | 'prepareDeploymentTeardown' | 'prepareHostReviewedChildren'
+  | 'prepareDeploymentAction' | 'prepareDeploymentRestore' | 'prepareDeploymentTeardown' | 'prepareHostReviewedChildren'
   | 'readSetupAppArtifact' | 'readPendingDeploymentRecovery'>
   & Required<Pick<ActionExecutorDeps, 'prepareDeploymentEnvironmentCreate'>>;
 
@@ -59,11 +59,8 @@ export function createRequesterBoundDeploymentActionDeps(
   return {
     deploymentAction: async (...args) => (await forContext(args[2])).deploymentAction(...args),
     deploymentTelemetrySet: async (...args) => (await forContext(args[1])).deploymentTelemetrySet(...args),
-    // Restore carries its retained prepare step; both bind custody from their own invocation context.
-    deploymentRestore: Object.assign(
-      async (...args: Parameters<DaemonDeploymentDeps['deploymentRestore']>) => (await forContext(args[1])).deploymentRestore(...args),
-      { prepare: async (request: Parameters<DaemonDeploymentDeps['deploymentRestore']['prepare']>[0]) =>
-        (await forContext(request.context)).deploymentRestore.prepare(request) }),
+    deploymentRestore: async (...args) => (await forContext(args[1])).deploymentRestore(...args),
+    prepareDeploymentRestore: async request => (await forContext(request.context)).prepareDeploymentRestore(request),
     deploymentBackupAction: async (...args) => (await forContext(args[2])).deploymentBackupAction(...args),
     projectReadinessRead: async (...args) => (await forContext(args[1])).projectReadinessRead(...args),
     prepareDeploymentEnvironmentCreate: async request => (await forContext(request.context)).prepareDeploymentEnvironmentCreate(request),
