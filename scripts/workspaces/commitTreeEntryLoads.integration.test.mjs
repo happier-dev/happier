@@ -20,6 +20,32 @@ const ENTRY = 'packages/protocol/src/actions/specs/projectServicePlacement.ts';
 const PRODUCER = 'packages/protocol/src/actions/specs/projectWorkersActionIdsV1.ts';
 const BROKEN = 'packages/protocol/src/machines/managed/credentialDeliveryV1.ts';
 
+const archiveFixturePath = 'apps/cli/tools/archives/tool.tar.gz';
+const secondArchiveFixturePath = 'apps/cli/tools/archives/other.tar.gz';
+const cliToolMetadata = {
+  'apps/cli/tools/archives/checksums.sha256': 'checksums',
+  'apps/cli/tools/archives/tool-LICENSE': 'release license',
+  'apps/cli/tools/licenses/tool.txt': 'source license',
+};
+
+function cliToolFiles() {
+  const archive = execFileSync('tar', ['-czf', '-', '-C', real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs']);
+  return { ...cliToolMetadata, [archiveFixturePath]: archive, [secondArchiveFixturePath]: archive };
+}
+
+function checkCapturedCliTools(explicitArchive = false) {
+  return `
+    import { existsSync as captured, readFileSync as readCaptured } from 'node:fs';
+    if (captured(${JSON.stringify(secondArchiveFixturePath)})) throw new Error('copied release archives into a source render');
+    if (captured(${JSON.stringify(archiveFixturePath)}) !== (${explicitArchive})) {
+      throw new Error('unexpected capture of the requested release archive');
+    }
+    for (const [path, content] of ${JSON.stringify(Object.entries(cliToolMetadata))}) {
+      if (readCaptured(path, 'utf8') !== content) throw new Error('lost CLI tool metadata: ' + path);
+    }
+  `;
+}
+
 test('commit gate catches a missing Prisma runtime binding inside an uncalled request handler', async t => {
   const c = await sharedCheckout(t);
   const path = 'apps/server/sources/flavors/light/main.ts';
@@ -79,6 +105,7 @@ test('rolling freshness checks prepare the exact candidate once for both generat
   t.after(() => fs.rmSync(observations, { recursive: true, force: true }));
   const log = path.join(observations, 'preparations');
   const { repo, tree: base, write } = miniatureRevision(t, {
+    ...cliToolFiles(),
     'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
     'apps/website/package.json': '{"name":"@happier-dev/website"}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
@@ -103,9 +130,10 @@ test('rolling freshness checks prepare the exact candidate once for both generat
       }
     `,
     [workflowMap]: 'current',
-  });
+  }, { initialBranch: 'fixture' });
   write(manifest, 'export const updated = true;');
   write('apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', `
+    ${checkCapturedCliTools()}
     class BundledManifestDriftError extends Error {
       name = 'BundledManifestDriftError';
     }
@@ -119,7 +147,7 @@ test('rolling freshness checks prepare the exact candidate once for both generat
   const tree = git('write-tree');
   const result = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
   assert.equal(result.check, 'bundled plugin manifest freshness', JSON.stringify(result));
-  assert.deepEqual(result.findings, [`generated manifest is stale: ${asset}`, workflowMap]);
+  assert.deepEqual(result.findings, [`generated manifest is stale: ${asset}`, workflowMap, 'apps/website/fixture.js']);
   const preparations = fs.readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(preparations.length, 1, preparations.join('\n'));
 });
@@ -128,6 +156,7 @@ test('a bundled plugin validation failure is a post-commit refusal and loader fa
   const writer = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
   const input = 'packages/plugins/machine-railway/src/manifest.ts';
   const { repo, tree: base, write } = miniatureRevision(t, {
+    ...cliToolFiles(),
     'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
@@ -143,7 +172,11 @@ test('a bundled plugin validation failure is a post-commit refusal and loader fa
     return execFileSync('git', ['write-tree'], { cwd: repo, encoding: 'utf8' }).trim();
   };
   const diagnostic = '@happier-dev/plugins-machine-railway: invalid registry source';
-  const judged = candidate(`throw new Error(${JSON.stringify('Bundled plugin package validation failed:\n- ' + diagnostic)});`);
+  const message = 'Bundled plugin package validation failed:\n- ' + diagnostic;
+  const judged = candidate(`${checkCapturedCliTools()}\nthrow new Error(${JSON.stringify(message)});`);
+  assert.deepEqual(await checkCommitBundledPluginManifestFreshness({
+    repo, tree: judged, paths: [input], env: process.env,
+  }), [message]);
   const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
   const judge = promisify(execFile);
   await assert.rejects(judge(process.execPath, [gate, '--post-commit', '--base=' + base, '--tree=' + judged], { cwd: repo }),
@@ -385,6 +418,7 @@ test('bundled manifest regeneration reports the failure from its private project
   const diagnostic = `generated manifest is stale: ${asset}`;
   const failureWriter = pathToFileURL(path.join(real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs')).href;
   const { repo, tree } = miniatureRevision(t, {
+    ...cliToolFiles(),
     'apps/cli/package.json': '{"name":"@fixture/cli"}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
@@ -395,6 +429,7 @@ test('bundled manifest regeneration reports the failure from its private project
     `,
     [asset]: '{}',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      ${checkCapturedCliTools("process.env.HAPPIER_TEST_PROJECTION_CAPTURE_ARCHIVE === '1'")}
       import { writeBundledPluginPublicationFailures } from ${JSON.stringify(failureWriter)};
       const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
       writeBundledPluginPublicationFailures(output, [{
@@ -404,8 +439,14 @@ test('bundled manifest regeneration reports the failure from its private project
       }]);
     `,
   });
-  await assert.rejects(regenerateCommitOutputs({ repo, tree, outputs: [asset], env: process.env, recordInputs() {} }),
-    error => error.message.includes('@happier-dev/plugins-devcontainer') && error.message.includes(diagnostic));
+  const invalidPlugin = error => error.message.includes('@happier-dev/plugins-devcontainer') && error.message.includes(diagnostic);
+  const options = { repo, tree, outputs: [asset], env: process.env };
+  let inputs;
+  await assert.rejects(regenerateCommitOutputs({ ...options, recordInputs: captured => { inputs = captured; } }), invalidPlugin);
+  assert.ok(inputs.includes('apps/cli'), 'recorded inputs still include the CLI workspace');
+  await assert.rejects(regenerateCommitOutputs({ ...options, capturePaths: [...inputs, archiveFixturePath],
+    env: { ...process.env, HAPPIER_TEST_PROJECTION_CAPTURE_ARCHIVE: '1' },
+  }), invalidPlugin);
   assert.equal(fs.existsSync(path.join(repo, 'apps/cli/.project/tmp/bundled-plugin-publication/failures.json')), false);
 });
 
@@ -639,7 +680,7 @@ test('selects only the entry graphs whose workspace closure owns a changed path'
 });
 
 
-function miniatureRevision(t, files) {
+function miniatureRevision(t, files, { initialBranch } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-revision-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const env = { ...process.env };
@@ -649,7 +690,7 @@ function miniatureRevision(t, files) {
     fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
     fs.writeFileSync(path.join(repo, name), bytes);
   };
-  git('init', '-q');
+  git('init', '-q', ...(initialBranch ? ['-b', initialBranch] : []));
   git('config', 'user.name', 'fixture');
   git('config', 'user.email', 'fixture@example.invalid');
   write('package.json', '{"private":true,"type":"module"}');
@@ -1439,6 +1480,7 @@ test('a bundled product render refusal reports the plugin failure record', async
     await import('../../packages/cli-common/bundledPluginPublicationPolicy.mjs');
   const failurePath = 'apps/cli/' + BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH;
   const { repo, tree } = miniatureRevision(t, {
+    ...cliToolFiles(),
     'apps/cli/package.json': '{"name":"@fixture/cli","type":"module"}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
@@ -1449,6 +1491,7 @@ test('a bundled product render refusal reports the plugin failure record', async
     [input]: 'export {};',
     [output]: '{}',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      ${checkCapturedCliTools()}
       import { mkdirSync, writeFileSync } from 'node:fs';
       import { dirname } from 'node:path';
       const failurePath = ${JSON.stringify(failurePath)};
@@ -1464,4 +1507,27 @@ test('a bundled product render refusal reports the plugin failure record', async
   const { renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
   await assert.rejects(renderBundledProductOutputs({ repo, base: tree, tree, paths: [input], env: process.env }),
     /@happier-dev\/plugins-design \(plugin_manifest_invalid\): A capability is missing/u);
+});
+
+test('standalone bundled translations retain CLI sources without copying release archives', async t => {
+  const translations = 'apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts';
+  const { repo, tree } = miniatureRevision(t, {
+    ...cliToolFiles(),
+    'apps/cli/package.json': '{"name":"@fixture/cli","type":"module"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      ${checkCapturedCliTools()}
+      import { writeFileSync } from 'node:fs';
+      if (!process.argv.includes('--write-commit-translations')) throw new Error('expected translation publication');
+      writeFileSync(${JSON.stringify(translations)}, 'projected');
+    `,
+    [translations]: 'old',
+  });
+  const { renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const result = await renderRuntimeGeneratedOutputs({ repo, base: tree, tree, paths: [translations], env: process.env });
+  assert.deepEqual(result.files, [[translations, 'projected']]);
+  assert.ok(result.inputs.includes('apps/cli'));
 });

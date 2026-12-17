@@ -847,7 +847,7 @@ export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, 
   const candidate = await prepareBundledManifestCheck({ repo, git, tree, env, ...options });
   if (!candidate) return [];
   const run = () => withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
-    paths: candidate.paths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
+    paths: bundledProjectionCapturePaths(git, tree, candidate.paths), env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
     await prepareManifestInputs(dir, repo, env);
     return await candidate.run(dir);
   });
@@ -1072,8 +1072,9 @@ export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, r
     ...(cli ? ['apps/stack/scripts', 'scripts', 'packages/plugins'] : [])])];
   recordInputs(inputs);
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
+  const paths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`)));
   return await withMountedCommitTree({ repo, tree, installDir, root: defaultRoot(), env, timings: {},
-    waitForDependencies: false, paths: inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
+    waitForDependencies: false, paths: cli ? bundledProjectionCapturePaths(git, tree, paths) : paths,
   }, async ({ dir }) => {
     const run = async (entry, args, { cwd = dir, runnerEnv = treeEnvironment(dir, env) } = {}) => {
       const result = await probeRuntimeImport({ entrypoint: join(dir, entry),
@@ -1376,7 +1377,9 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
   const archivePaths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(path + '/')));
   const timings = {};
   const files = await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
-    timings, waitForDependencies: false, paths: archivePaths }, async ({ dir }) => {
+    timings, waitForDependencies: false,
+    paths: selected.translations ? bundledProjectionCapturePaths(git, tree, archivePaths) : archivePaths,
+  }, async ({ dir }) => {
     const generated = [];
     if (selected.routes || selected.dto || selected.translations || standalone.some(({ requiresFeaturePolicies }) => requiresFeaturePolicies)) {
       await prepareGeneratedOutputInputs(dir, env);
@@ -1573,9 +1576,10 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
     'packages/plugins', 'apps/ui/sources/agents/registry', 'apps/ui/sources/voice/registry',
     PLUGIN_TRANSLATION_KEYS, PLUGIN_TRANSLATION_DIR, 'apps/ui/package.json', uiEntry])];
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
+  const capturePaths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`)));
   return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
-    timings: {}, waitForDependencies: false, paths: inputs.filter(path =>
-      tracked.some(file => file === path || file.startsWith(path + '/'))) }, async ({ dir }) => {
+    timings: {}, waitForDependencies: false, paths: bundledProjectionCapturePaths(git, tree, capturePaths),
+  }, async ({ dir }) => {
     await prepareGeneratedOutputInputs(dir, env);
     const before = sourceSnapshot(dir);
     const render = env => probeRuntimeImport({
@@ -1900,9 +1904,24 @@ export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, 
     if (failedCheck) return { check: failedCheck, findings };
   }
   if (!manifest && !generated) return await check();
+  const capturePaths = [...new Set([...(manifest?.paths ?? []), ...(generated?.context.paths ?? [])])];
   return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env, timings: {},
-    waitForDependencies: false, paths: [...new Set([...(manifest?.paths ?? []), ...(generated?.context.paths ?? [])])],
+    waitForDependencies: false,
+    paths: manifest ? bundledProjectionCapturePaths(git, tree, capturePaths) : capturePaths,
   }, check);
+}
+
+function bundledProjectionCapturePaths(git, tree, paths) {
+  const cli = BUNDLED_MANIFEST_GRAPH.preparationComponent;
+  if (!paths.includes(cli)) return paths;
+
+  // Expand the implicit CLI workspace root to omit compressed release payloads.
+  // Licenses and checksums stay with the source. Explicit paths still apply.
+  const tools = `${cli}/tools`;
+  const archives = `${tools}/archives/`;
+  const children = git(['--literal-pathspecs', 'ls-tree', '--name-only', '-z', tree, '--', `${cli}/`, `${tools}/`, archives])
+    .toString().split('\0').filter(path => path && !(path.startsWith(archives) && /\.(?:tar\.gz|zip)$/u.test(path)));
+  return [...new Set([...paths.filter(path => path !== cli), ...children])];
 }
 
 /* A passing group needs one disposable source tree for its selected entry loads. */
