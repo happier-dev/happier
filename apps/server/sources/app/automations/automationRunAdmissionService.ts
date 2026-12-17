@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prismaRuntime } from "@/storage/prisma";
 import { randomUUID } from "node:crypto";
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx } from '../machines/machineDriveReach';
 import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
@@ -419,6 +420,35 @@ function parseAutomationTemplateOnce(templateCiphertext: string): ParsedAutomati
     const execution = parseAutomationStoredDefinitionExecutionRecipeV1(templateCiphertext);
     if (execution.kind === "available") return { kind: "execution", recipe: execution.recipe };
     return { kind: "other" };
+}
+
+/**
+ * Machine reach for an Agent's saved Workflow Run Now, decided once when Home
+ * admits the Agent's request and before any approval prompt. A preset acquires
+ * a new Machine; otherwise every enabled assignment must be within reach.
+ */
+export async function readAutomationRunNowMachineReachRefusalInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    automationId: string;
+    callerMachineId: string | null;
+}>) {
+    const automation = await tx.automation.findFirst({
+        where: { id: input.automationId, accountId: input.accountId, deletedAt: null },
+        select: { templateCiphertext: true, assignments: { where: { enabled: true }, select: { machineId: true } } },
+    });
+    if (!automation) return null;
+    const parsed = parseAutomationTemplateOnce(automation.templateCiphertext);
+    const policy = await readEffectiveMachineDriveReachInTx(tx, input.callerMachineId);
+    if (parsed.kind === "workflow" && parsed.recipe.presetTarget) {
+        return projectMachineDriveReachDenial(policy, input.callerMachineId, null);
+    }
+    const targets = automation.assignments.map((assignment: Readonly<{ machineId: string }>) => assignment.machineId);
+    const restrictedTargets = await readRestrictedDriveTargetsInTx(tx, policy, input.callerMachineId, targets);
+    for (const machineId of targets) {
+        const refusal = projectMachineDriveReachDenial(policy, input.callerMachineId, machineId, restrictedTargets);
+        if (refusal) return refusal;
+    }
+    return null;
 }
 
 function isSessionLifecycleCause(cause: AutomationRunCause): boolean {

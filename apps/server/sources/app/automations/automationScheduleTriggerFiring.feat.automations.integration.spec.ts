@@ -19,6 +19,7 @@ import { claimAutomationRun } from "./automationClaimService";
 import { listDaemonAssignments } from "./automationAssignmentService";
 import { createAutomation, runAutomationNow, setAutomationEnabled, updateAutomationTrigger } from "./automationCrudService";
 import { runAutomationScheduleWorkerPass, startAutomationScheduleWorker } from "./automationScheduleWorker";
+import { readAutomationRunNowMachineReachRefusalInTx } from "./automationRunAdmissionService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { ensureAutomationScheduleCursorsTx } from "./automationRunQueueService";
 import { toAutomationDefinitionListItemApiDto } from "./automationApiProjection";
@@ -241,7 +242,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         }
     });
 
-    it('schedules a preset sandbox on its controller while the original laptop is offline', async () => {
+    it('limits an Agent Run Now on a new preset Machine and still schedules the saved run', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const requester = await db.account.create({ data: { id: `requester-${randomUUID()}`, encryptionMode: 'plain' } });
         const controller = await db.machine.create({ data: { id: `controller-${randomUUID()}`,
@@ -262,6 +263,12 @@ describe("Automation schedule trigger firing (integration)", () => {
             triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
                 schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } }],
         } });
+        await db.machine.update({ where: { id: controller.id }, data: { driveReach: { kind: 'own_machine' } } });
+        // The acquired Machine spends reach even when the Agent is on the preset controller.
+        await expect(inTx(tx => readAutomationRunNowMachineReachRefusalInTx(tx, {
+            accountId: requester.id, automationId: automation.id, callerMachineId: controller.id,
+        }))).resolves.toMatchObject({ code: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } } });
+        await expect(db.automationRun.count({ where: { automationId: automation.id } })).resolves.toBe(0);
         await runAutomationScheduleWorkerPass({ now: dueAt });
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
             include: { assignments: true } });

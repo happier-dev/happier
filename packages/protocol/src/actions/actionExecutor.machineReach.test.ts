@@ -97,6 +97,30 @@ function fixture(machineId: string, machinesBySessionId: Readonly<Record<string,
 }
 
 describe('Machine reach through existing Session Action targets', () => {
+  it('limits tool dispatch to an allowed Machine', async () => {
+    const effects: string[] = [];
+    const executor = createActionExecutor({
+      // The tool process is outside the executor. Record whether it receives work.
+      sessionToolsCall: async () => {
+        effects.push('tool');
+        return { ok: true, result: null };
+      },
+    });
+    const input = { source: 'fixture', tool: 'noop' };
+    const context: ActionExecutorContext = { ...agent, machineDriveReach: { kind: 'own_machine' } };
+
+    const local = await executor.execute('tools.call', input, {
+      ...context, externalActionTarget: { kind: 'machine', machineId: 'own' },
+    });
+    expect(local).toEqual({ ok: true, result: { ok: true, result: null } });
+
+    const remote = await executor.execute('tools.call', input, {
+      ...context, externalActionTarget: { kind: 'machine', machineId: 'other' },
+    });
+    expect(remote).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+    expect(effects).toEqual(['tool']);
+  });
+
   it('refuses from the Home rule even if the encrypted setting says Any', async () => {
     const { executor, effects } = fixture('other');
     const rule = { kind: 'own_machine' as const };

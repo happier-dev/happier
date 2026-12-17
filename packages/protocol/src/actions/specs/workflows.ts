@@ -12,7 +12,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { getWorkflowInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING } from './workflowInputHints.js';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 
 /** Spec guidance names authored step-selection fields through the schema's own keys. */
 type WorkflowStepSelectionFieldV1 = keyof WorkflowStepSelectionV1;
@@ -161,6 +161,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       || actionId === 'workflow.run.invocations.publish_draft' || actionId === 'workflow.run.invocations.complete_review' ? {
         requesterAccountContentDemandForInput: () => true,
       } : {}),
+    ...(actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? { agentMachineReach: 'drive' as const } : {}),
     executionPlacement: actionId === 'workflow.run.start' ? 'machine' : 'account',
     ...(repositoryScopedDefinition ? {
         executionPlacementForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input) ? 'machine' : 'account',

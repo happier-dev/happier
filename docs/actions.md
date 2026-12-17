@@ -9223,9 +9223,13 @@ rather than a separate Action-id list. An Action drives when it declares
 `machineRuntimeDemandForInput`, or when it is Machine- or Session-placed with a
 `sideEffectClass` other than `read` or `none`. An Action's `agentMachineReach`
 declaration overrides that: `drive` for reads that show another Machine (browser,
-computer and simulator views and recordings), `outside` for a Stop or cancel of
-the requester's own existing work and for Home's own Session records (notes,
-archive, Boards, update posts). Stopping work that is not the requester's own,
+computer and simulator views and recordings) and Session tool calls. Saved
+Workflow Run Now drives the saved Workflow's placement. Home's issuance mint
+decides reach for the Agent's request against every enabled assignment, or the
+new Machine a managed preset acquires, before any approval prompt. An approved
+replay consumes that decision and Run admission does not decide it again.
+`outside` covers a Stop or cancel of the requester's existing work and Home's
+own Session records (notes, archive, Boards, update posts). Stopping work that is not the requester's own,
 such as a managed service on another Machine, drives that Machine. A Machine
 RPC method without an Action carries the same fact on its governance row
 (`governanceV1.ts`): plain reads and Stop or cancel methods for the requester's

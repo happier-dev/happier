@@ -56,6 +56,7 @@ export const SESSION_TOOLS_ACTION_SPECS_V1 = lazyActionSpecArray(() => [
     inputSchema: SessionToolsDescribeInputV1Schema, outputSchema: SessionToolsDescribeOutputV1Schema,
   },
   { ...common, id: SESSION_TOOLS_CALL_ACTION_ID_V1, title: 'Call a session tool',
+    agentMachineReach: 'drive',
     description: 'Invoke one tool under its own permission and approval policy.',
     bindings: { mcpToolName: 'tools_call' },
     inputSchema: SessionToolsCallInputV1Schema, outputSchema: SessionToolsCallOutputV1Schema,

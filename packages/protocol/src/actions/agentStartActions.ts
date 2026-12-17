@@ -1,5 +1,6 @@
 import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
 import { findActionSpec } from './actionSpecs.js';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 import type { ActionExecutorContext, ActionMachineRuntimeDemandV1 } from './executor/types.js';
 import { resolveExternalActionTargetFromInputV1 } from './externalActionTargetSelectors.js';
 import { resolveMachineRpcGovernance } from '../machines/peer/mediation/rpc/governanceV1.js';
@@ -43,11 +44,16 @@ export function hasAgentMachineDriveActionV1(actionId: string): boolean {
   return spec !== undefined && drivesAgentMachine(spec);
 }
 
-/** The drive and its target: a runtime demand names its own; other drives use the Action's declared selector. */
+/** Home's issuance mint decides reach on the saved Workflow's placement, which only Home holds. */
+function hasHomeAdmittedMachinePlacement(actionId: string): boolean {
+  return actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID;
+}
+
+/** A runtime demand names its target. Other drives use the Action selector or the effect's admission. */
 export function readAgentMachineDriveActionV1(actionId: string, input: unknown,
   context: ActionExecutorContext): ActionMachineRuntimeDemandV1 | null {
   const spec = isAgentStartActionV1(actionId) ? undefined : findActionSpec(actionId);
-  if (!spec || !drivesAgentMachine(spec)) return null;
+  if (!spec || !drivesAgentMachine(spec) || hasHomeAdmittedMachinePlacement(actionId)) return null;
   if (spec.machineRuntimeDemandForInput) return spec.machineRuntimeDemandForInput(input, context);
   const target = resolveExternalActionTargetFromInputV1(spec.id, input, context) ?? context.externalActionTarget;
   return target?.kind === 'machine' || target?.kind === 'session'
@@ -84,7 +90,7 @@ export function readExternalActionMachineReachTargetV1(
 ): Readonly<{ kind: 'machine'; machineId: string } | { kind: 'session'; sessionId: string } | { kind: 'unresolved' }> | null {
   const target = envelope.target ?? fallback;
   if (isAgentStartActionV1(actionId)) return target ?? { kind: 'unresolved' };
-  if (!hasAgentMachineDriveActionV1(actionId)) return null;
+  if (!hasAgentMachineDriveActionV1(actionId) || hasHomeAdmittedMachinePlacement(actionId)) return null;
   const demand = envelope.v === 2 ? null : readAgentMachineDriveActionV1(actionId, envelope.input, {
     ...(target ? { externalActionTarget: target } : {}),
     ...(target?.kind === 'session' ? { defaultSessionId: target.sessionId } : {}),

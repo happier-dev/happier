@@ -284,7 +284,8 @@ import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemR
 import { readSessionSystemRecordV1 } from '@/app/session/systemRecords/sessionSystemRecordService';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
 import { encodeAutomationSessionLifecycleConfiguration } from '@/app/automations/automationSessionLifecycleConfigurationCodec';
-import { deleteAutomationTrigger } from '@/app/automations/automationCrudService';
+import { createAutomation, deleteAutomationTrigger } from '@/app/automations/automationCrudService';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { startSocket } from '@/app/api/socket';
@@ -2531,6 +2532,51 @@ describe("external Action execution authorization", () => {
             }
             await db.machine.update({ where: { id: fixture.machine.id }, data: { driveReach: { kind: 'any' } as never } });
             const anyMachine = await mint('machines.command.run', other.id, { kind: 'machine', machineId: other.id }, { command: 'true' });
+            expect(anyMachine.json().code, anyMachine.body).not.toBe('machine_reach_denied');
+        } finally { await app.close(); }
+    });
+
+    it('refuses an Agent Run Now of a saved Workflow on another Machine at the mint, before any approval', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const terminal = await auth.createToken(fixture.account.id, undefined, {
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId, driveReach: { kind: 'own_machine' } as never } });
+        const other = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
+            installationPublicKey: fixture.machine.installationPublicKey, metadata: fixture.machine.metadata,
+            dataEncryptionKey: fixture.machine.dataEncryptionKey,
+        } });
+        const save = async (machineId: string) => (await createAutomation({ accountId: fixture.account.id, input: {
+            automationId: crypto.randomUUID(), name: 'Reach Workflow', enabled: true, triggers: [],
+            assignments: [{ machineId }],
+            executionRecipe: createAutomationWorkflowRecipeFixture({
+                templateVersion: 1, directory: '/tmp/workflow-fixture', prompt: 'Fixture',
+            }),
+        } })).id;
+        const local = await save(fixture.machine.id);
+        const remote = await save(other.id);
+        const mixed = await save(fixture.machine.id);
+        // Retained enabled assignments can place one Workflow on more than one Machine.
+        await db.automationAssignment.create({ data: { automationId: mixed, machineId: other.id } });
+        const { app } = await createApp(fixture.team.id, false);
+        try {
+            const mint = (automationId: string) => app.inject({
+                method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('workflow.trigger.run_now'),
+                headers: { authorization: `Bearer ${terminal}` }, payload: { v: 1, machineId: fixture.machine.id, envelope: {
+                    v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: fixture.machine.id },
+                    input: getActionSpec('workflow.trigger.run_now').inputSchema.parse({ automationId }) } },
+            });
+            for (const automationId of [remote, mixed]) {
+                const refused = await mint(automationId);
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ code: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } } });
+            }
+            const own = await mint(local);
+            expect(own.json().code, own.body).not.toBe('machine_reach_denied');
+            await db.machine.update({ where: { id: fixture.machine.id }, data: { driveReach: { kind: 'any' } as never } });
+            const anyMachine = await mint(remote);
             expect(anyMachine.json().code, anyMachine.body).not.toBe('machine_reach_denied');
         } finally { await app.close(); }
     });

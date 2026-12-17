@@ -31,6 +31,7 @@ import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 } from '../sessions/organiz
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema } from '../machines/machineAccessV1.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
 import { ManagedMachineRefReadV1Schema } from '../machines/managed/managedMachineV1.js';
 import { WorkspaceSyncAdmissionInputV1Schema, WorkspaceSyncAdmissionV1Schema } from '../workspaces/workspaceSyncAdmissionV1.js';
@@ -1084,6 +1085,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   sessionIds: z.optional(ExternalActionSessionBatchIdsV1Schema),
   /** Non-content terminal session operand of a terminal read; the receiving Machine checks it against the sealed input. */
   terminalId: z.optional(TerminalStreamReadRequestSchema.shape.terminalId),
+  /** Saved Workflow of a Run Now. Home binds it and decides Machine reach on its placement. */
+  automationId: z.optional(ExternalActionTargetIdV1Schema),
   target: z.optional(ExternalActionTargetV1Schema),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
   contributedAction: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
@@ -1313,6 +1316,16 @@ export function isExternalActionSessionBatchBodyBoundV1(binding: Pick<ExternalAc
 }
 
 /** The terminal session an interactive read addresses; V2 carries it as a non-content operand. */
+/** The saved Workflow a Run Now names: plaintext in v1, the public routing operand in v2. */
+export function projectExternalActionRunNowAutomationIdV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): string | undefined {
+  if (input.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) return undefined;
+  if (input.envelope.v === 2) return input.envelope.automationId;
+  const fields = z.looseObject({ automationId: ExternalActionTargetIdV1Schema }).safeParse(input.envelope.input);
+  return fields.success ? fields.data.automationId : undefined;
+}
+
 export function projectExternalActionTerminalSessionEnvelopeIdV1(input: Readonly<{
   actionId: string; envelope: ExternalActionRequestEnvelope;
 }>): string | undefined {

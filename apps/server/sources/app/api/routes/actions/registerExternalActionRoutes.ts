@@ -12,7 +12,7 @@ import { executeAdmittedHomeDomainAction } from './executeAdmittedHomeDomainActi
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -91,6 +91,7 @@ import { projectExternalActionMachineReachDeniedV1, type ExternalActionAuthoriza
 import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { readExternalActionMachineReachTargetV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
+import { readAutomationRunNowMachineReachRefusalInTx } from '@/app/automations/automationRunAdmissionService';
 import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/sessionAccess';
 import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readManagedMachineInTx, sameManagedInput, readManagedController, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
@@ -1047,6 +1048,16 @@ export function registerExternalActionRoutes(
                         callerMachineId: driveCallerMachineId,
                         targetMachineId: driveTarget.kind === 'machine' ? driveTarget.machineId : null,
                     }));
+                if (denied) return sendExternalActionJson(reply, 403,
+                    projectExternalActionMachineReachDeniedV1(denied.details, body.data.envelope.requestId));
+            }
+            // Saved Workflow placement lives on Home, so Run Now is decided here, before any approval prompt.
+            const runNowAutomationId = driveCallerMachineId === undefined ? undefined
+                : projectExternalActionRunNowAutomationIdV1({ actionId: actionId.data, envelope: body.data.envelope });
+            if (runNowAutomationId !== undefined && driveCallerMachineId !== undefined) {
+                const denied = await inReadSnapshot(tx => readAutomationRunNowMachineReachRefusalInTx(tx, {
+                    accountId: principal.accountId, automationId: runNowAutomationId, callerMachineId: driveCallerMachineId,
+                }));
                 if (denied) return sendExternalActionJson(reply, 403,
                     projectExternalActionMachineReachDeniedV1(denied.details, body.data.envelope.requestId));
             }

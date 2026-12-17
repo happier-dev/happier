@@ -42,6 +42,7 @@ import {
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTeamQuotaResourceIdV1,
   projectExternalActionDiscussionOperandsV1,
+  projectExternalActionRunNowAutomationIdV1,
   projectExternalActionSessionBatchEnvelopeOperandsV1,
   projectExternalActionSessionBatchOperandsV1,
   projectExternalActionDeploymentLinkEnvironmentIdV1,
@@ -232,12 +233,15 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const browserSessionId = projectExternalActionBrowserSessionIdV1(payload.actionId, payload.input);
   const externalSessionCloud = projectExternalSessionCloudActionScopeV1(payload.actionId, payload.input);
   // Opt-in keeps every other envelope byte-identical, so receivers that predate this operand still accept it.
+  const automationId = projectExternalActionRunNowAutomationIdV1({ actionId: payload.actionId,
+    envelope: { v: 1, requestId: payload.requestId, target: payload.target, input: payload.input } });
   const terminalId = params.terminalSession ? projectExternalActionTerminalSessionEnvelopeIdV1({ actionId: payload.actionId,
     envelope: { v: 1, requestId: payload.requestId, target: payload.target, input: payload.input } }) : undefined;
   const envelope: ExternalActionRequestEnvelopeV2 = { v: 2, requestId: payload.requestId, target: payload.target,
     ...(browserSessionId === undefined ? {} : { browserSessionId }),
     ...(externalSessionCloud ? { externalSessionCloud } : {}),
     ...(terminalId === undefined ? {} : { terminalId }),
+    ...(automationId === undefined ? {} : { automationId }),
     ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     ...discussionOperands,

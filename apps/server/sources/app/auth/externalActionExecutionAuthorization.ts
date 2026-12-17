@@ -452,6 +452,7 @@ export function projectExternalActionMintInput(input: Readonly<{
 }>): unknown {
     const { envelope, deploymentMetadataReceiptId, deploymentMetadataEnvironmentId } = input;
     if (envelope.v === 1) return envelope.input;
+    if (envelope.automationId !== undefined) return { automationId: envelope.automationId };
     if (input.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && envelope.deploymentStopReceipt)
         return { ...envelope.deploymentStopReceipt, environmentId: deploymentMetadataEnvironmentId };
     if (deploymentMetadataReceiptId !== undefined) {

@@ -13,6 +13,7 @@ import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsRe
 
 import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -846,14 +847,14 @@ export function registerAutomationV3Routes(
     app.post("/v3/automations/:id/run-now", {
         preHandler: [app.authenticate, async (request, reply) => {
             if (request.externalActionExecutionAuthorized === true
-                && request.externalActionRootActionId === 'workflow.trigger.run_now'
-                && request.externalActionEffectActionId === 'workflow.trigger.run_now') return;
+                && request.externalActionRootActionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
+                && request.externalActionEffectActionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) return;
             return requirePresentUser(request, reply);
         }],
         schema: {
             params: z.object({ id: z.string() }),
             headers: AutomationRunNowHeadersSchema,
-            body: z.optional(AutomationRunNowSocialTargetSchema),
+            body: z.nullish(AutomationRunNowSocialTargetSchema),
         },
     }, async (request, reply) => {
         try {
