@@ -1,5 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/mini';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -12,11 +13,17 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStore
   serializeWorkflowStoredContentEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
-import { createWorkflowApprovedOperationReader, prepareWorkflowApprovedOperationSnapshot } from './workflowApprovedOperation';
+import { createWorkflowApprovedOperationReader, prepareWorkflowApprovedOperationSnapshot, readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { prepareWorkflowApprovedOperation } from '@happier-dev/protocol/actions/executor/workflowRunActions';
-import { AutomationDefinitionDetailSchema, AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionDetailSchema, AutomationRunCauseSchema, AutomationScheduleTriggerInputSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -33,6 +40,7 @@ import type { WorkflowAuthoredResultReference } from '@happier-dev/protocol/work
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { createAutomationPluginEventTriggerDefinitionV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema, PluginJsonValueV2Schema } from '@happier-dev/protocol';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPromptDocInLibrary, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -125,6 +133,215 @@ async function fixture(withApproval = true, encrypted = false, initial = snapsho
 }
 
 describe('Workflow approved operation private custody', () => {
+  it('uses the person-approved Event to schedule a comparison and settle its incident', async () => {
+    const workflow = 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98';
+    const project = { machineId: 'host', directory: '/repo' };
+    const compare = { pluginId: 'example.telemetry', localId: 'compare' };
+    const settle = { pluginId: 'example.telemetry', localId: 'settle' };
+    const next = { pluginId: 'example.telemetry', localId: 'schedule-input' };
+    const { succeeded: eventRef } = DEPLOYMENT_RECEIPT_EVENT_REFS_V1;
+    const event = { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'deployments', sourceContractVersion: 1,
+      sourceConfig: {}, displayLabel: 'Deployment succeeded', observationTransport: { kind: 'checkpointedPull',
+        watcherMaterializationRef: { machineId: 'host', materializationId: 'deployment-watcher', pluginId: eventRef.pluginId } },
+      filter: null, maximumObservationAgeMs: null } as const;
+    const occurrenceTime = Date.UTC(2099, 0, 1);
+    const once = { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: occurrenceTime } } as const;
+    const constant = (value: JsonValue) => ({ kind: 'literal' as const, value });
+    const result = (blockId: string, ...path: string[]) => ({ kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path });
+    const fixed = { environmentId: 'reviewed-environment' };
+    const eventValue = { kind: 'trigger_event', event: eventRef, path: ['deploymentId'] } as const;
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{
+      kind: 'if', id: 'occurrence', when: { kind: 'exists', value: eventValue },
+      then: [{ kind: 'action', id: 'schedule-input', actionId: formatQualifiedPluginActionId(next),
+        input: { deploymentId: eventValue } },
+      { kind: 'action', id: 'schedule', actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID,
+        input: { project: constant(project), trigger: result('schedule-input') } }],
+      otherwise: [{ kind: 'action', id: 'compare', actionId: formatQualifiedPluginActionId(compare),
+        input: { environmentId: constant(fixed.environmentId) } },
+      { kind: 'action', id: 'settle', actionId: formatQualifiedPluginActionId(settle),
+        input: { environmentId: constant(fixed.environmentId), projectSourceId: result('compare', 'projectSourceId'),
+          deploymentId: result('compare', 'liveDeploymentId'), comparison: constant('regression') } }],
+    }] });
+    const text = { type: 'string' as const };
+    const schema = (...fields: string[]) => ({ type: 'object', required: fields,
+      properties: Object.fromEntries(fields.map(field => [field, text])) });
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const actionContracts = new Map([
+      [formatQualifiedPluginActionId(next), { inputSchema: schema('deploymentId'), outputSchema: { type: 'object' }, secretInputPaths: [] }],
+      [formatQualifiedPluginActionId(compare), { inputSchema: schema('environmentId'), outputSchema: schema('projectSourceId', 'liveDeploymentId'), secretInputPaths: [] }],
+      [formatQualifiedPluginActionId(settle), { inputSchema: schema('environmentId', 'projectSourceId', 'deploymentId', 'comparison'),
+        outputSchema: schema('settledDeploymentId'), secretInputPaths: [] }],
+    ]);
+    const materializer = { effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async (id: string) => id === WORKFLOW_TRIGGER_ADD_ACTION_ID
+        ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(id)))
+        : actionContracts.get(id) ?? null } };
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected fixture boundary'); };
+    const ids = ['deployment-event', 'regression-workflow', 'comparison-schedule'];
+    let automation: ReturnType<typeof AutomationDefinitionDetailSchema.parse> | undefined;
+    const savedAutomation = () => {
+      if (!automation) throw new Error('The trigger owner did not write an Automation');
+      return automation;
+    };
+    const triggers = createAccountWorkflowTriggerActions({
+      automations: {
+        get: async id => automation?.id === id ? automation : null,
+        list: async () => ({ automations: automation ? [automation] : [], nextCursor: null }),
+        listDetails: async () => ({ automations: automation ? [automation] : [], nextCursor: null }),
+        create: async request => {
+          const selected = request.triggers[0];
+          if (selected?.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in selected.trigger) {
+            throw new Error('Expected a Plain deployment Event input');
+          }
+          // Plain Accounts put raw Event inputs on the wire. The persistence endpoint seals them for detail reads.
+          const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
+          const triggerDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, automationId: request.automationId, triggerId: AutomationTriggerIdSchema.parse(selected.triggerId),
+              triggerRevision: 0, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+            definition: createAutomationPluginEventTriggerDefinitionV1(selected.trigger) });
+          automation = AutomationDefinitionDetailSchema.parse({ id: request.automationId, name: request.name,
+            description: null, enabled: request.enabled, targetType: null, existingSessionId: null,
+            templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, workflowDefinitionId: request.workflowDefinitionId,
+            assignments: request.assignments?.map(assignment => ({ ...assignment, enabled: assignment.enabled ?? true,
+              priority: assignment.priority ?? 0, updatedAt: 1 })), executionRecipe: request.executionRecipe,
+            triggers: [{ kind: 'pluginEvent', id: selected.triggerId, revision: 0, createdAt: 1, updatedAt: 1,
+              enabled: selected.trigger.enabled, eventRef, sourceSelectorId,
+              sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null },
+              sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: JSON.stringify(triggerDefinitionEnvelope) }] });
+          return automation;
+        },
+        reconcile: async (id, request) => {
+          const row = savedAutomation();
+          const added = request.triggers.find(item => item.kind === 'new');
+          if (id !== row.id || added?.trigger.kind !== 'schedule') throw new Error('Expected the same Workflow and its child schedule');
+          automation = AutomationDefinitionDetailSchema.parse({ ...row, templateVersion: row.templateVersion + 1,
+            executionRecipe: request.executionRecipe, triggers: [...row.triggers, { ...added.trigger, id: added.triggerId,
+              revision: 0, createdAt: 2, updatedAt: 2, nextRunAt: occurrenceTime, remainingOccurrences: 1, triggerDefinitionEnvelope: null }] });
+          return automation;
+        }, delete: unavailable,
+      },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      resolveWorkflow: async ref => { if (ref !== workflow) throw new Error('Expected the selected Workflow'); return { definition, revision }; },
+      resolveMaterializer: async () => materializer, resolveWorkflowTeamIds: async () => [],
+      randomBytes: size => new Uint8Array(size), newId: () => ids.shift() ?? 'unexpected-id',
+      nativeAccount: { accountId, serverId: 'home', isCurrent: async () => true },
+    });
+    let approval: ApprovalRequest | null = null;
+    let readApprovedOperation: ReturnType<typeof createWorkflowApprovedOperationReader> | undefined;
+    const executor = createActionExecutor({
+      workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, triggers,
+        definitions: createWorkflowDefinitionActions({ artifactStore: { read: unavailable, list: unavailable, create: unavailable,
+          update: unavailable, delete: unavailable }, encodeListCursor: row => row.artifactId }), runs: { execute: unavailable } }),
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+        actions: { [WORKFLOW_TRIGGER_ADD_ACTION_ID]: { approvalRequiredSurfaces: ['cli'] } } }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'regression-review' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverId === 'home' && origin.accountId === accountId,
+      readApprovedOperation: async request => request.runId && readApprovedOperation
+        ? readApprovedOperation({ ...request, runId: request.runId }) : null,
+      invokeContributedAction: async ({ action, input, context }) => {
+        if (action.localId === next.localId) return { ok: true, result: once };
+        if (action.localId === compare.localId) return { ok: true, result: { projectSourceId: 'project-from-comparison', liveDeploymentId: 'deployment-at-firing' } };
+        const custody = readHostReviewedChildOperationV1(context, 'action.invoke', { action, input });
+        return custody?.approvedBy?.accountId === accountId
+          ? { ok: true, result: { settledDeploymentId: z.object({ deploymentId: z.string() }).parse(input).deploymentId } }
+          : { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' };
+      },
+    });
+    const person = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: accountId, serverId: 'home', actionRequestId: 'authorize-regression' } as const;
+    const request = await executor.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, { workflow, project,
+      trigger: event, actionApproval: 'automatic' }, person);
+    expect(request, JSON.stringify(request)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(automation).toBeUndefined();
+    await executor.execute('approval.request.decide', { artifactId: 'regression-review', decision: 'approve' }, { ...person, surface: 'ui' });
+    const decision = ApprovalRequestV2Schema.parse(approval);
+    expect(decision, JSON.stringify(decision)).toMatchObject({ status: 'executed', execution: { ok: true } });
+
+    const eventRow = savedAutomation().triggers[0];
+    if (eventRow?.kind !== 'pluginEvent') throw new Error('Expected the retained Event');
+    const eventEvidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef, sourceSelectorId: eventRow.sourceSelectorId,
+      occurrenceId: 'deployed-first', occurredAt: 1, payload: { deploymentId: 'deployment-before-firing' } };
+    const eventCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId: eventRow.id,
+      triggerRevision: 0, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: eventRow.id, evidence: eventEvidence }),
+      occurredAt: 1, evidence: { eventRef, sourceSelectorId: eventRow.sourceSelectorId } });
+    const openRun = async (id: string, cause: typeof eventCause, eventOccurrence?: Readonly<{ event: typeof eventRef; payload: JsonValue }>) => {
+      if (cause.kind !== 'trigger') throw new Error('Expected a trigger cause');
+      const row = savedAutomation();
+      const recipe = row.executionRecipe;
+      if (recipe?.v !== 2 || recipe.workflow?.t !== 'plain') throw new Error('Expected the stored Workflow recipe');
+      const source = { kind: 'automation', automationId: row.id, definitionId: workflow, revision, savedBy: null } as const;
+      const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition, context: { source, inputs: {},
+        machineId: project.machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        effects: materializer.effects,
+        admission: { kind: 'trigger', workDepth: 0, admitLeaf: unavailable, ...(eventOccurrence ? { eventOccurrence } : {}) } });
+      if (!materialized.ok) throw new Error(materialized.error.code);
+      const approvedOperation = readTriggerApprovedOperationForRun(recipe.workflow.v.actionApprovals, cause.triggerId, accountId);
+      const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...snapshot(), ...materialized.snapshot, approvedOperation });
+      const storage = createWorkflowRunStorageTestkit({ runId: id, accountId, machineId: 'host', state: 'running',
+        origin: { kind: 'automation', automationId: row.id, cause }, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }),
+        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: id }, acceptedSnapshot: accepted })) });
+      readApprovedOperation = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => ({ witness: { mode: 'plain' } }),
+        readSavedTriggerConsent: input => triggers.readSavedConsent(input, input.context) });
+      const caller = (invocationId: string): ActionExecutorContext => ({ surface: 'agent', authority: 'account_automation', serverId: 'home',
+        runtimeAccountId: accountId, executionRunWorkflowRunId: id, actionRequestId: `${id}/${invocationId}/0`,
+        actionCaller: { kind: 'workflowRun', runId: id, authorization: accepted.authorization },
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        agentStartContext: { caller: { kind: 'originless', runId: id, runDepth: 0 }, baseline: project,
+          callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4 } });
+      return { id, caller, storage };
+    };
+    const admitBranch = async (run: Awaited<ReturnType<typeof openRun>>, branch: 'then' | 'otherwise',
+      producerId: string, consumerId: string, output: JsonValue) => {
+      const seal = (id: string, sequence: string, parentRecordId: string | null, memberOrdinal: string,
+        blockId: string, blockKind: 'root' | 'if' | 'action', extra: Partial<Parameters<typeof sealWorkflowProgressStoredEnvelopeV1>[0]['progress']> = {}) =>
+        serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId: run.id, recordId: id, sequence, parentRecordId, memberOrdinal, attempt: '0' },
+          progress: { kind: 'happier.workflow-progress.v1', blockKind, invocationPath: { blockId, scope: [] },
+            attempt: '0', logicalInvocationRecordId: id, ...extra } }));
+      await run.storage.execute({ operation: 'initialize', runId: run.id, expectedRevision: 0, checkpointEnvelope: '{}',
+        rootInvocation: { id: 'root', contentEnvelope: seal('root', '0', null, '0', '$root', 'root') } });
+      await run.storage.execute({ operation: 'invocations.admit', runId: run.id, expectedRevision: 1, parentAttempt: 0,
+        checkpointEnvelope: '{}', invocations: [{ id: 'branch', sequence: '1', parentRecordId: 'root', memberOrdinal: '0',
+          lifecycle: 'running', contentEnvelope: seal('branch', '1', 'root', '0', 'occurrence', 'if', { container: { kind: 'if', selected: branch, nextBlockOrdinal: '2' } }) },
+        { id: producerId, sequence: '2', parentRecordId: 'branch', memberOrdinal: '0', lifecycle: 'completed',
+          contentEnvelope: seal(producerId, '2', 'branch', '0', producerId, 'action', { result: output }) },
+        { id: consumerId, sequence: '3', parentRecordId: 'branch', memberOrdinal: '1',
+          contentEnvelope: seal(consumerId, '3', 'branch', '1', consumerId, 'action') }] });
+    };
+    const eventRun = await openRun(runId, eventCause, { event: eventRef, payload: eventEvidence.payload });
+    const scheduledInput = await executor.execute('action.invoke', { action: next, input: eventEvidence.payload }, eventRun.caller('schedule-input'));
+    if (!scheduledInput.ok) throw new Error(scheduledInput.errorCode);
+    const childTrigger = AutomationScheduleTriggerInputSchema.parse(scheduledInput.result);
+    await admitBranch(eventRun, 'then', 'schedule-input', 'schedule', childTrigger);
+    const added = await executor.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID,
+      { workflow, project, trigger: childTrigger }, eventRun.caller('schedule'));
+    expect(added, JSON.stringify(added)).toMatchObject({ ok: true, result: { triggerId: 'comparison-schedule' } });
+    const scheduleRow = savedAutomation().triggers.find(row => row.kind === 'schedule');
+    if (scheduleRow?.kind !== 'schedule') throw new Error('Expected the persisted schedule');
+    const scheduleCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: scheduleRow.id,
+      triggerRevision: scheduleRow.revision, occurredAt: occurrenceTime, evidence: { scheduledFor: occurrenceTime },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: scheduleRow.id,
+        evidence: { v: 1, kind: 'schedule', scheduledFor: occurrenceTime } }) });
+    const scheduledRun = await openRun('82ae7db7-690d-4c57-82ce-a86a2640901f', scheduleCause);
+    const comparison = await executor.execute('action.invoke', { action: compare, input: fixed }, scheduledRun.caller('compare'));
+    if (!comparison.ok) throw new Error(comparison.errorCode);
+    const compared = z.object({ projectSourceId: z.string(), liveDeploymentId: z.string() }).parse(comparison.result);
+    await admitBranch(scheduledRun, 'otherwise', 'compare', 'settle', compared);
+    const effect = { ...fixed, projectSourceId: compared.projectSourceId,
+      deploymentId: compared.liveDeploymentId, comparison: 'regression' };
+    const settleCaller = scheduledRun.caller('settle');
+    const runSettlement = (input: typeof effect, caller = settleCaller) => executor.execute('action.invoke', { action: settle, input }, caller);
+    expect(await runSettlement({ ...effect, deploymentId: 'deployment-before-firing' })).toMatchObject({ ok: false });
+    expect(await runSettlement(effect, { ...settleCaller, runtimeAccountId: 'another-account' })).toMatchObject({ ok: false });
+    expect(await runSettlement(effect)).toMatchObject({ ok: true, result: { settledDeploymentId: 'deployment-at-firing' } });
+    expect(savedAutomation().triggers.map(row => row.id)).toEqual([eventRow.id, scheduleRow.id]);
+  });
+
   it.each([false, true])('retains scheduled rollout identity after ordinary root policy (Require=%s)', async requireApproval => {
     const h = await fixture(false);
     const actionId = 'machines.setup.updates.rollout' as const;

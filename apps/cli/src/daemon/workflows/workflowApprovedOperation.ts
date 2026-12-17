@@ -1,6 +1,6 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { resolveApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalSurface';
-import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { invokeHostReviewedChildV1, type WorkflowOnceScheduleConsent } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { ActionApprovedOperationAdmissionV1 } from '@happier-dev/protocol/actions/executor/types';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -128,7 +128,9 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       const invocation = admitted.progress;
       const execution = invocation.execution;
       const admitReviewedChild = (bound: WorkflowApprovedOperationV1, childAction: string,
-        childInput: Readonly<Record<string, JsonValue>>): ActionApprovedOperationAdmissionV1 => {
+        childInput: Readonly<Record<string, JsonValue>>,
+        workflowOnceScheduleConsent?: WorkflowOnceScheduleConsent,
+      ): ActionApprovedOperationAdmissionV1 => {
         const surface = resolveApprovalSurface(context);
         if (surface.kind === 'ambiguous') return bound;
         // Only the live Run owner can supply this continuation after matching
@@ -137,7 +139,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         const child = { action: parseQualifiedPluginActionId(childAction) ?? ActionIdSchema.parse(childAction),
           role: logicalInvocationId, input: structuredClone(childInput) };
         return { ...bound, invokeReviewedChild: execute => invokeHostReviewedChildV1({
-          parent, child, context, approvedBy: operation.approvedBy, ...(!savedTrigger ? {
+          parent, child, context, approvedBy: operation.approvedBy, workflowOnceScheduleConsent, ...(!savedTrigger ? {
             admittedReview: { action: child.action, role: logicalInvocationId, surface: surface.surface },
           } : {}),
           execute: (_input, issuedContext) => execute(issuedContext),
@@ -239,7 +241,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
               const trigger = AutomationScheduleTriggerInputSchema.safeParse(actual.data.trigger);
               if (!savedTrigger || structure.sourceKey !== '$root' || step.binding.scheduleStep.id !== actionLeaf.id
                 || !trigger.success || !trigger.data.enabled || trigger.data.schedule.kind !== 'once') continue;
-            } else if (savedTrigger && !occurrence) continue;
+            } else if (savedTrigger && !occurrence && !parseQualifiedPluginActionId(actionId)) continue;
           }
           if (!Object.entries(step.binding.references).every(([field, reference]) =>
             sameStrictJsonValue(actionLeaf.input[field], reference))) continue;
@@ -262,8 +264,12 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
             // Preparation already validated these concrete effects. Only this
             // exact semantic match may carry consent onto its prepared input.
             context.signal?.throwIfAborted();
+            const origin = admission.run.origin;
+            const scheduleConsent = step.binding.kind === 'producer_result' && step.binding.scheduleStep && origin.kind === 'automation'
+              ? { automationId: origin.automationId, operation }
+              : undefined;
             return admitReviewedChild(bindWorkflowApprovedOperationSteps({ operation, materializedLeaves: accepted.materializedLeaves,
-              steps: [{ actionId, input: prepared.data }] }), actionId, prepared.data);
+              steps: [{ actionId, input: prepared.data }] }), actionId, prepared.data, scheduleConsent);
           }
         }
       }

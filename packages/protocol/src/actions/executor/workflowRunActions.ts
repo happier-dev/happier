@@ -12,6 +12,7 @@ import { isTerminalAutomationRunStateV3 } from '../../automations/automationRunS
 import { WorkflowApprovedOperationStepV1Schema } from '../approvedOperationV1.js';
 export { DeploymentShaApprovalInputV1Schema, WorkflowApprovedOperationStepV1Schema,
   matchesApprovedOperationStepV1 } from '../approvedOperationV1.js';
+import { projectWorkflowProducerResultApprovalStep } from './workflowTriggerConsent.js';
 export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js';
 export { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
@@ -36,7 +37,6 @@ import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, Workflo
   type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import type { WorkflowAuthoredResultReference } from '../../workflows/workflowReferenceV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
 import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
@@ -868,17 +868,8 @@ function readWorkflowApprovedOperationLeaves(snapshot: Pick<WorkflowAcceptedSnap
     if (leaf.kind !== 'action' || !leaf.actionId || leaf.actionInput === undefined) return [];
     const concrete = { actionId: leaf.actionId, input: leaf.actionInput };
     const authored = blocksBySource.get(leaf.sourceKey)?.get(leaf.blockId);
-    if (authored?.kind !== 'action' || authored.actionId !== leaf.actionId) return [{ leaf, step: concrete }];
-    const operands: [string, WorkflowAuthoredResultReference][] = [];
-    for (const [field, reference] of Object.entries(authored.input)) {
-      if (reference.kind === 'result') operands.push([field, reference]);
-    }
-    if (operands.length === 0) return [{ leaf, step: concrete }];
-    const references = Object.fromEntries(operands);
-    const input = Object.fromEntries(Object.entries(leaf.actionInput).filter(([field]) => !Object.hasOwn(references, field)));
-    // Other deferred kinds do not acquire producer-result meaning by proximity.
-    if (hasUnresolvedWorkflowValueV1(input)) return [{ leaf, step: concrete }];
-    return [{ leaf, step: { actionId: leaf.actionId, input, binding: { kind: 'producer_result' as const, references } } }];
+    const deferred = authored?.kind === 'action' ? projectWorkflowProducerResultApprovalStep(authored, concrete) : undefined;
+    return [{ leaf, step: deferred ?? concrete }];
   });
 }
 

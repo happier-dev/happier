@@ -1583,6 +1583,11 @@ Raw operands, output and exception text have no declared Event path.
 The private approved-operation binding union also accepts `trigger_event` field
 bindings containing only literal and Event references. Existing fixed-input,
 producer-result and deployment-SHA records remain readable.
+An approved personal Workflow Event can authorize its authored Once and
+result-bound contributed Actions. The Once retains the operation under its own
+trigger id in the same private recipe. Its Run resolves those operands from its
+own completed producers. This uses the existing trigger approval rows and
+producer-result binding.
 Matching Protocol, Home, CLI and editor consumers reload
 together under the unpublished 0.3 direct cut; older strict development readers
 reject these new fields. No epoch, migration, gate or compatibility adapter is

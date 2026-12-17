@@ -17,6 +17,7 @@ import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actionApprova
 import { matchesApprovedOperationStepV1, type WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { readDeploymentRolloutRecoveryInputDigestV1 } from '../specs/deploymentPreparationScope.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
@@ -80,7 +81,10 @@ export type HostReviewedChildV1<TAction extends ActionId = ActionId> = Readonly<
 }>;
 export type HostReviewedParentV1 = ReviewedOperation['parent'];
 type EnvironmentApprovalScope = NonNullable<ActionEnvironmentApprovalScopeAdmissionV1['scope']>;
+/** Durable consent the Run owner already admitted for this exact Once in the source trigger set. */
+export type WorkflowOnceScheduleConsent = Readonly<{ automationId: string; operation: WorkflowApprovedOperationV1 }>;
 type ChildProof = Readonly<{
+  workflowOnceScheduleConsent?: WorkflowOnceScheduleConsent;
   /** Exact admitted caller retained by the issuer when it dispatches a nested child. */
   parentProof?: ChildProof;
   rootActionId?: string;
@@ -127,6 +131,10 @@ export function readHostReviewedChildOperationV1(context: ActionExecutorContext 
   const admitted: ReviewedOperation = { parent,
     steps: [{ actionId: parent.actionId, input: parent.input }], [deploymentRoleChild]: true };
   return isHostAdmittedReviewedChildPolicyV1(admitted, actionId, input) ? admitted : null;
+}
+
+export function readWorkflowOnceScheduleConsent(context: ActionExecutorContext | undefined, input: unknown): WorkflowOnceScheduleConsent | undefined {
+  return readProof(context, WORKFLOW_TRIGGER_ADD_ACTION_ID, input)?.workflowOnceScheduleConsent;
 }
 
 /** The issuer records the admitted policy once; serialized data cannot carry it. */
@@ -495,6 +503,7 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
   reviewAdmitted?: boolean;
   /** Live Run reader's retained person; private proof only, never accepted from Action JSON. */
   approvedBy?: WorkflowApprovedOperationV1['approvedBy'];
+  workflowOnceScheduleConsent?: WorkflowOnceScheduleConsent;
   environmentId?: string;
   environmentApprovalScope?: EnvironmentApprovalScope;
   execute(input: unknown, context: ActionExecutorContext, actionId: TAction | 'action.invoke'): Promise<T>;
@@ -576,6 +585,7 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
       rolloutRecoveryDigest) : undefined;
   const proof: ChildProof = {
     rootActionId, role: child.role, qualifiedActionId, input: proofInput,
+    ...(params.workflowOnceScheduleConsent ? { workflowOnceScheduleConsent: params.workflowOnceScheduleConsent } : {}),
     ...(parentProof ? { parentProof } : {}),
     ...(reviewedChild ? { reviewedChild } : {}),
     ...(environmentApprovalScope ? { environmentApprovalScope } : {}),

@@ -3,7 +3,7 @@ import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowTriggerContextV1 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1,
   type WorkflowWorkspaceSelection } from '../../workflows/workflowWorkspaceV1.js';
-import { materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionTargetV1 } from '../../workflows/workflowDefinitionV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -12,6 +12,9 @@ import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backu
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { listWorkflowActionFieldReferencesV1 } from '../../workflows/workflowActionTextV1.js';
+import type { WorkflowAuthoredResultReference } from '../../workflows/workflowReferenceV1.js';
+import type { WorkflowActionLeafV1 } from '../../workflows/workflowLeafV1.js';
+import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 
@@ -161,6 +164,23 @@ export function projectWorkflowTriggerConsentSteps(input: Readonly<{
   return projectWorkflowTriggerConsentActionSteps(input).map(row => row.step);
 }
 
+/** Retain fixed operands and delegate named result operands to the Run that produced them. */
+export function projectWorkflowProducerResultApprovalStep(
+  authored: WorkflowActionLeafV1,
+  concrete: Pick<WorkflowApprovedOperationV1['steps'][number], 'actionId' | 'input'>,
+): WorkflowApprovedOperationV1['steps'][number] | undefined {
+  if (authored.actionId !== concrete.actionId) return undefined;
+  const operands: [string, WorkflowAuthoredResultReference][] = [];
+  for (const [field, reference] of Object.entries(authored.input)) {
+    if (reference.kind === 'result') operands.push([field, reference]);
+  }
+  if (operands.length === 0) return undefined;
+  const references = Object.fromEntries(operands);
+  const input = Object.fromEntries(Object.entries(concrete.input).filter(([field]) => !Object.hasOwn(references, field)));
+  if (hasUnresolvedWorkflowValueV1(input)) return undefined;
+  return { actionId: concrete.actionId, input, binding: { kind: 'producer_result', references } };
+}
+
 /** The same binding/filter supplies consent and the authored step's review identity. */
 function projectWorkflowTriggerConsentActionSteps(input: Parameters<typeof projectWorkflowTriggerConsentSteps>[0]):
 ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; step: WorkflowApprovedOperationV1['steps'][number] }>> {
@@ -193,6 +213,10 @@ ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; 
           input: Object.fromEntries(Object.entries(leaf.actionInput).filter(([field]) => !Object.hasOwn(references, field))),
           binding: { kind: 'trigger_event', references } });
         if (step.success) return [{ ref, step: step.data }];
+      }
+      if (input.workflowRef !== undefined && parseQualifiedPluginActionId(leaf.actionId)) {
+        const step = projectWorkflowProducerResultApprovalStep(authored, { actionId: leaf.actionId, input: leaf.actionInput });
+        if (step) return [{ ref, step }];
       }
     }
     if (occurrence) return [{ ref, step: { actionId: leaf.actionId,

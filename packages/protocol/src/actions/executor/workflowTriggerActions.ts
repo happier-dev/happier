@@ -86,6 +86,7 @@ import { normalizeWorkflowActionThrownError, parseWorkflowActionInput } from './
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import type { WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import type { WorkflowApprovedOperationV1 } from '../../actions/approvedOperationV1.js';
+import { readWorkflowOnceScheduleConsent } from './deploymentRoleChild.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionGoalRolePolicyDecisionV1Schema, type SessionExecutionRunRolePolicyRequestV1, type SessionGoalGetRequestV1, type SessionGoalRolePolicyDecisionV1 } from '../../sessions/work/state/sessionWorkStateRpc.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -1643,8 +1644,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const existing = target.kind === 'workflow' && !('armingIssuer' in input && input.armingIssuer) ? (await scopedRows(deps.automations, scope?.sessionId,
         { workflowDefinitionId: target.ref })).filter(row => row.workflowDefinitionId === target.ref) : [];
       const isSchedule = input.trigger.kind === 'schedule';
+      const scheduleConsent = isSchedule ? readWorkflowOnceScheduleConsent(caller, parsed) : undefined;
       let incompatibleScheduleSet = false;
       for (const candidate of existing) {
+        if (scheduleConsent && candidate.id !== scheduleConsent.automationId) continue;
         const row = await read(candidate.id, scope?.sessionId);
         const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
         const linked = row.deploymentEnvironment;
@@ -1695,6 +1698,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           enabled: input.trigger.enabled, mode: input.actionApproval,
           initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
           parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
+        if (scheduleConsent) {
+          mergedContext.actionApprovals = [...(mergedContext.actionApprovals ?? []), { triggerId, operation: scheduleConsent.operation }];
+        }
         if (input.armingCustody !== undefined) mergedContext.display ??= { name: row.name, description: row.description };
         const prepared = await prepareTriggerProjection({ target, context: mergedContext }, scope?.sessionId, admittedSource);
         const arming = await prepareArming(input, { automationId: row.id, templateVersion: row.templateVersion + 1 },
@@ -1707,6 +1713,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }, row.enabled, false, current.storedContext, caller);
         return writeResult(committed, triggerId, false, prepared);
       }
+      if (scheduleConsent) refuse('approval_required');
       if (incompatibleScheduleSet) {
         refuse('invalid_input', { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'incompatible_placement' });
       }

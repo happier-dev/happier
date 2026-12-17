@@ -213,6 +213,7 @@ import { backtestMetricAnomaly, deriveMetricSeriesRange } from '../workflows/wor
 import { resolveReviewEngineInventoryTarget } from './executor/reviewEngineInventoryTarget.js';
 import { MemoryWindowRequestV1Schema } from '../memory/memoryWindow.js';
 import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from './workflowTriggerActionIds.js';
 import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from './clientDispatchV1.js';
 import { PromptDocRevisionV1Schema, PromptDocCreateActionInputV1Schema } from '../prompts/library/promptDocV2.js';
 import { PromptBundleUpdateActionInputV1Schema } from '../prompts/library/promptBundleShapeV1.js';
@@ -4595,12 +4596,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let invokeReviewedOperationChild: NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>['invokeReviewedChild'];
     let workflowApprovedOperationResolved: true | undefined = canReuseWorkflowStepApprovedOperation ? true : undefined;
     let workflowApprovedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = retainedWorkflowApprovedOperation ?? null;
-    // The safe Action carrier cannot decide whether its contributed receiver
-    // needs approval. Give a Workflow's exact stored consent to that receiver.
-    const workflowContributedApproval = actionId === ACTION_INVOKE_ACTION_ID_V1 && workflowRunId !== undefined;
+    // These effects can carry a Workflow's exact consent even when preparing
+    // the Action itself requires no review. The Run owner admits the carry.
+    const carriesWorkflowConsent = workflowRunId !== undefined
+      && (actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID);
     const workflowApprovalReader = !baseApprovalRouting.deciderRequirement && !childrenPreparation.requiredByPolicy
       && !canReuseWorkflowStepApprovedOperation ? deps.readApprovedOperation : undefined;
-    if ((baseApprovalRouting.required || workflowContributedApproval) && workflowApprovalReader) {
+    if ((baseApprovalRouting.required || carriesWorkflowConsent) && workflowApprovalReader) {
       let approvedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = null;
       try {
         approvedOperation = await workflowApprovalReader({ ...(workflowRunId ? { runId: workflowRunId } : {}),
