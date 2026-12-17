@@ -9453,6 +9453,7 @@ export const zhHans: TranslationStructure = {
         plugin_exec_system_tool_resolution_unavailable: "Happier 无法在这台机器上找到所需的系统工具。请更新机器上的 Happier，然后重试。",
         plugin_exec_managed_dependency_resolution_unavailable: "Happier 无法在这台机器上找到所需的托管依赖项。请更新机器上的 Happier，然后重试。",
         native_adapter_invocation_unavailable: "这台机器上的代理运行环境不可用。请重新连接或更新机器上的 Happier，然后重试。",
+        restricted_session_transport_scope_mismatch: "这台机器无法连接到为此会话批准的 Home。请检查 Home 和机器，然后重新启动会话。",
         requester_session_runtime_owner_unavailable: "这台机器还不能运行你的会话。连接后请恢复会话。",
         requester_machine_admission_unavailable: "无法确认这台机器对你账户的访问权限。请确认它在线，然后恢复会话。",
         requester_session_custody_unavailable: "无法在这台机器上恢复你对此会话的访问权限。请恢复会话以重试。",

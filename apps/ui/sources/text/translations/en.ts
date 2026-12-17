@@ -10604,6 +10604,7 @@ const enSession = {
       plugin_exec_system_tool_resolution_unavailable: "Happier cannot locate a required system tool on this Machine. Update Happier on the Machine, then try again.",
       plugin_exec_managed_dependency_resolution_unavailable: "Happier cannot locate a required managed dependency on this Machine. Update Happier on the Machine, then try again.",
       native_adapter_invocation_unavailable: "The Agent runtime is unavailable on this Machine. Reconnect or update Happier on the Machine, then try again.",
+      restricted_session_transport_scope_mismatch: "This Machine couldn't connect to the approved Home for this Session. Check the Home and the Machine, then start again.",
       requester_session_runtime_owner_unavailable: 'This machine isn’t ready to run your sessions yet. Resume the session once it’s connected.',
       requester_machine_admission_unavailable: 'This machine’s access for your account couldn’t be confirmed. Check that it’s online, then resume the session.',
       requester_session_custody_unavailable: 'Your access to this session couldn’t be restored on this machine. Resume the session to try again.',

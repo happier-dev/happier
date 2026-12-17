@@ -8094,6 +8094,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               plugin_exec_system_tool_resolution_unavailable: "Happier 無法在這台機器上找到所需的系統工具。請更新機器上的 Happier，然後重試。",
               plugin_exec_managed_dependency_resolution_unavailable: "Happier 無法在這台機器上找到所需的受管理相依項目。請更新機器上的 Happier，然後重試。",
               native_adapter_invocation_unavailable: "這台機器上的代理程式執行環境無法使用。請重新連線或更新機器上的 Happier，然後重試。",
+              restricted_session_transport_scope_mismatch: "這台機器無法連線到為此工作階段核准的 Home。請檢查 Home 和機器，然後重新啟動工作階段。",
               requester_session_runtime_owner_unavailable: "這台機器還無法執行你的工作階段。連線後請繼續工作階段。",
               requester_machine_admission_unavailable: "無法確認這台機器對你帳戶的存取權。請確認它已上線，然後繼續工作階段。",
               requester_session_custody_unavailable: "無法在這台機器上還原你對此工作階段的存取權。請繼續工作階段以重試。",

@@ -10284,6 +10284,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         plugin_exec_system_tool_resolution_unavailable: "Happier не может найти необходимый системный инструмент на этой машине. Обновите Happier на машине и повторите попытку.",
         plugin_exec_managed_dependency_resolution_unavailable: "Happier не может найти необходимую управляемую зависимость на этой машине. Обновите Happier на машине и повторите попытку.",
         native_adapter_invocation_unavailable: "Среда агента недоступна на этой машине. Переподключите или обновите Happier на машине и повторите попытку.",
+        restricted_session_transport_scope_mismatch: "Этот компьютер не смог подключиться к одобренному Home для этой сессии. Проверьте Home и компьютер, а затем запустите сессию снова.",
         requester_session_runtime_owner_unavailable: "Этот компьютер ещё не готов запускать ваши сессии. Возобновите сессию, когда он подключится.",
         requester_machine_admission_unavailable: "Не удалось подтвердить доступ этого компьютера для вашего аккаунта. Убедитесь, что он в сети, затем возобновите сессию.",
         requester_session_custody_unavailable: "Не удалось восстановить ваш доступ к этой сессии на этом компьютере. Возобновите сессию, чтобы повторить попытку.",

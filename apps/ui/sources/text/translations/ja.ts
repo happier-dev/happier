@@ -10075,6 +10075,7 @@ localTailscale: {
         plugin_exec_system_tool_resolution_unavailable: "このマシンで必要なシステムツールが見つかりません。マシン上の Happier を更新してから、もう一度お試しください。",
         plugin_exec_managed_dependency_resolution_unavailable: "このマシンで必要な管理対象の依存関係が見つかりません。マシン上の Happier を更新してから、もう一度お試しください。",
         native_adapter_invocation_unavailable: "このマシンでエージェントの実行環境を利用できません。マシン上の Happier を再接続または更新してから、もう一度お試しください。",
+        restricted_session_transport_scope_mismatch: "このマシンは、このセッションに承認されたホームに接続できませんでした。ホームとマシンを確認してから、セッションをもう一度開始してください。",
         requester_session_runtime_owner_unavailable: "このマシンはまだあなたのセッションを実行する準備ができていません。接続されたらセッションを再開してください。",
         requester_machine_admission_unavailable: "このマシンでのあなたのアカウントのアクセスを確認できませんでした。オンラインであることを確認してから、セッションを再開してください。",
         requester_session_custody_unavailable: "このマシンでこのセッションへのアクセスを復元できませんでした。セッションを再開してもう一度お試しください。",
