@@ -192,6 +192,45 @@ function run(opts, cmd, args, extra) {
 
 /**
  * @param {{ dryRun: boolean }} opts
+ * @param {string} command
+ * @param {string[]} args
+ * @param {{ cwd: string; env: NodeJS.ProcessEnv; tmpRoot: string }} build
+ */
+function bundleMacosWithDmgRetry(opts, command, args, { tmpRoot, ...build }) {
+  const logDir = fs.mkdtempSync(path.join(tmpRoot, 'tauri-bundle-'));
+  const logPath = path.join(logDir, 'stderr.log');
+  let stderr = '';
+  try {
+    const fd = fs.openSync(logPath, 'w', 0o600);
+    try {
+      run(opts, command, args, { ...build, stdio: ['inherit', 'inherit', fd] });
+    } finally {
+      try {
+        fs.closeSync(fd);
+        stderr = fs.readFileSync(logPath, 'utf8');
+        process.stderr.write(stderr);
+      } catch (error) {
+        console.warn('[tauri] Could not replay bundler stderr:', error);
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof Error && 'status' in error && typeof error.status === 'number' && error.status > 0)
+        || !stderr.split(/\r?\n/u).includes('hdiutil: create failed - Resource busy')) {
+      throw error;
+    }
+    console.warn('[tauri] Retrying macOS bundling once after hdiutil create reported Resource busy');
+    run(opts, command, args, build);
+  } finally {
+    try {
+      fs.rmSync(logDir, { recursive: true, force: true });
+    } catch (error) {
+      console.warn('[tauri] Could not remove bundler log:', error);
+    }
+  }
+}
+
+/**
+ * @param {{ dryRun: boolean }} opts
  * @param {string} cmd
  * @param {string[]} args
  * @param {{ cwd: string; env?: NodeJS.ProcessEnv }} extra
@@ -620,6 +659,16 @@ function main() {
     ? createTauriActoolEnvironment({ env: { ...process.env, ...baseTauriEnv }, tempRoot: tmpRoot })
     : null;
   const tauriEnv = actool?.env ?? baseTauriEnv;
+  const runPnpmTauri = (/** @type {string[]} */ args) => {
+    if (!pnpm) throw new Error('Expected pnpm on a non-Windows host');
+    const invocation = [...pnpm.args, 'exec', 'tauri', ...args];
+    const build = { cwd: absUiDir, env: tauriEnv };
+    if (platform === 'darwin' && bundleOnly && !opts.dryRun) {
+      bundleMacosWithDmgRetry(opts, pnpm.command, invocation, { ...build, tmpRoot });
+    } else {
+      run(opts, pnpm.command, invocation, build);
+    }
+  };
   try {
     if (environment !== 'production') {
       const versionConfig = resolveTauriBuildVersionConfig(buildVersion, platform);
@@ -640,15 +689,8 @@ function main() {
         });
       } else {
         try {
-          run(
-            opts,
-            pnpm.command,
-            [...pnpm.args, 'exec', 'tauri', bundleOnly ? 'bundle' : 'build', '-v', '--config', configPath, '--config', versionOverride, ...configs, ...featureArgs, ...targetArgs, ...(noBundle ? ['--no-bundle'] : [])],
-            {
-              cwd: absUiDir,
-              env: tauriEnv,
-            },
-          );
+          runPnpmTauri([bundleOnly ? 'bundle' : 'build', '-v', '--config', configPath, '--config', versionOverride,
+            ...configs, ...featureArgs, ...targetArgs, ...(noBundle ? ['--no-bundle'] : [])]);
         } catch (error) {
           dumpLinuxAppImageDiagnostics({ repoRoot, absUiDir, environment });
           throw error;
@@ -666,10 +708,8 @@ function main() {
       return;
     }
 
-    run(opts, pnpm.command, [...pnpm.args, 'exec', 'tauri', bundleOnly ? 'bundle' : 'build', '-v', ...configs, ...featureArgs, ...targetArgs, ...(noBundle ? ['--no-bundle'] : [])], {
-      cwd: absUiDir,
-      env: tauriEnv,
-    });
+    runPnpmTauri([bundleOnly ? 'bundle' : 'build', '-v', ...configs, ...featureArgs, ...targetArgs,
+      ...(noBundle ? ['--no-bundle'] : [])]);
   } finally {
     actool?.cleanup();
   }

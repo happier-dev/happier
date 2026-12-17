@@ -470,21 +470,16 @@ async function main() {
     }
   }
 
-  const upload = maybeUploadSentryExpoSourceMaps({
+  const upload = await maybeUploadSentryExpoSourceMaps({
     dryRun,
     uiDir,
     distDir: inputDir,
     env: process.env,
-    run: (cmd, args, extra) => {
-      run(opts, cmd, args, extra);
-    },
   });
   if (upload.status === 'uploaded') {
     console.log('[pipeline] uploaded Sentry source maps for OTA update');
-  } else if (upload.reason) {
+  } else if (upload.status === 'skipped') {
     console.log(`[pipeline] skipped Sentry source maps upload (${upload.reason})`);
-  } else {
-    console.log('[pipeline] skipped Sentry source maps upload');
   }
 }
 

@@ -72,17 +72,38 @@ const REPO_DIR = fileURLToPath(new URL('../../../', import.meta.url));
 /**
  * Resolve once before acquiring predecessor assets; the caller fills in the run target later.
  * @param {string} desktopTag
- * @param {{ repoDir?: string }} [options]
+ * @param {{ repoDir?: string; tagRemote?: string }} [options]
  * @returns {(target: PredecessorSetupTarget) => Readonly<Record<string, unknown>>}
  */
-export function resolvePredecessorSetupParamsBuilder(desktopTag, { repoDir = REPO_DIR } = {}) {
+export function resolvePredecessorSetupParamsBuilder(desktopTag, { repoDir = REPO_DIR, tagRemote } = {}) {
   if (Object.hasOwn(PREDECESSOR_SETUP_PARAMS_BY_DESKTOP_TAG, desktopTag)) {
     return PREDECESSOR_SETUP_PARAMS_BY_DESKTOP_TAG[desktopTag];
   }
-  const readObject = (/** @type {string} */ tag, /** @type {string} */ file) => execFileSync(
-    'git', ['rev-parse', '--verify', `refs/tags/${tag}:${file}`],
-    { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  const tags = Object.keys(PREDECESSOR_SETUP_PARAMS_BY_DESKTOP_TAG)
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  const git = (/** @type {string[]} */ args) => execFileSync(
+    'git', args, { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   ).trim();
+  if (tagRemote) {
+    const missingRefs = [desktopTag, ...tags].map((tag) => `refs/tags/${tag}`).filter((ref) => {
+      git(['check-ref-format', ref]);
+      try {
+        git(['show-ref', '--verify', '--quiet', ref]);
+        return false;
+      } catch (error) {
+        if (!(error instanceof Error && 'status' in error && error.status === 1)) throw error;
+        return true;
+      }
+    });
+    if (missingRefs.length > 0) {
+      const depth = git(['rev-parse', '--is-shallow-repository']) === 'true' ? ['--depth=1'] : [];
+      git(['fetch', '--no-tags', '--no-write-fetch-head', ...depth, '--', tagRemote,
+        ...missingRefs.map((ref) => `${ref}:${ref}`)]);
+    }
+  }
+
+  const readObject = (/** @type {string} */ tag, /** @type {string} */ file) =>
+    git(['rev-parse', '--verify', `refs/tags/${tag}:${file}`]);
   const objects = SETUP_CONTRACT_FILES.map((file) => {
     try {
       return readObject(desktopTag, file);
@@ -90,8 +111,6 @@ export function resolvePredecessorSetupParamsBuilder(desktopTag, { repoDir = REP
       throw new Error(`cannot resolve the setup contract of ${desktopTag}: missing tag object for ${file}; fetch desktop tags before characterizing this release`);
     }
   });
-  const tags = Object.keys(PREDECESSOR_SETUP_PARAMS_BY_DESKTOP_TAG)
-    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
   for (const tag of tags) {
     let characterizedObjects;
     try {
@@ -110,7 +129,7 @@ export function resolvePredecessorSetupParamsBuilder(desktopTag, { repoDir = REP
 /**
  * @param {string} desktopTag
  * @param {PredecessorSetupTarget} target
- * @param {{ repoDir?: string }} [options]
+ * @param {{ repoDir?: string; tagRemote?: string }} [options]
  * @returns {Readonly<Record<string, unknown>>}
  */
 export function resolvePredecessorSetupParams(desktopTag, target, options) {

@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -317,6 +318,22 @@ function setupContractRepo(dir, latestContents = ['builder', 'parser']) {
   release('ui-desktop-v0.2.22', latestContents);
   return release;
 }
+
+test('a shallow validation checkout fetches the exact missing desktop setup tags', () => withTempDir((remote) => {
+  const release = setupContractRepo(remote);
+  const predecessor = 'ui-desktop-v0.2.23';
+  release('ui-desktop-v0.2.19', ['builder', 'parser']);
+  release('ui-desktop-v0.2.21', ['builder', 'parser']);
+  release(predecessor, ['builder', 'parser']);
+  withTempDir((checkout) => {
+    const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    git('clone', '--no-tags', '--depth=1', pathToFileURL(remote).href, '.');
+    assert.deepEqual(resolvePredecessorSetupParams(predecessor, SETUP_TARGET, { repoDir: checkout, tagRemote: 'origin' }),
+      resolvePredecessorSetupParams('ui-desktop-v0.2.22', SETUP_TARGET));
+    const tags = git('tag', '--list').trim().split('\n');
+    assert.deepEqual(tags, ['ui-desktop-v0.2.12', 'ui-desktop-v0.2.17', 'ui-desktop-v0.2.19', 'ui-desktop-v0.2.21', 'ui-desktop-v0.2.22', predecessor]);
+  });
+}));
 
 test('an uncharacterized predecessor reuses the newest byte-identical characterized tag', () => withTempDir((dir) => {
   const release = setupContractRepo(dir);

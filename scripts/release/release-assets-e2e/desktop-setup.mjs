@@ -283,7 +283,7 @@ async function main() {
     } else {
       let setupParams;
       try {
-        setupParams = resolvePredecessorSetupParamsBuilder(desktopTag);
+        setupParams = resolvePredecessorSetupParamsBuilder(desktopTag, { tagRemote: `https://github.com/${repo}.git` });
       } catch (error) {
         results.push({ id: 'upgrade', status: 'BLOCKED', checks: [], observations: {}, durationMs: 0, blockedReason: error instanceof Error ? error.message : String(error) });
         scenarios.delete('upgrade');

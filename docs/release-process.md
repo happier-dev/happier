@@ -33,6 +33,8 @@ it again. Other channels report a skip because automatic upgrade validation
 uses the published stable predecessor. The suite validates fresh installation
 and predecessor upgrade through the bundled hsetup, with signed CLI assets,
 pairing, a running systemd service and relay-routed Machine reachability.
+Shallow validation checkouts fetch missing exact predecessor tags from the
+selected release repository before comparing setup contracts.
 See [the harness prerequisites and command](../scripts/release/release-assets-e2e/README.md#desktop-setup-03-development).
 
 ## Release-only source checks
@@ -180,7 +182,9 @@ Hosted CLI, server runtime, HStack, Runner, and self-hosted web releases use
 verification, and rolling promotion. Each selected product carries the admitted
 source SHA, version, and native build run through the graph. Binary products
 consume the signed Mutagen acquisition result. Web publication uses the existing
-GitHub rolling allocator and uploads source maps from the exact published input.
+GitHub rolling allocator and attempts source-map upload from the exact published
+input. The shared Sentry uploader reports zero maps or upload errors separately
+from the publication result.
 
 The native build placements receive the admitted source as an archive. Signing
 and publication run trusted workflow code in `release-shared`. Runner and the
@@ -189,6 +193,9 @@ rolling promotion. A resume with already verified immutable bytes skips the
 build and consumes the recorded version. Shared validation still governs each
 product's applicable release journeys. A product can progress when an
 unrelated product fails.
+
+GitHub source CI reruns use a concurrency group tied to the original run ID.
+New pushes can still replace waiting first attempts in the branch group.
 
 ## Release flow (maintainers)
 

@@ -3,7 +3,8 @@ import timers from 'node:timers/promises';
 
 export function createGitHubCommand(env) {
   return (args, input) => new Promise((resolve, reject) => {
-    const child = execFile('gh', args, { env }, (error, stdout, stderr) => {
+    // Paginated workflow history can exceed Node's default buffer before we can match the run.
+    const child = execFile('gh', args, { env, maxBuffer: Infinity }, (error, stdout, stderr) => {
       if (error) {
         // Keep HTTP response bytes available for retry handling without logging the body.
         if (args.includes('--include')) Object.defineProperty(error, 'stdout', { value: stdout });

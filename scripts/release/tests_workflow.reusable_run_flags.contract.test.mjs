@@ -69,7 +69,7 @@ test('reusable release validations isolate artifacts while retaining canonical s
   const renderedNames = namespaces.map((artifact_namespace) => render(summaryName, { artifact_namespace }));
   assert.equal(renderedNames[0], 'ci-lane-summary', 'ordinary source CI keeps its canonical summary');
   assert.equal(new Set(renderedNames).size, namespaces.length, 'every channel/product invocation needs a distinct artifact name');
-  const renderedGroups = namespaces.map((artifact_namespace) => render(workflow.concurrency.group, { artifact_namespace }));
+  const renderedGroups = namespaces.map((artifact_namespace) => renderTestsGroup(workflow, { artifact_namespace }));
   assert.equal(new Set(renderedGroups).size, namespaces.length, 'every channel/product invocation needs a distinct concurrency group');
 
 });
@@ -87,14 +87,21 @@ function evaluateWorkflowExpression(expression, context) {
   return Function(`return (${body});`)();
 }
 
-test('dev pushes supersede source CI while v0.3 and release runs finish', async () => {
+function renderTestsGroup(workflow, inputs = { artifact_namespace: '' }, github = {}) {
+  const context = { workflow: 'Tests', event_name: 'push', ref: 'refs/heads/dev', run_attempt: 1, run_id: 100, ...github };
+  return workflow.concurrency.group.replace(/\$\{\{\s*(.*?)\s*\}\}/gu, (_, expression) => evaluate(expression, inputs, {}, context));
+}
+
+test('pushes can supersede other first attempts but cannot replace an exact CI rerun', async () => {
   const parsed = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
-  assert.equal(
-    parsed?.concurrency?.group,
-    // The event keeps a scheduled run and a push to the same ref from replacing each other's pending run.
-    "tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}",
-    'the reusable tests workflow must not share its caller concurrency group and cancel the caller',
-  );
+  const push = renderTestsGroup(parsed);
+  assert.match(push, /^tests-/u, 'the reusable workflow must not share its caller concurrency group');
+  assert.equal(renderTestsGroup(parsed, undefined, { run_id: 101 }), push);
+  assert.notEqual(renderTestsGroup(parsed, undefined, { event_name: 'schedule' }), push);
+  const retry = renderTestsGroup(parsed, undefined, { run_attempt: 2 });
+  assert.notEqual(retry, push);
+  assert.equal(renderTestsGroup(parsed, undefined, { run_attempt: 3 }), retry);
+  assert.notEqual(renderTestsGroup(parsed, undefined, { run_id: 101, run_attempt: 2 }), retry);
   const cancels = (event_name, ref_name) => evaluateWorkflowExpression(parsed.concurrency['cancel-in-progress'], { event_name, ref_name });
 
   for (const branch of parsed.on.push.branches.map(branch => branch.includes('*') ? 'hotfix/0.3.1' : branch)) {
