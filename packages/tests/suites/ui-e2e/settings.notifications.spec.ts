@@ -167,7 +167,9 @@ test.describe('ui e2e: settings notifications', () => {
                 },
             });
             expect(response.status()).toBe(200);
-            expect(await response.json()).toMatchObject({ didWrite: true });
+            const receipt = await response.json() as { didWrite: boolean; message: { seq: number } };
+            expect(receipt).toMatchObject({ didWrite: true, message: { seq: expect.any(Number) } });
+            return receipt.message.seq;
         };
         await page.goto('about:blank');
         const marker = 'Transcript present before this browser opened';
@@ -188,12 +190,15 @@ test.describe('ui e2e: settings notifications', () => {
         await postEncryptedUiTextMessage({ baseUrl: serverUrl, token: credentials.token, secret, sessionId, text: liveMarker });
         await expect(page.getByText(liveMarker, { exact: true })).toBeVisible();
 
-        const readTags = () => page.evaluate(() => {
-            return (window as Window & { notificationObservation?: { tags: Array<string | null> } }).notificationObservation?.tags;
-        });
-        expect(await readTags()).toEqual([]);
-        await postReady();
-        await expect.poll(readTags).toHaveLength(1);
+        const readReadyOccurrences = async () => {
+            const tags = await page.evaluate(() => {
+                return (window as Window & { notificationObservation?: { tags: Array<string | null> } }).notificationObservation?.tags;
+            });
+            return tags?.map((tag) => tag === null ? null : (JSON.parse(tag) as unknown[]).slice(-3));
+        };
+        expect(await readReadyOccurrences()).toEqual([]);
+        const openSessionReadySeq = await postReady();
+        await expect.poll(readReadyOccurrences).toEqual([[sessionId, 'ready', openSessionReadySeq]]);
 
         await page.evaluate(() => {
             const observation = (window as Window & { notificationObservation?: { hidden: boolean } }).notificationObservation;
@@ -201,11 +206,11 @@ test.describe('ui e2e: settings notifications', () => {
             observation.hidden = true;
             document.dispatchEvent(new Event('visibilitychange'));
         });
-        await postReady();
-        await expect.poll(readTags).toHaveLength(2);
-        const tags = await readTags();
-        expect(tags).not.toContain(null);
-        expect(new Set(tags).size).toBe(2);
+        const hiddenReadySeq = await postReady();
+        await expect.poll(readReadyOccurrences).toEqual([
+            [sessionId, 'ready', openSessionReadySeq],
+            [sessionId, 'ready', hiddenReadySeq],
+        ]);
         const socket = [...sockets].reverse().find((candidate) => !candidate.isClosed());
         if (!socket) throw new Error('Missing live socket before document freeze');
         await page.evaluate(() => { document.dispatchEvent(new Event('freeze')); });

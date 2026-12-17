@@ -498,6 +498,27 @@ describe('Sync ready notification dedupe', () => {
         expect(voiceOnReadyMock).not.toHaveBeenCalled();
     });
 
+    it('keeps Ready quiet when a cached plaintext session becomes blocked by the Account requirement', async () => {
+        const { sync } = await import('./sync');
+        const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
+        const sessionId = 's-blocked-plaintext';
+        storage.getState().applySessions([createSession(sessionId, { seq: 2 })]);
+        syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
+        syncForTest.encryption = { getSessionEncryption: () => null };
+        markSessionVisible(sessionId);
+
+        // A quiet transcript load saw Ready before the Account setting changed.
+        syncForTest.applyMessages(sessionId, [readyMessage(2)], { notifyVoice: false, notifyActivity: false });
+        storage.getState().applySettingsLocal({ clientEncryptionRequirementV1: 'require_e2ee' });
+        expect(storage.getState().sessions[sessionId]?.encryptionMode).toBe('plain');
+        expect(observedActivityReady).not.toHaveBeenCalled();
+
+        await syncForTest.handleUpdate(readyProjectionUpdate(sessionId, 2));
+
+        expect(observedActivityReady).not.toHaveBeenCalled();
+        expect(voiceOnReadyMock).not.toHaveBeenCalled();
+    });
+
     it('notifies live Ready when HTTP has already applied a later historical sequence', async () => {
         const { sync } = await import('./sync');
         const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
