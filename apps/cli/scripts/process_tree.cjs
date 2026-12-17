@@ -144,10 +144,11 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   const expectedFingerprints = proc.processInstanceFingerprint === undefined
     ? null : new Map([[pid, proc.processInstanceFingerprint]]);
   const retainedRoots = new Set([pid]);
+  const pendingAncestry = new Set();
   if (expectedFingerprints) {
     for (const target of opts?.retainedDescendants ?? []) {
-      if (retainedRoots.has(target.pid)) continue;
-      retainedRoots.add(target.pid);
+      if (expectedFingerprints.has(target.pid)) continue;
+      (target.ancestryUnverified ? pendingAncestry : retainedRoots).add(target.pid);
       expectedFingerprints.set(target.pid, target.processInstanceFingerprint);
     }
   }
@@ -180,14 +181,29 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   // witness at every effect. If that read fails after SIGSTOP, we cannot safely resume it.
   let rootObservedAlive = isAlive(pid) && stillOwned(pid);
   const roots = expectedFingerprints ? [...retainedRoots].filter(target => isAlive(target) && stillOwned(target)) : [pid];
-  if (expectedFingerprints && roots.length === 0 && !probeFailed) return { rootObservedAlive };
+  if (expectedFingerprints && roots.length === 0 && !probeFailed) {
+    if ([...pendingAncestry].some(target => isAlive(target) && stillOwned(target)) || probeFailed) {
+      discoveryFailed = true;
+      throw incomplete();
+    }
+    return { rootObservedAlive };
+  }
   const rootStopped = !expectedFingerprints && process.platform !== 'win32' && rootObservedAlive;
   if (rootStopped) {
     holdFencedRoot(releaseOnOwnerExit);
     kill(pid, 'SIGSTOP');
   }
 
-  let descendants;
+  let descendants = [];
+  const confirm = async () => {
+    const observed = await resolveDescendantPids(enumerate);
+    const confirmed = observed(roots.filter(stillOwned));
+    const present = new Set(confirmed);
+    // A live generation absent from either observation is not admitted.
+    if (confirmed.some(target => isAlive(target) && !stillOwned(target))
+      || [...pendingAncestry].some(target => !present.has(target) && stillOwned(target))) discoveryFailed = true;
+    return confirmed.filter(target => isAlive(target) && stillOwned(target));
+  };
   try {
     const first = roots.length ? await resolveDescendantPids(enumerate) : () => [];
     const verifiedRoots = new Set([pid, ...roots]);
@@ -202,26 +218,13 @@ async function killProcessTree(proc, opts, enumerate = psList) {
       } else {
         for (const childPid of descendants) {
           const fingerprint = readFingerprint?.(childPid);
-          if (fingerprint) expectedFingerprints.set(childPid, fingerprint);
+          if (fingerprint) {
+            expectedFingerprints.set(childPid, fingerprint);
+            pendingAncestry.add(childPid);
+          }
           else if (isAlive(childPid)) probeFailed = true;
         }
-        const confirm = async () => {
-          const observed = await resolveDescendantPids(enumerate);
-          const confirmed = observed(roots.filter(stillOwned));
-          const present = new Set(confirmed);
-          // A live generation absent from either observation is not admitted.
-          if (confirmed.some(target => isAlive(target) && !stillOwned(target))
-            || descendants.some(target => !present.has(target) && stillOwned(target))) discoveryFailed = true;
-          return confirmed.filter(target => expectedFingerprints.has(target));
-        };
-        let admitted = await confirm();
-        if (!discoveryFailed && !probeFailed && opts?.retainDescendants) {
-          const observed = admitted.filter(target => target !== pid).map(target => ({
-            pid: target, processInstanceFingerprint: expectedFingerprints.get(target),
-          }));
-          if (await opts.retainDescendants(observed)) admitted = await confirm();
-        }
-        descendants = admitted.filter(target => target !== pid);
+        descendants = (await confirm()).filter(target => target !== pid);
       }
     }
   } catch (error) {
@@ -230,6 +233,24 @@ async function killProcessTree(proc, opts, enumerate = psList) {
     discoveryFailed = true;
     discoveryErrorCode = readDiscoveryErrorCode(error);
     descendants = [];
+  }
+  if (expectedFingerprints && opts?.retainDescendants) {
+    const confirmed = new Set(descendants);
+    // A first observation can hold the descriptor open, but only confirmed ancestry
+    // grants new signal authority. This evidence survives even failed discovery.
+    const observed = [...new Set([...confirmed, ...pendingAncestry])].map(target => ({
+      pid: target,
+      processInstanceFingerprint: expectedFingerprints.get(target),
+      ...(confirmed.has(target) ? {} : { ancestryUnverified: true }),
+    }));
+    try {
+      if (await opts.retainDescendants(observed) && !discoveryFailed && !probeFailed) {
+        descendants = (await confirm()).filter(target => target !== pid);
+      }
+    } catch (error) {
+      discoveryFailed = true;
+      discoveryErrorCode = readDiscoveryErrorCode(error);
+    }
   }
   // Discovery yields to the OS: an externally killed root may have lost its descendants.
   // Retain discovered descendants, but never resume or signal an exited root by its stale PID.

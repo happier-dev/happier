@@ -143,7 +143,8 @@ export async function executeTerminalHostDisposition(input: Readonly<{
       if (current.version === 3 && current.nativeClientProcess) {
         try {
           await retireBorrowedTerminalClient({ happyHomeDir: input.happyHomeDir, sessionId: input.sessionId,
-            attachmentId: current.attachmentId, identity: current.nativeClientProcess });
+            attachmentId: current.attachmentId, identity: current.nativeClientProcess,
+            capturedDescendants: current.nativeClientDescendants });
         } catch {
           logger.infoFile('[TERMINAL HOST] Borrowed native client cleanup incomplete; retaining exact custody');
           return { status: 'parked', reason: 'destroy_failed' };

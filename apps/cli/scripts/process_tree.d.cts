@@ -4,13 +4,14 @@ export type ProcessTreeTerminationResult = Readonly<{ rootObservedAlive: boolean
 
 type ChildProcessRoot = Readonly<{ pid?: number; exitCode?: number | null; signalCode?: NodeJS.Signals | null }>;
 type RetainedProcessRoot = Readonly<{ pid: number; processInstanceFingerprint: string }>;
+export type RetainedProcessDescendant = RetainedProcessRoot & Readonly<{ ancestryUnverified?: true }>;
 export type ProcessTreeRoot = ChildProcessRoot | RetainedProcessRoot;
 export type ProcessTreeOptions = Readonly<{
   graceMs?: number;
   readProcessInstanceFingerprint?: (pid: number) => string | null;
-  retainedDescendants?: readonly RetainedProcessRoot[];
-  /** Store admitted identities before signaling. Return true when storage awaited a change. */
-  retainDescendants?: (descendants: readonly RetainedProcessRoot[]) => Promise<boolean>;
+  retainedDescendants?: readonly RetainedProcessDescendant[];
+  /** Store observed identities before signaling or returning failure. */
+  retainDescendants?: (descendants: readonly RetainedProcessDescendant[]) => Promise<boolean>;
 }>;
 
 export function killProcessTree(

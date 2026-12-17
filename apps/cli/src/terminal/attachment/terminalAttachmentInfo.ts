@@ -10,6 +10,7 @@ import { isTerminalMode } from '@/terminal/runtime/terminalConfig';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import type { OwnedTerminalProcessIdentity } from '@/terminal/runtime/ownedTerminalProcess';
+import type { RetainedProcessDescendant } from '../../../scripts/process_tree.cjs';
 
 const TERMINAL_ATTACHMENT_LOCK_TIMEOUT_MS = 5_000;
 const TERMINAL_ATTACHMENT_LOCK_STALE_AFTER_MS = 30_000;
@@ -41,7 +42,7 @@ export type BorrowedTerminalAttachmentInfo = {
   /** Optional native client only; never ownership of the surrounding shell pane. */
   nativeClientProcess?: OwnedTerminalProcessIdentity;
   /** Exact descendants admitted during native cleanup, including reparented survivors. */
-  nativeClientDescendants?: readonly OwnedTerminalProcessIdentity[];
+  nativeClientDescendants?: readonly RetainedProcessDescendant[];
   attachmentId: TerminalAttachmentId;
   sessionId: string;
   handle: TerminalHostHandle & Readonly<{ attachmentId: TerminalAttachmentId }>;
@@ -183,7 +184,8 @@ function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAt
   }
   if ('nativeClientDescendants' in candidate) {
     if (candidate.version !== 3 || !candidate.nativeClientProcess || !Array.isArray(candidate.nativeClientDescendants)
-      || !candidate.nativeClientDescendants.every(isNativeProcessIdentity)
+      || !candidate.nativeClientDescendants.every(member => isNativeProcessIdentity(member)
+        && (!('ancestryUnverified' in member) || member.ancestryUnverified === true))
       || new Set([candidate.nativeClientProcess.pid, ...candidate.nativeClientDescendants.map(member => member.pid)]).size
         !== candidate.nativeClientDescendants.length + 1) return null;
   }
@@ -205,26 +207,27 @@ function isNativeProcessIdentity(value: unknown): value is OwnedTerminalProcessI
 }
 
 /** Hold the existing descriptor lock while admitting and settling the exact native process tree. */
-export async function withBorrowedTerminalClientCustody<TResult>(input: Readonly<{
+export async function withBorrowedTerminalClientCustody(input: Readonly<{
   happyHomeDir: string;
   sessionId: string;
   attachmentId: TerminalAttachmentId;
   identity: OwnedTerminalProcessIdentity;
 }>, effect: (custody: Readonly<{
-  retainedDescendants: readonly OwnedTerminalProcessIdentity[];
-  retainDescendants: (descendants: readonly OwnedTerminalProcessIdentity[]) => Promise<boolean>;
-}>) => Promise<TResult>): Promise<TResult> {
+  retainedDescendants: readonly RetainedProcessDescendant[];
+  retainDescendants: (descendants: readonly RetainedProcessDescendant[]) => Promise<boolean>;
+}>) => Promise<void>): Promise<'absent' | 'settled'> {
   const { sessionId, attachmentId, identity } = input;
   const path = sessionFilePath(input.happyHomeDir, sessionId);
   return await withTerminalAttachmentLock(path, async () => {
     const state = await readAttachmentFileState(path, sessionId);
+    if (state.status === 'absent') return 'absent';
     if (state.status !== 'present' || state.info.version !== 3 || state.info.attachmentId !== attachmentId
       || state.info.nativeClientProcess?.pid !== identity.pid
       || state.info.nativeClientProcess.processInstanceFingerprint !== identity.processInstanceFingerprint) {
       throw new Error('terminal_native_client_custody_changed');
     }
     let current = state.info;
-    return await effect({
+    await effect({
       retainedDescendants: current.nativeClientDescendants ?? [],
       retainDescendants: async descendants => {
         if (JSON.stringify(descendants) === JSON.stringify(current.nativeClientDescendants ?? [])) return false;
@@ -233,6 +236,7 @@ export async function withBorrowedTerminalClientCustody<TResult>(input: Readonly
         return true;
       },
     });
+    return 'settled';
   });
 }
 

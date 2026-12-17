@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 describe('native terminal client retirement custody', () => {
-  it('retries a known native descendant after its launcher and parent exit', async () => {
+  it.each(['signal denied', 'ancestry lost'] as const)('retains a surviving native descendant when %s', async failure => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     await withTempDir('borrowed-native-retry-', async happyHomeDir => {
       const root = 123_456_789;
@@ -51,12 +51,15 @@ describe('native terminal client retirement custody', () => {
       const leaf = parent + 1;
       const alive = new Set([root, parent, leaf]);
       let permitLeaf = false;
+      let censuses = 0;
+      const signals: number[] = [];
       const realKill = process.kill.bind(process);
       let witnessedBeforeSignal: boolean | undefined;
       vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
         if (pid < root || pid > leaf) return realKill(pid, signal);
         if (!alive.has(pid)) throw Object.assign(new Error('exited'), { code: 'ESRCH' });
         if (!signal) return true;
+        signals.push(pid);
         if (witnessedBeforeSignal === undefined) {
           const descriptor = readFileSync(join(happyHomeDir, 'terminal', 'sessions', 'native-retry.json'), 'utf8');
           witnessedBeforeSignal = JSON.parse(descriptor).nativeClientDescendants?.some((target: { pid: number }) => target.pid === leaf) === true;
@@ -65,10 +68,16 @@ describe('native terminal client retirement custody', () => {
         alive.delete(pid);
         return true;
       });
-      os.census.mockImplementation(async () => [
-        { pid: parent, ppid: root, name: 'parent', cmd: '' },
-        { pid: leaf, ppid: alive.has(parent) ? parent : 1, name: 'leaf', cmd: '' },
-      ].filter(row => alive.has(row.pid)));
+      os.census.mockImplementation(async () => {
+        if (++censuses === 2 && failure === 'ancestry lost') {
+          alive.delete(root);
+          alive.delete(parent);
+        }
+        return [
+          { pid: parent, ppid: root, name: 'parent', cmd: '' },
+          { pid: leaf, ppid: alive.has(parent) ? parent : 1, name: 'leaf', cmd: '' },
+        ].filter(row => alive.has(row.pid));
+      });
       const attachmentId = createTerminalAttachmentId();
       const target = { happyHomeDir, sessionId: 'native-retry' };
       await writeTerminalAttachmentInfo({ ...target, attachmentId, lifecycle: 'borrowed',
@@ -81,15 +90,23 @@ describe('native terminal client retirement custody', () => {
       const request = { ...target, expectedAttachmentId: attachmentId,
         intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' } } as const;
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
-      expect(witnessedBeforeSignal).toBe(true);
       expect([...alive]).toEqual([leaf]);
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
       expect((await readTerminalAttachmentInfo(target))?.version).toBe(3);
+      const expectedAttachmentInfo = await readTerminalAttachmentInfo(target);
+      if (expectedAttachmentInfo?.version !== 3) throw new Error('Expected retained borrowed attachment');
 
-      permitLeaf = true;
+      if (failure === 'signal denied') {
+        expect(witnessedBeforeSignal).toBe(true);
+        permitLeaf = true;
+      } else {
+        expect(signals).toEqual([]);
+        alive.delete(leaf);
+      }
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'retired' });
       expect(alive.size).toBe(0);
       await expect(readTerminalAttachmentInfo(target)).resolves.toBeNull();
+      await expect(executeTerminalHostDisposition({ ...request, expectedAttachmentInfo })).resolves.toMatchObject({ status: 'retired' });
     });
   });
 
