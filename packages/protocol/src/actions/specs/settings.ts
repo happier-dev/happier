@@ -88,7 +88,10 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
     surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: true },
     inputSchema: SettingsDeclarationActionInputSchemasV1[id], outputSchema: SettingsDeclarationActionOutputSchemasV1[id],
     approvalPresentation: { summary: (input, context) => describeSettingsDeclarationApprovalSummaryV1(id, input, context?.readSettingDeclaration),
-      projectInput: (input, context) => projectSettingsDeclarationApprovalInputV1(id, input, context?.readSettingDeclaration) },
+      projectInput: (input, context) => projectSettingsDeclarationApprovalInputV1(id, input, context?.readSettingDeclaration),
+      // The summary already says what turning encryption off does, so its raw values wait in Technical details.
+      ...(id === 'settings.invoke' ? { technicalInputPaths: ['input.kind', 'input.toMode'].map(path =>
+        ({ path, when: { path: 'input.toMode', equals: 'plain' } })) } : {}) },
     inputHints: { fields: id === 'settings.list'
       ? [{ path: 'pageId', title: 'Settings page', widget: 'text',
         description: 'Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: '

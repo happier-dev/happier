@@ -6,7 +6,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storage';
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
-import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
+import { ActionApprovalFieldsCard, type ApprovalFieldsRequest } from './ActionApprovalFieldsCard';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { ApprovalActionFieldsPresentation } from './approvalFieldValues';
 import { describeUnnamedApprovalSession } from './approvalRequesterLabels';
@@ -48,6 +48,15 @@ it.each([
     await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
     expect(screen.getTextContent()).toContain('project_requester_authority_unavailable');
     expect(screen.getTextContent()).toContain('signed_root_projection');
+});
+
+it('shows the raw values of turning encryption off only under Technical details', async () => {
+    const request = { actionId: 'settings.invoke', actionArgs: { anchor: 'account.encryptionMode',
+        input: { kind: 'account_encryption_mode_convert', toMode: 'plain' } } } satisfies ApprovalFieldsRequest;
+    const screen = await renderScreen(<ActionApprovalFieldsCard request={request} presentation={describeApprovalActionFields(request)} anatomy="page" />);
+    expect(screen.getTextContent()).not.toMatch(/To mode/);
+    await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+    expect(screen.getTextContent()).toMatch(/To mode.*plain/i);
 });
 
 it('shows loading destination names while an optional Account name read remains pending', async () => {
