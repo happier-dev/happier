@@ -2131,7 +2131,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               const result = await dispatchOriginalAccountAction({ actionId: parsedActionId.data,
                 input: admittedInput,
                 requestId: context.actionRequestId ?? randomUUID(), target, credentials,
-                ...((ordinary || pairedTerminal) && spec.originalExecution?.sessionReceiver === 'linked_source_machine'
+                // Message input keeps the custody its Session already holds on the host.
+                ...((ordinary || pairedTerminal) && (spec.originalExecution?.sessionReceiver === 'linked_source_machine'
+                  || spec.originalExecution?.machineAdmission === 'requester_own_work' && actionId !== 'session.message.send')
                   ? { sessionMachineId: sessionDispatch.machineId } : {}),
                 serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                 ...(originalContext.authority ? { authority: originalContext.authority } : {}),

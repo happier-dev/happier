@@ -1371,7 +1371,8 @@ async function prepareOriginalAccountAction(
       actionCaller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli',
     });
     if (!placement.ok) return placement;
-    if (input.sessionMachineId && spec.originalExecution?.sessionReceiver !== 'linked_source_machine') {
+    if (input.sessionMachineId && spec.originalExecution?.sessionReceiver !== 'linked_source_machine'
+      && spec.originalExecution?.machineAdmission !== 'requester_own_work') {
       return fail('target_unavailable', 'dispatch.target_kind');
     }
     if (placement.placement !== 'session' && action.data !== SESSION_MESSAGE_SEND_ACTION_ID_V1) {
@@ -1382,6 +1383,11 @@ async function prepareOriginalAccountAction(
   }
   const cloudLinkedReceiver = input.sessionMachineId !== undefined
     && projectExternalSessionCloudActionScopeV1(input.actionId, input.input) === true;
+  // The Session's host runs the requester's own work. Another person's Machine needs
+  // their sealed sign-in; an own Machine keeps the Session envelope below.
+  const ownWorkSession = ActionIdSchema.safeParse(input.actionId);
+  const ownWorkSessionHost = input.sessionMachineId !== undefined && !cloudLinkedReceiver && ownWorkSession.success
+    && getActionSpec(ownWorkSession.data).originalExecution?.sessionReceiver !== 'linked_source_machine';
   let requiresMachineProof = cloudLinkedReceiver || input.invocation?.caller.kind === 'plugin'
     || requiresOriginalAccountInvocationMachineProofV1(input.actionId) && input.invocation !== undefined
     // The online Delete continues a reviewed CLI action. The ordinary relay drops that exact review.
@@ -1637,7 +1643,7 @@ async function prepareOriginalAccountAction(
   // These passive reads already have the exact target and authenticated requester. Join them
   // before interpreting mode/ownership, minting authority or disclosing material.
   const receiverMachineId = input.target.kind === 'machine' ? input.target.machineId
-    : cloudLinkedReceiver ? input.sessionMachineId : undefined;
+    : cloudLinkedReceiver || ownWorkSessionHost ? input.sessionMachineId : undefined;
   const needsInventory = receiverMachineId && !input.executeOnRequester && !machines && !workflow && !scopedController && !telemetryRead;
   const needsInstalled = receiverMachineId && requiresMachineProof && input.serverIdentityId && !workflow && !scopedController && !telemetryRead;
   const publicationRead = receiverMachineId && needsInventory && needsInstalled
@@ -1859,7 +1865,7 @@ async function prepareOriginalAccountAction(
     return input.executeOnRequester.run();
   }
   let body: unknown = envelope;
-  if (input.sessionMachineId && !cloudLinkedReceiver) {
+  if (input.sessionMachineId && !cloudLinkedReceiver && !ownWorkSessionHost) {
     body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: input.sessionMachineId, envelope });
   }
   const access = machine?.access;

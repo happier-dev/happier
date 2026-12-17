@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { SESSION_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -38,7 +40,7 @@ import { resolveSessionTransportContext } from '../../../../../../cli/src/sessio
 import { tryDecryptSessionOwnerMetadataView } from '../../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import { fetchServerFeaturesSnapshot } from '../../../../../../cli/src/features/serverFeaturesClient';
 
-it('runs signed stopped-Session controls as the Session owner through the installed daemon', async () => {
+async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollback') {
     vi.stubEnv('HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED', '1');
     const handlers = new Map<string, RpcHandler>();
     const server = await startWorkflowApprovedOperationServer({ workflowSessions: true,
@@ -102,6 +104,7 @@ it('runs signed stopped-Session controls as the Session owner through the instal
                 deps: { currentMachineId: machine.id, readStoredCredentials: async () => ownCredentials,
                     isUsageLimitRecoveryEnabled: () => true,
                     withSessionAccountContext: custody.withSessionAccountContext } });
+            const openedRollbacks: string[] = [];
             const createExecutor = (credentials: StoredCredentials) => createCliActionExecutorFromCredentials({
                 credentials, serverId: server.homeId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl,
                 machineId: machine.id, externalActionMachineInstallationId: machine.installationId,
@@ -130,6 +133,9 @@ it('runs signed stopped-Session controls as the Session owner through the instal
                             effectActionId: request.authorization.binding.actionId, target: request.authorization.binding.target }),
                         createExecutor: context => {
                             expect(context.credentials.token === guest.token).toBe(true);
+                            if (request.authorization.binding.actionId === SESSION_ROLLBACK_ACTION_ID_V1) {
+                                openedRollbacks.push(request.authorization.binding.accountId);
+                            }
                             resolveTarget = createDaemonExternalActionTargetResolver({ credentials: context.credentials,
                                 serverApiUrl: server.baseUrl, resolveServerFeaturesSnapshot: () => snapshot });
                             return createExecutor(context.credentials);
@@ -137,6 +143,22 @@ it('runs signed stopped-Session controls as the Session owner through the instal
                     return prepared ? { ...prepared, resolveTarget } : null;
                 },
             });
+            if (control === 'rollback') {
+                const rollbackFromCli = (person: typeof guest) => runWithServerHttpBaseUrl(server.baseUrl, () =>
+                    createCliActionExecutorFromCredentials({
+                        credentials: { token: person.token, encryption: null, credentialProvenance: 'stored_session' },
+                        externalActionClient: true, serverId: server.homeId, serverIdentityId: server.homeId,
+                        serverApiUrl: server.baseUrl, resolveServerFeaturesSnapshot: () => snapshot,
+                        actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+                    }).execute(SESSION_ROLLBACK_ACTION_ID_V1, { sessionId: session.id }, { surface: 'cli' }));
+                const strangerRollback = await rollbackFromCli(stranger);
+                expect(strangerRollback.ok).toBe(false);
+                expect(openedRollbacks).toEqual([]);
+                const guestRollback = await rollbackFromCli(guest);
+                expect(openedRollbacks, `sealed guest sign-in: ${JSON.stringify(guestRollback)}`).toEqual([guest.accountId]);
+                expect(guestRollback).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+                return;
+            }
             const getMetadata = async () => await runWithServerHttpBaseUrl(server.baseUrl, async () => {
                 const transport = await resolveSessionTransportContext({ reason: 'session-control',
                     credentials: guestCredentials, idOrPrefix: session.id, exact: true });
@@ -254,4 +276,10 @@ it('runs signed stopped-Session controls as the Session owner through the instal
             }
         });
     } finally { await server.close(); vi.unstubAllEnvs(); }
-}, 120_000);
+}
+
+it('runs signed stopped-Session controls as the Session owner through the installed daemon',
+    () => exerciseStoppedSessionControl('goal-and-wait'), 120_000);
+
+it('opens one guest sign-in for signed Rollback on a stopped Session and refuses another Account',
+    () => exerciseStoppedSessionControl('rollback'), 120_000);

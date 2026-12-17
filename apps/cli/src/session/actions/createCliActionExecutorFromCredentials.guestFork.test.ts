@@ -16,13 +16,17 @@ afterEach(() => {
 // what Home sends a recipient: no owner locality, plus the routing hint when the recipient
 // holds a grant on the Session's Machine (server C79). A distinctive Home refusal proves the
 // Fork reached Home's Machine admission, which still decides whether the child may run.
+// Rollback keeps its Session target, so its signed request must still name that Machine:
+// otherwise nothing is sealed and the receiving daemon has no requester to run it as.
 it.each([
-  { caller: 'owner', grant: 'manage' },
-  { caller: 'guest', grant: 'use' },
-  { caller: 'guest', grant: null },
+  { actionId: 'session.fork', caller: 'owner', grant: 'manage' },
+  { actionId: 'session.fork', caller: 'guest', grant: 'use' },
+  { actionId: 'session.fork', caller: 'guest', grant: null },
+  { actionId: 'session.rollback', caller: 'guest', grant: 'use' },
+  { actionId: 'session.rollback', caller: 'guest', grant: null },
 ] as const)(
-  'routes a $caller Fork with Machine grant $grant',
-  async ({ caller, grant }) => {
+  'routes a $caller $actionId with Machine grant $grant',
+  async ({ actionId, caller, grant }) => {
     await withConfiguredDaemonTestHome({ prefix: 'guest-fork-' }, async () => {
       const token = `header.${Buffer.from(
         JSON.stringify({
@@ -107,7 +111,7 @@ it.each([
             status: 200,
             data: {
               v: 1,
-              actionId: 'session.fork',
+              actionId,
               requestId: request.requestId,
               execution: {
                 ok: false,
@@ -135,8 +139,8 @@ it.each([
         },
       });
       const result = await executor.execute(
-        'session.fork',
-        { sessionId, strategy: 'replay' },
+        actionId,
+        actionId === 'session.fork' ? { sessionId, strategy: 'replay' } : { sessionId },
         { surface: 'cli' },
       );
       if (caller === 'owner') {
@@ -150,7 +154,7 @@ it.each([
         // admission decides (this fixture's Home answers no authorization).
         expect(result, JSON.stringify(result)).not.toMatchObject({ errorCode: 'target_unavailable' });
         expect(admission.mock.calls.map(([url]) => String(url))).toContainEqual(
-          expect.stringContaining('/v1/actions/session.fork/execution-authorization'));
+          expect.stringContaining(`/v1/actions/${actionId}/execution-authorization`));
       } else {
         // No grant on the Session's Machine: nothing is sent and the routing refusal stands.
         expect(result, JSON.stringify(result)).toMatchObject({
