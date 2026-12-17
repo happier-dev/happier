@@ -6769,33 +6769,98 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }));
   });
 
-  it('defers qualified quota inventory when the account-mode probe errors', async () => {
-    const getAccountEncryptionMode = vi.fn(async () => { throw new Error('mode probe failed'); });
-    const listScheduledAccounts = vi.fn(async () => []);
-    const { qualifiedConnectedAccountRuntime } = createLegacyScalarV4PersistenceRuntime({
-      serviceId: 'openai-codex', profileIds: ['work'],
-    });
-    const coordinator = createQuotaCoordinatorFixture({
-      api: {
-        getAccountEncryptionMode,
-        getConnectedServiceQuotaSnapshotSealed: async () => null,
-        getConnectedServiceCredentialSealed: async () => null,
-      },
-      credentials: { token: 'happy-token', encryption: null },
-      now: () => 1_000_000,
-      randomBytes,
-      qualifiedConnectedAccountRuntime: {
-        ...qualifiedConnectedAccountRuntime,
-        resolvePeerClass: () => 'advertised_v4',
-        listScheduledAccounts,
-      },
-    });
-
-    await coordinator.tickOnce();
-
-    expect(getAccountEncryptionMode).toHaveBeenCalled();
-    expect(listScheduledAccounts).not.toHaveBeenCalled();
-  });
+  it.each(['empty', 'static', 'opted-in reset', 'opted-in encrypted reset'] as const)(
+    'admits quota storage only for inventory work due within an idle minute (%s)', async (scenario) => {
+      let now = 1_000_000;
+      const resetAt = now + 60_000;
+      const optedIn = scenario.startsWith('opted-in');
+      const material = scenario === 'opted-in encrypted reset' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } : null;
+      const profile: QualifiedConnectedAccountProfileV4 = {
+        ref: { service: { pluginId: 'example.idle-quota', localId: 'account' }, accountId: 'work' },
+        kind: 'token', status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
+        providerIdentity: { accountId: 'provider-account' }, scopes: [],
+      };
+      const fixture = await createQualifiedQuotaRuntimeFixture(profile, now);
+      const recordKey = { providerId: buildQualifiedPluginContributionKey(profile.ref.service),
+        accountSubjectId: 'provider-account', subjectKind: 'account' as const, quotaScope: 'account' as const };
+      const recordId = buildProviderAccountUsageRecordId(recordKey);
+      const retained: ProviderAccountUsageSnapshotV1 = {
+        v: 1, recordId, recordKey, providerId: recordKey.providerId,
+        accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 120_000, source: 'providerHttp',
+        confidence: 'confirmed', state: 'loaded_data',
+        meters: [{ meterId: 'weekly', label: 'Weekly', used: 25, remaining: 75, limit: 100,
+          utilizationPct: 25, unit: 'requests', resetsAt: resetAt, status: 'ok', details: {} }],
+      };
+      const credentials = { ...fixture.credentials, encryption: material };
+      const sealed = material ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy,
+        material, snapshot: retained, randomBytes }) : null;
+      const calls: string[] = [];
+      const inventory = createDaemonConnectedAccountPurposeBindingRuntime({
+        reloadController: fixture.reloadController, establishedRuntimeOwner: fixture.owner,
+        resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+        qualifiedApi: {
+          listAccounts: (service, signal) => listQualifiedConnectedAccountsV4({ token: fixture.credentials.token, service, signal }),
+          listAccountsForServices: (services, signal) => listQualifiedConnectedAccountsV4({ token: fixture.credentials.token, services, signal }),
+          listGroups: async () => ({ groups: [] }), readGroup: async () => null,
+        },
+      });
+      const getAccountEncryptionMode = vi.fn(async () => { calls.push('storage'); return material ? 'e2ee' as const : 'plain' as const; });
+      const isAccountRuntimeCurrent = vi.fn(async () => { calls.push('runtime'); return true; });
+      const readQuota = vi.fn(async () => {
+        calls.push('quota');
+        return { ref: profile.ref,
+          sourceResolution: { source: { ref: profile.ref, bindingKind: 'account' as const }, recordId,
+            providerAccountId: recordKey.accountSubjectId, fetchedAt: retained.fetchedAtMs, staleAfterMs: retained.staleAfterMs },
+          content: sealed ? { t: 'encrypted' as const, c: sealed.ciphertext, subscription: sealed.subscription }
+            : { t: 'plain' as const, v: projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot: retained, ref: profile.ref }) },
+          metadata: { fetchedAt: retained.fetchedAtMs, staleAfterMs: retained.staleAfterMs, status: 'ok' as const } };
+      });
+      const write = vi.fn(async () => ({ success: true as const }));
+      const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v4/connect/qualified/accounts') {
+          calls.push('inventory');
+          return { status: 200, data: { service: profile.ref.service, accounts: scenario === 'empty' ? [] : [profile] } };
+        }
+        if (path === '/v4/connect/qualified/provider-account-usage/day-summaries') {
+          return { status: 200, data: { summaries: [], missingDays: [] } };
+        }
+        throw new Error(`Unexpected quota read: ${path}`);
+      });
+      onTestFinished(() => home.mockRestore());
+      const quota = createQuotaCoordinatorFixture({
+        api: { getAccountEncryptionMode, getConnectedServiceQuotaSnapshotSealed: async () => null,
+          getConnectedServiceCredentialSealed: async () => null },
+        credentials, now: () => now, randomBytes,
+        readUsageQuotaNotifications: () => accountSettingsParse({
+          usageQuotaNotificationsV1: { reset: optedIn },
+        }).usageQuotaNotificationsV1,
+        qualifiedConnectedAccountRuntime: {
+          resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+          listScheduledAccounts: (_service, signal) => inventory.listCoordinatorAccounts(signal, profile.ref.service),
+          resolveUsageIdentity: fixture.resolveUsageIdentity, readQuota, writeProviderAccountUsage: write,
+        },
+      });
+      onTestFinished(() => quota.disposeInBandQuotaPersistence());
+      const coordinator = createConnectedServiceQuotaLoopCoordinator({ coordinator: quota, isAccountRuntimeCurrent });
+      const first = await coordinator.tickOnce();
+      expect(first.nextAutomaticRunAfterMs).toBe(optedIn ? 60_000 : null);
+      calls.length = 0;
+      write.mockClear();
+      // An unrelated wake one second into the observed minute must make no currentness/storage reads.
+      now += 1_000;
+      const wake = await coordinator.tickOnce();
+      expect(wake.nextAutomaticRunAfterMs).toBe(optedIn ? 59_000 : null);
+      expect.soft(calls).toEqual(['inventory']);
+      now = resetAt;
+      if (wake.nextAutomaticRunAfterMs !== null) await coordinator.tickOnce();
+      expect(calls.slice(-4)).toEqual(optedIn
+        ? ['inventory', 'runtime', 'storage', 'quota'] : ['inventory']);
+      expect(write).toHaveBeenCalledTimes(optedIn ? 1 : 0);
+    },
+  );
 
   it.each(['retry count', 'pending age'] as const)('persists retained account usage when transport recovers beyond the guessed %s cutoff', async (cutoff) => {
     vi.useFakeTimers();

@@ -171,12 +171,13 @@ export function createProviderAccountUsageDaySummaryAdmission() {
   };
   return {
     maintain,
-    authorityChanged(recordId: string, current?: StorageBasis & Pick<DaySummaryMaintenanceInput, 'target'>) {
+    authorityChanged(recordId: string, target?: DaySummaryMaintenanceInput['target']) {
       const previous = attempts.get(recordId);
       if (!previous?.parked) return;
-      if (current && matchesStorageBasis(previous, current)) {
-        const { sourceKey, revision } = readAuthority(current.target);
+      if (target) {
+        const { sourceKey, revision } = readAuthority(target);
         // A direct write may already have attempted this revision before its feed arrived.
+        // Maintenance checks the storage basis when it next admits actual work.
         if (previous.revisions.get(sourceKey) === revision) return;
       }
       attempts.delete(recordId);

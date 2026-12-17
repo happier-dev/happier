@@ -1,4 +1,5 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
@@ -6,7 +7,7 @@ import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connected
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { startDaemonConnectedServiceRuntime } from './startDaemonRuntimeBootstrap';
 import axios, { AxiosError } from 'axios';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ApiClient } from '@/api/api';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
@@ -16,6 +17,17 @@ import { startConnectedServiceRefreshLoop } from '../connectedServices/refresh/s
 import { startConnectedServiceQuotasLoop } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createConnectedServiceQuotaLoopCoordinator, createConnectedServiceRefreshLoopCoordinator } from './connectedServiceLoopCoordinators';
+
+async function createDueQuotaRuntime(): Promise<QualifiedConnectedAccountQuotaRuntime> {
+  const runtime = await createBuiltInQualifiedRefreshHarness();
+  onTestFinished(() => runtime.dispose());
+  const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: runtime.account,
+    status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+    credentialRevision: runtime.firstRevision, configurationReady: true, configurationRevision: null });
+  return { establishedRuntimeOwner: runtime.establishedRuntimeOwner, resolvePeerClass: () => 'advertised_v4',
+    // The test Home has one unscheduled retained quota row to inspect on the first pass.
+    listScheduledAccounts: async () => [profile], readQuota: async () => null };
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -60,9 +72,7 @@ it.each(['refresh', 'quota', 'quota-currentness'] as const)('cancels the startup
       'openai-codex': { source: 'connected', profileId: 'work' },
     } } });
   const quota = new ConnectedServiceQuotasCoordinator({ api, credentials,
-    ...(mode === 'quota' ? { qualifiedConnectedAccountRuntime: {
-      resolvePeerClass: () => 'advertised_v4', listScheduledAccounts: async () => [],
-    } as unknown as QualifiedConnectedAccountQuotaRuntime } : {}),
+    ...(mode !== 'refresh' ? { qualifiedConnectedAccountRuntime: await createDueQuotaRuntime() } : {}),
     now: Date.now, randomBytes: length => new Uint8Array(length) });
   const common = { enabled: true, tickMs: 60_000, runImmediately: true, onTickError() {} };
   const loop = mode === 'refresh'
@@ -90,6 +100,7 @@ it.each(['refresh', 'quota', 'quota-currentness'] as const)('cancels the startup
 });
 
 it('coalesces startup quota wakes until the failed Home admission is due again', async () => {
+  const qualifiedConnectedAccountRuntime = await createDueQuotaRuntime();
   vi.useFakeTimers();
   const beganAt = Date.now();
   const tickMs = 60_000;
@@ -111,17 +122,13 @@ it('coalesces startup quota wakes until the failed Home admission is due again',
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     throw new Error(`Unexpected startup quota read: ${path}`);
   });
-  const quota = new ConnectedServiceQuotasCoordinator({ api, credentials,
+  const quota = new ConnectedServiceQuotasCoordinator({ api, credentials, qualifiedConnectedAccountRuntime,
     now: Date.now, randomBytes: length => new Uint8Array(length) });
   const loop = startConnectedServiceQuotasLoop({
     enabled: true, tickMs, runImmediately: true, startupWakeReason: 'requester-startup',
     onTickError: (error, wakeReason) => { failures.push({ error, wakeReason }); },
     subscribeWake: listener => registry.subscribeTargetRegistrations(() => listener(undefined, 'registration')),
-    coordinator: createConnectedServiceQuotaLoopCoordinator({ coordinator: quota,
-      isAccountRuntimeCurrent: async (signal?: AbortSignal) => {
-        await fetchAccountEncryptionCurrentness({ token: credentials.token, signal });
-        return true;
-      } }),
+    coordinator: createConnectedServiceQuotaLoopCoordinator({ coordinator: quota }),
   })!;
   const registerTarget = (pid: number) => registry.registerTarget({ pid, agentId: null,
     materializationKey: `startup-quota-wake-${pid}`, connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {} } });
@@ -149,7 +156,7 @@ it('coalesces startup quota wakes until the failed Home admission is due again',
     expect(attempts).toEqual([0, tickMs]);
     registerTarget(141);
     await vi.advanceTimersByTimeAsync(0);
-    expect(attempts, 'ordinary wakes remain immediate after recovery').toEqual([0, tickMs, tickMs + 1_000]);
+    expect(attempts, 'an ordinary wake after recovery does not read storage for a parked row').toEqual([0, tickMs]);
   } finally {
     await loop.stop();
     vi.useRealTimers();

@@ -4648,7 +4648,8 @@ export class ConnectedServiceQuotasCoordinator {
 
   private async pollQualifiedConnectedAccountQuotas(input: Readonly<{
     signal?: AbortSignal;
-    storage: QuotaAccountStorage;
+    readStorage: () => Promise<QuotaAccountStorage | null>;
+    isRuntimeCurrent: () => Promise<boolean>;
     now: number;
     qualifiedGroupTargets: ReadonlyArray<ActiveGroupQuotaSwitchTarget>;
     scheduleAt: (deadline: number) => void;
@@ -4656,7 +4657,6 @@ export class ConnectedServiceQuotasCoordinator {
   }>): Promise<boolean> {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (!runtime) return false;
-    const { admitted, recoveryReader } = input.storage;
     const resolveUsageIdentity = this.createQuotaUsageIdentityResolver(input.signal);
     const addressedByService = new Map<string, { service: QualifiedConnectedAccountServiceRef; profileKeys: Set<string> }>();
     const refreshRecordIds = input.refreshRecordIds;
@@ -4746,7 +4746,7 @@ export class ConnectedServiceQuotasCoordinator {
         groupViewsByKey.has(`${serviceKey}\u0000${context.groupId}`)));
     }
     const quotaBasis = (profile: QualifiedConnectedAccountProfileV4) => JSON.stringify([
-      admitted.mode, admitted.admittedWritePolicy.writeRule, profile.credentialRevision, profile.configurationRevision,
+      profile.credentialRevision, profile.configurationRevision,
       profile.authenticationModeId, profile.status, profile.kind, profile.expiresAt,
       profile.providerIdentity?.accountId, profile.providerIdentity?.organizationId,
       groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref)) ?? [],
@@ -4761,6 +4761,7 @@ export class ConnectedServiceQuotasCoordinator {
           || schedule.basis !== quotaBasis(profile) || schedule.at !== null && schedule.at <= input.now;
       }).map(profile => buildQualifiedPluginContributionKey(profile.ref.service)));
       const views = [...groupViewsByKey.values()].filter(view => dueServices.has(buildQualifiedPluginContributionKey(view.service)));
+      if (views.length && !await input.isRuntimeCurrent()) return addressed;
       // Only refreshed groups replace their retained membership projection. An
       // unrelated wake keeps the established schedule basis unchanged.
       for (const profile of profiles) {
@@ -4869,10 +4870,8 @@ export class ConnectedServiceQuotasCoordinator {
           || schedule.providerAccountId !== identity.providerAccountId
           || schedule.providerOrganizationId !== identity.providerOrganizationId)) {
           if (schedule.recordId) this.usageDaySummaryAdmission.authorityChanged(schedule.recordId, {
-            accountMode: admitted.mode,
-            writePolicy: admitted.admittedWritePolicy,
-            target: { source: { bindingKind: 'account', ref: profile.ref },
-              expectedCredentialRevision: identity.credentialRevision, expectedConfigurationRevision: identity.configurationRevision },
+            source: { bindingKind: 'account', ref: profile.ref },
+            expectedCredentialRevision: identity.credentialRevision, expectedConfigurationRevision: identity.configurationRevision,
           });
           if (!this.failureStateByBindingKey.get(key)?.providerDirected) this.failureStateByBindingKey.delete(key);
         }
@@ -4911,7 +4910,7 @@ export class ConnectedServiceQuotasCoordinator {
       let healthDispatched = false;
       const settleHealth = async () => {
         input.signal?.throwIfAborted();
-        if (health?.due && !healthDispatched) {
+        if (health?.due && !healthDispatched && await input.isRuntimeCurrent()) {
           healthDispatched = true;
           try {
             const receipt = await runtime.establishedRuntimeOwner.invokeScheduledWithReceipts({ account: profile.ref, status: { signal: input.signal }, signal: input.signal });
@@ -4935,6 +4934,11 @@ export class ConnectedServiceQuotasCoordinator {
         trace.reason = backoff?.nextAllowedAt != null && backoff.nextAllowedAt > input.now ? 'backoff'
           : trace.nextDueDelayMs === null ? 'parked' : 'scheduled';
         captureRecordTrace(schedule.recordId, trace, profileIndex);
+        await settleHealth();
+        return;
+      }
+      const storage = canRead ? await input.readStorage() : null;
+      if (canRead && !storage) {
         await settleHealth();
         return;
       }
@@ -4965,13 +4969,14 @@ export class ConnectedServiceQuotasCoordinator {
         const failureState = this.failureStateByBindingKey.get(key);
         const usageIdentity = await resolveUsageIdentity(profile.ref.service) ?? undefined;
         input.signal?.throwIfAborted();
-        if (!canRead) {
+        if (!storage) {
           if (usageIdentity) this.retainQualifiedAccountUsageContext(profile, usageIdentity);
           trace.reason = 'unavailable';
           return;
         }
+        const { admitted, recoveryReader } = storage;
         const { response: existing, snapshot: existingSnapshot, localSnapshot } = await this.readQualifiedAccountQuota(
-          profile, usageIdentity, input.storage, input.signal, accountStatus.consented, readQuota,
+          profile, usageIdentity, storage, input.signal, accountStatus.consented, readQuota,
         );
         recordId = existing?.sourceResolution.recordId ?? recordId;
         const refreshRequestedAt = existing?.metadata.refreshRequestedAt;
@@ -4996,7 +5001,7 @@ export class ConnectedServiceQuotasCoordinator {
             kind: 'provider_http', code, observedAtMs: refreshRequestedAt,
           }] }, { kind: 'retained' });
           observationIncomplete = !await this.persistQualifiedConnectedAccountQuota({
-            signal: input.signal, storage: input.storage, profile, snapshot, trace,
+            signal: input.signal, storage, profile, snapshot, trace,
             basis: { credentialRevision: profile.credentialRevision, credentialConfigurationRevision: profile.configurationRevision },
             stageDaySummaries: stageProfileDaySummaries,
           });
@@ -5029,7 +5034,7 @@ export class ConnectedServiceQuotasCoordinator {
         // Register saved Accounts as well as newly settled ones. Home Refresh is
         // source-addressed, so this must not depend on provider acquisition succeeding.
         const initializedSource = !existingSnapshot
-          ? await this.initializeQualifiedAccountQuotaSourceForProfile({ profile, usageIdentity, storage: input.storage, signal: input.signal, stageDaySummaries: stageProfileDaySummaries })
+          ? await this.initializeQualifiedAccountQuotaSourceForProfile({ profile, usageIdentity, storage, signal: input.signal, stageDaySummaries: stageProfileDaySummaries })
           : null;
         initializedRecordId = initializedSource?.recordId;
         if (failureState?.nextAllowedAt != null && input.now < failureState.nextAllowedAt && !pendingRefresh) {
@@ -5113,7 +5118,7 @@ export class ConnectedServiceQuotasCoordinator {
             backgroundObservation: !pendingRefresh,
             parkIdleFailure: !pendingRefresh && !refreshWhenStale,
             refreshAtResetForNotifications,
-            profile, storage: input.storage, stageDaySummaries: stageProfileDaySummaries,
+            profile, storage, stageDaySummaries: stageProfileDaySummaries,
             ...(pendingRefresh ? { refreshRequestedAt } : {}),
             // An addressed refresh can refuse before the quota leaf admits provider work.
             ...(!pendingRefresh && health?.due ? { scheduledHealth: { work: health, dispatched: () => { healthDispatched = true; } } } : {}),
@@ -5160,7 +5165,7 @@ export class ConnectedServiceQuotasCoordinator {
         if (observedProbeAt > input.now) nextProbeAt = observedProbeAt;
         const written = await this.persistQualifiedConnectedAccountQuota({
           signal: input.signal,
-          storage: input.storage,
+          storage,
           profile,
           snapshot,
           basis: invocation.basis,
@@ -5171,7 +5176,7 @@ export class ConnectedServiceQuotasCoordinator {
         const summaryWork = summaryWorkByRecord.get(snapshot.recordId);
         await this.recordQualifiedPolledAccountUsageLocally({
           signal: input.signal,
-          storage: input.storage,
+          storage,
           // The accepted-history reader uses the settled day coverage, so use
           // the existing per-record settlement for this scheduled observation.
           deferLifecycle: summaryWork ? notify => { summaryWork.settle.push(notify); } : undefined,
@@ -5239,6 +5244,7 @@ export class ConnectedServiceQuotasCoordinator {
     const probes: Array<{ profile: QualifiedConnectedAccountProfileV4; profileIndex: number }> = [];
     const subjects = new Set<string>();
     const settleProbes = async () => {
+      if (!probes.length) return;
       const ready = probes.splice(0).map(({ profile, profileIndex }) => ({ prepared: prepareProfile(profile), profileIndex }));
       subjects.clear();
       const due = runtime.readQuota ? [] : ready.filter(({ prepared }) => prepared.canRead && prepared.due);
@@ -5261,20 +5267,24 @@ export class ConnectedServiceQuotasCoordinator {
     }
     await settleProbes();
 
-    const readIndex = createDaySummaryMaintenanceIndexReader({ token: this.credentials.token, signal: input.signal });
-    const summaries = await Promise.allSettled([...summaryWorkByRecord].map(async ([recordId, work]) => {
-      input.signal?.throwIfAborted();
-      const result = await this.usageDaySummaryAdmission.maintain({
-        token: this.credentials.token, recordId, target: work.target, accountMode: admitted.mode, nowMs: work.throughMs,
-        randomBytes: this.randomBytes, signal: input.signal, readIndex,
-        material: admitted.material ?? undefined, writePolicy: admitted.admittedWritePolicy, recoveryReader,
-      });
-      const maintained = result.status === 'written' || result.status === 'unsupported'
-        || result.status === 'conflict' || result.status === 'refused';
-      await Promise.all(work.settle.map(settle => settle(maintained)));
-    }));
-    for (const summary of summaries) {
-      if (summary.status === 'rejected') throw summary.reason;
+    const summaryStorage = summaryWorkByRecord.size ? await input.readStorage() : null;
+    if (summaryStorage) {
+      const { admitted, recoveryReader } = summaryStorage;
+      const readIndex = createDaySummaryMaintenanceIndexReader({ token: this.credentials.token, signal: input.signal });
+      const summaries = await Promise.allSettled([...summaryWorkByRecord].map(async ([recordId, work]) => {
+        input.signal?.throwIfAborted();
+        const result = await this.usageDaySummaryAdmission.maintain({
+          token: this.credentials.token, recordId, target: work.target, accountMode: admitted.mode, nowMs: work.throughMs,
+          randomBytes: this.randomBytes, signal: input.signal, readIndex,
+          material: admitted.material ?? undefined, writePolicy: admitted.admittedWritePolicy, recoveryReader,
+        });
+        const maintained = result.status === 'written' || result.status === 'unsupported'
+          || result.status === 'conflict' || result.status === 'refused';
+        await Promise.all(work.settle.map(settle => settle(maintained)));
+      }));
+      for (const summary of summaries) {
+        if (summary.status === 'rejected') throw summary.reason;
+      }
     }
 
     for (const [recordId, { trace }] of [...traceByRecord].sort(([, left], [, right]) => left.profileIndex - right.profileIndex)) {
@@ -5303,7 +5313,11 @@ export class ConnectedServiceQuotasCoordinator {
     return addressed;
   }
 
-  public async tickOnce(signal?: AbortSignal, refreshRecordIds?: ReadonlySet<string>): Promise<SingleFlightLoopSchedule> {
+  public async tickOnce(
+    signal?: AbortSignal,
+    refreshRecordIds?: ReadonlySet<string>,
+    readRuntimeCurrentness?: (signal?: AbortSignal) => Promise<boolean>,
+  ): Promise<SingleFlightLoopSchedule> {
     signal?.throwIfAborted();
     const now = Math.max(0, Math.trunc(this.now()));
     let nextRunAt: number | null = null;
@@ -5312,23 +5326,30 @@ export class ConnectedServiceQuotasCoordinator {
     };
     const qualifiedPeerClass = this.qualifiedConnectedAccountRuntime?.resolvePeerClass();
     if (qualifiedPeerClass !== 'advertised_v4') return { nextAutomaticRunAfterMs: null };
-    const storage = await this.admitAccountStorage(signal).catch(error => {
-      signal?.throwIfAborted();
-      if (signal) throw error;
-      logger.warn('[DAEMON RUN] Account currentness unavailable for scheduled quota polling', { code: readActionErrorCodeV1(error) });
-      return null;
-    });
-    if (!storage) return { nextAutomaticRunAfterMs: this.probeIntervalMs };
+    let runtimeCurrentness: Promise<boolean> | undefined;
+    const isRuntimeCurrent = () => runtimeCurrentness ??= readRuntimeCurrentness?.(signal) ?? Promise.resolve(true);
+    let admittedStorage: Promise<QuotaAccountStorage | null> | undefined;
+    const readStorage = () => admittedStorage ??= (async () => {
+      if (!await isRuntimeCurrent()) return null;
+      return await this.admitAccountStorage(signal).catch(error => {
+        signal?.throwIfAborted();
+        if (signal) throw error;
+        logger.warn('[DAEMON RUN] Account currentness unavailable for scheduled quota polling', { code: readActionErrorCodeV1(error) });
+        scheduleAt(now + this.probeIntervalMs);
+        return null;
+      });
+    })();
     try {
       const addressed = await this.pollQualifiedConnectedAccountQuotas({
-        signal, storage, now, scheduleAt, refreshRecordIds,
+        signal, readStorage, isRuntimeCurrent, now, scheduleAt, refreshRecordIds,
         qualifiedGroupTargets: this.listCurrentQualifiedGroupQuotaTargets(),
       });
       signal?.throwIfAborted();
+      if (await runtimeCurrentness === false) return { nextAutomaticRunAfterMs: null };
       return { nextAutomaticRunAfterMs: nextRunAt === null ? null : Math.max(1, nextRunAt - this.now()),
         ...(addressed ? { preserveEarlierAutomaticRun: true } : {}) };
     } finally {
-      storage.recoveryReader.dispose();
+      await admittedStorage?.then(storage => storage?.recoveryReader.dispose(), () => {});
     }
   }
 }
