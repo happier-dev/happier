@@ -82,7 +82,7 @@ it('centers a wrapped editable title at 375px and keeps the rename button with t
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
-    const title = 'C61-SAVE-OPUS remembered three';
+    const title = 'Production workspace release and incident response key';
     const facts = 'API key · End-to-end encrypted';
     try {
         await act(async () => root.render(<PageHeader
