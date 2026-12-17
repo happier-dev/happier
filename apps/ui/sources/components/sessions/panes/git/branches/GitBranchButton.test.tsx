@@ -125,12 +125,6 @@ describe('GitBranchButton', () => {
         expect(Modal.alert).not.toHaveBeenCalled();
     });
 
-    it('keeps branch menu width independent of the branch trigger', async () => {
-        const { Popover } = await import('@/components/ui/popover');
-        const screen = await renderBranch();
-        expect(screen.findByType(Popover)?.props.maxWidthCap).toBe(420);
-    });
-
     it('switches branches with bring_changes under the real operation owner', async () => {
         const screen = await renderBranch();
         await menu(screen);

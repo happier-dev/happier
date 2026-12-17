@@ -266,6 +266,6 @@ describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
         ensureXtermStylesheet(fakeDocument as unknown as Document);
         expect(appended).toHaveLength(1);
         expect(appended[0]!.id).toBe(XTERM_STYLESHEET_ELEMENT_ID);
-        expect(appended[0]!.textContent).toBe(XTERM_CSS_TEXT);
+        expect(appended[0]!.textContent.startsWith(XTERM_CSS_TEXT)).toBe(true);
     });
 });

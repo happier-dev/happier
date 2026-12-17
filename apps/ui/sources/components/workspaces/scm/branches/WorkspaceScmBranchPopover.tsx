@@ -48,6 +48,7 @@ export type WorkspaceScmBranchPopoverProps = Readonly<{
     testID?: string;
 }>;
 
+const BRANCH_MENU_WIDTH = 360;
 const BRANCH_RESULTS_MAX_HEIGHT = 360;
 
 export function WorkspaceScmBranchPopover(props: WorkspaceScmBranchPopoverProps): React.ReactElement {
@@ -160,15 +161,14 @@ export function WorkspaceScmBranchPopover(props: WorkspaceScmBranchPopoverProps)
                 placement="bottom"
                 gap={4}
                 maxHeightCap={480}
-                maxWidthCap={420}
-                portal={{ web: { target: 'body' }, native: true }}
+                maxWidthCap={BRANCH_MENU_WIDTH}
+                // The list is wider than its trigger: the popover needs that width to keep it inside the window.
+                portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false }}
             >
                 {() => (
                     <View
                         style={{
-                            width: 360,
-                            maxWidth: 420,
-                            minWidth: 280,
+                            width: '100%',
                             borderRadius: 14,
                             borderWidth: 1,
                             borderColor: theme.colors.border.default,

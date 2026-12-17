@@ -131,8 +131,8 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
     const { theme } = useUnistyles();
     // The pane frame already paints the content material (glass or solid) behind the terminal, so the
     // terminal paints none of its own. xterm resolves the CSS keyword `transparent` to opaque black (its
-    // viewport and WebGL clear), which hides the foreground ink on a light page; an explicit zero-alpha
-    // colour stays transparent.
+    // WebGL clear), which hides the foreground ink on a light page; an explicit zero-alpha colour stays
+    // transparent. `ensureXtermStylesheet` clears the black that xterm's own sheet gives its viewport.
     const backgroundColor = XTERM_TRANSPARENT_BACKGROUND;
     const selectionBackgroundColor = useGlassSurfaceColor(theme.colors.surface.selected, 'content', false);
     const backgroundColorRef = React.useRef(backgroundColor);

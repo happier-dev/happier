@@ -451,6 +451,15 @@ describe('XtermTerminalView.web', () => {
             });
             expect(terminalConstructorOptions[0]?.allowTransparency).toBe(true);
             expect(terminalConstructorOptions[0]?.theme).toEqual(expect.objectContaining({ background: '#00000000', foreground: '#ffffff', cursor: '#ffffff' }));
+            // xterm's layer below the text, as its `open()` builds it; only the stylesheet colours it.
+            const xtermElement = document.createElement('div');
+            xtermElement.className = 'xterm';
+            const viewport = xtermElement.appendChild(document.createElement('div'));
+            viewport.className = 'xterm-viewport';
+            document.body.appendChild(xtermElement);
+            const viewportBackground = getComputedStyle(viewport).backgroundColor;
+            xtermElement.remove();
+            expect(['transparent', 'rgba(0, 0, 0, 0)']).toContain(viewportBackground);
             const terminal = terminalInstances[0];
             await act(async () => {
                 storage.setState({ settings: { ...previous, glassBlurEnabled: true, glassSurfaceMaterials: { ...materials, content: { blur: 'off', opacity: 1 } } } });
