@@ -42,7 +42,9 @@ test('source tree release retains a surviving Session host until that process ex
   await mkdir(incumbent, { recursive: true });
   await mkdir(replacement, { recursive: true });
   await writeFile(entry, 'process.on("message", () => process.disconnect()); process.send("ready");');
-  await writeFile(join(sourceRoot, 'selected-daemon.json'), JSON.stringify({ entrypoint: join(replacement, 'index.mjs') }));
+  const replacementEntry = join(replacement, 'index.mjs');
+  await writeFile(replacementEntry, 'export {};');
+  await writeFile(join(sourceRoot, 'selected-daemon.json'), JSON.stringify({ entrypoint: replacementEntry }));
   const host = spawn(process.execPath, [entry], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   t.after(() => { if (host.exitCode === null) host.kill(); });
   const exited = once(host, 'exit');
