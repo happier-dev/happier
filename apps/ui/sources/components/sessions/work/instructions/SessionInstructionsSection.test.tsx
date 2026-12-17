@@ -17,6 +17,12 @@ import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema, AutomationActionAdmitResultV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { Modal } from '@/modal';
 import type { SessionInstructionsSource } from '../useSessionInstructionsSource';
 
@@ -63,6 +69,7 @@ const originalState = storage.getState();
 afterEach(() => {
   standardCleanup();
   navigation.push.mockClear();
+  vi.mocked(Modal.confirm).mockClear();
   actionOutcomes.results.length = 0;
   storage.setState(originalState, true);
 });
@@ -110,66 +117,199 @@ async function render(state: SessionInstructionsSource, serverId = 'home-a') {
 }
 
 describe('Work › Instructions', () => {
-  it.each(['approve', 'reject'] as const)('continues Work Instructions Create after its document approval (%s)', async decision => {
+  /** A Session with one neighboring document on a real Home; the Account asks first for `askFor` in the app. */
+  async function openWorkInstructions(name: string, options: Readonly<{
+    askFor?: readonly string[];
+    attached?: true;
+    /** The Session moved on elsewhere: the section still shows the revision before the stored one. */
+    stale?: true;
+    serverFeatures?: unknown;
+    handleRequest?: (path: string, init?: RequestInit) => Response | null;
+  }>) {
+    const url = `https://work-instructions-${name}.test`;
     const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     const sessionRequest = createSessionReadBatchFetchBoundary(async (input, init) => sessionHttp.handle(input, init));
-    const fixture = await createPlainArtifactHomeFixture(`https://work-instructions-${decision}.test`, {
+    const fixture = await createPlainArtifactHomeFixture(url, {
+      serverFeatures: options.serverFeatures,
       handleRequest: async (path, init) => {
         if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
-          actionsSettingsV1: { v: 1, actions: { 'prompt_doc.create': { approvalRequiredSurfaces: ['ui'] } } },
+          actionsSettingsV1: { v: 1, actions: Object.fromEntries((options.askFor ?? []).map(actionId =>
+            [actionId, { approvalRequiredSurfaces: ['ui'] }])) },
         } } });
-        return sessionRequest(`https://work-instructions-${decision}.test${path}`, init);
+        return options.handleRequest?.(path, init) ?? sessionRequest(`${url}${path}`, init);
       },
     });
-    try {
-      // The app entry loads Sync before mounting Work; keep its metadata writer real here too.
-      await loadSyncSingletonForTests();
-      await fixture.hydrateAccountSettings();
-      const session = createSessionFixture({ id: 'bot', serverId: fixture.home.id, metadataVersion: 1,
-        metadata: { path: '/worktree', host: 'localhost', work: { promptStack: [{ id: 'neighbor',
-          ref: { kind: 'doc', artifactId: 'neighbor-doc' }, enabled: true, placement: 'system_append' }] } } });
-      storage.setState({ sessions: { ...storage.getState().sessions, bot: session } });
-      const screen = await renderScreen(<SessionInstructionsBody session={session} serverId={fixture.home.id} source={source({})} />);
-      await screen.pressByTestIdAsync('session-work-instructions.create');
-      const rowsOfKind = (kind: string) => fixture.boundary.list().filter(row => {
-        const header = decodePlainArtifactStoredContent(row.header);
-        return header && typeof header === 'object' && 'kind' in header && header.kind === kind;
-      });
-      await vi.waitFor(() => expect(rowsOfKind('approval_request.v1')).toHaveLength(1));
-      expect(rowsOfKind('prompt_doc.v2')).toHaveLength(0);
-      expect(sessionHttp.writes).toEqual([]);
-      expect(navigation.push).not.toHaveBeenCalled();
-      const approvalId = rowsOfKind('approval_request.v1')[0]!.id;
-      // Inbox decides and replays the approved create through the shared
-      // lifecycle; the mounted writer resumes attachment from its terminal result.
-      expect(await decideApprovalAsInbox(fixture.home.id, approvalId, decision))
-        .toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
-      if (decision === 'approve') {
-        await vi.waitFor(() => expect(ApprovalRequestV2Schema.parse(JSON.parse(
-          fixture.boundary.readPlainBody(approvalId)!,
-        ))).toMatchObject({ status: 'executed', execution: { ok: true } }));
+    // The app entry loads Sync before mounting Work; keep its metadata writer real here too.
+    await loadSyncSingletonForTests();
+    await fixture.hydrateAccountSettings();
+    const serverId = fixture.home.id;
+    const attachedRef = { ...ref, serverId };
+    const session = createSessionFixture({ id: 'bot', serverId, metadataVersion: 2,
+      metadata: { path: '/worktree', host: 'localhost', work: { promptStack: [
+        { id: 'neighbor', ref: { kind: 'doc', artifactId: 'neighbor-doc' }, enabled: true, placement: 'system_append' as const },
+        ...(options.attached ? [{ id: 'session.instructions', ref: attachedRef, enabled: true, placement: 'system_append' as const }] : []),
+      ] } } });
+    storage.setState({ sessions: { ...storage.getState().sessions, bot: session } });
+    const body = (shown: typeof session) => <SessionInstructionsBody session={shown} serverId={serverId}
+      source={options.attached ? source({ status: 'ready', ref: attachedRef, document: documentOf('Current instructions') }) : source({})} />;
+    const screen = await renderScreen(body(options.stale ? { ...session, metadataVersion: 1 } : session));
+    const rowsOfKind = (kind: string) => fixture.boundary.list().filter(row => {
+      const header = decodePlainArtifactStoredContent(row.header);
+      return header && typeof header === 'object' && 'kind' in header && header.kind === kind;
+    });
+    const refusals = () => ['conflict', 'refused', 'failed'].filter(reason => screen.findByTestId(`session-work-instructions.${reason}`));
+    return { fixture, serverId, screen, sessionHttp, rowsOfKind, refusals,
+      showCurrentSession: () => screen.update(body(session)),
+      settled: () => vi.waitFor(() => expect(screen.findByTestId('session-work-instructions.pending')).toBeNull()),
+      /** Create attached its one new document beside the neighbor and opened it. */
+      expectCreatedAndAttached: async () => {
         await vi.waitFor(() => expect(navigation.push, JSON.stringify({ outcomes: actionOutcomes.results,
-          writes: sessionHttp.writes,
-          refusal: ['conflict', 'refused', 'failed'].filter(reason => screen.findByTestId(`session-work-instructions.${reason}`))
-        })).toHaveBeenCalledTimes(1));
+          writes: sessionHttp.writes, refusals: refusals() })).toHaveBeenCalledTimes(1));
         const created = rowsOfKind('prompt_doc.v2');
         expect(created).toHaveLength(1);
-        expect(navigation.push).toHaveBeenCalledWith(`/settings/prompts/docs/${created[0]!.id}?serverId=${fixture.home.id}`);
+        expect(navigation.push).toHaveBeenCalledWith(`/settings/prompts/docs/${created[0]!.id}?serverId=${serverId}`);
         const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
         const work = readSessionOwnerMetadataView(storage.getState().sessions.bot!)?.work;
         if (!work || typeof work !== 'object' || !('promptStack' in work)) throw new Error('Expected retained Session prompt stack');
         expect(SessionPromptStackV1StoredSchema.parse(work.promptStack)).toMatchObject([
           { id: 'neighbor', ref: { artifactId: 'neighbor-doc' } },
-          { id: 'session.instructions', ref: { artifactId: created[0]!.id, serverId: fixture.home.id } },
+          { id: 'session.instructions', ref: { artifactId: created[0]!.id, serverId } },
         ]);
+      },
+      dispose: async () => { standardCleanup(); await fixture.dispose(); } };
+  }
+
+  // Ask on a person's own press is answered in place and never becomes a request in their Inbox (docs/actions.md).
+  it('creates and attaches after the person confirms their own Create in place', async () => {
+    const work = await openWorkInstructions('confirm', { askFor: ['prompt_doc.create'] });
+    try {
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+      await work.screen.pressByTestIdAsync('session-work-instructions.create');
+      await work.expectCreatedAndAttached();
+      expect(Modal.confirm).toHaveBeenCalledTimes(1);
+      expect(work.rowsOfKind('approval_request.v1')).toHaveLength(0);
+    } finally { await work.dispose(); }
+  });
+
+  it('goes back to idle without a warning when the person cancels Create before a document exists', async () => {
+    const work = await openWorkInstructions('cancel-create', { askFor: ['prompt_doc.create'] });
+    try {
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+      await work.screen.pressByTestIdAsync('session-work-instructions.create');
+      await vi.waitFor(() => expect(actionOutcomes.results).toMatchObject([{ ok: false, errorCode: 'approval_canceled' }]));
+      await work.settled();
+      expect(work.refusals()).toEqual([]);
+      expect(work.rowsOfKind('prompt_doc.v2')).toHaveLength(0);
+      expect(work.rowsOfKind('approval_request.v1')).toHaveLength(0);
+      expect(work.sessionHttp.writes).toEqual([]);
+      expect(navigation.push).not.toHaveBeenCalled();
+    } finally { await work.dispose(); }
+  });
+
+  it('keeps the attachment without a warning when the person cancels Detach', async () => {
+    const work = await openWorkInstructions('cancel-detach', { askFor: ['session.instructions.set'], attached: true });
+    try {
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+      await work.screen.pressByTestIdAsync('session-work-instructions.detach');
+      await vi.waitFor(() => expect(actionOutcomes.results).toMatchObject([{ ok: false, errorCode: 'approval_canceled' }]));
+      await work.settled();
+      expect(work.refusals()).toEqual([]);
+      expect(work.screen.findByTestId('session-work-instructions.body')).toBeTruthy();
+      expect(work.sessionHttp.writes).toEqual([]);
+    } finally { await work.dispose(); }
+  });
+
+  it('keeps a stale change held when the person cancels applying it, then applies it once they confirm', async () => {
+    const work = await openWorkInstructions('cancel-held', { askFor: ['session.instructions.set'], attached: true, stale: true });
+    try {
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+      await work.screen.pressByTestIdAsync('session-work-instructions.detach');
+      await vi.waitFor(() => expect(work.refusals(), JSON.stringify(actionOutcomes.results)).toEqual(['conflict']));
+      expect(Modal.confirm).toHaveBeenCalledTimes(1);
+      await work.showCurrentSession();
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+      await work.screen.pressByTestIdAsync('session-work-instructions.conflict.apply');
+      await vi.waitFor(() => expect(actionOutcomes.results).toMatchObject([{ ok: false }, { ok: false, errorCode: 'approval_canceled' }]));
+      await work.settled();
+      expect(work.refusals()).toEqual(['conflict']);
+      expect(work.sessionHttp.writes).toEqual([]);
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+      await work.screen.pressByTestIdAsync('session-work-instructions.conflict.apply');
+      await vi.waitFor(() => expect(actionOutcomes.results[2]).toMatchObject({ ok: true }));
+      await work.settled();
+      expect(work.refusals()).toEqual([]);
+      const written = storage.getState().sessions.bot!;
+      const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+      expect(readSessionOwnerMetadataView(written)?.work).toMatchObject({ promptStack: [{ id: 'neighbor' }] });
+    } finally { await work.dispose(); }
+  });
+
+  it('still reports the change as not made when the attach is canceled after Create made its document', async () => {
+    const work = await openWorkInstructions('cancel-attach', { askFor: ['prompt_doc.create', 'session.instructions.set'] });
+    try {
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      await work.screen.pressByTestIdAsync('session-work-instructions.create');
+      await vi.waitFor(() => expect(actionOutcomes.results).toMatchObject([{ ok: true }, { ok: false, errorCode: 'approval_canceled' }]));
+      await vi.waitFor(() => expect(work.refusals()).toEqual(['failed']));
+      expect(work.rowsOfKind('prompt_doc.v2')).toHaveLength(1);
+      expect(work.sessionHttp.writes).toEqual([]);
+      expect(navigation.push).not.toHaveBeenCalled();
+    } finally { await work.dispose(); }
+  });
+
+  // Ask is off here: a person's own Create still waits in the Inbox when a check that asks on failure fails.
+  it.each(['approve', 'reject'] as const)('continues Create from the Inbox after its failed before check (%s)', async decision => {
+    const check = { automationId: 'document-check', triggerId: AutomationTriggerIdSchema.parse('before-create') };
+    const runId = 'document-check-run';
+    const matching = { actionIds: ['prompt_doc.create'], phase: 'before' as const, mode: 'wait' as const, onFailure: 'ask' as const };
+    const work = await openWorkInstructions(`check-${decision}`, {
+      serverFeatures: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }),
+      handleRequest: (path, init) => {
+        if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [{
+          ...check, ...matching, triggerRevision: 1, workflowId: 'check-workflow', workflowRevision: 1, ownerAccountId: 'artifact-account',
+          ownDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, ...check, triggerRevision: 1, triggerKind: 'action' }, definition: { kind: 'action', ...matching } }),
+        }] }));
+        if (path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1) {
+          const { triggers } = AutomationActionAdmitRequestV1Schema.parse(JSON.parse(String(init?.body)));
+          return Response.json(AutomationActionAdmitResultV1Schema.parse({ results: triggers.map(trigger => ({
+            automationId: trigger.automationId, triggerId: trigger.triggerId, kind: 'admitted', runId })) }));
+        }
+        if (path === '/v3/automations/runs/workflow-storage') {
+          const operation = JSON.parse(String(init?.body));
+          if (operation.operation !== 'wait' || operation.runId !== runId) return null;
+          return Response.json({ observation: 'terminal', run: createWorkflowRunSummaryFixture({ id: runId,
+            ownerAccountId: 'artifact-account', origin: { kind: 'automation', automationId: check.automationId },
+            state: 'failed', workflowCustodyState: 'settled', finishedAt: '2026-09-08T10:01:00.000Z' }) });
+        }
+        return null;
+      },
+    });
+    try {
+      await work.screen.pressByTestIdAsync('session-work-instructions.create');
+      const readRequest = () => ApprovalRequestV2Schema.parse(JSON.parse(
+        work.fixture.boundary.readPlainBody(work.rowsOfKind('approval_request.v1')[0]!.id)!));
+      await vi.waitFor(() => expect(work.rowsOfKind('approval_request.v1'), JSON.stringify(actionOutcomes.results)).toHaveLength(1));
+      await vi.waitFor(() => expect(readRequest()).toMatchObject({ status: 'open', actionId: 'prompt_doc.create',
+        automaticChecks: { phase: 'override', results: [{ ...check, runId, outcome: 'failed' }] } }));
+      expect(Modal.confirm).not.toHaveBeenCalled();
+      expect(work.rowsOfKind('prompt_doc.v2')).toHaveLength(0);
+      expect(work.sessionHttp.writes).toEqual([]);
+      expect(navigation.push).not.toHaveBeenCalled();
+      // Inbox decides and replays the approved create through the shared
+      // lifecycle; the mounted writer resumes attachment from its terminal result.
+      expect(await decideApprovalAsInbox(work.serverId, work.rowsOfKind('approval_request.v1')[0]!.id, decision))
+        .toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
+      if (decision === 'approve') {
+        await vi.waitFor(() => expect(readRequest()).toMatchObject({ status: 'executed', execution: { ok: true } }));
+        await work.expectCreatedAndAttached();
       } else {
-        await vi.waitFor(() => expect(screen.findByTestId('session-work-instructions.failed')).not.toBeNull());
-        expect(rowsOfKind('prompt_doc.v2')).toHaveLength(0);
-        expect(sessionHttp.writes).toEqual([]);
+        await vi.waitFor(() => expect(work.refusals()).toEqual(['failed']));
+        expect(work.rowsOfKind('prompt_doc.v2')).toHaveLength(0);
+        expect(work.sessionHttp.writes).toEqual([]);
         expect(navigation.push).not.toHaveBeenCalled();
       }
-      await screen.unmount();
-    } finally { standardCleanup(); await fixture.dispose(); }
+    } finally { await work.dispose(); }
   });
 
   it('admits the exact Agent edits mode and preserves current neighboring Account policies', async () => {
@@ -374,12 +514,13 @@ describe('Work › Instructions', () => {
       expect(screen.getTextContent()).toContain('sessionIntentConflict.changedNow');
       expect(screen.getTextContent()).toContain('Release captain');
       // Apply mine re-sends the same change on the fresh basis the Session now has.
-      await act(async () => { screen.update(body(current)); });
+      await screen.update(body(current));
       await screen.pressByTestIdAsync('session-work-instructions.conflict.apply');
-      await vi.waitFor(() => expect(sessionHttp.writes).toEqual(['bot']));
+      await vi.waitFor(() => expect(actionOutcomes.results[1]).toMatchObject({ ok: true }));
       await vi.waitFor(() => expect(screen.findByTestId('session-work-instructions.conflict')).toBeNull());
+      const written = storage.getState().sessions.bot!;
       const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
-      expect(readSessionOwnerMetadataView(storage.getState().sessions.bot!)?.work).toMatchObject({ promptStack: [] });
+      expect(readSessionOwnerMetadataView(written)?.work).toMatchObject({ promptStack: [] });
       await screen.unmount();
     } finally { standardCleanup(); await fixture.dispose(); }
   });

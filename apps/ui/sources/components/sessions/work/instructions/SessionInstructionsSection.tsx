@@ -89,11 +89,11 @@ export function resolveSessionInstructionsAccess(
   return readSessionOwnerMetadataView(session) ? 'readable' : 'unavailable';
 }
 
-/** An Action outcome as the section reports it: applied, waiting for approval, or why it didn't apply. */
-function readOutcome(
-  result: ActionExecuteResult,
-): 'applied' | 'pending' | 'conflict' | Refusal {
+type Outcome = 'applied' | 'pending' | 'conflict' | 'canceled' | Refusal;
+/** An Action outcome as the section reports it: applied, waiting for approval, canceled by the person, or why it didn't apply. */
+function readOutcome(result: ActionExecuteResult): Outcome {
   if (!result.ok) {
+    if (result.errorCode === 'approval_canceled') return 'canceled';
     if (isStaleSessionIntent(result)) return 'conflict';
     return PERMISSION_REFUSALS.has(result.errorCode) ? 'refused' : 'failed';
   }
@@ -181,7 +181,7 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
   // `change` is what a session write asked for, read after the run (Create learns its document then); only a
   // write that names one can meet a stale Session, so any other conflicting outcome is a plain failure.
   const settle = React.useCallback(
-    async (run: () => Promise<ActionExecuteResult>, change?: () => HeldChange | null): Promise<boolean> => {
+    async (run: () => Promise<ActionExecuteResult>, change?: () => HeldChange | null): Promise<Outcome> => {
       setSaveState('pending');
       setRefusal(null);
       setHeld(null);
@@ -190,14 +190,14 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
         const heldChange = outcome === 'conflict' ? change?.() ?? null : null;
         if (heldChange) setHeld(heldChange);
         else if (outcome === 'conflict') setRefusal('failed');
-        else if (outcome !== 'applied' && outcome !== 'pending') setRefusal(outcome);
+        else if (outcome === 'refused' || outcome === 'failed') setRefusal(outcome);
         // An approval request leaves the line saying it is waiting; the accepted write re-renders the section.
         if (outcome !== 'pending') setSaveState('idle');
-        return outcome === 'applied';
+        return outcome;
       } catch {
         setSaveState('idle');
         setRefusal('failed');
-        return false;
+        return 'failed';
       }
     },
     [],
@@ -216,7 +216,7 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
     fireAndForget(
       (async () => {
         const created: { ref: PromptDocArtifactRefV1 | null } = { ref: null };
-        const applied = await settle(async () => {
+        const outcome = await settle(async () => {
           const authored = await sessionInstructionsActions.createAndAttach(
             target,
             {
@@ -231,7 +231,9 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
         // The created document stays reusable: a stale attach holds it for the current revision.
         }, () => created.ref ? { ref: created.ref } : null);
         const opened = created.ref;
-        if (applied && opened && execution.isCurrent())
+        // Canceling the attach leaves the new document in the library without its Session, so it isn't quiet.
+        if (outcome === 'canceled' && opened) setRefusal('failed');
+        if (outcome === 'applied' && opened && execution.isCurrent())
           router.push(
             promptCollectionItemHref('doc', opened.artifactId, {
               serverId,
@@ -250,9 +252,18 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
   // Apply mine sends the held change again on the revision the Session has now (`target` is current).
   const applyHeld = React.useCallback(() => {
     if (!held) return;
-    if (held.ref) attach(held.ref);
-    else detach();
-  }, [attach, detach, held]);
+    fireAndForget(
+      (async () => {
+        const outcome = await settle(
+          () => sessionInstructionsActions.set(target, held.ref, undefined, execution.execute),
+          () => held,
+        );
+        // Canceling the confirmation neither applies the change nor keeps what the Session has, so it stays held.
+        if (outcome === 'canceled') setHeld(held);
+      })(),
+      { tag: 'SessionInstructions.applyHeld' },
+    );
+  }, [execution.execute, held, settle, target]);
 
   const status = source.status;
   const repairable =
@@ -535,7 +546,7 @@ function ClampedInstructions(
 function SessionInstructionsAgentEdits(props: Readonly<{
   serverId: string;
   disabled: boolean;
-  settle: (run: () => Promise<ActionExecuteResult>) => Promise<boolean>;
+  settle: (run: () => Promise<ActionExecuteResult>) => Promise<Outcome>;
 }>) {
   const accountScope = useActiveServerAccountScope();
   const rawSettings = useSetting('actionsSettingsV1');
