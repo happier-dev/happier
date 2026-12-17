@@ -4,6 +4,8 @@ import { createServer as createHttpsServer } from 'node:https';
 import { connect, type Socket } from 'node:net';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
+import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
+
 export const RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES = 256 * 1024;
 
 export type RecordedHttpProxyRequest = Readonly<{
@@ -494,6 +496,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   const server = params.tls
     ? createHttpsServer(params.tls, handleRequest)
     : createServer(handleRequest);
+  server.keepAliveTimeout = SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1;
 
   server.on('connection', (socket) => {
     trackSocket(socket);

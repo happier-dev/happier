@@ -89,8 +89,8 @@ describe('startHttpRequestRecordingProxy', () => {
     }
   });
 
-  it.each([false, true])('advertises the client hop lifetime when rewrite is %s', async (rewrite) => {
-    const home = createServer({ keepAliveTimeout: SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 }, (_req, res) => {
+  it.each([false, true])('advertises a Home-compatible client hop lifetime when rewrite is %s', async (rewrite) => {
+    const home = createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ enabled: true }));
     });
@@ -107,8 +107,8 @@ describe('startHttpRequestRecordingProxy', () => {
       const viaProxy = await fetch(`${proxy.baseUrl}/v1/features`);
       expect(await direct.json()).toEqual({ enabled: true });
       expect(await viaProxy.json()).toEqual({ enabled: true });
-      expect(direct.headers.get('keep-alive')).toBe(`timeout=${SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 / 1000}`);
-      expect(viaProxy.headers.get('keep-alive')).toBe(`timeout=${createServer().keepAliveTimeout / 1000}`);
+      expect(direct.headers.get('keep-alive')).toBe(`timeout=${home.keepAliveTimeout / 1000}`);
+      expect(viaProxy.headers.get('keep-alive')).toBe(`timeout=${SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 / 1000}`);
     } finally {
       await proxy.stop();
       await closeServer(home);
