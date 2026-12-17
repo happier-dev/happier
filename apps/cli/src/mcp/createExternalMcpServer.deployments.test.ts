@@ -57,6 +57,7 @@ describe('standalone non-PAT MCP deployment controller dispatch', () => {
   it.each([
     'deployments.templates.instantiate',
     'deployments.environments.moveToRepository',
+    'deployments.backups.run',
     'deployments.backups.restore',
     'deployments.environments.create:preview',
     'deployments.environments.create:authored',
@@ -105,6 +106,16 @@ describe('standalone non-PAT MCP deployment controller dispatch', () => {
           baseCommit: 'a'.repeat(40),
           baseBranch: 'main',
         })
+      : scenario === 'deployments.backups.run'
+      ? {
+          serverId,
+          environmentId: environment.id,
+          machineId: controller.id,
+          installationId: controller.installationId,
+          targetLinkId: 'managed-postgres-link',
+          expectedRevision: 1,
+          configRevision: 1,
+        }
       : scenario === 'deployments.backups.restore'
       ? {
           mode: 'prepare',
@@ -166,6 +177,7 @@ describe('standalone non-PAT MCP deployment controller dispatch', () => {
         };
 
     const deliveries: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>[] = [];
+    const explicitlyAddressed = scenario === 'deployments.backups.run' || scenario === 'deployments.backups.restore';
     const home = createServer(async (request, response) => {
       try {
         response.setHeader('content-type', 'application/json');
@@ -262,7 +274,7 @@ describe('standalone non-PAT MCP deployment controller dispatch', () => {
       await client.connect(clientTransport);
       const result = CallToolResultSchema.parse(await client.callTool({
         name: 'action_execute',
-        arguments: { actionId, input },
+        arguments: { actionId, input, ...(explicitlyAddressed ? { machineId: expectedMachine.id } : {}) },
       }));
       expect(result.isError, JSON.stringify(result)).not.toBe(true);
       const content = result.content.find(item => item.type === 'text');
@@ -274,6 +286,20 @@ describe('standalone non-PAT MCP deployment controller dispatch', () => {
       expect(deliveries).toHaveLength(1);
       expect(deliveries[0]!.machineId).toBe(expectedMachine.id);
       expect(deliveries[0]!.envelope.target).toEqual({ kind: 'machine', machineId: expectedMachine.id });
+      if (scenario === 'deployments.backups.run') {
+        expect(deliveries[0]!.executionAuthorization?.binding).toMatchObject({
+          requestId: deliveries[0]!.envelope.requestId,
+          deploymentNativeAdmission: {
+            kind: 'backup', environmentId: environment.id, targetLinkId: 'managed-postgres-link',
+            machineId: controller.id, installationId: controller.installationId,
+          },
+        });
+        const refused = await client.callTool({ name: 'action_execute', arguments: {
+          actionId, input, machineId: workspaceMachine.id,
+        } });
+        expect(refused).toMatchObject({ isError: true, content: [expect.objectContaining({ text: expect.stringContaining('target_not_local') })] });
+        expect(deliveries).toHaveLength(1);
+      }
     } finally {
       await client.close();
       await mcp.close();

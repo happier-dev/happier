@@ -145,7 +145,7 @@ import { DeploymentEnvironmentTelemetrySetSuccessV1Schema, withDeploymentHostedE
 import { DeploymentBackupActionResultSchemasV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { ProjectReadinessReadResultV1Schema } from '@happier-dev/protocol/projects/readinessV1';
-import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, type DeploymentBackupActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentCreateIntentInputV1Schema, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
@@ -1171,6 +1171,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const dispatchOriginalDeploymentRoot = async (
     actionId: Parameters<typeof dispatchOriginalAccountAction>[0]['actionId'], input: unknown, context: ActionExecutorContext,
     readMachine: () => ReturnType<typeof resolveDeploymentTemplateExecutionMachineIdV1>,
+    machineTarget?: Extract<ActionExecutorContext['externalActionTarget'], { kind: 'machine' }>,
   ) => {
     const workflow = readControllerDeploymentWorkflowCaller(actionId, context);
     if (!params.credentials || !workflow && (context.externalActionCredential || context.externalActionExecutionAuthorization
@@ -1186,7 +1187,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     if (workflow && !installedWorkflow) return executionRunActionFailure('admission_unavailable');
     const selected = await readMachine();
     if (!selected.ok) return selected;
-    const target = { kind: 'machine' as const, machineId: selected.machineId };
+    const target = machineTarget ?? { kind: 'machine' as const, machineId: selected.machineId };
     const invocation = installedWorkflow ? null : homeAccountId ? projectExternalActionRequesterInvocationV1({
       actionId, context: { ...context, actionCaller: { kind: 'host' }, surface: context.surface ?? 'cli',
         authority: context.authority ?? 'account_automation' },
@@ -1208,13 +1209,20 @@ export function createCliActionDeps(params: CliActionDepsParams,
 
   const projectDeps = createCliProjectActionDeps(params, { readAdmittedProjectRows, actionOperationAction: machineDeps.actionOperationAction!, callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent, executionRunActionFailure, isExecutionRunActionAbort, projectHomeAdmission, projectAccountAdmission, projectRowsAuthority, readProjectRows, resolveProjectHomeIdentity, withProjectHome, admitProjectRows, readProjectRequesterArtifact, projectHomeId, widgetHomeId, homeAccountId, todoHomeBaseUrl, todoHomeServerId, approvalsStore, exactHome });
   const dispatchDeploymentBackupTarget = (
-    actionId: Parameters<typeof dispatchOriginalDeploymentRoot>[0],
+    actionId: DeploymentBackupActionIdV1 | typeof DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
     input: Readonly<{ serverId: string; machineId: string }>,
     context: ActionExecutorContext,
-  ) => dispatchOriginalDeploymentRoot(actionId, input, context, async () =>
-    isSameActionHomeId(input.serverId)
-      ? { ok: true, machineId: input.machineId }
-      : executionRunActionFailure('server_scope_mismatch'));
+  ) => {
+    if (!isSameActionHomeId(input.serverId)) return executionRunActionFailure('server_scope_mismatch');
+    const target = context.externalActionTarget;
+    // The explicit envelope must agree with the backup's installed Machine.
+    if (target) {
+      const resolved = resolveExternalActionMachineTarget({ actionId, rawInput: input, target, ownerMachineId: input.machineId, context });
+      if (resolved.kind === 'rejected') return resolved.execution;
+    }
+    return dispatchOriginalDeploymentRoot(actionId, input, context, async () => ({ ok: true, machineId: input.machineId }),
+      target?.kind === 'machine' ? target : undefined);
+  };
 
   const machineResourceDeps = createCliMachineResourceActionDeps(params, { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, machineRebootReferences,
     resolveServerRequestHeaders,

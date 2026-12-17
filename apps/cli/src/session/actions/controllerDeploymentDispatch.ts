@@ -99,8 +99,8 @@ export function readControllerDeploymentDispatch(
   if (params.credentials && params.credentials.credentialProvenance !== 'api_token'
     && (context.surface === undefined || context.surface === 'cli' || context.surface === 'mcp' || context.surface === 'agent')
     && (!context.actionCaller || context.actionCaller.kind === 'host')
-    && (semanticRoot || !params.machineId)
-    && (!context.externalActionTarget || controllerCreate) && !context.causalPermissionAuthority
+    && (semanticRoot || backupDispatch || !params.machineId)
+    && (!context.externalActionTarget || controllerCreate || backupDispatch) && !context.causalPermissionAuthority
     && !context.approvedActionReplay && !context.presentUserApproval
     && typeof input === 'object' && input !== null
     && (actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 || !('contentArtifactId' in input))) return { actionId: dispatchActionId, caller: 'host' };
