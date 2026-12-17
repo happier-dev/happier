@@ -271,7 +271,8 @@ if (args[0] === 'run' && route === 'watch' && args[2] === '21') fs.writeFileSync
 else if (args.includes('--paginate')) {
   const runs = [{ id: 42, display_title: 'RELEASE — Publish (dev)' }, { id: 43, display_title: 'RELEASE node (rel_fixture, darwin)' }];
   if (process.env.OTHER_RELEASE) runs.push({ id: 44, display_title: 'RELEASE — Publish (manual)' });
-  console.log(JSON.stringify([{ workflow_runs: runs }]));
+  // Real run pages carry full run objects; a busy repository's pages exceed Node's 1 MiB default buffer.
+  console.log(JSON.stringify([{ workflow_runs: runs, padding: process.env.LARGE_PAGES ? 'x'.repeat(2 * 1024 * 1024) : '' }]));
 }
 else if (route.includes('/workflows/tests.yml/runs?')) {
   const query = new URLSearchParams(route.split('?')[1]);
@@ -295,6 +296,9 @@ else if (route.includes('/workflows/tests.yml/runs?')) {
       assert.equal(await readFile(watched, 'utf8'), '21');
     });
   }
+  await t.test('in-progress release pages above the default output buffer are read', async () => {
+    assert.match((await prepare({ ...dispatchEnv, OTHER_RELEASE: '1', LARGE_PAGES: '1' })).skip, /release is in progress/u);
+  });
   await t.test('plain dispatch skips a different coordinator and reports blocked CI', async () => {
     const overlap = await prepare({ ...dispatchEnv, OTHER_RELEASE: '1' });
     assert.match(overlap.skip, /release is in progress/u);

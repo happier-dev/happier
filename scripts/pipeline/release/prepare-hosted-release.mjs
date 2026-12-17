@@ -70,7 +70,7 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
       || (await resolveAuthorizedReleaseSource({ repoRoot, sourceRef: dispatch.sourceRef, remoteUrl: 'origin' })).sha };
   }
 
-  const gh = (...args) => JSON.parse(execFileSync('gh', ['api', ...args], { encoding: 'utf8', env }));
+  const gh = (...args) => JSON.parse(execFileSync('gh', ['api', ...args], { encoding: 'utf8', env, maxBuffer: Infinity }));
   if (nightly && gh('--paginate', '--slurp',
     `repos/${repository}/actions/workflows/release.yml/runs?status=in_progress&per_page=100`)
     .some((page) => page.workflow_runs.some(({ id, display_title }) =>
