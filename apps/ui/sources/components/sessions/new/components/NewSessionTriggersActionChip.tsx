@@ -140,7 +140,7 @@ function NewSessionTriggersPopover(props: InitialTriggersProps & Readonly<{
                             iconName="x" variant="plain" accessibilityLabel={`${t('common.remove')} ${formatTriggerSummary(row.definition)}`}
                             onPress={() => replaceScheduled(scheduled.filter((candidate) => candidate.clientId !== row.clientId))} /> : undefined} />)}
                 </ItemGroup>
-                {props.initialTriggers.length > 0 ? <ItemGroup surface="none" title={t('workflows.triggers.sessionScope.session.title')}>
+                {props.initialTriggers.length > 0 ? <ItemGroup surface="none" title={t('workflows.triggers.card.sessionScope.session.title')}>
                     {props.initialTriggers.map((entry, index) => {
                         const then = readTriggerThen(entry.target, undefined, entry.inputs);
                         const rowId = `new-session-trigger-draft:${index}`;
