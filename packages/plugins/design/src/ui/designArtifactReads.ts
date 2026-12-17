@@ -167,6 +167,7 @@ export async function readDesignSystemDocument(
     title: typeof title === 'string' ? title : 'Design system',
     access: artifact.access,
     revision: artifact.revision,
+    seq: artifact.seq,
     storeCopy: readStoreCopy(artifact),
     system,
     ...(scope.includeAssets && media ? { media } : {}),

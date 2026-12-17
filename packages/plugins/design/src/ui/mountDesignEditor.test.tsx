@@ -898,19 +898,23 @@ describe('hosted Design editor mounted observation', () => {
             { ref: { serverId: 'home', artifactId: 'work' }, format: 'tokens-json', revision }, expect.anything());
     });
 
-    it.each(['imports', 'is refused'] as const)('sends a Studio file through the Figma Action and, when it %s, gives the page the result', async (outcome) => {
+    it.each(['imports', 'retries', 'replaces', 'requests approval for'] as const)('Studio Figma %s the selected file', async (outcome) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         const lifetime = new AbortController();
         const onImportedFigma = vi.fn(async () => {});
         const diagnostics = [{ code: 'unsupported_node', sourceNodeId: 'shape', feature: 'CONNECTOR' }];
-        const executeAction = vi.fn(async (id: string) => {
+        let refuse = outcome === 'retries' || outcome === 'replaces';
+        const executeAction = vi.fn(async (id: string, _input: JsonValue) => {
             if (id === 'discussion.list') return emptyDiscussions;
-            if (id === DESIGN_ACTION_IDS.importFigma && outcome === 'is refused') throw new PluginError({ code: 'target_unavailable' });
+            if (id === DESIGN_ACTION_IDS.importFigma && outcome === 'requests approval for') {
+                return { kind: 'approval_request_created', artifactId: 'approval', actionId: id };
+            }
+            if (id === DESIGN_ACTION_IDS.importFigma && refuse) throw new PluginError({ code: 'target_unavailable' });
             if (id === DESIGN_ACTION_IDS.importFigma) return { artifactId: 'figma-work', diagnostics };
             throw new Error(id);
         });
-        const onStatus = vi.fn();
+        const onStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
         let detach: (() => void) | undefined;
         onTestFinished(async () => {
             await act(async () => detach?.());
@@ -925,17 +929,38 @@ describe('hosted Design editor mounted observation', () => {
         }); });
         const input = host.querySelector<HTMLInputElement>('input[type=file][aria-label="Import Figma"]');
         expect(input).not.toBeNull();
-        const file = new File(['{"document":{}}'], 'design.json', { type: 'application/json' });
-        Object.defineProperty(file, 'text', { value: async () => '{"document":{}}' });
-        Object.defineProperty(input, 'files', { value: [file] });
-        await act(async () => input!.dispatchEvent(new Event('change', { bubbles: true })));
-        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.importFigma, {
-            source: { kind: 'figma-rest-json', text: '{"document":{}}' }, projectKey: 'project', projectSourceId: 'project-source',
-        }, expect.anything());
-        if (outcome === 'is refused') {
-            expect(onStatus).toHaveBeenLastCalledWith('No machine could run this.');
+        async function pick(text: string) {
+            const file = new File([text], 'design.json', { type: 'application/json' });
+            Object.defineProperty(file, 'text', { value: async () => text });
+            Object.defineProperty(input, 'files', { value: [file], configurable: true });
+            await act(async () => input!.dispatchEvent(new Event('change', { bubbles: true })));
+        }
+        const first = '{"document":{}}';
+        const replacement = '{"document":{"name":"Replacement"}}';
+        await pick(first);
+        if (outcome === 'requests approval for') {
+            expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.importFigma)).toHaveLength(1);
+            expect(onStatus).toHaveBeenLastCalledWith('Approve the request to finish importing from Figma.');
             expect(onImportedFigma).not.toHaveBeenCalled();
-        } else expect(onImportedFigma).toHaveBeenCalledWith('figma-work', diagnostics);
+            return;
+        }
+        if (refuse) {
+            expect(onImportedFigma).not.toHaveBeenCalled();
+            const [message, retry] = onStatus.mock.lastCall ?? [];
+            expect(message).toBe('No machine could run this.');
+            expect(retry?.label).toBe('Retry');
+            refuse = false;
+            if (outcome === 'retries') await act(async () => retry!.run());
+            else await pick(replacement);
+        }
+        const inputs = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.importFigma);
+        expect(inputs).toHaveLength(outcome === 'imports' ? 1 : 2);
+        expect(executeAction).toHaveBeenLastCalledWith(DESIGN_ACTION_IDS.importFigma, {
+            source: { kind: 'figma-rest-json', text: outcome === 'replaces' ? replacement : first },
+            projectKey: 'project', projectSourceId: 'project-source',
+        }, expect.anything());
+        expect(onImportedFigma).toHaveBeenCalledExactlyOnceWith('figma-work', diagnostics);
+        expect(onStatus.mock.lastCall?.[1]).toBeUndefined();
     });
 
     it.each(['locked', 'invalid-edit'] as const)('loads discussion history on demand, preserves proposal refusals (%s), and applies local results without rereading', async refusalKind => {
@@ -2368,6 +2393,49 @@ describe('Studio tools on a brand-new Work', () => {
         ]);
         expect(studio.host.querySelector('[role=dialog][aria-modal=true]')).toBeNull();
         expect(studio.host.dataset.status).toBe('Started a Design panel · 2 variants.');
+    });
+
+    it('refreshes the open Design panel models on a machine reconnect', async () => {
+        const work = createPricingWork();
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 }, title: 'Untitled design', work, canEdit: true };
+        let reportConnection: ((ready: boolean) => void) | undefined;
+        const studio = await mountBlank({
+            sessionId: 'session-1', opened,
+            hostApi: {
+                openSideChat: vi.fn(async () => {}),
+                publishCurrentUiContext() {},
+                watchContext: async listener => {
+                    reportConnection = ready => listener(createSurfaceContextFixture({ machineExecutionReady: ready }));
+                    return { dispose() {} };
+                },
+            },
+        });
+        let available = 'claude';
+        studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            studio.calls.push([id, input]);
+            if (id === 'action.options.resolve') return { actionId: null, fieldPath: null, optionsSourceId: 'execution.backends.enabled', options: [
+                { value: `agent:happier.agent.${available}/${available}`, label: available }] };
+            return { runId: 'run' };
+        });
+        await act(async () => studio.button('Untitled design: rename or link to a Project').click());
+        await act(async () => studio.button('Start a Design panel…').click());
+        await studio.settle();
+        const sheet = studio.host.querySelector('[role=dialog][aria-modal=true]')!;
+        expect(sheet.textContent).toContain('claude');
+        await act(async () => reportConnection?.(false));
+        available = 'codex';
+        await act(async () => reportConnection?.(true));
+        await studio.settle();
+        expect(sheet.textContent).not.toContain('claude');
+        expect(sheet.textContent).toContain('codex');
+        const model = [...sheet.querySelectorAll<HTMLButtonElement>('[role=checkbox]')].find(item => item.textContent?.includes('codex'))!;
+        await act(async () => model.click());
+        await act(async () => type(sheet.querySelector('textarea'), 'A bolder hero'));
+        await act(async () => sheet.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+        expect(studio.calls.find(([id]) => id === DESIGN_ACTION_IDS.panelStart)?.[1]).toMatchObject({
+            engines: ['agent:happier.agent.codex/codex'],
+        });
     });
 
     it.each([

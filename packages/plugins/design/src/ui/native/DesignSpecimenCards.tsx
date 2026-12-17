@@ -65,7 +65,9 @@ function drawsLive(platform: PluginUiPlatform) {
 
 /** A saved record draws again; an unchanged one is never read twice. */
 export function designCoverKey(row: DesignCatalogRow) {
-  return `${row.kind}:${row.id}:${row.updatedAt}`;
+  return row.seq === undefined
+    ? `${row.kind}:${row.id}:updated:${row.updatedAt}`
+    : `${row.kind}:${row.id}:seq:${row.seq}`;
 }
 
 export function designSystemFace(
@@ -108,22 +110,24 @@ async function readCover(
   try {
     if (row.kind === 'work') {
       // A live cover draws the frames' pictures and faces from the package this read already carries.
-      const { work, media } = await readDesignWorkDocument(
+      const { artifact, work, media } = await readDesignWorkDocument(
         read,
         undefined,
         row.id,
         { includeAssets: live },
         { signal },
       );
+      if (row.seq !== undefined && artifact.seq !== row.seq) return undefined;
       return { kind: 'work', cover: designWorkCover(work, live ? media : undefined) };
     }
-    const { system } = await readDesignSystemDocument(
+    const { system, seq } = await readDesignSystemDocument(
       read,
       undefined,
       row.id,
       {},
       { signal },
     );
+    if (row.seq !== undefined && seq !== row.seq) return undefined;
     return { kind: 'system', face: designSystemFace(system) };
   } catch {
     // A record that was read but cannot be drawn here stays quiet; one that could not be read may be, the next time.
@@ -148,14 +152,38 @@ export function DesignCoverInView(props: Readonly<{ row: DesignCatalogRow; cover
 /** Mounted only while its card is in view. */
 function CoverDemand(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers }>) {
   const { row, covers } = props;
-  useEffect(() => { covers.request(row); }, [covers, row]);
+  useEffect(() => covers.request(row), [covers, row]);
   return null;
 }
+
+// A read can open a whole Work package. Keep one slot available for progress alongside a slow read.
+const CONCURRENT_COVER_READS = 2;
 
 function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boolean) {
   const read = new Map<string, DesignCover>();
   const inFlight = new Map<string, AbortController>();
+  const waiting = new Map<string, DesignCatalogRow>();
   const listeners = new Map<string, Set<() => void>>();
+
+  function startNext() {
+    if (inFlight.size >= CONCURRENT_COVER_READS) return;
+    for (const [key, row] of waiting) {
+      if (inFlight.has(key)) continue;
+      waiting.delete(key);
+      const controller = new AbortController();
+      inFlight.set(key, controller);
+      void readCover(execute, row, live, controller.signal).then(cover => {
+        if (controller.signal.aborted || !cover) return;
+        read.set(key, cover);
+        for (const changed of listeners.get(key) ?? []) changed();
+      }).finally(() => {
+        inFlight.delete(key);
+        startNext();
+      });
+      return;
+    }
+  }
+
   return {
     get: (coverKey: string) => read.get(coverKey),
     subscribe(coverKey: string, changed: () => void) {
@@ -167,26 +195,17 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
       };
     },
     request(row: DesignCatalogRow) {
-      const coverKey = designCoverKey(row);
-      if (read.has(coverKey) || inFlight.has(coverKey)) return;
-      const controller = new AbortController();
-      inFlight.set(coverKey, controller);
-      void readCover(execute, row, live, controller.signal).then((cover) => {
-        if (controller.signal.aborted) return;
-        inFlight.delete(coverKey);
-        // A read that failed keeps no answer: its card asks once more when it comes into view again.
-        if (!cover) return;
-        read.set(coverKey, cover);
-        for (const changed of listeners.get(coverKey) ?? []) changed();
-      });
+      const key = designCoverKey(row);
+      if (read.has(key) || inFlight.get(key)?.signal.aborted === false) return;
+      waiting.set(key, row);
+      startNext();
+      return () => { if (waiting.get(key) === row) waiting.delete(key); };
     },
-    /** A record that leaves the list (a search, a scope) stops its read; its card asks again once it is back in view. */
+    /** Retire reads and covers of records the catalog no longer lists at this version. */
     keep(listed: ReadonlySet<string>) {
-      for (const [coverKey, controller] of inFlight) {
-        if (listed.has(coverKey)) continue;
-        controller.abort();
-        inFlight.delete(coverKey);
-      }
+      for (const key of read.keys()) if (!listed.has(key)) read.delete(key);
+      for (const key of waiting.keys()) if (!listed.has(key)) waiting.delete(key);
+      for (const [key, controller] of inFlight) if (!listed.has(key)) controller.abort();
     },
   };
 }

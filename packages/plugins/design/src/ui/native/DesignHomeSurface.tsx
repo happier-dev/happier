@@ -797,7 +797,7 @@ export function DesignHomePage({
       ),
     [inOpenFolder, scope, searched],
   );
-  const covers = useDesignCovers(hostApi, visibleRows);
+  const covers = useDesignCovers(hostApi, rows);
   const useRowItem = useCallback(
     (row: HomeRow): HomeRow => {
       const cover = useDesignCover(covers, row);

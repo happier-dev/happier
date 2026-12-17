@@ -10,14 +10,16 @@ import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import type { DesignArtifactExecute } from './designArtifactReads.js';
 
 export type DesignFigmaImportPlacement = Readonly<{ projectKey?: string; projectSourceId?: string }>;
-export type DesignFigmaImported = Readonly<{ artifactId: string; diagnostics: readonly unknown[] }>;
+type DesignFigmaImportResult =
+  | Readonly<{ kind: 'imported'; artifactId: string; diagnostics: readonly unknown[] }>
+  | Readonly<{ kind: 'approval'; message: string }>;
 
 export async function importDesignFigmaFile(
   execute: DesignArtifactExecute,
   file: File,
   placement: DesignFigmaImportPlacement,
   options: Readonly<{ signal: AbortSignal }>,
-): Promise<DesignFigmaImported> {
+): Promise<DesignFigmaImportResult> {
   const source: JsonValue = file.name.toLowerCase().endsWith('.fig')
     ? { kind: 'fig-file', base64: encodeBase64(new Uint8Array(await file.arrayBuffer())) }
     : { kind: 'figma-rest-json', text: await file.text() };
@@ -29,8 +31,8 @@ export async function importDesignFigmaFile(
   }, options);
   options.signal.throwIfAborted();
   if (isPluginActionApprovalRequestCreated(result))
-    throw new Error('Approve the request to finish importing from Figma.');
+    return { kind: 'approval', message: 'Approve the request to finish importing from Figma.' };
   if (!isRecord(result) || typeof result.artifactId !== 'string' || !Array.isArray(result.diagnostics))
     throw new Error('The imported Design work could not be opened.');
-  return { artifactId: result.artifactId, diagnostics: result.diagnostics };
+  return { kind: 'imported', artifactId: result.artifactId, diagnostics: result.diagnostics };
 }

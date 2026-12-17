@@ -556,7 +556,7 @@ describe('Design Home (native)', () => {
     }
   });
 
-  it('reads a card that left the list mid-read only after it comes into view again', async () => {
+  it('retains a pending cover when search temporarily hides a catalog member', async () => {
     const observed = new Map<Element, IntersectionObserverCallback>();
     vi.stubGlobal('IntersectionObserver', class {
       readonly targets: Element[] = [];
@@ -567,13 +567,10 @@ describe('Design Home (native)', () => {
       takeRecords() { return []; }
     });
     try {
-      let first = true;
+      const scratch = Promise.withResolvers<unknown>();
       const view = await mount(renderHome, (id, input) => {
         // The first read of Scratch is still in flight when a search hides it.
-        if (id === 'artifact.get' && input.artifactId === 'scratch' && first) {
-          first = false;
-          return new Promise(() => {});
-        }
+        if (id === 'artifact.get' && input.artifactId === 'scratch') return scratch.promise;
         return catalog(id, input);
       });
       const reads = () => view.calls.filter((call) => call.id === 'artifact.get').map((call) => (call.input as { artifactId: string }).artifactId);
@@ -590,15 +587,47 @@ describe('Design Home (native)', () => {
       await view.type('design.home.search', 'pricing');
       await view.settle();
       expect(view.text()).not.toContain('Scratch');
+      await act(async () => scratch.resolve(artifactDoc('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch', createPricingWork())));
       await view.type('design.home.search', '');
       await view.settle();
       expect(view.text()).toContain('Scratch');
       expect(reads()).toEqual(['scratch']);
       await show('design.home.work.scratch:card');
-      expect(reads()).toEqual(['scratch', 'scratch']);
+      expect(reads()).toEqual(['scratch']);
+      expect(testIds('design.home.cover.scratch.frame')).toHaveLength(3);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('admits a waiting cover when one of the active reads settles', async () => {
+    const reads = new Map<string, ReturnType<typeof Promise.withResolvers<unknown>>>();
+    const view = await mount(renderHome, (id, input) => {
+      if (id !== 'artifact.get') return catalog(id, input);
+      const read = Promise.withResolvers<unknown>();
+      reads.set(String(input.artifactId), read);
+      return read.promise;
+    });
+    expect(reads.size).toBe(2);
+    const first = reads.keys().next().value!;
+    await act(async () => reads.get(first)!.resolve(catalog('artifact.get', { artifactId: first })));
+    await view.settle();
+    expect(reads.size).toBe(3);
+  });
+
+  it('keeps a cover blank when the saved Work changed between listing and reading', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1) {
+        return list([{ ...header('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing'), seq: 1 }]);
+      }
+      if (id === 'artifact.get' && input.artifactId === 'pricing') {
+        const { artifact } = artifactDoc('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', createPricingWork());
+        return { artifact: { ...artifact, seq: 2, revision: { headerVersion: 1, bodyVersion: 2 } } };
+      }
+      return catalog(id, input);
+    });
+    expect(view.text()).toContain('Pricing');
+    expect(testIds('design.home.cover.pricing.frame')).toEqual([]);
   });
 
   it('lists Works and Design systems from the host Artifact listing and names a linked Project by its folder', async () => {

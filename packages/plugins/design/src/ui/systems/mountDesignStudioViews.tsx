@@ -191,6 +191,16 @@ function SavedSystem({
 }
 
 /** Import DESIGN.md: read the chosen file, blend it into a proposed system, preview it, and save it on request. */
+function ImportFailure({ failure }: Readonly<{ failure?: Readonly<{ text: string; retry?: () => void }> }>) {
+  if (!failure) return null;
+  return (
+    <>
+      <p role="alert">{failure.text}</p>
+      {failure.retry ? <button type="button" className="dce-btn secondary" onClick={failure.retry}>Retry</button> : null}
+    </>
+  );
+}
+
 function ImportDesign({
   executeAction,
   signal,
@@ -210,10 +220,10 @@ function ImportDesign({
     outcome: DesignBlendOutcome;
   }>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  async function read(name: string, readEvidence: () => Promise<DesignEvidenceV1>) {
+  const [failure, setFailure] = useState<Readonly<{ text: string; retry?: () => void }>>();
+  async function read(name: string, readEvidence: () => Promise<DesignEvidenceV1>, retry?: () => void) {
     setBusy(true);
-    setError(undefined);
+    setFailure(undefined);
     try {
       const evidence = await readEvidence();
       if (signal.aborted) return;
@@ -228,10 +238,21 @@ function ImportDesign({
       });
     } catch (reason) {
       const text = await failureText(reason, 'The DESIGN.md could not be imported.', presentFailure, signal);
-      if (!signal.aborted) setError(text);
+      if (!signal.aborted) setFailure({ text, ...(retry ? { retry } : {}) });
     } finally {
       if (!signal.aborted) setBusy(false);
     }
+  }
+  function readFile(selected: File) {
+    return read(selected.name, async () => {
+      const markdown = await selected.text();
+      return extractDesignEvidence({
+        source: 'repo',
+        locator: selected.name,
+        revision: computeSha256HexDigest(markdown),
+        designMarkdown: markdown,
+      });
+    }, () => { void readFile(selected); });
   }
   if (imported) {
     return (
@@ -275,15 +296,7 @@ function ImportDesign({
           onChange={(event) => {
             const selected = event.currentTarget.files?.[0];
             event.currentTarget.value = '';
-            if (selected) void read(selected.name, async () => {
-              const markdown = await selected.text();
-              return extractDesignEvidence({
-                source: 'repo',
-                locator: selected.name,
-                revision: computeSha256HexDigest(markdown),
-                designMarkdown: markdown,
-              });
-            });
+            if (selected) void readFile(selected);
           }}
         />
         <button
@@ -315,7 +328,7 @@ function ImportDesign({
           </button>
         </> : null}
         {busy ? <p role="status">Reading DESIGN.md…</p> : null}
-        {error ? <p role="alert">{error}</p> : null}
+        <ImportFailure failure={failure} />
       </div>
     </Shell>
   );
@@ -339,18 +352,22 @@ function ImportFigma({
   const { phone } = useDesignAppearance(appearance);
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [failure, setFailure] = useState<Readonly<{ text: string; retry?: () => void }>>();
   async function read(selected: File) {
     setBusy(true);
-    setError(undefined);
+    setFailure(undefined);
     try {
       const imported = await importDesignFigmaFile(executeAction, selected,
         { ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}) }, { signal });
       if (signal.aborted) return;
+      if (imported.kind === 'approval') {
+        setFailure({ text: imported.message });
+        return;
+      }
       onImported(imported.artifactId, imported.diagnostics);
     } catch (reason) {
       const text = await failureText(reason, 'The Figma file could not be imported.', presentFailure, signal);
-      if (!signal.aborted) setError(text);
+      if (!signal.aborted) setFailure({ text, retry: () => { void read(selected); } });
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -386,7 +403,7 @@ function ImportFigma({
         >
           {busy ? 'Importing…' : 'Choose Figma file'}
         </button>
-        {error ? <p role="alert">{error}</p> : null}
+        <ImportFailure failure={failure} />
       </div>
     </Shell>
   );
@@ -412,10 +429,10 @@ function ImportAssets({
   const { phone } = useDesignAppearance(appearance);
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [failure, setFailure] = useState<Readonly<{ text: string; retry?: () => void }>>();
   async function read(selectedFiles: readonly File[]) {
     setBusy(true);
-    setError(undefined);
+    setFailure(undefined);
     try {
       if (!binary) throw new Error('Artifact transfer is unavailable on this surface.');
       const inputs = selectedFiles.map(item => {
@@ -436,7 +453,8 @@ function ImportAssets({
       const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
       if (signal.aborted) return;
       if (isPluginActionApprovalRequestCreated(created)) {
-        throw new Error('Approve the request to finish importing assets.');
+        setFailure({ text: 'Approve the request to finish importing assets.' });
+        return;
       }
       if (!isRecord(created) || typeof created.artifactId !== 'string') {
         throw new Error('Design work could not be created.');
@@ -444,7 +462,7 @@ function ImportAssets({
       onImported(created.artifactId);
     } catch (reason) {
       const text = await failureText(reason, 'The assets could not be imported.', presentFailure, signal);
-      if (!signal.aborted) setError(text);
+      if (!signal.aborted) setFailure({ text, retry: () => { void read(selectedFiles); } });
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -481,7 +499,7 @@ function ImportAssets({
         >
           {busy ? 'Importing…' : 'Choose images or SVGs'}
         </button>
-        {error ? <p role="alert">{error}</p> : null}
+        <ImportFailure failure={failure} />
       </div>
     </Shell>
   );

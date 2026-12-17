@@ -256,6 +256,53 @@ it('renders pushed daemon operation progress in the mounted Studio and cancels t
     expect(root.textContent).not.toContain('Installing local ML runtime');
 });
 
+it('does not send a revision while background removal is still saving', async () => {
+    const { root, context, work, artifact, discussions } = studioFixture(1440);
+    const frame = work.frames['pricing-page']!;
+    frame.layerTree = importDesignHtml('<img alt="Cutout portrait">');
+    const nodeId = frame.layerTree.roots[0]!;
+    const image = frame.layerTree.nodes[nodeId]!;
+    if (image.kind !== 'element') throw new Error('Expected an image layer');
+    frame.layerTree.nodes[nodeId] = { ...image, assetId: 'original-image' };
+    work.assets.push('original-image');
+    const cutout = Promise.withResolvers<never>();
+    const started = vi.fn();
+    const handoffs: unknown[] = [];
+    await act(() => mountDesignPageFixture({
+        ...context,
+        subPath: '',
+        surface: { ...context.surface, target: { kind: 'session', sessionId: 'session' } },
+        launchInput: { artifactId: 'work', frameId: frame.frameId },
+        hostApi: {
+            async executeAction(id: string, input: unknown) {
+                if (id === 'artifact.get') return { artifact: { ...artifact, body: JSON.stringify(work) } };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                if (id === DESIGN_ACTION_IDS.mixHandoff) { handoffs.push(input); return {}; }
+                if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) { started(); return cutout.promise; }
+                throw new Error(id);
+            },
+        },
+    }));
+    const placement = root.querySelector(`[data-dce-placement="${frame.frameId}:mobile"]`)!;
+    const photo = placement.shadowRoot!.querySelector('img[data-sc-layer]')!;
+    await act(async () => photo.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })));
+    const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')]
+        .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim())?.startsWith(label))!;
+    expect(button('Remove background')).toBeDefined();
+    await act(async () => button('Remove background').click());
+    expect(started).toHaveBeenCalledOnce();
+    expect(button('Implement')).toBeDefined();
+    await act(async () => button('Implement').click());
+    const whileSaving = [...handoffs];
+    await act(async () => cutout.reject(new PluginError({ code: 'local_inference_failed' })));
+    await vi.waitFor(() => expect(button('Implement').disabled).toBe(false));
+    expect(whileSaving).toEqual([]);
+    expect(handoffs).toEqual([]);
+    await act(async () => button('Implement').click());
+    expect(handoffs).toHaveLength(1);
+});
+
 it('retries the same revision after a typed package transfer failure', async () => {
     const { root, context, work, artifact, discussions, retry } = studioFixture(1440);
     const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });
@@ -963,10 +1010,13 @@ it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifa
 });
 
 async function chooseFile(root: HTMLElement, name: string, text: () => Promise<string>) {
-    const input = root.querySelector<HTMLInputElement>('input[type="file"]')!;
     const file = new File([], name);
     Object.defineProperty(file, 'text', { value: text });
-    Object.defineProperty(input, 'files', { value: [file] });
+    await pickFile(root, file);
+}
+async function pickFile(root: HTMLElement, file: File) {
+    const input = root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
     await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
 }
 const pressText = (root: HTMLElement, text: string) =>
@@ -999,6 +1049,74 @@ it.each(['opening a system', 'importing a Figma file', 'finding a checkout', 'sa
     await vi.waitFor(() => expect(root.querySelector('[role=alert]')?.textContent)
         .toBe('No machine could run this. Choose an online machine, or add one first.'));
     expect(presentActionFailure).toHaveBeenCalledWith({ ok: false, errorCode: 'target_unavailable' }, expect.anything());
+});
+
+it.each([
+    ['figma', 'refusal'], ['DESIGN.md', 'refusal'], ['assets', 'refusal'], ['figma', 'approval'], ['assets', 'approval'],
+] as const)('handles the selected %s file after %s', async (origin, outcome) => {
+    const { root, context, artifact, discussions } = studioFixture(1440);
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0));
+    const createFile = (name: string) => {
+        const read = origin === 'assets'
+            ? vi.fn(async () => png.buffer)
+            : vi.fn(async () => origin === 'figma' ? '{"document":{}}' : `# ${name}\n\n## Voice\nCalm.`);
+        const file = origin === 'assets'
+            ? new File([png], `${name}.png`, { type: 'image/png' })
+            : new File([], `${name}.${origin === 'figma' ? 'json' : 'md'}`);
+        Object.defineProperty(file, origin === 'assets' ? 'arrayBuffer' : 'text', { value: read });
+        return { file, read };
+    };
+    const actionId = origin === 'figma' ? DESIGN_ACTION_IDS.importFigma : origin === 'assets' ? 'artifact.create' : DESIGN_ACTION_IDS.blend;
+    const attempts = vi.fn();
+    await act(() => mountDesignPageFixture({
+        ...context, subPath: 'import',
+        ...(origin === 'DESIGN.md' ? {} : { launchInput: { starter: origin } }),
+        [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+            kind: 'available', acquireTransport: async () => ({ request: async (operation: PluginHostedWebArtifactBinaryOperationV1) => {
+                if (operation.operation === 'artifact.blob.stage') return { kind: 'data', value: operation.arguments[0].uploadHandle };
+                if (operation.operation === 'artifact.blob.release') return { kind: 'data', value: null };
+                throw new Error(operation.operation);
+            } }),
+        },
+        hostApi: {
+            replacePageLocation: async (subPath: string) => ({ subPath }),
+            executeAction: async (id: string, input: unknown) => {
+                if (id === 'artifact.get') return { artifact };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                if (id !== actionId) throw new Error(id);
+                attempts(input);
+                if (outcome === 'approval') return { kind: 'approval_request_created', artifactId: 'approval', actionId };
+                if (attempts.mock.calls.length < 3) throw new PluginError({ code: 'target_unavailable' });
+                return origin === 'DESIGN.md' ? blendDesignSystem(input as never)
+                    : { artifactId: 'work', diagnostics: [], revision: artifact.revision };
+            },
+        },
+    }));
+    const retry = () => [...root.querySelectorAll('button')].find(button => !button.hidden && button.textContent?.trim() === 'Retry');
+    const picked = createFile('first');
+    await pickFile(root, picked.file);
+    expect(attempts).toHaveBeenCalledOnce();
+    if (outcome === 'approval') {
+        expect(root.querySelector('[role=alert]')?.textContent).toContain(origin === 'figma'
+            ? 'Approve the request to finish importing from Figma.' : 'Approve the request to finish importing assets.');
+        expect(retry()).toBeUndefined();
+        expect(root.querySelector('[aria-label="Design canvas"]')).toBeNull();
+        return;
+    }
+    expect(retry()).toBeDefined();
+    await act(async () => retry()!.click());
+    expect(picked.read).toHaveBeenCalledTimes(2);
+    expect(attempts).toHaveBeenCalledTimes(2);
+    expect(retry()).toBeDefined();
+    const replacement = createFile('replacement');
+    await pickFile(root, replacement.file);
+    expect(picked.read).toHaveBeenCalledTimes(2);
+    expect(replacement.read).toHaveBeenCalledOnce();
+    expect(attempts).toHaveBeenCalledTimes(3);
+    expect(retry()).toBeUndefined();
+    if (origin === 'DESIGN.md') expect(root.textContent).toContain('Save design system');
+    else expect(root.querySelector('[aria-label="Design canvas"]')).not.toBeNull();
 });
 
 it('never shows schema or runtime text for a deleted system or a file the browser can no longer read', async () => {

@@ -24,6 +24,7 @@ export type DesignWorkPanel = Readonly<{
   sessionTitle?: string;
   frames: readonly Readonly<{ frameId: string; title: string }>[];
   listEngines(signal: AbortSignal): Promise<readonly DesignPanelEngine[]>;
+  watchReconnect?(refresh: () => void, signal: AbortSignal): Promise<{ dispose(): void | Promise<void> } | undefined>;
   start(
     request: Readonly<{
       brief: string;
@@ -256,7 +257,17 @@ export function DesignPanelStartSheet({
   const [starting, setStarting] = useState(false);
   const [attempt, setAttempt] = useState(0);
   // The editor draws again whenever a save settles; that must not read the models again or clear why a start failed.
-  const { listEngines } = panel;
+  const { listEngines, watchReconnect } = panel;
+  useEffect(() => {
+    if (!watchReconnect) return;
+    const controller = new AbortController();
+    void watchReconnect(() => setAttempt((current) => current + 1), controller.signal).then(watch => {
+      if (!watch) return;
+      if (controller.signal.aborted) void watch.dispose();
+      else controller.signal.addEventListener('abort', () => void watch.dispose(), { once: true });
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [watchReconnect]);
   useEffect(() => {
     const request = new AbortController();
     setEngines(null);
@@ -265,14 +276,11 @@ export function DesignPanelStartSheet({
       (rows) => {
         if (request.signal.aborted) return;
         setEngines(rows);
-        setChosen((current) =>
-          current.length
-            ? current
-            : rows
-                .filter((row) => !row.disabled)
-                .slice(0, 3)
-                .map((row) => row.value),
-        );
+        const available = rows.filter((row) => !row.disabled).map((row) => row.value);
+        setChosen((current) => current.length
+          ? current.filter((value) => available.includes(value))
+          : available.slice(0, 3));
+        setJudge((current) => available.includes(current) ? current : NO_JUDGE);
       },
       (error: unknown) => {
         if (!request.signal.aborted) {
@@ -290,7 +298,7 @@ export function DesignPanelStartSheet({
   const frame = panel.frames.find((candidate) => candidate.frameId === frameId);
   const judgeLabel =
     engines?.find((row) => row.value === judge)?.label ?? 'No judge';
-  const ready = Boolean(brief.trim() && frame && chosen.length && !starting);
+  const ready = Boolean(brief.trim() && frame && engines?.length && chosen.length && !starting);
   const submit = () => {
     if (!ready) return;
     setStarting(true);
