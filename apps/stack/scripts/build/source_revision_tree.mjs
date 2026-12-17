@@ -91,10 +91,10 @@ async function readKnownBases(treesRoot, { publishedOnly = false } = {}) {
   return [...new Map(known.sort((a, b) => a.at - b.at).map(base => [base.revision, base])).values()].sort((a, b) => b.at - a.at);
 }
 
-export async function shareWithPublishedRevision({ treesRoot, outputDir, signal }) {
+export async function newestPublishedRevisionDir(treesRoot) {
   if (process.platform === 'win32') return;
   const [base] = await readKnownBases(treesRoot, { publishedOnly: true });
-  if (base) await shareRevisionPayload({ source: join(treesRoot, base.revision), outputDir, signal });
+  return base && join(treesRoot, base.revision);
 }
 
 /**
@@ -249,7 +249,8 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, components, pre
   // daemon upgrades the base under the same lock before cloning it.
   if (components.includes('daemon')) await deriveDaemonPluginPublication({ treeDir: baseDir, env, signal });
   if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal, admitted: true });
-  await shareWithPublishedRevision({ treesRoot: dirname(baseDir), outputDir: baseDir, signal });
+  const donor = await newestPublishedRevisionDir(dirname(baseDir));
+  if (donor) await shareRevisionPayload({ source: donor, outputDir: baseDir, signal });
   // Clones share inodes with the base; a write-in-place would leak into every Stack.
   await setBundleReadOnly(baseDir, true);
   // The marker publishes the base; until it exists the next builder starts over.

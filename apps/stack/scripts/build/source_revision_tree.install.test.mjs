@@ -153,6 +153,7 @@ test('new QA bases and placed tooling share unchanged sealed bytes without inher
     const root = fixture.path('tooling');
     await mkdir(root);
     await extractRevision({ repoDir, revision, outputDir: root });
+    const active = await lstat(join(root, stable));
     const restricted = 'vendor/dep-one/package.json';
     await chmod(join(root, restricted), 0o600);
     const { retainPlacedStackControl } = await import('./build_source_runtime.mjs');
@@ -164,6 +165,8 @@ test('new QA bases and placed tooling share unchanged sealed bytes without inher
       root, revision, dependencyRootDir: join(treesRoot, 'installs', next.installIdentity),
     } });
     assert.equal(first.installIdentity, next.installIdentity);
+    assert.equal((await lstat(join(root, stable))).ino, active.ino,
+      'retaining the control archive must not replace files that the active tooling worker is using');
     assert.equal((await lstat(join(retained.root, restricted))).mode & 0o077, 0,
       'sharing must not grant access to owner-only tooling files');
     assert.equal(await readFile(join(first.baseDir, changed), 'utf8'), previous);

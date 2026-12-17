@@ -30,6 +30,25 @@ function sameSealedPayload(source, target) {
     && source.size === target.size;
 }
 
+/** Pin a donor before reading it. A retired or different donor leaves the
+ * destination absent so the clone can use its own prepared file. */
+export function linkMatchingRevisionFile(source, prepared, destination, next = lstatSync(prepared)) {
+  try { linkSync(source, destination); }
+  catch (error) {
+    if (['ENOENT', 'EXDEV', 'EMLINK', 'EPERM', 'ENOTSUP'].includes(error.code)) return false;
+    throw error;
+  }
+  let matches = false;
+  try {
+    const pinned = lstatSync(destination);
+    matches = sameSealedPayload(pinned, next) && pinned.mode === (next.mode & ~0o222)
+      && readFileSync(destination).equals(readFileSync(prepared));
+    return matches;
+  } finally {
+    if (!matches) unlinkSync(destination);
+  }
+}
+
 async function sharePayloadFiles(source, output, options) {
   const { outputDir, temporary, signal, onRefused, shared, digests, precedingDigests, outputDigests } = options;
   if (shared.has(output)) return;
@@ -58,6 +77,14 @@ async function sharePayloadFiles(source, output, options) {
     return;
   }
   if (!sameSealedPayload(previous, next)) return;
+  if (revision) {
+    if (linkMatchingRevisionFile(source, output, temporary, next)) {
+      try { renameSync(temporary, output); }
+      catch (error) { unlinkSync(temporary); throw error; }
+      shared.add(output);
+    }
+    return;
+  }
   const path = outputDigests && relative(outputDir, output);
   const recordedPrevious = precedingDigests?.get(path);
   const recordedNext = outputDigests?.get(path);
@@ -65,8 +92,7 @@ async function sharePayloadFiles(source, output, options) {
   try {
     // Acquire the actual inode before hashing it. A retiring predecessor can
     // disappear before this link or unlink its own name after it.
-    if (revision) linkSync(source, temporary);
-    else await link(source, temporary);
+    await link(source, temporary);
   } catch (error) {
     if (['ENOENT', 'EXDEV', 'EMLINK', 'EPERM', 'ENOTSUP'].includes(error.code)) {
       onRefused();
@@ -75,15 +101,8 @@ async function sharePayloadFiles(source, output, options) {
     throw error;
   }
   try {
-    const pinned = revision ? lstatSync(temporary) : await lstat(temporary);
+    const pinned = await lstat(temporary);
     if (!sameSealedPayload(pinned, next)) return;
-    if (revision) {
-      if (pinned.mode === (next.mode & ~0o222) && readFileSync(temporary).equals(readFileSync(output))) {
-        renameSync(temporary, output);
-        shared.add(output);
-      }
-      return;
-    }
     const digest = async (path, info) => {
       const key = `${info.dev}:${info.ino}`;
       if (!digests.has(key)) digests.set(key, fileDigest(path, signal));
@@ -100,10 +119,7 @@ async function sharePayloadFiles(source, output, options) {
     }
   } finally {
     // Successful rename already consumed the scratch name.
-    if (!shared.has(output)) {
-      if (revision) unlinkSync(temporary);
-      else await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    }
+    if (!shared.has(output)) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
 }
 

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { linkMatchingRevisionFile } from './source_immutable_payload.mjs';
 import { chmod, cp, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -546,8 +547,10 @@ export function withSourcePluginUiInputCache(treesRoot, prepare) {
 }
 
 /** Hardlink files and recreate links in the clone's own directories. */
-export async function cloneTree(from, to, roots = { base: from, clone: to }) {
+export async function cloneTree(from, to, roots = { base: from, clone: to }, donor = roots.sealedBase) {
   roots.signal?.throwIfAborted();
+  // Never descend through a symlink in another revision.
+  if (donor && !lstatSync(donor, { throwIfNoEntry: false })?.isDirectory()) donor = null;
   const [, entries] = await Promise.all([
     mkdir(to, { recursive: true }),
     readdir(from, { withFileTypes: true }),
@@ -575,8 +578,9 @@ export async function cloneTree(from, to, roots = { base: from, clone: to }) {
         else if (isAbsolute(value) && value.startsWith(roots.base + sep)) value = join(roots.clone, relative(roots.base, value));
         if (value !== null) await symlink(value, target);
       } else if (info.isDirectory()) {
-        subdirs.push([source, target]);
+        subdirs.push([source, target, donor && join(donor, entry.name)]);
       } else {
+        if (donor && info.isFile() && linkMatchingRevisionFile(join(donor, entry.name), source, target)) return;
         await link(source, target);
       }
     });
@@ -584,7 +588,7 @@ export async function cloneTree(from, to, roots = { base: from, clone: to }) {
   const results = await Promise.allSettled(fileOps.map(op => op()));
   const failed = results.find(result => result.status === 'rejected');
   if (failed) throw failed.reason;
-  for (const [source, target] of subdirs) await cloneTree(source, target, roots);
+  for (const [source, target, childDonor] of subdirs) await cloneTree(source, target, roots, childDonor);
   if (roots.sealDirectories) await chmod(to, 0o555);
 }
 
