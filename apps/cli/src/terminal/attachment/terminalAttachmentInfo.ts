@@ -189,8 +189,7 @@ function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAt
     if (candidate.version !== 3) return null;
     const { nativeClientProcess, nativeClientDescendants } = candidate;
     if (!nativeClientProcess || !Array.isArray(nativeClientDescendants)
-      || !nativeClientDescendants.every(member => isNativeProcessIdentity(member)
-        && (!('ancestryUnverified' in member) || member.ancestryUnverified === true)
+      || !nativeClientDescendants.every(member => isRetainedProcessDescendant(member, parsed.version === 4)
         && (member.pid !== nativeClientProcess.pid
           || member.processInstanceFingerprint !== nativeClientProcess.processInstanceFingerprint))
       || new Set(nativeClientDescendants.map(member => member.pid)).size !== nativeClientDescendants.length) return null;
@@ -210,6 +209,16 @@ function isNativeProcessIdentity(value: unknown): value is OwnedTerminalProcessI
   const process = value as Partial<OwnedTerminalProcessIdentity>;
   return typeof process.pid === 'number' && Number.isSafeInteger(process.pid) && process.pid > 1
     && typeof process.processInstanceFingerprint === 'string' && Boolean(process.processInstanceFingerprint.trim());
+}
+
+function isRetainedProcessDescendant(value: unknown, acceptsUnreadableBirth: boolean): value is RetainedProcessDescendant {
+  if (!value || typeof value !== 'object') return false;
+  const member = value as Partial<RetainedProcessDescendant>;
+  if (acceptsUnreadableBirth && member.processInstanceFingerprint === null) {
+    return typeof member.pid === 'number' && Number.isSafeInteger(member.pid) && member.pid > 1
+      && !('ancestryUnverified' in member);
+  }
+  return isNativeProcessIdentity(member) && (!('ancestryUnverified' in member) || member.ancestryUnverified === true);
 }
 
 /** Hold the existing descriptor lock while admitting and settling the exact native process tree. */

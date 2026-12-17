@@ -22,9 +22,10 @@ export function terminalClientArgvMatchesInvocation(
 }
 
 /** This is process custody, not the lifetime of its borrowed terminal shell. */
-export async function readTerminalClientProcessState(identity: OwnedTerminalProcessIdentity): Promise<'alive' | 'dead' | 'unknown'> {
+export async function readTerminalClientProcessState(identity: RetainedProcessDescendant): Promise<'alive' | 'dead' | 'unknown'> {
   const state = await readProcessRunState(identity.pid);
   if (state === 'dead' || state === 'zombie') return 'dead';
+  if (identity.processInstanceFingerprint === null) return 'unknown';
   const fingerprint = readProcessInstanceFingerprintSync(identity.pid);
   if (!fingerprint) return 'unknown';
   return processInstanceFingerprintMatches(identity.processInstanceFingerprint, fingerprint) ? 'alive' : 'dead';
@@ -48,7 +49,7 @@ export async function retireTerminalClientProcess(identity: OwnedTerminalProcess
   await verifyTerminalClientExit([identity, ...targets.values()]);
 }
 
-async function verifyTerminalClientExit(targets: readonly OwnedTerminalProcessIdentity[]): Promise<void> {
+async function verifyTerminalClientExit(targets: readonly RetainedProcessDescendant[]): Promise<void> {
   for (const target of targets) {
     if (await readTerminalClientProcessState(target) !== 'dead') throw new Error('terminal_native_client_exit_unverified');
   }

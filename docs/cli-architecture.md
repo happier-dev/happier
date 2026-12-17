@@ -1961,8 +1961,11 @@ leaves a retained launcher running so its descendants can still be found on retr
 Before a successful census can authorize signaling, the shared process-tree owner
 records its verified descendants in the exact borrowed descriptor under the existing
 attachment lock. If discovery loses a descendant's ancestry mid-check, the
-descriptor retains its observed birth identity as evidence. That observation
-can block retirement while the process lives and cannot authorize a signal.
+descriptor retains its observed birth identity as evidence. A live child with an
+unreadable birth can also keep retirement pending. Stop preserves any birth
+already recorded for that PID. A PID-only observation cannot authorize a signal.
+If the child is reparented before Stop can prove its birth and ancestry, Stop
+keeps the descriptor until the PID exits. Closing that client makes Stop retryable.
 A retry in the runner or daemon rechecks the recorded birth identities
 even after the launcher dies and a child is reparented. The descriptor stays in
 place until every retained generation is gone. A concurrent caller with a

@@ -48,7 +48,7 @@ afterEach(() => {
 
 describe('native terminal client retirement custody', () => {
   it.each(['signal denied', 'ancestry lost', 'root exits in first census', 'new child in confirmation', 'new child after checkpoint',
-    'retained child PID reused'] as const)(
+    'retained child PID reused', 'unreadable child fingerprint', 'retained child fingerprint briefly unreadable'] as const)(
     'retains a surviving native descendant when %s', async failure => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     await withTempDir('borrowed-native-retry-', async happyHomeDir => {
@@ -61,6 +61,7 @@ describe('native terminal client retirement custody', () => {
       const signals: number[] = [];
       const realKill = process.kill.bind(process);
       let witnessedBeforeSignal: boolean | undefined;
+      const unreadableChild = failure === 'unreadable child fingerprint' || failure === 'retained child fingerprint briefly unreadable';
       vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
         if (pid < root || pid > leaf) return realKill(pid, signal);
         if (!alive.has(pid)) throw Object.assign(new Error('exited'), { code: 'ESRCH' });
@@ -76,9 +77,14 @@ describe('native terminal client retirement custody', () => {
       });
       os.census.mockImplementation(async () => {
         censuses += 1;
-        if (censuses === 2 && failure === 'ancestry lost') {
+        if (censuses === 1 && unreadableChild) {
+          os.processCreationDates.set(leaf, null);
+        }
+        if (censuses === 2 && (failure === 'ancestry lost' || unreadableChild)) {
           alive.delete(root);
           alive.delete(parent);
+          os.processCreationDates.set(root, null);
+          os.processCreationDates.set(parent, null);
         }
         if (censuses === 1 && failure === 'retained child PID reused') {
           os.processCreationDates.set(leaf, '2026-10-02T12:00:01.0000000Z');
@@ -120,7 +126,7 @@ describe('native terminal client retirement custody', () => {
         join(happyHomeDir, 'terminal', 'sessions', 'native-retry.json'), 'utf8',
       )).version;
       expect(readStoredVersion()).toBe(3);
-      if (failure === 'retained child PID reused') {
+      if (failure === 'retained child PID reused' || failure === 'retained child fingerprint briefly unreadable') {
         const processInstanceFingerprint = `win32-cim:${os.creationDate}`;
         await withBorrowedTerminalClientCustody({ ...target, attachmentId, identity: { pid: root, processInstanceFingerprint } },
           owner => owner.retainDescendants([{ pid: leaf, processInstanceFingerprint }]).then(() => {}));
@@ -128,16 +134,22 @@ describe('native terminal client retirement custody', () => {
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
       expect([...alive]).toEqual([leaf]);
       await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
+      if (failure === 'unreadable child fingerprint') {
+        // A birth read on retry establishes no new ancestry for the reparented child.
+        os.processCreationDates.set(leaf, os.creationDate);
+        await expect(executeTerminalHostDisposition(request)).resolves.toMatchObject({ status: 'parked' });
+      }
       expect(readStoredVersion()).toBe(4);
       expect((await readTerminalAttachmentInfo(target))?.version).toBe(3);
       const expectedAttachmentInfo = await readTerminalAttachmentInfo(target);
       if (expectedAttachmentInfo?.version !== 3) throw new Error('Expected retained borrowed attachment');
       expect(expectedAttachmentInfo.nativeClientDescendants).toEqual(expect.arrayContaining([
-        expect.objectContaining({ pid: leaf }),
+        expect.objectContaining({ pid: leaf, ...(failure === 'unreadable child fingerprint' ? { processInstanceFingerprint: null } : {}) }),
       ]));
 
-      if (failure === 'signal denied') {
-        expect(witnessedBeforeSignal).toBe(true);
+      if (failure === 'signal denied' || failure === 'retained child fingerprint briefly unreadable') {
+        if (failure === 'signal denied') expect(witnessedBeforeSignal).toBe(true);
+        else os.processCreationDates.delete(leaf);
         permitLeaf = true;
       } else {
         expect(signals).toEqual([]);

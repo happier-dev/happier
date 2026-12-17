@@ -153,7 +153,7 @@ async function killProcessTree(proc, opts, enumerate = psList) {
   if (expectedFingerprints) {
     for (const target of opts?.retainedDescendants ?? []) {
       if (expectedFingerprints.get(target.pid) === target.processInstanceFingerprint) continue;
-      if (target.ancestryUnverified) pendingAncestry.add(target.pid);
+      if (target.ancestryUnverified || target.processInstanceFingerprint === null) pendingAncestry.add(target.pid);
       else rootFingerprints.set(target.pid, target.processInstanceFingerprint);
       expectedFingerprints.set(target.pid, target.processInstanceFingerprint);
     }
@@ -212,7 +212,13 @@ async function killProcessTree(proc, opts, enumerate = psList) {
       if (!isAlive(target)) continue;
       const fingerprint = readFingerprint?.(target);
       if (!fingerprint) {
+        // A live PID with no readable birth can only hold retirement open.
+        // A later fingerprint by itself cannot restore the lost ancestry.
         probeFailed = true;
+        if (!expectedFingerprints.has(target)) {
+          expectedFingerprints.set(target, null);
+          pendingAncestry.add(target);
+        }
       } else if (!(target === pid && fingerprint === primaryFingerprint) && expectedFingerprints.get(target) !== fingerprint) {
         expectedFingerprints.set(target, fingerprint);
         pendingAncestry.add(target);
@@ -252,11 +258,14 @@ async function killProcessTree(proc, opts, enumerate = psList) {
     const confirmed = new Map(descendants.map(target => [target, expectedFingerprints.get(target)]));
     // A first observation can hold the descriptor open, but only confirmed ancestry
     // grants new signal authority. This evidence survives even failed discovery.
-    const checkpoint = () => opts.retainDescendants([...new Set([...confirmed.keys(), ...pendingAncestry])].map(target => ({
-      pid: target,
-      processInstanceFingerprint: expectedFingerprints.get(target),
-      ...(confirmed.get(target) === expectedFingerprints.get(target) ? {} : { ancestryUnverified: true }),
-    })));
+    const checkpoint = () => opts.retainDescendants([...new Set([...confirmed.keys(), ...pendingAncestry])].map(target => {
+      const fingerprint = expectedFingerprints.get(target);
+      return {
+        pid: target,
+        processInstanceFingerprint: fingerprint,
+        ...(fingerprint && confirmed.get(target) !== fingerprint ? { ancestryUnverified: true } : {}),
+      };
+    }));
     try {
       if (await checkpoint() && !discoveryFailed && !probeFailed) {
         descendants = await confirm();

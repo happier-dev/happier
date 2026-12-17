@@ -4,7 +4,9 @@ export type ProcessTreeTerminationResult = Readonly<{ rootObservedAlive: boolean
 
 type ChildProcessRoot = Readonly<{ pid?: number; exitCode?: number | null; signalCode?: NodeJS.Signals | null }>;
 type RetainedProcessRoot = Readonly<{ pid: number; processInstanceFingerprint: string }>;
-export type RetainedProcessDescendant = RetainedProcessRoot & Readonly<{ ancestryUnverified?: true }>;
+export type RetainedProcessDescendant =
+  | (RetainedProcessRoot & Readonly<{ ancestryUnverified?: true }>)
+  | Readonly<{ pid: number; processInstanceFingerprint: null; ancestryUnverified?: never }>;
 export type ProcessTreeRoot = ChildProcessRoot | RetainedProcessRoot;
 export type ProcessTreeOptions = Readonly<{
   graceMs?: number;
