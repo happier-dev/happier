@@ -35,6 +35,15 @@ Schema and migration contents determine the template key, including an explicitl
 selected predecessor migration directory. The existing
 `HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR` override also applies to in-process
 harnesses; failure-path tests that need to run migrations use a fresh cache root.
+For timed tests that start multiple migrated SQLite copies, [warm the template
+inside the exact-tree phase](#warm-sqlite-templates-for-timed-exact-tests).
+
+Build fixtures at the producer boundary. For a read-only historical quota check,
+use a row created by the released quota writer and pass it to the current reader
+without rewriting it. For a signed pairing fixture, use the existing
+recovery-backed pairing flow to produce the signed evidence. For an endpoint
+lookup, publish the descriptor through the real owner and read that descriptor
+through the path under test.
 
 Cross-component composition tests that import another app's source use the existing `.composed.` filename segment. Preserve the lane suffix around that segment: for example, `feature.composed.test.ts` remains in a unit lane, while `feature.composed.integration.spec.ts` remains in an integration lane. Composition-only support modules use the same segment. Package TypeScript projects exclude `**/*.composed.*` so a package compile does not absorb another app's source graph; Vitest configs continue to select the files by their unit, integration, or database-contract suffix. Shared non-test contracts belong in a shared package instead of using the composition-test exclusion.
 
@@ -2594,6 +2603,26 @@ confirmation of the live admitted ancestor gives only the service's
 `source-reload` admission queue-first priority. That reload still acquires its
 own memory grant and meets the host floor. An older or unavailable broker and
 launches without a live admitted ancestor use ordinary priority.
+
+### Warm SQLite templates for timed exact tests
+
+For tests that exercise an already migrated database, warm the SQLite template at
+the start of the same routed exact-tree phase, before the timed cases. Use an
+isolated command temporary directory. Compute the key with
+`createServerLightTemplateCacheKey` from
+[`serverLightTemplateCache.mjs`](../packages/tests/src/testkit/process/serverLightTemplateCache.mjs)
+using the phase's checked-out schema and the same migration directory the cases
+will use. Call `prepareCachedDataDir` with that key and a `cacheRootDir` inside
+the command temporary directory. In its template builder, run
+`pnpm --dir apps/server run migrate:sqlite:deploy` with `DATABASE_URL` pointing
+to the disposable `happier-server-light.sqlite` file and
+`HAPPIER_SQLITE_MIGRATIONS_DIR` pointing to those migrations.
+
+Require the warm-up to exit successfully and confirm that the returned
+`cacheEntryDir` contains `ready.json`. Export the original `cacheRootDir` you
+passed to `prepareCachedDataDir` as `HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR`
+for the test command. Keep each case's own writable copy of the template and its
+existing timeout. Tests that exercise migration itself use a fresh cache root.
 
 ### Run long packet checks in a user service
 
