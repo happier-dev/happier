@@ -38,17 +38,34 @@ import { projectComposerDocumentSnapshot } from '@/components/sessions/composer/
 import { registerSessionComposerPresentationTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import type { NativeCaptureSnapshot } from '@/desktop/capture/nativeCapture';
+import { createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
-const media = vi.hoisted(() => ({ pick: vi.fn(), native: vi.fn() }));
+const media = vi.hoisted(() => ({ pick: vi.fn(), native: vi.fn(),
+  captureStateListeners: new Set<(snapshot: NativeCaptureSnapshot) => void>(),
+  captureStateOnSubscribe: undefined as NativeCaptureSnapshot | undefined,
+}));
+const installCaptureBridge = () => {
+  const desktop = createDesktopHostInternals(({ command, args }) => media.native(command, args));
+  vi.stubGlobal('__TAURI_INTERNALS__', desktop.internals);
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: desktop.internals });
+  return desktop;
+};
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: media.pick }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
-  listenDesktopHostEvent: async () => () => {},
+  listenDesktopHostEvent: async (event: string, handler: (snapshot: NativeCaptureSnapshot) => void) => {
+    if (event === 'desktopCapture://state') {
+      media.captureStateListeners.add(handler);
+      if (media.captureStateOnSubscribe) handler(media.captureStateOnSubscribe);
+    }
+    return () => { media.captureStateListeners.delete(handler); };
+  },
 }));
 // Navigation and the Home's HTTP are the boundaries; the Action front door, its persisted policy and the draft owner run for real.
 vi.mock(
@@ -119,6 +136,9 @@ describe('session.authoring.open: one owner reads and presents the result', () =
       if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
       switch (command) {
         case 'desktop_capture_start':
+          const admission = args?.handoffAdmission as { id: number } | undefined;
+          if (admission) desktop?.deliver(admission.id, { index: 0, message: 4 });
+          return { status: 'completed', operationRef: 4, result: capture };
         case 'desktop_capture_settle':
           return { status: 'completed', operationRef: 4, result: capture };
         case 'desktop_capture_read_delivery_state':
@@ -132,7 +152,7 @@ describe('session.authoring.open: one owner reads and presents the result', () =
         default: throw new Error(`Unexpected desktop call: ${command}`);
       }
     });
-    if (source === 'window') vi.stubGlobal('__TAURI_INTERNALS__', { invoke: media.native });
+    const desktop = source === 'window' ? installCaptureBridge() : undefined;
     const scope = lifetime().scope;
     const ref = { kind: 'session', sessionId: `configured-redesign-${source}` } as const;
     const session = { serverId: scope.serverId, sessionId: ref.sessionId };
@@ -183,6 +203,90 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     })));
     expect(media.pick).toHaveBeenCalledTimes(source === 'image' ? 1 : 0);
     expect(media.native.mock.calls.filter(([command]) => command === 'desktop_capture_start')).toHaveLength(source === 'window' ? 1 : 0);
+  });
+
+  it.each(['admitted', 'waiting', 'incumbent'] as const)('cancels only the handoff picker while native start is %s', async start => {
+    // An earlier native operation may publish while the subscription is being installed.
+    media.captureStateOnSubscribe = { status: 'acquiring', operationRef: 99 };
+    onTestFinished(() => { media.captureStateOnSubscribe = undefined; });
+    const pickerOpened = Promise.withResolvers<void>();
+    const pickerResult = Promise.withResolvers<unknown>();
+    let incumbentActive = start === 'incumbent';
+    let admission: { id: number } | undefined;
+    const secureStorage = createDesktopSecureStorageBoundary();
+    media.native.mockReset().mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
+      if (command === 'desktop_capture_start') {
+        admission = args?.handoffAdmission as { id: number } | undefined;
+        if (start !== 'waiting') {
+          for (const listener of media.captureStateListeners) {
+            listener({ status: 'acquiring', operationRef: incumbentActive ? 99 : 4 });
+          }
+        }
+        if (start === 'admitted' && admission) desktop.deliver(admission.id, { index: 0, message: 4 });
+        pickerOpened.resolve();
+        return pickerResult.promise;
+      }
+      if (command === 'desktop_capture_cancel') {
+        if (args?.operationRef === 99) incumbentActive = false;
+        if (start === 'waiting' && args?.operationRef === 4) {
+          return { status: 'completed', operationRef: 4, result: { captureRef: 'own-capture' } };
+        }
+        return { status: 'cancelled' };
+      }
+      if (command === 'desktop_capture_settle') return { status: 'idle' };
+      throw new Error(`Unexpected desktop call: ${command}`);
+    });
+    const desktop = installCaptureBridge();
+    onTestFinished(() => pickerResult.resolve({ status: 'cancelled' }));
+    const scope = lifetime().scope;
+    const ref = { kind: 'session', sessionId: 'configured-redesign-cancel' } as const;
+    const session = { serverId: scope.serverId, sessionId: ref.sessionId };
+    storage.setState(state => ({ sessions: { ...state.sessions, [ref.sessionId]: createSessionFixture({
+      id: ref.sessionId, access: createSessionAccessFixture('owner', { readTranscript: false }),
+    }) } }));
+    const composer = createExistingSessionComposerDocumentOwner({ scope, ref });
+    composer.replaceDocument({ text: 'Prior notes', structuredInputMentions: [], composerAttachments: [] });
+    const release = registerSessionComposerPresentationTarget(session, {
+      readScope: () => scope, readRevision: () => composer.read().revision, replace: () => composer.read().revision,
+      readSnapshot: () => projectComposerDocumentSnapshot({ owner: composer, attachmentCatalog: { entriesById: null },
+        presentation: { layout: 'wrap', focused: true, editable: true, submittable: true, submitting: false, running: false } }),
+      commitDocument: ({ expectedRevision, mutation }) => composer.apply(expectedRevision, mutation),
+      commitDocumentEmitsChange: true,
+    });
+    onTestFinished(release);
+    const controller = new AbortController();
+    const action = createFrontDoorActionExecute()('session.input.handoff', {
+      v: 1, sessionChoice: { kind: 'configured' }, delivery: 'configured',
+      defaults: { destination: { kind: 'existing', session: ref.sessionId }, delivery: 'compose' },
+      input: { text: 'Redesign this window', mediaSource: 'window' }, idempotencyKey: 'redesign:cancel-window',
+    }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal: controller.signal });
+    await Promise.race([pickerOpened.promise, action.then(early => { throw new Error(JSON.stringify(early)); })]);
+    controller.abort();
+    // The portal is still awaiting its response: cancellation must reach its native owner now.
+    if (start === 'incumbent') {
+      expect(incumbentActive).toBe(true);
+      expect(media.native).not.toHaveBeenCalledWith('desktop_capture_cancel', { operationRef: 99 });
+    }
+    if (start === 'admitted') {
+      expect(media.native).toHaveBeenCalledWith('desktop_capture_cancel', { operationRef: 4 });
+    } else {
+      expect(media.native.mock.calls.some(([command]) => command === 'desktop_capture_cancel')).toBe(false);
+    }
+    // The chooser returns even while the native start is pending. A later receipt can release
+    // a completed capture through the scoped cancel response without reopening the composer.
+    await expect(action).resolves.toMatchObject({ ok: true, result: { kind: 'cancelled' } });
+    if (start === 'waiting') {
+      expect(admission).toBeDefined();
+      desktop.deliver(admission!.id, { index: 0, message: 4 });
+      await vi.waitFor(() => expect(media.native).toHaveBeenCalledWith('desktop_capture_settle', { captureRef: 'own-capture' }));
+    }
+    if (start === 'incumbent' && admission) pickerResult.reject('operation_unavailable');
+    else pickerResult.resolve(start === 'incumbent'
+      ? { status: 'acquiring', operationRef: 99 } : { status: 'cancelled' });
+    expect(navigation.push).not.toHaveBeenCalled();
+    expect(media.native.mock.calls.some(([command]) => command === 'desktop_capture_read_source_png')).toBe(false);
+    expect(composer.read().document).toMatchObject({ text: 'Prior notes', structuredInputMentions: [], composerAttachments: [] });
   });
 
   it('opens Create pet on the full page from a docked host with its intro and Hatch pet skill', async () => {

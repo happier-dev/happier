@@ -179,7 +179,7 @@ mod tests {
         state.cancel(operation_ref).unwrap();
         let folder = tempfile::tempdir().unwrap();
         for removed in [false, true] {
-            state.start_with_target(CaptureMode::Still, None, CaptureStartOptions::default(),
+            state.start_with_target(CaptureMode::Still, None, CaptureStartOptions::default(), None,
                 || Ok(desktop.clone()), folder.path(), || panic!("selection has no pixel acquisition"), |_, _| Ok(())).unwrap();
             let CaptureSnapshot::Selecting { operation_ref, inventory, .. } = state.snapshot() else { panic!("expected native selection"); };
             assert_eq!(inventory.displays[0].scale, 2.);

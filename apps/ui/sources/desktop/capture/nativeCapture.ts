@@ -181,11 +181,22 @@ export const settleNativeCapture = (captureRef: string): Promise<NativeCaptureSn
     invoke('desktop_capture_settle', { captureRef });
 export const readCaptureDeliveryState = (captureRef: string): Promise<NativeCaptureDeliveryState> =>
     invoke('desktop_capture_read_delivery_state', { captureRef });
-export const startNativeCapture = (input: { mode: NativeCaptureMode; target?: NativeCaptureTarget;
-    targetSession?: NativeCaptureSessionTarget; presentCaptureWindow?: boolean }): Promise<NativeCaptureSnapshot> =>
-    invoke('desktop_capture_start', { mode: input.mode, target: input.target ?? null,
+export async function startNativeCapture(input: { mode: NativeCaptureMode; target?: NativeCaptureTarget;
+    targetSession?: NativeCaptureSessionTarget; presentCaptureWindow?: boolean;
+    onHandoffAdmitted?: (operationRef: number) => void }): Promise<NativeCaptureSnapshot> {
+    const args: Record<string, unknown> = {
+        mode: input.mode,
+        target: input.target ?? null,
         ...(input.targetSession ? { targetSession: input.targetSession } : {}),
-        ...(input.presentCaptureWindow === false ? { presentCaptureWindow: false } : {}) });
+        ...(input.presentCaptureWindow === false ? { presentCaptureWindow: false } : {}),
+    };
+    if (input.onHandoffAdmitted) {
+        requireTauri();
+        const { Channel } = await import('@tauri-apps/api/core');
+        args.handoffAdmission = new Channel(input.onHandoffAdmitted);
+    }
+    return invoke('desktop_capture_start', args);
+}
 /** Explicit person recovery consumes the request retained by the native owner. */
 export const retryNativeCapture = (): Promise<NativeCaptureSnapshot> => invoke('desktop_capture_retry');
 export const setNativeCaptureMode = (operationRef: number, mode: NativeCaptureMode): Promise<NativeCaptureSnapshot> =>

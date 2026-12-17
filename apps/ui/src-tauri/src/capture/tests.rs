@@ -39,7 +39,7 @@ fn completed_captures_keep_independent_targets_and_settlement() {
         Some(CaptureTarget::Display { display_id: 1 }),
         CaptureStartOptions { target_session: Some(CaptureSessionTarget {
             server_id: "home".into(), account_id: "account".into(), session_id: session.into(),
-        }), ..CaptureStartOptions::default() },
+        }), ..CaptureStartOptions::default() }, None,
         || Ok(source.clone()), folder.path(), || Ok(()), |_, _| unreachable!()).unwrap();
     let CaptureSnapshot::Completed { result: first, target_session: first_target, .. } = take("first") else { panic!("first capture"); };
     let CaptureSnapshot::Completed { result: second, target_session: second_target, .. } = take("second") else { panic!("second capture"); };
@@ -100,7 +100,7 @@ fn each_presented_capture_prepares_its_own_hidden_host_before_acquisition() {
     }));
     let take = |present| state.start_with_target(CaptureMode::Still,
         Some(CaptureTarget::Display { display_id: 1 }),
-        CaptureStartOptions { present_capture_window: present, ..CaptureStartOptions::default() },
+        CaptureStartOptions { present_capture_window: present, ..CaptureStartOptions::default() }, None,
         || Ok(source.clone()), folder.path(), || {
             assert!(source.hidden.load(Ordering::Acquire), "the assigned hidden webview must exist before native acquisition");
             Ok(())
@@ -123,7 +123,7 @@ fn opening_headless_media_does_not_take_the_active_recording_window() {
     let folder = tempfile::tempdir().unwrap();
     let CaptureSnapshot::Completed { result, .. } = state.start_with_target(CaptureMode::Still,
         Some(CaptureTarget::Display { display_id: 1 }),
-        CaptureStartOptions { present_capture_window: false, ..CaptureStartOptions::default() },
+        CaptureStartOptions { present_capture_window: false, ..CaptureStartOptions::default() }, None,
         || Ok(os(false)), folder.path(), || Ok(()), |_, _| unreachable!()).unwrap() else { panic!("headless capture"); };
     assert!(state.window_label_for_capture(&result.capture_ref).is_none(), "headless captures do not reserve a host");
     let recording = state.select_system_recording(CaptureStartOptions::default()).unwrap();
@@ -175,7 +175,7 @@ fn portal_media_is_imported_once_without_a_selector_inventory_or_a_second_captur
     let root = tempfile::tempdir().unwrap();
     let png = RgbaFrame { width: 1, height: 1, rgba: vec![13, 29, 47, 255] }.png().unwrap();
     let requests = AtomicUsize::new(0);
-    let done = state.start_portal(root.path(), CaptureStartOptions::default(), || None, |_| { requests.fetch_add(1, Ordering::Relaxed); Ok(png.clone()) }).unwrap();
+    let done = state.start_portal(root.path(), CaptureStartOptions::default(), None, || None, |_| { requests.fetch_add(1, Ordering::Relaxed); Ok(png.clone()) }).unwrap();
     let CaptureSnapshot::Completed { result, .. } = done else { panic!("portal must produce completed media") };
     assert_eq!(requests.load(Ordering::Relaxed), 1);
     assert_eq!(state.read_source(&result.capture_ref).unwrap(), png);
@@ -188,7 +188,7 @@ fn portal_media_is_imported_once_without_a_selector_inventory_or_a_second_captur
             source: None, scope: Some(window_text::WindowTextScope::WholeFrontmostWindow) });
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     // Acquisition has finished: the next trigger admits a new independent capture.
-    let next = state.start_portal(root.path(), CaptureStartOptions::default(), || None, |_| { requests.fetch_add(1, Ordering::Relaxed); Ok(png.clone()) }).unwrap();
+    let next = state.start_portal(root.path(), CaptureStartOptions::default(), None, || None, |_| { requests.fetch_add(1, Ordering::Relaxed); Ok(png.clone()) }).unwrap();
     assert!(matches!(next, CaptureSnapshot::Completed { result: next, .. } if next.capture_ref != result.capture_ref));
     assert_eq!(requests.load(Ordering::Relaxed), 2);
     assert_eq!(publications.load(Ordering::Relaxed), 4);
@@ -202,7 +202,7 @@ fn portal_binds_preconsent_frontmost_metadata_without_claiming_crop_identity_or_
     let png = RgbaFrame { width: 1, height: 1, rgba: vec![13, 29, 47, 255] }.png().unwrap();
     let metadata_reads = AtomicUsize::new(0);
     let provider_reads = AtomicUsize::new(0);
-    let done = state.start_portal(root.path(), CaptureStartOptions::default(), || {
+    let done = state.start_portal(root.path(), CaptureStartOptions::default(), None, || {
         metadata_reads.fetch_add(1, Ordering::Relaxed);
         Some(FrontmostWindowContext { process_id: 80,
             identity: AtspiWindowIdentity { bus_name: ":1.80".into(), object_path: "/chosen".into() },
@@ -233,9 +233,11 @@ fn portal_cancellation_releases_pending_work_and_a_late_response_creates_no_file
     let state = CaptureState::default();
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().to_owned();
+    let (admitted_tx, admitted_rx) = std::sync::mpsc::channel();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let pending = state.clone();
-    let worker = std::thread::spawn(move || pending.start_portal(&folder, CaptureStartOptions::default(), || None, |cancel| {
+    let worker = std::thread::spawn(move || pending.start_portal(&folder, CaptureStartOptions::default(),
+        Some(&|id| { admitted_tx.send(id).unwrap(); Ok(()) }), || None, |cancel| {
         let (tx, rx) = std::sync::mpsc::channel();
         cancel.on_cancel(move || { let _ = tx.send(()); });
         started_tx.send(()).unwrap();
@@ -243,13 +245,18 @@ fn portal_cancellation_releases_pending_work_and_a_late_response_creates_no_file
         Ok(RgbaFrame { width: 1, height: 1, rgba: vec![13, 29, 47, 255] }.png().unwrap())
     }).unwrap());
     started_rx.recv().unwrap();
+    let operation_ref = admitted_rx.try_recv().expect("admission arrives before the portal waits");
     let pending = state.snapshot();
-    assert!(matches!(pending, CaptureSnapshot::Acquiring { .. }));
-    assert_eq!(state.start_portal(root.path(), CaptureStartOptions::default(), || None, |_| panic!("no second request while pending")).unwrap(), pending);
-    state.cancel(pending.operation_ref().unwrap()).unwrap();
+    assert_eq!(pending, CaptureSnapshot::Acquiring { operation_ref });
+    assert_eq!(state.start_portal(root.path(), CaptureStartOptions::default(),
+        Some(&|_| panic!("a competing handoff cannot be admitted")), || None, |_| panic!("no second portal")),
+        Err(CaptureError::OperationUnavailable));
+    assert_eq!(state.snapshot(), pending);
+    assert_eq!(state.start_portal(root.path(), CaptureStartOptions::default(), None, || None, |_| panic!("no second request while pending")).unwrap(), pending);
+    state.cancel(operation_ref).unwrap();
     assert!(matches!(worker.join().unwrap(), CaptureSnapshot::Cancelled));
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
-    assert!(matches!(state.start_portal(root.path(), CaptureStartOptions::default(), || None, |_| Err(CaptureError::PortalUnavailable)).unwrap(),
+    assert!(matches!(state.start_portal(root.path(), CaptureStartOptions::default(), None, || None, |_| Err(CaptureError::PortalUnavailable)).unwrap(),
         CaptureSnapshot::Unavailable { reason: CaptureError::PortalUnavailable }));
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
@@ -350,7 +357,7 @@ fn selection_mode_is_owned_and_published_by_the_current_native_operation() {
 fn failed_recording_source_has_a_discardable_reference_without_a_playable_result() {
     let state = CaptureState::default(); let source = os(false);
     let root = tempfile::tempdir().unwrap();
-    state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(),
+    state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(), None,
         || Ok(source), root.path(), || Ok(()), |_, _| panic!("explicit target has no selector")).unwrap();
     let CaptureSnapshot::Recording { recording, .. } = state.start_recording(root.path()).unwrap() else { panic!("recording failure") };
     assert_eq!(recording.phase, happier_desktop_native::capture::recording::Phase::Failed);
@@ -399,7 +406,7 @@ fn selected_recording_reuses_the_source_and_completes_the_library_only_after_nat
     let finished = Arc::new(AtomicBool::new(false));
     let source = Arc::new(Source { inventory: os(false).discover().unwrap(), finished: finished.clone(), starts: AtomicUsize::new(0) });
     let root = tempfile::tempdir().unwrap();
-    let selected = state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(),
+    let selected = state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(), None,
         || Ok(source.clone()), root.path(), || Ok(()), |_, _| panic!("explicit target has no selector")).unwrap();
     assert!(matches!(selected, CaptureSnapshot::Selected { .. }));
     assert_eq!(source.starts.load(Ordering::SeqCst), 0);
@@ -428,12 +435,16 @@ fn selected_recording_reuses_the_source_and_completes_the_library_only_after_nat
 fn a_duplicate_explicit_start_returns_existing_selection_without_acquisition() {
     let state = CaptureState::default(); let os = os(false);
     let hosts = AtomicUsize::new(0);
-    let first = state.start_with_target(CaptureMode::Still, None, CaptureStartOptions::default(), || Ok(os.clone()), Path::new(""), || Ok(()),
+    let first = state.start_with_target(CaptureMode::Still, None, CaptureStartOptions::default(), None, || Ok(os.clone()), Path::new(""), || Ok(()),
         |_, _| { hosts.fetch_add(1, Ordering::Relaxed); Ok(()) }).unwrap();
-    let repeated = state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(),
+    let repeated = state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(), None,
         || panic!("no second backend"), Path::new(""), || panic!("existing work must not hide"),
         |_, _| panic!("duplicate cannot create another selector")).unwrap();
     assert_eq!(repeated, first);
+    assert_eq!(state.start_with_target(CaptureMode::Still, None, CaptureStartOptions::default(),
+        Some(&|_| panic!("a competing handoff cannot be admitted")), || panic!("no second backend"), Path::new(""),
+        || panic!("incumbent stays visible"), |_, _| panic!("no second selector")), Err(CaptureError::OperationUnavailable));
+    assert_eq!(state.snapshot(), first);
     assert_eq!(hosts.load(Ordering::Relaxed), 1);
     assert_eq!(os.reads.load(Ordering::Relaxed), 0);
 }
@@ -567,7 +578,7 @@ fn presentation_starts_are_operation_transitions_not_metadata_or_headless_public
     state.settle(&result.capture_ref).unwrap();
     assert_eq!(publications.lock().unwrap().last(), Some(&(CaptureSnapshot::Idle, false, false)));
     let selected = state.start_with_target(CaptureMode::Still, None,
-        CaptureStartOptions { target_session: None, present_capture_window: false, ..CaptureStartOptions::default() },
+        CaptureStartOptions { target_session: None, present_capture_window: false, ..CaptureStartOptions::default() }, None,
         || Ok(os(false)), folder.path(), || Ok(()), |_, _| Ok(())).unwrap();
     state.commit(selected.operation_ref().unwrap(), CaptureTarget::Display { display_id: 1 }, folder.path(), || Ok(())).unwrap();
     assert_eq!(publications.lock().unwrap().last().map(|(_, present, start)| (*present, *start)), Some((false, false)));
@@ -586,7 +597,7 @@ fn request_target_is_preserved_until_selected_media_finishes_without_capture_win
         observed.lock().unwrap().push((snapshot.clone(), present));
     }));
     let selected = state.start_with_target(CaptureMode::Still, None,
-        CaptureStartOptions { target_session: Some(target.clone()), present_capture_window: false, ..CaptureStartOptions::default() },
+        CaptureStartOptions { target_session: Some(target.clone()), present_capture_window: false, ..CaptureStartOptions::default() }, None,
         || Ok(backend), root.path(), || Ok(()), |_, _| Ok(())).unwrap();
     let completed = state.commit(selected.operation_ref().unwrap(), CaptureTarget::Display { display_id: 1 }, root.path(), || Ok(())).unwrap();
     assert!(matches!(completed, CaptureSnapshot::Completed { target_session: Some(pinned), .. } if pinned == target));
@@ -601,7 +612,7 @@ fn explicit_target_reuses_its_discovery_without_a_second_inventory_read() {
     let state = CaptureState::default(); let os = os(false);
     assert_eq!(state.targets(|| Ok(os.clone())).unwrap().displays.len(), 1);
     let root = tempfile::tempdir().unwrap();
-    let result = state.start_with_target(CaptureMode::Still, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(),
+    let result = state.start_with_target(CaptureMode::Still, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(), None,
         || panic!("reuse native target handles"), root.path(), || Ok(()), |_, _| panic!("explicit target has no selector")).unwrap();
     assert!(matches!(result, CaptureSnapshot::Completed { .. }));
     assert_eq!(os.discoveries.load(Ordering::Relaxed), 1);
@@ -625,7 +636,7 @@ fn imported_media_opens_independently_and_discard_keeps_other_imports_and_origin
     assert!(!std::path::Path::new(&result.path).exists(), "discard deletes the owned capture file");
     assert!(path.exists(), "discard never deletes the imported external source");
     let next = state.start_with_target(CaptureMode::Still, Some(CaptureTarget::Display { display_id: 1 }),
-        CaptureStartOptions::default(), || Ok(os(false)), root.path(), || Ok(()),
+        CaptureStartOptions::default(), None, || Ok(os(false)), root.path(), || Ok(()),
         |_, _| panic!("an explicit target has no selector")).unwrap();
     let CaptureSnapshot::Completed { result: next, .. } = next else { panic!("next capture must run after discard") };
     assert_ne!(next.capture_ref, result.capture_ref, "the next trigger cannot reopen discarded work");

@@ -78,7 +78,7 @@ impl CaptureState {
             || matches!(&operation.snapshot, CaptureSnapshot::Recording { recording, .. }
                 if recording.phase == happier_desktop_native::capture::recording::Phase::Failed);
         if !failed || operation.last_start.as_ref() != Some(request) {
-            return Ok(operation.active.as_ref().map(|_| operation.snapshot.clone()));
+            return operation.reuse_active_start(false);
         }
         drop(operation);
         match self.prepare_retry()? {
@@ -96,8 +96,8 @@ pub async fn desktop_capture_retry(app: tauri::AppHandle, state: tauri::State<'_
         worker.prepare_retry_for_window(window.label())
     } else { worker.prepare_retry() }).await? {
         CaptureRetry::Settled(snapshot) => Ok(snapshot),
-        CaptureRetry::Start(request) => super::desktop_capture_start(app, state, request.mode, request.target,
-            request.options.target_session, Some(request.options.present_capture_window)).await,
+        CaptureRetry::Start(request) => super::commands::start_capture(app, state, request.mode, request.target,
+            request.options.target_session, Some(request.options.present_capture_window), None).await,
     }
 }
 
@@ -139,7 +139,7 @@ mod tests {
             let source = Arc::new(Source { finishes: Arc::new(AtomicUsize::new(0)), starts: AtomicUsize::new(0),
                 path: Mutex::new(Default::default()), source_warning });
             let folder = tempfile::tempdir().unwrap();
-            state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(),
+            state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(), None,
                 || Ok(source.clone()), folder.path(), || Ok(()), |_, _| panic!("an explicit source has no selector")).unwrap();
             let started = state.start_recording(folder.path()).unwrap();
             let session = state.recording_session(started.operation_ref().unwrap()).unwrap();
@@ -170,7 +170,7 @@ mod tests {
         let session = CaptureSessionTarget { server_id: "home".into(), account_id: "account".into(), session_id: "session".into() };
         let options = CaptureStartOptions { target_session: Some(session.clone()), present_capture_window: true, ..CaptureStartOptions::default() };
         let root = tempfile::tempdir().unwrap();
-        assert!(matches!(state.start_with_target(CaptureMode::Recording, Some(target.clone()), options,
+        assert!(matches!(state.start_with_target(CaptureMode::Recording, Some(target.clone()), options, None,
             || Err(CaptureError::ScreenPermissionRequired), root.path(), || Ok(()), |_, _| Ok(())).unwrap(),
             CaptureSnapshot::Unavailable { reason: CaptureError::ScreenPermissionRequired }));
         let CaptureRetry::Start(request) = state.prepare_retry().unwrap() else { panic!("explicit retry must admit the original recording request"); };

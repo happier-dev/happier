@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(capture.snapshot(), CaptureSnapshot::Idle);
         let folder = tempfile::tempdir().unwrap();
         for _change in ["geometry at the same scale", "monitor removed"] {
-            capture.start_with_target(CaptureMode::Still, None, CaptureStartOptions::default(),
+            capture.start_with_target(CaptureMode::Still, None, CaptureStartOptions::default(), None,
                 || Ok(Arc::new(Desktop(reads.clone()))), folder.path(), || panic!("no pixels"), |_, _| Ok(())).unwrap();
             for _ in 0..1000 { (subscriptions.0[0].1.signal)(); }
             assert_eq!(capture.snapshot(), CaptureSnapshot::Failed { reason: CaptureError::TargetUnavailable });

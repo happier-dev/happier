@@ -30,28 +30,50 @@ function isCaptureTerminal(snapshot: NativeCaptureSnapshot) {
 
 /** The native chooser settles this request. Capture result presentation stays with the Session draft. */
 async function chooseWindowCapture(signal?: AbortSignal): Promise<NativeCaptureSnapshot> {
-    let activeOperation: number | undefined;
+    let operationRef: number | undefined;
+    let lastPublishedOperation: number | undefined;
     let latest: NativeCaptureSnapshot | undefined;
     let finish!: (snapshot: NativeCaptureSnapshot) => void;
     const finished = new Promise<NativeCaptureSnapshot>(resolve => { finish = resolve; });
     const consume = (snapshot: NativeCaptureSnapshot) => {
         latest = snapshot;
-        if (activeOperation !== undefined && isCaptureTerminal(snapshot)
-            && (!('operationRef' in snapshot) || snapshot.operationRef === activeOperation)) finish(snapshot);
+        if ('operationRef' in snapshot) lastPublishedOperation = snapshot.operationRef;
+        if (operationRef !== undefined && lastPublishedOperation === operationRef && isCaptureTerminal(snapshot)) {
+            finish(snapshot);
+        }
     };
+    const cancel = async (id: number) => {
+        try {
+            const snapshot = await cancelNativeCapture(id);
+            // Capture may have finished while the abort was crossing IPC.
+            if (snapshot.status === 'completed' && snapshot.operationRef === id) {
+                await settleNativeCapture(snapshot.result.captureRef);
+            }
+        } catch {
+            log.log('Could not release capture after the Session handoff was cancelled');
+        }
+    };
+    const cancelled = { status: 'cancelled' } as const;
     const abort = () => {
-        if (activeOperation !== undefined) void cancelNativeCapture(activeOperation).catch(() => undefined);
-        finish({ status: 'cancelled' });
+        if (operationRef !== undefined) void cancel(operationRef);
+        finish(cancelled);
     };
     const unsubscribe = await subscribeNativeCapture(consume);
     try {
-        if (signal?.aborted) return { status: 'cancelled' };
+        if (signal?.aborted) return cancelled;
         signal?.addEventListener('abort', abort, { once: true });
-        const started = await startNativeCapture({ mode: 'still', presentCaptureWindow: false });
+        const starting = startNativeCapture({
+            mode: 'still',
+            presentCaptureWindow: false,
+            onHandoffAdmitted: id => {
+                operationRef = id;
+                if (signal?.aborted) void cancel(id);
+                else if (latest) consume(latest);
+            },
+        });
+        const started = await Promise.race([starting, finished]);
+        if (signal?.aborted) return cancelled;
         if (isCaptureTerminal(started) || !('operationRef' in started)) return started;
-        activeOperation = started.operationRef;
-        if (signal?.aborted) abort();
-        else if (latest) consume(latest);
         return await finished;
     } finally {
         signal?.removeEventListener('abort', abort);

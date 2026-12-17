@@ -11,7 +11,7 @@ pub fn dispatch(app: &AppHandle, intent: CaptureIntent) {
     tauri::async_runtime::spawn(async move {
         let mode = if intent == CaptureIntent::Recording { CaptureMode::Recording } else { CaptureMode::Still };
         let target = (intent == CaptureIntent::Frontmost).then_some(happier_desktop_native::capture::CaptureTarget::Frontmost);
-        match super::desktop_capture_start(app.clone(), app.state::<CaptureState>(), mode, target, None, None).await {
+        match super::commands::start_capture(app.clone(), app.state::<CaptureState>(), mode, target, None, None, None).await {
             Ok(_) => {},
             Err(reason) => {
                 let state = app.state::<CaptureState>();

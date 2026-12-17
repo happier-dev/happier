@@ -121,30 +121,42 @@ pub(super) fn hide_selection(app: &AppHandle, capture_window: Option<&str>) -> R
 }
 
 #[tauri::command]
-pub async fn desktop_capture_start(app: AppHandle, state: State<'_, CaptureState>,
+pub async fn desktop_capture_start(app: AppHandle, state: State<'_, CaptureState>, webview: tauri::Webview,
     mode: CaptureMode, target: Option<CaptureTarget>, target_session: Option<CaptureSessionTarget>,
-    present_capture_window: Option<bool>) -> Result<CaptureSnapshot, CaptureError> {
+    present_capture_window: Option<bool>, handoff_admission: Option<tauri::ipc::JavaScriptChannelId>) -> Result<CaptureSnapshot, CaptureError> {
+    let admission = handoff_admission.map(|channel| channel.channel_on(webview));
+    start_capture(app, state, mode, target, target_session, present_capture_window, admission).await
+}
+
+pub(super) async fn start_capture(app: AppHandle, state: State<'_, CaptureState>,
+    mode: CaptureMode, target: Option<CaptureTarget>, target_session: Option<CaptureSessionTarget>,
+    present_capture_window: Option<bool>, handoff_admission: Option<tauri::ipc::Channel<u64>>) -> Result<CaptureSnapshot, CaptureError> {
+    if handoff_admission.is_some() && (mode != CaptureMode::Still || target.is_some()) {
+        return Err(CaptureError::UnsupportedTarget);
+    }
     let state = state.inner().clone(); bind_events(&app, &state);
     // One device preference read at admission; selection/commit consume this request.
     let include_window_shadow = with_preferences(&app, &state, |preferences|
         Ok(preferences.include_window_shadow()))? && happier_desktop_native::capture::window_shadow_supported();
     let options = CaptureStartOptions { target_session, present_capture_window: present_capture_window.unwrap_or(true), include_window_shadow };
-    let retry_state = state.clone();
-    let request = CaptureStartRequest { mode, target: target.clone(), options: options.clone() };
-    if let Some(snapshot) = blocking(move || {
-        retry_state.recover_matching_start(&request)
-    }).await? {
-        if options.present_capture_window && matches!(snapshot, CaptureSnapshot::Completed { .. } | CaptureSnapshot::Recording { .. }
-            | CaptureSnapshot::SystemSelection { .. } | CaptureSnapshot::Failed { .. } | CaptureSnapshot::Unavailable { .. }) {
-            let label = state.current_window_label();
-            crate::capture_window::start_presentation(&app, &label).map_err(|_| CaptureError::NativeFailure)?;
+    if handoff_admission.is_none() {
+        let retry_state = state.clone();
+        let request = CaptureStartRequest { mode, target: target.clone(), options: options.clone() };
+        if let Some(snapshot) = blocking(move || retry_state.recover_matching_start(&request)).await? {
+            if options.present_capture_window && matches!(snapshot, CaptureSnapshot::Completed { .. } | CaptureSnapshot::Recording { .. }
+                | CaptureSnapshot::SystemSelection { .. } | CaptureSnapshot::Failed { .. } | CaptureSnapshot::Unavailable { .. }) {
+                let label = state.current_window_label();
+                crate::capture_window::start_presentation(&app, &label).map_err(|_| CaptureError::NativeFailure)?;
+            }
+            return Ok(snapshot);
         }
-        return Ok(snapshot);
     }
     let start_state = state.clone(); let start_app = app.clone();
     let snapshot = blocking(move || {
         let state = start_state; let app = start_app;
-        state.remember_start(mode, target.clone(), options.clone());
+        let notify = handoff_admission.map(|channel| move |id| channel.send(id).map_err(|_| CaptureError::NativeFailure));
+        let on_admitted: super::CaptureAdmission<'_> = notify.as_ref().map(|notify| notify as _);
+        if on_admitted.is_none() { state.remember_start(mode, target.clone(), options.clone()); }
         #[cfg(target_os = "linux")]
         if super::session::read(&app)? == happier_desktop_native::capture::linux::DesktopSession::Wayland {
             if target.is_some() { return Err(CaptureError::UnsupportedTarget); }
@@ -154,14 +166,14 @@ pub async fn desktop_capture_start(app: AppHandle, state: State<'_, CaptureState
                 // note, even when the eventual review will stay headless.
                 return state.select_system_recording(options);
             }
-            return state.start_portal(&folder, options,
+            return state.start_portal(&folder, options, on_admitted,
                 happier_desktop_native::capture::window_text::native_frontmost_context, |cancel| {
                 hide_selection(&app, None)?;
                 happier_desktop_native::capture::linux::screenshot(cancel)
             });
         }
         let folder = if mode == CaptureMode::Still && target.is_some() { library_folder(&app, &state)? } else { PathBuf::new() };
-        state.start_with_target(mode, target, options, || backend(&app), &folder, || hide_selection(&app, None),
+        state.start_with_target(mode, target, options, on_admitted, || backend(&app), &folder, || hide_selection(&app, None),
             |operation_ref, inventory| super::selection_host::show(&app, operation_ref, inventory))
     }).await?;
     super::recording::start_selected(&state, &app, snapshot).await

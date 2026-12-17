@@ -127,6 +127,11 @@ impl Default for Operation {
         completed: HashMap::new(), window_label: crate::desktop_window::CAPTURE_WINDOW_LABEL.into() } }
 }
 impl Operation {
+    fn reuse_active_start(&self, exclusive: bool) -> Result<Option<CaptureSnapshot>, CaptureError> {
+        if self.active.is_none() { return Ok(None); }
+        if exclusive { return Err(CaptureError::OperationUnavailable); }
+        Ok(Some(self.snapshot.clone()))
+    }
     fn is_current_capture(&self, capture_ref: &str) -> bool {
         matches!(&self.snapshot, CaptureSnapshot::Completed { result, .. } if result.capture_ref == capture_ref)
     }
@@ -145,6 +150,7 @@ impl Operation {
         } else { crate::desktop_window::CAPTURE_WINDOW_LABEL.into() }
     }
 }
+type CaptureAdmission<'a> = Option<&'a dyn Fn(u64) -> Result<(), CaptureError>>;
 type Publisher = Arc<dyn Fn(&CaptureSnapshot, bool, bool, &str, bool) + Send + Sync>;
 #[derive(Default)]
 struct Shared {
@@ -394,13 +400,13 @@ impl CaptureState {
     }
     pub fn begin(&self, mode: CaptureMode,
         make_backend: impl FnOnce() -> Result<Arc<dyn CaptureBackend>, CaptureError>) -> Result<CaptureSnapshot, CaptureError> {
-        self.begin_once(mode, None, CaptureStartOptions::default(), make_backend).map(|(snapshot, _)| snapshot)
+        self.begin_once(mode, None, CaptureStartOptions::default(), false, make_backend).map(|(snapshot, _)| snapshot)
     }
     fn begin_once(&self, mode: CaptureMode, target: Option<&CaptureTarget>,
-        options: CaptureStartOptions,
+        options: CaptureStartOptions, exclusive: bool,
         make_backend: impl FnOnce() -> Result<Arc<dyn CaptureBackend>, CaptureError>) -> Result<(CaptureSnapshot, bool), CaptureError> {
         let mut op = self.0.operation.lock().unwrap();
-        if op.active.is_some() { return Ok((op.snapshot.clone(), false)); }
+        if let Some(snapshot) = op.reuse_active_start(exclusive)? { return Ok((snapshot, false)); }
         let next_id = op.next_id + 1;
         op.assign_window(next_id);
         op.last_start = Some(CaptureStartRequest { mode, target: target.cloned(), options: options.clone() });
@@ -437,28 +443,35 @@ impl CaptureState {
         Ok(inventory)
     }
     pub fn start_with_target(&self, mode: CaptureMode, target: Option<CaptureTarget>,
-        options: CaptureStartOptions,
+        options: CaptureStartOptions, on_admitted: CaptureAdmission<'_>,
         make_backend: impl FnOnce() -> Result<Arc<dyn CaptureBackend>, CaptureError>, folder: &Path,
         hide_selection: impl FnOnce() -> Result<(), CaptureError>,
         show_selection: impl FnOnce(u64, &Inventory) -> Result<(), CaptureError>) -> Result<CaptureSnapshot, CaptureError> {
-        let (snapshot, started) = self.begin_once(mode, target.as_ref(), options, make_backend)?;
+        let (snapshot, started) = self.begin_once(mode, target.as_ref(), options, on_admitted.is_some(), make_backend)?;
         if !started { return Ok(snapshot); }
         let CaptureSnapshot::Selecting { operation_ref, inventory, .. } = &snapshot else { return Ok(snapshot); };
         if let Some(target) = target { return self.commit(*operation_ref, target, folder, hide_selection); }
-        if let Err(reason) = show_selection(*operation_ref, inventory) {
+        // An early abort can now release this selector through the usual cancel command.
+        if let Err(reason) = show_selection(*operation_ref, inventory)
+            .and_then(|()| on_admitted.map_or(Ok(()), |notify| notify(*operation_ref))) {
             let _ = self.cancel(*operation_ref);
             return Err(reason);
         }
         Ok(snapshot)
     }
-    pub fn start_portal(&self, folder: &Path, options: CaptureStartOptions,
+    pub fn start_portal(&self, folder: &Path, options: CaptureStartOptions, on_admitted: CaptureAdmission<'_>,
         context: impl FnOnce() -> Option<happier_desktop_native::capture::window_text::FrontmostWindowContext>,
         request: impl FnOnce(&CancelSignal) -> Result<Vec<u8>, CaptureError>) -> Result<CaptureSnapshot, CaptureError> {
         let (id, cancel) = {
             let mut op = self.0.operation.lock().unwrap();
-            if op.active.is_some() { return Ok(op.snapshot.clone()); }
-            op.next_id += 1;
-            let id = op.next_id;
+            if let Some(snapshot) = op.reuse_active_start(on_admitted.is_some())? { return Ok(snapshot); }
+            let id = op.next_id + 1;
+            if let Some(notify) = on_admitted {
+                // The caller can cancel this id once the lock is released, while consent is pending.
+                notify(id)?;
+                op.last_start = Some(CaptureStartRequest { mode: CaptureMode::Still, target: None, options: options.clone() });
+            }
+            op.next_id = id;
             op.assign_window(id);
             let cancel = CancelSignal::default();
             op.pending_targets = None;
