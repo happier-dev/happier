@@ -17,6 +17,19 @@ vi.mock('react-native-reanimated', async () =>
     (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock(),
 );
 
+const requesterSettingsRefusal = {
+    ok: false,
+    errorCode: 'requester_account_material_unavailable',
+    error: 'requester_account_material_unavailable',
+    failureCause: {
+        phase: 'execution_authorization',
+        errorClass: 'RpcError',
+        errorCode: 'requester_account_material_unavailable',
+        nativeErrorReason: 'requester_settings_changed',
+        httpStatus: null,
+    },
+} as const;
+
 describe('Cloud environment fields', () => {
     it('loads environments from an installed Agent’s declared Action and uses a manual ID when omitted', async () => {
         const actionId = 'acme.third-agent/actions/saved-workspaces';
@@ -90,8 +103,8 @@ describe('Cloud environment fields', () => {
             ok: true,
             result: { actionId, fieldPath, optionsSourceId: null, options: [{ value: { id, name }, label: name }], nextCursor },
         });
-        const refusal = { ok: false, errorCode: 'plugin_action_unavailable', error: 'The service refused the next page.' };
-        const pageTwo = createDeferred<typeof refusal>();
+        const refusalReason = t('errors.requesterSettingsChanged');
+        const pageTwo = createDeferred<typeof requesterSettingsRefusal>();
         execute.mockResolvedValueOnce(actionPage('env_first', 'First workspace', 'next-page'))
             .mockReturnValueOnce(pageTwo.promise)
             .mockResolvedValueOnce(actionPage('env_second', 'Second workspace'));
@@ -105,8 +118,8 @@ describe('Cloud environment fields', () => {
             await screen.pressByTestIdAsync('new-session-cloud-environment-load-more');
             expect(cursors()).toEqual([undefined, 'next-page']);
             expect(screen.getTextContent()).toContain('First workspace');
-            await React.act(async () => pageTwo.resolve(refusal));
-            expect(screen.getTextContent()).toContain(refusal.error);
+            await React.act(async () => pageTwo.resolve(requesterSettingsRefusal));
+            expect(screen.getTextContent()).toContain(refusalReason);
             await screen.pressByTestIdAsync('new-session-cloud-environment.trigger');
             await screen.pressByTestIdAsync('new-session-cloud-environment:saved:env_first');
             expect(onSelection).toHaveBeenLastCalledWith({ savedEnvironmentId: 'env_first' });
@@ -118,11 +131,57 @@ describe('Cloud environment fields', () => {
 
             await screen.pressByTestIdAsync('new-session-cloud-environment-retry');
             expect(cursors()).toEqual([undefined, 'next-page', 'next-page']);
-            expect(screen.getTextContent()).not.toContain(refusal.error);
+            expect(screen.getTextContent()).not.toContain(refusalReason);
             await screen.pressByTestIdAsync('new-session-cloud-environment.trigger');
             await screen.pressByTestIdAsync('new-session-cloud-environment:saved:env_second');
             expect(onSelection).toHaveBeenLastCalledWith({ savedEnvironmentId: 'env_second' });
             expect(onSelection.mock.calls).toHaveLength(3);
+        } finally {
+            execute.mockReset();
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
+    it('shows a typed first-page refusal beside Default and retries that page', async () => {
+        const behavior = resolveAgentUiBehavior('codex');
+        const cloud = behavior.cloud;
+        if (!cloud?.environment.options) throw new Error('Codex saved environment options are missing');
+        const { environment } = cloud;
+        const { actionId, fieldPath } = cloud.environment.options;
+        const defaultLabel = t('newSession.cloudWhere.defaultEnvironment', { agent: 'Codex' });
+        const refusalReason = t('errors.requesterSettingsChanged');
+        const issue = 'new-session-cloud-environment-unavailable';
+        const retry = 'new-session-cloud-environment-retry';
+        const emptyPage = { ok: true, result: { actionId, fieldPath, optionsSourceId: null, options: [] } };
+        execute.mockResolvedValueOnce(emptyPage)
+            .mockResolvedValueOnce(requesterSettingsRefusal)
+            .mockResolvedValueOnce(emptyPage);
+        const onSelection = vi.fn();
+        const render = (machineId: string) => (
+            <AgentCloudEnvironmentFields environment={environment} savedId="" onSelection={onSelection}
+                translate={translateAgentCloudLabel(behavior)} agentName="Codex"
+                discovery={{ serverId: 'home', accountId: 'requester', machineId }} />
+        );
+
+        const screen = await renderScreen(render('empty-machine'));
+        try {
+            expect(screen.getTextContent()).toContain(defaultLabel);
+            expect(screen.findByTestId(issue)).toBeNull();
+
+            await screen.update(render('refusing-machine'));
+            expect(screen.getTextContent()).toContain(defaultLabel);
+            expect(screen.getTextContent()).toContain(refusalReason);
+            expect(screen.getTextContent()).not.toContain(requesterSettingsRefusal.errorCode);
+
+            await screen.pressByTestIdAsync(retry);
+            expect(execute).toHaveBeenLastCalledWith('action.options.resolve',
+                { actionId, fieldPath, machineId: 'refusing-machine', draftInput: {} },
+                expect.objectContaining({ expectedAccountId: 'requester', serverId: 'home' }));
+            expect(screen.getTextContent()).toContain(defaultLabel);
+            expect(screen.findByTestId(issue)).toBeNull();
+            expect(screen.findByTestId(retry)).toBeNull();
+            expect(onSelection).not.toHaveBeenCalled();
         } finally {
             execute.mockReset();
             await screen.unmount();
@@ -220,7 +279,7 @@ describe('Cloud environment fields', () => {
         const screen = await renderScreen(render({ status: 'loaded', items: [{ id: 'env_ci', name: 'storefront-ci' }] }));
         try {
             expect(screen.getTextContent()).toContain('storefront-ci');
-            await screen.update(render({ status: 'unavailable', message: 'List unavailable', retry }));
+            await screen.update(render({ status: 'unavailable', retry }));
             expect(screen.getTextContent()).toContain('env_ci');
             await screen.pressByTestIdAsync('new-session-cloud-environment-retry');
             expect(retry).toHaveBeenCalledOnce();
@@ -257,7 +316,7 @@ describe('Cloud environment fields', () => {
             await screen.pressByTestIdAsync('new-session-cloud-environment:saved:env_ci');
             expect(onSelection).toHaveBeenLastCalledWith({ savedEnvironmentId: 'env_ci' });
             // A fresh open whose list read was refused.
-            await screen.update(React.cloneElement(render({ status: 'unavailable', message: 'Couldn’t load your Cursor environments.', retry }), { key: 'refused' }));
+            await screen.update(React.cloneElement(render({ status: 'unavailable', failure: { ok: false, errorCode: 'provider_cursor_unavailable', error: 'Couldn’t load your Cursor environments.' }, retry }), { key: 'refused' }));
             expect(screen.getTextContent()).toContain('Couldn’t load your Cursor environments.');
             expect(screen.findByTestId('new-session-cursor-cloud-environment-id')).not.toBeNull();
             await screen.pressByTestIdAsync('new-session-cloud-environment-retry');

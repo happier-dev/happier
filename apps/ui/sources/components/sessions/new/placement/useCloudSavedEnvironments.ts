@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CloudSavedEnvironmentListV1Schema, type CloudSavedEnvironmentV1 } from '@happier-dev/plugin-sdk/protocol';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -19,7 +20,7 @@ export type CloudSavedEnvironments =
       status: 'unavailable';
       /** Present when the refusal followed a usable response from this scope. */
       items?: readonly CloudSavedEnvironmentV1[];
-      message?: string;
+      failure?: ActionExecuteFailure;
       retry?: () => void;
     }>;
 
@@ -87,10 +88,10 @@ export function useCloudSavedEnvironments(
       if (pending || lifetime.signal.aborted) return;
       pending = true;
       const requestPage = () => { void loadPage(cursor); };
-      const refuse = (message?: string) => settle({
+      const refuse = (failure?: ActionExecuteFailure) => settle({
         status: 'unavailable',
         ...(cursor === undefined ? {} : { items }),
-        ...(message ? { message } : {}),
+        ...(failure ? { failure } : {}),
         retry: requestPage,
       });
       settle(cursor === undefined
@@ -100,8 +101,7 @@ export function useCloudSavedEnvironments(
         const result = await execute('action.options.resolve', { ...input, ...(cursor ? { cursor } : {}) }, context);
         if (lifetime.signal.aborted) return;
         if (!result.ok) {
-          // A typed refusal's own sentence; a bare code never reaches the person.
-          refuse(result.error !== result.errorCode ? result.error : undefined);
+          refuse(result);
           return;
         }
         const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS[

@@ -18,10 +18,11 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useCloudSavedEnvironments, type CloudEnvironmentDiscovery, type CloudSavedEnvironments } from './useCloudSavedEnvironments';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { useCloudSavedEnvironments, type CloudEnvironmentDiscovery, type CloudSavedEnvironments } from './useCloudSavedEnvironments';
 
 /** What the composer's folder gives an Agent's default environment: its GitHub repository, or why it can't. */
 export type CloudDefaultRepository =
@@ -117,8 +118,13 @@ function SavedEnvironmentChoice({ environment, savedId, onSelection, translate, 
                 ...(facts ? { description: facts } : {}) };
         }),
     ];
-    const listIssue = listUnavailable && (!usingDefault || savedEnvironments.items !== undefined)
-        ? savedEnvironments.message ?? t('newSession.cloudWhere.savedEnvironmentsUnavailable', { agent }) : undefined;
+    const listIssue = listUnavailable
+        ? resolveActionExecutionFailureMessage(
+            savedEnvironments.failure,
+            t('newSession.cloudWhere.savedEnvironmentsUnavailable', { agent }),
+            { safeToRetry: true },
+        )
+        : undefined;
     return (
         <View style={styles.stack}>
             {options.length > 0 || !listUnavailable || savedId !== '' ? (
