@@ -43,7 +43,7 @@ export function DiscussionDetailsPanel(
     ? { subpage: { title: t('artifacts.browser.storageView.title'), onBack: closeStorage } } : NO_HEADER, [closeStorage, inPane]);
   usePaneHeaderSlotContent(header);
   const openStorage = React.useCallback(() => {
-    if (phone) router.push(buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId }) as Href);
+    if (phone) router.push(buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId, fromDetails: true }) as Href);
     else setStorageOpen(true);
   }, [discussionId, phone, router, scope.serverId]);
   // An agent opens the same Storage the row's press opens (the pane, or the phone's page) through the current UI.

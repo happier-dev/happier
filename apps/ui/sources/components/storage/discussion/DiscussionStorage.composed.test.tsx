@@ -47,6 +47,7 @@ vi.mock('expo-router', async () => {
   const mock = createExpoRouterMock({
     pathname: () => routerMock.state.pathname,
     params: () => routerMock.state.params,
+    router: { canGoBack: () => false },
   });
   routerMock.spies = mock.spies;
   return mock.module;
@@ -851,14 +852,37 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
     }
   });
 
-  it.each([true, false])('heads the phone’s page with a Back that names the Discussion, and keeps each file’s “…” (history=%s)', async (history) => {
+  it.each([
+    { entry: 'menu', history: true, label: 'Checkout bug triage' },
+    { entry: 'details', history: true, label: 'common.details' },
+    { entry: 'details', history: false, label: 'Checkout bug triage' },
+  ])('labels phone Storage Back for its destination ($entry, history=$history)', async ({ entry, history, label }) => {
     // A phone window: the workspace hosts the pushed page under its own navigation bar.
     vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
     const disconnect = await serve();
+    let headerText: string;
     try {
       const scope = getActiveServerAccountScope();
       if (!scope) throw new Error('No active Account');
-      const url = new URL(buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId: DISCUSSION }), 'https://app.test');
+      let href = buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId: DISCUSSION });
+      if (entry === 'details') {
+        const details = await renderScreen(
+          <AppPaneProvider>
+            <SurfaceStateSizeProvider size="phone">
+              <DiscussionDetailsPanel actions={[]} storage={source()} />
+            </SurfaceStateSizeProvider>
+          </AppPaneProvider>,
+        );
+        try {
+          await act(async () => {
+            invokeTestInstanceHandler(details.findHostByTestId('discussion-details-storage'), 'onPress');
+          });
+          href = String(routerMock.spies.push.mock.calls.at(-1)?.[0] ?? '');
+        } finally {
+          await details.unmount();
+        }
+      }
+      const url = new URL(href, 'https://app.test');
       const params = Object.fromEntries(url.searchParams);
       routerMock.state = { pathname: url.pathname, params };
       const back = vi.fn();
@@ -875,9 +899,8 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
       try {
         await layOut(page);
         await vi.waitFor(() => expect(page.findHostByTestId(`storage:discussion:file:${TRACE}`)).not.toBeNull());
-        // The bar names where Back returns: a Discussion this device has not loaded is named by the page's exact read.
-        await vi.waitFor(() => expect(textOf(page.findHostByTestId('workspace-destination-header'))).toContain('Checkout bug triage'));
         const bar = page.findHostByTestId('workspace-destination-header');
+        headerText = textOf(bar);
         const backButton = bar!.findAll((node) => node.props.accessibilityLabel === 'common.back'
           && typeof node.props.onPress === 'function').at(0);
         expect(backButton).toBeDefined();
@@ -894,6 +917,7 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
     } finally {
       await disconnect();
     }
+    expect(headerText).toContain(label);
   });
 
   it('lets an agent open the same scoped Storage pane through the mounted command the press opens', async () => {

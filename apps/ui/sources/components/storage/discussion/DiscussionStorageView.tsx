@@ -84,8 +84,9 @@ export function DiscussionStorageView(props: Readonly<{
     fileCount?: number | null;
     files: readonly DiscussionStorageFile[];
     presentation: 'pane' | 'page';
-    /** The Discussion's title, for the page's Back; `null` while this device has not loaded it. */
+    /** The Discussion's title; `null` while this device has not loaded it. */
     discussionTitle?: string | null;
+    navigationTitle?: string;
     /** The viewer takes part in the Discussion without owning it: the scoped total counts only the files they can see. */
     participant?: boolean;
     /** The inventory read failed: offer one Retry by the retained data or in the first-read section. */
@@ -139,12 +140,11 @@ export function DiscussionStorageView(props: Readonly<{
         {/* The page's header starts it on the page's edge; in the pane the list keeps its own leading space. */}
         <ItemList testID="storage:discussion" style={props.presentation === 'page' ? PAGE_LIST_STYLE : stylesheet.paneList}>
             {props.presentation === 'page' ? (
-                // The bar above the large title names where Back returns: the Discussion (lab "‹ Checkout bug triage").
                 // The description names the Discussion ("Files in Checkout bug triage") once this device has its title.
                 <PageHeader title={t('artifacts.browser.storageView.title')} description={props.discussionTitle
                     ? t('artifacts.browser.storageView.discussion.descriptionNamed', { title: props.discussionTitle })
                     : t('artifacts.browser.storageView.discussion.description')}
-                    navigationTitle={props.discussionTitle || t('session.collaboration.discussion.title')} alwaysShowBack />
+                    navigationTitle={props.navigationTitle ?? (props.discussionTitle || t('session.collaboration.discussion.title'))} alwaysShowBack />
             ) : null}
             {props.onRetry && !props.retainedReadFailure ? (
                 <StorageFirstReadFailureSection testID="storage:discussion" failure={props.failure} onRetry={props.onRetry} />

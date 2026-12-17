@@ -121,6 +121,8 @@ export type AccountStorageItem = Readonly<{
     location: StorageInventoryItemV1['location'];
     /** The Artifact it lives in, once this device has its header; `null` for other kinds, or while it is read. */
     row: ArtifactBrowserRow<DecryptedArtifact> | null;
+    /** The exact Artifact header read answered without returning this header. */
+    artifactHeaderOmitted: boolean;
     /** A Discussion file as its message names it (the page's exact read); `null` for other kinds, or where the Home left it out. */
     discussionFile: AccountStorageDiscussionFile | null;
     /** An Artifact's header, or a Discussion file's message, this device has not read yet: its name shimmers. */
@@ -145,6 +147,9 @@ export type AccountStorageDiscussionFile = Readonly<{
     own: boolean;
 }>;
 
+/** An exact header result: null when Home omitted the header, or failed when the read can be retried. */
+export type AccountStorageArtifactHeader = DecryptedArtifact | null | 'failed';
+
 /** The page's Discussion messages (one exact read per page) and how the view says who sent one. */
 export type AccountStorageDiscussionFileSource = Readonly<{
     exact: DiscussionStorageExactMessages;
@@ -161,13 +166,13 @@ export function readAccountStorageItemArtifactIds(items: readonly StorageInvento
  * The owner's items in its order, each joined with the Artifact header this device read for the page (titles live in
  * the header, which can be end-to-end encrypted). The key keeps an Artifact's own id and names its old versions apart.
  */
-export function projectAccountStorageItems(items: readonly StorageInventoryItemV1[], artifacts: ReadonlyMap<string, DecryptedArtifact | null>,
+export function projectAccountStorageItems(items: readonly StorageInventoryItemV1[], artifacts: ReadonlyMap<string, AccountStorageArtifactHeader>,
     folders?: PromptFoldersV1 | null, files?: AccountStorageDiscussionFileSource): readonly AccountStorageItem[] {
     const names = new Map((folders?.folders ?? []).map((folder) => [folder.id, folder.name]));
     return items.map((item) => {
         const artifactId = item.location.kind === 'artifact' ? item.location.artifactId : null;
         const artifact = artifactId === null ? undefined : artifacts.get(artifactId);
-        const row = artifact ? projectArtifactBrowserRow(artifact, folders) : null;
+        const row = artifact && artifact !== 'failed' ? projectArtifactBrowserRow(artifact, folders) : null;
         const location = item.location;
         const messageKey = location.kind === 'discussion' ? discussionStorageMessageKey(location.discussionId, location.messageId) : null;
         const exact = messageKey === null ? undefined : files?.exact.messages.get(messageKey);
@@ -185,6 +190,7 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
             createdAt: item.createdAt,
             location: item.location,
             row,
+            artifactHeaderOmitted: artifact === null,
             discussionFile: exact && files && location.kind === 'discussion' ? {
                 name: attachment?.name ?? null,
                 discussionTitle: exact.discussionTitle,

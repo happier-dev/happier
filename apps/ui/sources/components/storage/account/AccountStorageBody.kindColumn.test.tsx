@@ -42,10 +42,11 @@ const PAGE: StorageInventoryItemV1[] = [
   { id: 'blob-b', kind: 'discussionAttachments', storedSizeBytes: 4_000_000, createdAt: Date.now() - 3 * DAY,
     location: { kind: 'discussion', discussionId: 'd1', messageId: 'm2', attachmentId: 'blob-b' } },
 ];
-// The Artifact's header batch settled without a readable header: its row is named by its kind.
+// The Artifact's header batch settled without a readable header.
 const ITEMS = projectAccountStorageItems(PAGE, new Map([[UNNAMED, null]]));
 const KIND_HEAD = 'artifacts.browser.storageView.items.kind';
 const ARTIFACT_KIND = 'artifacts.browser.storageView.kinds.itemNames.artifacts';
+const UNTITLED = 'artifacts.untitled';
 
 function textOf(node: ReactTestInstance | null): string {
   if (node === null) return '';
@@ -69,13 +70,16 @@ async function renderTable(filter: AccountStorageItemFilter) {
 }
 
 describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)', () => {
-  it('says an unnamed Artifact\'s kind once: its name is the kind, so its Kind cell stays empty', async () => {
+  // The UI SYSTEM ORCH ruling of 2026-12-17 17:47 UTC amends the D2 table fallback.
+  it('names an unnamed Artifact Untitled and shows its kind once in the table', async () => {
     const screen = await renderTable('all');
     try {
       await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`))).toContain(ARTIFACT_KIND));
       expect(screen.getTextContent()).toContain(KIND_HEAD);
       const row = textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`)).split('|');
+      expect(row).toContain(UNTITLED);
       expect(row.filter((text) => text === ARTIFACT_KIND)).toHaveLength(1);
+      expect(row.indexOf(UNTITLED)).toBeLessThan(row.indexOf(ARTIFACT_KIND));
     } finally {
       await screen.unmount();
     }

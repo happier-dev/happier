@@ -98,6 +98,7 @@ import {
   projectAccountStorageItems,
   projectShownAccountStorageKinds,
   readAccountStorageItemArtifactIds,
+  type AccountStorageArtifactHeader,
   type AccountStorageItem,
   type AccountStorageItemFilter,
   type AccountStorageKind,
@@ -191,11 +192,14 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
       : t('artifacts.browser.storageView.items.fromAuthor', { author: authorLabel(message) }),
   }), [accountId, authorLabel, exact]);
   const items = React.useMemo(() => {
-    const headers = new Map(artifactIds.flatMap((id, index) => {
+    const headers = new Map<string, AccountStorageArtifactHeader>();
+    for (const [index, id] of artifactIds.entries()) {
       const header = rows[index];
-      // A completed batch can leave an id without a readable header. Its row then uses the kind label.
-      return header || settledHeaders.has(id) || failedHeaders.has(id) ? [[id, header ?? null] as const] : [];
-    }));
+      // A settled missing header can be called Untitled. A failed read still has a Retry.
+      if (header) headers.set(id, header);
+      else if (settledHeaders.has(id)) headers.set(id, null);
+      else if (failedHeaders.has(id)) headers.set(id, 'failed');
+    }
     return projectAccountStorageItems(read.items, headers, folders, files);
   }, [artifactIds, failedHeaders, files, folders, read.items, rows, settledHeaders]);
   return (
@@ -767,6 +771,12 @@ function AccountStorageItems(
   // Kind tells rows apart only where they can differ: All, and Artifacts (a document, a board, a video). A filter to one
   // single-item kind (Old versions, Attachments) would say the same word on every row.
   const kindVaries = props.filter === 'all' || props.filter === 'artifacts';
+  const tableTitle = React.useCallback((item: AccountStorageItem) => {
+    const title = itemTitle(item);
+    return kindVaries && item.artifactHeaderOmitted && itemKindSaid(item, title)
+      ? t('artifacts.untitled')
+      : title;
+  }, [kindVaries]);
   const fields = React.useMemo(
     (): CollectionField<AccountStorageItem>[] => [
       ...(kindVaries ? [{
@@ -776,7 +786,7 @@ function AccountStorageItems(
         priority: 1,
         render: (item: AccountStorageItem) => (
           <Text style={stylesheet.cell} numberOfLines={1}>
-            {itemKindSaid(item) ? null : itemKindLabel(item)}
+            {itemKindSaid(item, tableTitle(item)) ? null : itemKindLabel(item)}
           </Text>
         ),
       }] : []),
@@ -800,14 +810,15 @@ function AccountStorageItems(
         render: (item) => <ItemSize item={item} bar largest={largest} mark={marks[item.kind]} />,
       },
     ],
-    [kindVaries, largest, marks],
+    [kindVaries, largest, marks, tableTitle],
   );
   const anatomy = React.useMemo(
     (): CollectionAnatomy<AccountStorageItem> => ({
       glyph: (item) => (
         <Icon name={itemIcon(item)} size={16} color={theme.colors.text.secondary} />
       ),
-      title: (item) => itemTitle(item),
+      title: tableTitle,
+      listTitle: itemTitle,
       // An Artifact's header is still being read for this page: its name shimmers in place.
       titlePending: (item) => item.pending,
       // An item's name stays on one line, cut at its end, on a phone row as in the table (lab scene 1, 390).
@@ -847,7 +858,7 @@ function AccountStorageItems(
       testID: (item) => `storage:item:${item.key}`,
       columnTitles: { title: t('artifacts.browser.storageView.items.name') },
     }),
-    [fields, largest, marks, props.compact, theme.colors.text.secondary],
+    [fields, largest, marks, props.compact, tableTitle, theme.colors.text.secondary],
   );
   const kinds = props.kinds;
   return (
@@ -1210,9 +1221,9 @@ function itemKindLabel(item: AccountStorageItem): string {
   return t(`artifacts.browser.storageView.kinds.itemNames.${item.kind}`);
 }
 
-/** An item whose name is its kind (an Artifact whose header is not read) has said its kind already: no row says it twice. */
-function itemKindSaid(item: AccountStorageItem): boolean {
-  return !item.pending && itemTitle(item) === itemKindLabel(item);
+/** A row whose displayed title is already its kind says that kind once. */
+function itemKindSaid(item: AccountStorageItem, title = itemTitle(item)): boolean {
+  return !item.pending && title === itemKindLabel(item);
 }
 
 function itemIcon(item: AccountStorageItem): IconName {

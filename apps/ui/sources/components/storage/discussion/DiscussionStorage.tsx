@@ -126,6 +126,7 @@ function DiscussionStorage(props: Readonly<{
     source: DiscussionStorageSource;
     read: StorageInventoryRead;
     presentation: 'pane' | 'page';
+    navigationTitle?: string;
     accountTotalBytes: number | null;
     accountFailure?: ArtifactActionFailure | null;
     onAccountRetry?: () => void;
@@ -165,7 +166,7 @@ function DiscussionStorage(props: Readonly<{
     return (
         <DiscussionStorageView totalBytes={read.inventory?.totalBytes ?? null} accountTotalBytes={props.accountTotalBytes}
             fileCount={read.inventory?.kinds?.discussionAttachments?.itemCount ?? null}
-            files={files} presentation={props.presentation} discussionTitle={title}
+            files={files} presentation={props.presentation} discussionTitle={title} navigationTitle={props.navigationTitle}
             participant={source.ownerAccountId === null ? undefined : source.ownerAccountId !== source.scope.accountId}
             onRetry={failure ? retry : null} failure={failure} retainedReadFailure={read.status === 'ready'}
             onMore={read.more} loadingMore={read.loadingMore} moreFailure={read.moreFailure} namesFailure={exact.failure} onRetryNames={exact.retry}
@@ -201,35 +202,42 @@ const NO_SERVER_IDS: readonly string[] = [];
  */
 export function DiscussionStorageRoute(): React.ReactElement {
     const inheritedBack = useNavigationBackControl();
+    const router = useRouter();
     const params = useLocalSearchParams() as Record<string, string | string[] | undefined>;
     const serverId = readParam(params.serverId);
     const discussionId = readParam(params.discussionId);
     const phoneBack = usePhoneDestinationBack('discussion-storage:back', storageParentHref(serverId, discussionId));
+    // A copy of the Details link opened without history still returns to the Discussion.
+    const navigationTitle = readParam(params.from) === 'details' && router.canGoBack() ? t('common.details') : undefined;
     return (
         <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>
-            <DiscussionStorageRouteBody serverId={serverId} discussionId={discussionId} />
+            <DiscussionStorageRouteBody serverId={serverId} discussionId={discussionId} navigationTitle={navigationTitle} />
         </NavigationBackChromeProvider>
     );
 }
 
-function DiscussionStorageRouteBody({ serverId, discussionId }: Readonly<{ serverId: string | null; discussionId: string | null }>) {
+function DiscussionStorageRouteBody({ serverId, discussionId, navigationTitle }: Readonly<{
+    serverId: string | null; discussionId: string | null; navigationTitle?: string;
+}>) {
     const serverIds = React.useMemo(() => serverId ? [serverId] : NO_SERVER_IDS, [serverId]);
     const bindings = useServerCredentialAccountScopeBindings(serverIds);
     const scope = [...bindings.values()][0]?.scope ?? null;
     if (!scope || !discussionId) {
-        return <DiscussionStorageView presentation="page" totalBytes={null} accountTotalBytes={null} files={[]} onRemove={noop} />;
+        return <DiscussionStorageView presentation="page" navigationTitle={navigationTitle} totalBytes={null} accountTotalBytes={null} files={[]} onRemove={noop} />;
     }
     const repository = readRegisteredDiscussionRepository(scope, { serverId: scope.serverId });
     return repository
-        ? <DiscussionStorageLoadedPage scope={scope} discussionId={discussionId} repository={repository} />
-        : <DiscussionStoragePage scope={scope} discussionId={discussionId} title={null} ownerAccountId={null} messages={null} />;
+        ? <DiscussionStorageLoadedPage scope={scope} discussionId={discussionId} repository={repository} navigationTitle={navigationTitle} />
+        : <DiscussionStoragePage scope={scope} discussionId={discussionId} title={null} ownerAccountId={null} messages={null} navigationTitle={navigationTitle} />;
 }
 
 /** A thread this device already holds names the files; a Discussion it has not loaded is named by the page's exact read. */
-function DiscussionStorageLoadedPage(props: Readonly<{ scope: ServerAccountScope; discussionId: string; repository: DiscussionRepository }>) {
+function DiscussionStorageLoadedPage(props: Readonly<{
+    scope: ServerAccountScope; discussionId: string; repository: DiscussionRepository; navigationTitle?: string;
+}>) {
     const thread = useDiscussionComposerSnapshot(props.repository, props.discussionId).thread;
     return <DiscussionStoragePage scope={props.scope} discussionId={props.discussionId} title={thread?.summary?.title ?? null}
-        ownerAccountId={thread?.summary?.ownerAccountId ?? null} messages={thread?.messages ?? null} />;
+        ownerAccountId={thread?.summary?.ownerAccountId ?? null} messages={thread?.messages ?? null} navigationTitle={props.navigationTitle} />;
 }
 
 function DiscussionStoragePage(props: Readonly<{
@@ -238,13 +246,14 @@ function DiscussionStoragePage(props: Readonly<{
     title: string | null;
     ownerAccountId: string | null;
     messages: readonly DiscussionStorageMessage[] | null;
+    navigationTitle?: string;
 }>) {
     const read = useDiscussionStorageRead(props.scope, props.discussionId);
     const authorLabel = useDiscussionStorageAuthorLabel(props.scope);
     const source = React.useMemo((): DiscussionStorageSource => ({ scope: props.scope, discussionId: props.discussionId,
         ownerAccountId: props.ownerAccountId, title: props.title, messages: props.messages, authorLabel }),
     [authorLabel, props.discussionId, props.messages, props.ownerAccountId, props.scope, props.title]);
-    return <DiscussionStorage source={source} read={read} presentation="page" accountTotalBytes={null} onChanged={read.retry} />;
+    return <DiscussionStorage source={source} read={read} presentation="page" accountTotalBytes={null} navigationTitle={props.navigationTitle} onChanged={read.retry} />;
 }
 
 function noop(): void {}

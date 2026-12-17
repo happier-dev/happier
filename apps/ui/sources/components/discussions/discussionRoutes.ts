@@ -14,8 +14,10 @@ export function buildDiscussionsRouteHref(address: DiscussionHomeAddress): strin
 }
 
 /** One Discussion's Storage page (storage-view lab scene 5 A, phone): pushed from its "…" or its Details surface. */
-export function buildDiscussionStorageRouteHref(input: Readonly<{ serverId: string; discussionId: string }>): string {
-    return `/discussions/storage?${new URLSearchParams({ serverId: input.serverId, discussionId: input.discussionId })}`;
+export function buildDiscussionStorageRouteHref(input: Readonly<{ serverId: string; discussionId: string; fromDetails?: boolean }>): string {
+    const params = new URLSearchParams({ serverId: input.serverId, discussionId: input.discussionId });
+    if (input.fromDetails) params.set('from', 'details');
+    return `/discussions/storage?${params}`;
 }
 
 /** A supplied invalid key is unavailable, never the ordinary singleton draft. */
