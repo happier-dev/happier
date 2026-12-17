@@ -1,4 +1,4 @@
-import type { ManagedMachinePresetLaunchNameOverrideV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ManagedMachinePresetContentV1, ManagedMachinePresetLaunchNameOverrideV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { z } from 'zod/mini';
 import type { MachineProvisionerOptionsResultV1, MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ValidatedLaunchSnapshotV1Schema, createManagedCredentialSelectionV1, readManagedCredentialSelectionValueV1, type ManagedControllerV1, type ValidatedLaunchSnapshotV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -41,6 +41,8 @@ export type ManagedConfiguratorDraft = Readonly<{
     credentials?: ValidatedLaunchSnapshotV1['credentials'];
     /** Future setup belongs to the preset revision, never native provisioner choices. */
     setup?: MachineSetupV1;
+    /** Authored opt-in only; operational preparation receipts never enter the editor draft. */
+    preparation?: NonNullable<ManagedMachinePresetContentV1['preparation']>;
     /** Explicit editable values may be temporarily invalid; only the declared options schema admits a probe. */
     optionsSelectors?: Readonly<Record<string, unknown>>;
     /** A deliberate form edit may advance its native review; ordinary refreshes cannot substitute a launch. */
@@ -201,7 +203,7 @@ export function selectManagedConfiguratorDimension(draft: ManagedConfiguratorDra
     if (!pluginJsonValuesEqual(selectors, draft.optionsSelectors ?? {})) next = setManagedConfiguratorOptionsSelectors(next, selectors);
     return next;
 }
-export function createManagedConfiguratorDraft(input: Pick<ManagedConfiguratorDraft, 'provisioner' | 'controller' | 'controllerPoolId' | 'name' | 'enrollmentIdentity' | 'credentials' | 'setup' | 'optionsSelectors' | 'categoryPreferences' | 'override' | 'preset'>): ManagedConfiguratorDraft {
+export function createManagedConfiguratorDraft(input: Pick<ManagedConfiguratorDraft, 'provisioner' | 'controller' | 'controllerPoolId' | 'name' | 'enrollmentIdentity' | 'credentials' | 'setup' | 'preparation' | 'optionsSelectors' | 'categoryPreferences' | 'override' | 'preset'>): ManagedConfiguratorDraft {
     return { ...input,
         enrollmentIdentity: input.enrollmentIdentity ?? managedConfiguratorEnrollmentDefault({ provisioner: input.provisioner, selected: null }).identity,
         enrollmentIdentityDefaulted: input.enrollmentIdentity === undefined ? true : undefined,

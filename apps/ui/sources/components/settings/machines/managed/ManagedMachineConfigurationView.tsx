@@ -587,7 +587,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             name: props.initialName || continuation?.draft.name || title,
             ...(props.initialCredentials?.length ? { credentials: props.initialCredentials } : {}),
             optionsSelectors: props.initialOptionsSelectors, enrollmentIdentity: props.initialEnrollmentIdentity,
-            ...(continuation ? { setup: continuationSeed } : {}) }));
+            ...(continuation ? { setup: continuationSeed, preparation: continuation.draft.preparation } : {}) }));
         if (continuation && !continuationEntered.current) {
             continuationEntered.current = true;
             if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
@@ -603,6 +603,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             name: handOff ? handOff.draft.name : props.presetOnly ? preset.name : title,
             enrollmentIdentity: props.initialEnrollmentIdentity,
             credentials: delegatedPreset && !props.presetOnly ? undefined : seed.launch.credentials, setup: handOff ? continuationSeed : preset.setup,
+            preparation: handOff?.draft.preparation ?? preset.preparation,
             preset: { id: preset.id, revision: handOff?.preset?.revision ?? preset.revision, name: preset.name, retention: seed.retention, wakeOnAcceptedMessage: seed.wakeOnAcceptedMessage } });
         setDraft(current => current ?? { ...initial, selected: { id: `preset:${preset.id}`, title: preset.name, launch: seed.launch.choices } });
         if (handOff && !continuationEntered.current) {
@@ -971,7 +972,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const kept = draft?.preset && preset?.id === draft.preset.id ? preset : null;
         // Preserve the saved launch name on a choices-only edit. The explicit Rename control still updates both names.
         const existingLaunchName = props.presetOnly && kept?.name === saveLaunch.name ? kept.launch?.name : undefined;
-        const saveDraft: MachinePresetEditDraft = { name: saveLaunch.name, setup: draft?.setup,
+        const saveDraft: MachinePresetEditDraft = { name: saveLaunch.name, setup: draft?.setup, preparation: draft?.preparation,
             ...(kept?.projectFiles ? { projectFiles: kept.projectFiles } : {}),
             ...(kept?.credentialBroker === true ? { credentialBroker: true } : {}),
             creation: { launch: existingLaunchName === undefined ? saveLaunch : { ...saveLaunch, name: existingLaunchName },
