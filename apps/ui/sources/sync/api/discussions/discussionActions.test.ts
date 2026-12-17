@@ -12,6 +12,7 @@ import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } fro
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createDiscussionActionAdapter, createDiscussionClient, readDiscussionAttentionPage } from './discussionActions';
+import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { MessageReactionMutationV1Schema, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
@@ -60,6 +61,8 @@ async function enrolledDiscussionReader(homeId: string, accountId: string, recov
 const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Ready?' }] };
 const input = { creationLocalId: 'create-local', title: 'Release readiness', firstMessage: { localId: 'message-local', content } };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+const artifactAccess = (request: ReturnType<typeof http>['request']) =>
+    createArtifactAccessApi({ token: createAccountTokenForTests(scope.accountId) }, { request, serverId: scope.serverId });
 
 /** HTTP is the boundary; mutation body, response, cipher and opened schemas remain real. */
 function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, homeId = recipientHome) {
@@ -81,6 +84,9 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
             }
             return json(await currentness);
         }
+        const source = /^\/v1\/artifacts\/([^/]+)\/access\/recipients$/.exec(url.pathname);
+        if (source) return json({ artifactId: decodeURIComponent(source[1]!), ownerAccountId: scope.accountId,
+            access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
         if (url.pathname === '/v1/discussions' && init?.method === 'GET') {
             const creationId = url.searchParams.get('creationLocalId');
             if ((url.searchParams.has('anchorDocArtifactId') || url.searchParams.has('anchorCanvasArtifactId')) && stored) {
@@ -151,6 +157,7 @@ async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http
     const ownerContentPublicKeyFingerprint = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
         accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint : undefined;
     return createDiscussionActionAdapter({ scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
+        readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
         accountMode: mode, encryption, ownerContentPublicKeyFingerprint, availability: 'available' });
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
@@ -574,6 +581,7 @@ describe('Discussion attachment byte transport', () => {
             accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint : undefined;
         const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode, ownerContentPublicKeyFingerprint,
             availability: 'available', attachmentSources: [{ reference, source: { kind: 'memory', name: 'private.png', bytes } }],
+            readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
             request: async (path, init) => {
                 if (path === `/v1/discussions/discussion-a/messages/committed-message/attachments/${reference.blobId}`) {
                     attachmentReads++;
@@ -868,7 +876,67 @@ describe('Discussion UI Action adapter', () => {
         expect(transport.posts[0]?.mentionedSessionIds).toEqual(['invited-session']);
     });
 
-    it.each(['selected invitees', 'Doc audience'] as const)('delivers the independent Discussion key to $0 and newly invited recipients through the fenced shared owner', async audience => {
+    const signedDocTarget = { ref: { kind: 'doc' as const, artifactId: 'doc-a', serverId: scope.serverId },
+        revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 5 }, quote: 'Notes' };
+
+    it.each([
+        ['artifact_content_unavailable', 409],
+        ['artifact_not_found', 404],
+    ] as const)('returns %s when the source audience read is refused before a comment commits', async (error, status) => {
+        const transport = http('e2ee');
+        const commenter = await adapter('e2ee', { ...transport,
+            request: (path, init) => path === '/v1/artifacts/doc-a/access/recipients'
+                ? Promise.resolve(json({ error }, status)) : transport.request(path, init),
+        });
+        expect(await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'refused-comment', content },
+            context, commenter)).toMatchObject({ ok: false, errorCode: error });
+        expect(transport.creates).toHaveLength(0);
+    });
+
+    it.each(['closes at commit', 'stays open'] as const)('opens a signed-in Doc comment for the author when the commenter %s', async composer => {
+        const transport = http('e2ee');
+        const authorSecret = new Uint8Array(32).fill(44);
+        const authorAccountId = 'doc-author';
+        const docKey = new Uint8Array(32).fill(51);
+        const enrollDocReader = async (accountId: string, recoverySecret: Uint8Array) => {
+            const { projection, verified } = await makeSignedAccountResourceRecipient({ homeId: recipientHome, accountId, recoverySecret });
+            const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: verified },
+                purpose: 'artifact', dataKey: docKey, randomBytes: getRandomBytes });
+            return { ...projection, ...envelope, contentPublicKeyFingerprint: verified.bindingFingerprint,
+                contentKey: { status: 'unavailable', reason: 'encryption_setup_required' } as const };
+        };
+        const author = { ...await enrollDocReader(authorAccountId, authorSecret), recipientContentPublicKeyFingerprint: null };
+        const caller = await enrollDocReader(scope.accountId, ownerSecret);
+        const controller = new AbortController();
+        const request = async (path: string, init?: RequestInit) => {
+            controller.signal.throwIfAborted();
+            if (path === '/v1/artifacts/doc-a/access/recipients') {
+                return json({ artifactId: 'doc-a', ownerAccountId: authorAccountId, access: 'view', encryptionMode: 'e2ee',
+                    dataEncryptionKey: author.encryptedDataKey, callerDataEncryptionKey: caller.encryptedDataKey,
+                    recipients: [author, caller] });
+            }
+            const response = await transport.request(path, init);
+            if (composer === 'closes at commit' && path === '/v1/discussions' && init?.method === 'POST' && response.ok) controller.abort();
+            return response;
+        };
+        const commenter = await adapter('e2ee', { ...transport, request });
+        const result = await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'signed-comment', content },
+            { ...context, signal: controller.signal }, commenter);
+        expect(controller.signal.aborted).toBe(composer === 'closes at commit');
+        if (composer === 'stays open') expect(result).toMatchObject({ ok: true });
+        const committed = transport.readStored()!;
+        const delivery = transport.creates[0]?.recipientKeyEnvelopes?.find(row => row.recipientAccountId === authorAccountId);
+        const coldAuthor = createDiscussionActionAdapter({ scope: { ...scope, accountId: authorAccountId },
+            serverIdentityId: recipientHome, encryption: await Encryption.create(authorSecret), availability: 'available',
+            request: async () => json({ discussion: { ...committed.discussion, access: 'edit', keyReadiness: !!delivery,
+                dataEncryptionKey: delivery?.encryptedDataKey ?? null } }),
+        });
+        expect(await coldAuthor({ actionId: 'discussion.get', input: { discussionId: committed.discussion.id }, context }))
+            .toMatchObject({ discussion: { latestMessage: { authorAccountId: scope.accountId,
+                content: { kind: 'doc_passage_comment', passage: signedDocTarget, content } } } });
+    });
+
+    it('delivers the independent Discussion key to selected invitees and later grants through the fenced shared owner', async () => {
         const transport = http('e2ee');
         const readerSecrets = {
             'account-b': new Uint8Array(32).fill(12),
@@ -919,17 +987,10 @@ describe('Discussion UI Action adapter', () => {
                 }
                 return transport.request(path, init);
             } });
-        const doc = { ref: { kind: 'doc' as const, artifactId: 'doc-a', serverId: scope.serverId },
-            revision: { headerVersion: 1, bodyVersion: 1 } };
-        const createInput = audience === 'selected invitees'
-            ? { ...input, participants: [{ kind: 'account' as const, accountId: 'account-b' }] }
-            : { ...input, anchor: { kind: 'doc' as const, doc }, firstMessage: { ...input.firstMessage,
-                content: { kind: 'doc_passage_comment' as const, passage: { ...doc, range: { start: 0, end: 1 }, quote: 'x' }, content },
-                replyTarget: { kind: 'doc_passage' as const, doc } } };
+        const createInput = { ...input, participants: [{ kind: 'account' as const, accountId: 'account-b' }] };
         expect(await execute({ actionId: 'discussion.create', input: createInput, context })).toMatchObject({ errorCode: 'outcome_unknown' });
         expect(await execute({ actionId: 'discussion.create', input: createInput, context })).toMatchObject({ discussion: { id: 'discussion-a' } });
-        expect(transport.creates[0]?.participants).toEqual(audience === 'selected invitees'
-            ? [{ kind: 'account', accountId: 'account-b' }] : undefined);
+        expect(transport.creates[0]?.participants).toEqual(createInput.participants);
         expect(transport.creates[1]?.dataEncryptionKey).toBe(transport.creates[0]?.dataEncryptionKey);
         expect(transport.creates[1]?.creationEqualityEvidenceV1).toEqual(transport.creates[0]?.creationEqualityEvidenceV1);
         expect(transport.messages).toHaveLength(1);

@@ -19,8 +19,8 @@ import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
   requireOwnAccountSealRecipientV1,
-  runResourceRecipientKeyPreparationV1,
   sealAccountRecipientDataKey,
+  sealResourceRecipientKeyEnvelopesV1,
 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { encrypt } from '../../../../cli/src/api/encryption';
 import {
@@ -37,6 +37,7 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { readArtifactRecipientCensusInTx } from '@/app/artifacts/artifactAccessService';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
@@ -44,11 +45,8 @@ import {
   prepareArtifactSignedInLinkJoin,
   writeArtifactSignedInLink,
 } from '@/app/share/artifactSignedInLink';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
-import {
-  commitDiscussionRecipientKeyEnvelopesInTx,
-  readDiscussionRecipientCensusInTx,
-} from './accessService';
+import { db } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
 import { createDiscussion, postDiscussionMessage } from './mutations';
 import { listDiscussions, readDiscussionMessages } from './queries';
 
@@ -58,7 +56,7 @@ const text = (value: string) => ({ v: 1, parts: [{ t: 'text', text: value }] });
 /**
  * Signed-in links (owner ruling 2026-12-14 17:10): a person who joined through the link comments as
  * themselves through the ordinary Discussion writer. The grant comes from the link-join producer and
- * the Doc owner's key from the Discussion's own recipient preparation; nothing here is hand-granted.
+ * the Doc owner's key from initial Discussion grants in the same commit as the root.
  */
 describe('Doc comments by a signed-in link grantee (SQLite composition)', () => {
   let harness: LightSqliteHarness;
@@ -167,6 +165,9 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
         }),
       }),
     ).toMatchObject({ ok: true, created: true });
+    const plainReader = await db.account.create({ data: { encryptionMode: 'plain' } });
+    expect(await commitArtifactSignedInLinkJoin({ actorAccountId: plainReader.id, lookupId }))
+      .toMatchObject({ ok: false, error: 'recipient_key_unavailable', reason: 'plain_account' });
     const { dataKey: joinedDocKey, joined } = await joinAs(
       grantee,
       lookupId,
@@ -218,63 +219,70 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
     const createRequest = async (author: RotatedE2eeAccountFixture) => {
       const authorKey = await sealFor(author, 'discussion', discussionKey);
       const localId = randomUUID();
-      return {
-        authorKey,
-        request: DiscussionCreateRequestV1Schema.parse({
-          creationLocalId: randomUUID(),
-          anchor,
-          titleContent: sealSessionStoredContent({ ...crypto, payload: title }),
-          dataEncryptionKey: authorKey.encryptedDataKey,
-          expectedOwnerContentPublicKeyFingerprint:
-            authorKey.recipientContentPublicKeyFingerprint,
-          creationEqualityEvidenceV1: tag(
+      return DiscussionCreateRequestV1Schema.parse({
+        creationLocalId: randomUUID(),
+        anchor,
+        titleContent: sealSessionStoredContent({ ...crypto, payload: title }),
+        dataEncryptionKey: authorKey.encryptedDataKey,
+        expectedOwnerContentPublicKeyFingerprint:
+          authorKey.recipientContentPublicKeyFingerprint,
+        creationEqualityEvidenceV1: tag(
+          serializeDiscussionMutationEqualityIntentV1({
+            kind: 'create',
+            title,
+            anchor,
+            firstMessage: {
+              localId,
+              content,
+              mentionedAccountIds: [],
+              replyTarget,
+            },
+          }),
+        ),
+        firstMessage: {
+          localId,
+          content: sealSessionStoredContent({ ...crypto, payload: content }),
+          mentionedAccountIds: [],
+          replyTarget,
+          requestEqualityEvidenceV1: tag(
             serializeDiscussionMutationEqualityIntentV1({
-              kind: 'create',
-              title,
-              anchor,
-              firstMessage: {
-                localId,
-                content,
-                mentionedAccountIds: [],
-                replyTarget,
-              },
+              kind: 'post',
+              content,
+              mentionedAccountIds: [],
+              replyTarget,
             }),
           ),
-          firstMessage: {
-            localId,
-            content: sealSessionStoredContent({ ...crypto, payload: content }),
-            mentionedAccountIds: [],
-            replyTarget,
-            requestEqualityEvidenceV1: tag(
-              serializeDiscussionMutationEqualityIntentV1({
-                kind: 'post',
-                content,
-                mentionedAccountIds: [],
-                replyTarget,
-              }),
-            ),
-          },
-        }),
-      };
+        },
+      });
     };
 
     // Cross-person refusal: no grant, no comment.
     const refused = await createDiscussion({
       authentication,
       actorAccountId: outsider.accountId,
-      request: (await createRequest(outsider)).request,
+      request: await createRequest(outsider),
     });
     expect(refused).toMatchObject({
       ok: false,
       error: 'discussion_content_unavailable',
     });
 
-    // The grantee comments as themselves through the ordinary writer.
-    const { authorKey, request } = await createRequest(grantee);
+    // The grantee prepares the Discussion key for the source audience before posting.
+    const census = await inReadSnapshot(tx => readArtifactRecipientCensusInTx(tx, {
+      actorAccountId: grantee.accountId, artifactId,
+    }));
+    if (!census.ok) throw new Error(census.error);
+    const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
+      purpose: 'discussion', dataKey: discussionKey, homeId: await getOrCreateServerIdentityId(),
+      randomBytes: tweetnacl.randomBytes, replaceExisting: true,
+      recipients: census.value.recipients.filter(row => row.recipientAccountId !== grantee.accountId),
+    });
+    expect(recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([owner.accountId]);
+    const request = await createRequest(grantee);
     const created = await createDiscussion({
       authentication,
       actorAccountId: grantee.accountId,
-      request,
+      request: { ...request, recipientKeyEnvelopes },
     });
     if (!created.ok) throw new Error(created.error);
     const discussionId = created.value.discussion.id;
@@ -282,43 +290,7 @@ describe('Doc comments by a signed-in link grantee (SQLite composition)', () => 
       authorAccountId: grantee.accountId,
     });
 
-    // The grantee's host prepares the owner's key through the Discussion's own census and commit.
-    await runResourceRecipientKeyPreparationV1({
-      purpose: 'discussion',
-      dataKey: discussionKey,
-      openedDataEncryptionKey: authorKey.encryptedDataKey,
-      randomBytes: tweetnacl.randomBytes,
-      homeId: await getOrCreateServerIdentityId(),
-      readCensus: async () => {
-        const census = await inReadSnapshot((tx) =>
-          readDiscussionRecipientCensusInTx(tx, {
-            authentication,
-            actorAccountId: grantee.accountId,
-            discussionId,
-          }),
-        );
-        if (!census.ok) throw new Error(census.error);
-        return census.value;
-      },
-      validateIdentity: (census) => {
-        if (census.discussionId !== discussionId)
-          throw new Error('discussion_not_found');
-      },
-      commit: async (input) => {
-        const committed = await inTx((tx) =>
-          commitDiscussionRecipientKeyEnvelopesInTx(tx, {
-            authentication,
-            actorAccountId: grantee.accountId,
-            discussionId,
-            request: input,
-          }),
-        );
-        if (!committed.ok) throw new Error(committed.error);
-        return committed.value;
-      },
-    });
-
-    // The Doc owner opens the grantee's comment with the owner's own key and sees the grantee as author.
+    // Immediately after the create, the Doc owner can independently open the committed comment.
     const ownerList = await listDiscussions({
       authentication,
       actorAccountId: owner.accountId,

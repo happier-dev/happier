@@ -4,6 +4,7 @@ import type { z } from 'zod/mini';
 import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindDiscussionActionHttpRequestV1, prepareDiscussionOwnerTransferRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
@@ -13,7 +14,7 @@ import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/ta
 import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
-import { runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, DiscussionTitleV1StoredSchema, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
@@ -105,6 +106,7 @@ type AdapterOptions = Readonly<{
     resolveEncryption?: () => Promise<DiscussionAccountEncryption | null>;
     ownerContentPublicKeyFingerprint?: string;
     resolveCreationCrypto?: () => Promise<CreationCrypto>;
+    readSourceArtifactRecipients?: ReturnType<typeof createArtifactAccessApi>['readRecipients'];
     createTaskOptions?: () => TaskResourceClientOptionsV1;
     availability: SessionCollaborationAvailability;
     attachmentSources?: readonly PreparedAttachmentSource[];
@@ -454,6 +456,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             let body: unknown;
             let byteUpload: ReturnType<typeof prepareDiscussionAttachmentUpload> | undefined;
             let mutationKey: ResourceDataKey | null = null;
+            let sourceRecipientKeyEnvelopes: DiscussionCreateRequestV1['recipientKeyEnvelopes'];
             if (actionId === 'discussion.create') {
                 const args = DiscussionCreateInputV1Schema.parse(input);
                 const internalTask = args.anchor?.kind === 'task' && isInternalTaskReferenceV1(args.anchor.entry) ? args.anchor.entry : null;
@@ -495,13 +498,27 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     sealSessionStoredContent(sealContext, StrictJsonValueSchema.parse(content)),
                 ]);
                 if (titleContent.status !== 'ready' || messageContent.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
+                const replyTarget = args.firstMessage.replyTarget;
+                if (key.mode === 'e2ee' && !retained && !taskKey && replyTarget?.kind === 'doc_passage'
+                    && (context.surface === 'ui' || context.surface === 'plugin') && context.actionCaller?.kind !== 'session') {
+                    // Home admits the same source audience at create, and writes these envelopes with the root.
+                    const artifactId = replyTarget.doc.ref.artifactId;
+                    const census = await options.readSourceArtifactRecipients?.(artifactId, signal);
+                    if (census?.artifactId !== artifactId) return failure('discussion_content_unavailable');
+                    sourceRecipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
+                        purpose: 'discussion', dataKey: key.dataKey, homeId: options.serverIdentityId, randomBytes: getRandomBytes,
+                        recipients: census.recipients.filter(row => row.recipientAccountId !== options.scope.accountId),
+                        replaceExisting: true,
+                    });
+                    assertCurrent();
+                }
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId, titleContent: titleContent.content,
                     creationEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
                         anchor: args.anchor, participants,
                         firstMessage: { localId: messageLocalId, content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget } })),
                     anchor: args.anchor, participants,
                     ...(taskKey ? { taskKey } : key.mode === 'e2ee' && ownerFingerprint ? { dataEncryptionKey: key.dataEncryptionKey,
-                        expectedOwnerContentPublicKeyFingerprint: ownerFingerprint } : {}),
+                        expectedOwnerContentPublicKeyFingerprint: ownerFingerprint, recipientKeyEnvelopes: sourceRecipientKeyEnvelopes } : {}),
                     firstMessage: { localId: messageLocalId, content: messageContent.content, authoredContent: content, mentionedAccountIds, mentionedSessionIds,
                         replyTarget: args.firstMessage.replyTarget,
                         requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget })) } });
@@ -620,7 +637,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 if (value.firstMessage.discussionId !== value.discussion.id) throw refusal('outcome_unknown');
                 const args = DiscussionCreateInputV1Schema.parse(input);
                 if (!value.discussion.taskKey && discussionCreateHasOtherReadersV1({
-                    replyTarget: args.firstMessage.replyTarget, participants: args.participants })) {
+                    replyTarget: sourceRecipientKeyEnvelopes === undefined ? args.firstMessage.replyTarget : undefined,
+                    participants: args.participants })) {
                     preparingRecipients = true;
                     await prepareDiscussionRecipients(options, value.discussion, signal);
                     preparingRecipients = false;
@@ -686,6 +704,7 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
     const request = lendHttpConditionalTransportScope((path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' }), account.request);
     return createDiscussionActionAdapter({ scope, serverIdentityId: account.serverIdentityId, request, encryption: null, availability, attachmentSources, mutationKeyContext,
         assertCurrent: () => account.assertCurrent(),
+        readSourceArtifactRecipients: createArtifactAccessApi(account.credentials, { serverId: account.serverId, request: account.request }).readRecipients,
         createTaskOptions: () => createUiTaskResourceOptions({ ...scope, credentials: account.credentials,
             request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),
             resolveEncryption: async () => (await account.resolveAccountEncryption(args.signal)).encryption }),

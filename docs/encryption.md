@@ -6299,9 +6299,11 @@ shared source-to-destination disclosure policy before saving or rejoining a
 Doc post. Before atomic creation, the initial-grant owner includes the Doc's
 current owner and accessible people, including Team and Group readers, from
 the source audience already resolved by creation admission. These existing
-readers need no new friendship with the commenter. The thread uses ordinary
-Discussion grants and read cursors; encrypted recipient preparation uses the
-Discussion's existing census and envelope owner. Exact and paged
+readers need no new friendship with the commenter. For a new encrypted passage
+thread in the signed-in App, the keyholder prepares recipient envelopes from
+the Doc's admitted audience. Home validates those envelopes against the initial
+Discussion grants and commits them with the first message. Later grants and
+key repair use the Discussion's existing census and envelope owner. Exact and paged
 message reads recheck source access, including roots outside the requested
 page, so source revocation or unavailable material withholds the quoted
 content. List/get summaries use the same source admission and omit the latest
