@@ -519,7 +519,8 @@ export function enableAuthentication(app: Fastify) {
             if (eligibility.statusCode === 403 && eligibility.error === "account-disabled") {
                 return sendInvalidConnectionCredentialFailure(request, reply);
             }
-            return reply.code(eligibility.statusCode).send({ error: eligibility.error ?? fallback });
+            // This answer is the sign-in's, not the route's, so no route response schema applies.
+            return reply.code(eligibility.statusCode).serializer(JSON.stringify).send({ error: eligibility.error ?? fallback });
         }
 
         const principal = verification.principal;

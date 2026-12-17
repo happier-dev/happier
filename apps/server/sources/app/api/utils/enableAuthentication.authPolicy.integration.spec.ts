@@ -9,6 +9,9 @@ import { enableAuthentication } from "./enableAuthentication";
 import { encryptString } from "@/modules/encrypt";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import { registerHomeRetentionRoutes } from "@/app/api/routes/home/homeRetentionRoutes";
 
 vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 
@@ -255,6 +258,38 @@ describe("enableAuthentication (auth policy) (integration)", () => {
             expect(res.statusCode).toBe(403);
             expect(res.json()).toEqual({ error: "not-eligible" });
         });
+    });
+
+    it("keeps a sign-in refusal typed on a route whose 403 schema describes only its own errors", async () => {
+        harness.resetEnv({
+            AUTH_REQUIRED_LOGIN_PROVIDERS: "github",
+            AUTH_GITHUB_ALLOWED_USERS: "someone-else",
+        });
+        const account = await db.account.create({ data: { publicKey: "pk_typed_refusal" } });
+        await db.accountIdentity.create({
+            data: {
+                accountId: account.id,
+                provider: "github",
+                providerUserId: "123",
+                providerLogin: "octocat",
+                profile: { id: 123, login: "octocat" },
+            },
+        });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        registerHomeRetentionRoutes(app);
+        await app.ready();
+        try {
+            const res = await app.inject({
+                method: "POST",
+                url: homeDomainActionPathForMethod("home.retention.dryRun", "POST"),
+                payload: {},
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect([res.statusCode, res.json()]).toEqual([403, { error: "not-eligible" }]);
+        } finally {
+            await app.close();
+        }
     });
 
     it("allows authenticated requests when GitHub allowlist matches the linked user case-insensitively", async () => {
