@@ -754,7 +754,7 @@ describe('happier providers command domain', () => {
     });
   });
 
-  it('rejects raw secret argv and validates the one shared custom template form', async () => {
+  it('rejects raw secret argv and derives the default Anthropic probe', async () => {
     const h = harness();
     await expect(executeProvidersCommand([
       'add', '--custom', '--name', 'Unsafe', '--protocol', 'openai-chat',
@@ -763,9 +763,18 @@ describe('happier providers command domain', () => {
     expect(h.getRaw()).toEqual({ providerSettingsV1: DEFAULT_PROVIDER_SETTINGS_V1, secrets: [] });
 
     await expect(executeProvidersCommand([
-      'add', '--custom', '--name', 'Invalid', '--protocol', 'anthropic',
+      'add', '--custom', '--name', 'Anthropic gateway', '--protocol', 'anthropic',
       '--base-url', 'https://gateway.example/v1', '--catalog', 'probe',
-    ], h.deps)).rejects.toBeInstanceOf(ProviderCliError);
+    ], h.deps)).resolves.toMatchObject({ ok: true, kind: 'providers_add' });
+    expect(settings(h.getRaw()).connections[0]?.source).toMatchObject({
+      kind: 'custom',
+      template: {
+        catalog: {
+          source: 'probe',
+          probes: [{ endpointTemplateId: 'anthropic', path: '/v1/models?limit=1000', parser: 'anthropic-models' }],
+        },
+      },
+    });
   });
 
   it('rejects unknown custom flags and mixing the advanced JSON form with the simple DSL', async () => {
@@ -928,7 +937,7 @@ describe('happier providers command domain', () => {
     await executeProvidersCommand(['add', contributionKey], h.deps);
 
     for (const subcommand of ['load-model', 'remove-model']) {
-      for (const modelId of [' model-a', 'model-a ', 'invalid model', '   ', '']) {
+      for (const modelId of [' model-a', 'model-a ', 'bad\tid', '   ', '']) {
         await expect(executeProvidersCommand([
           subcommand, 'pc_1', '--model', modelId,
         ], h.deps)).rejects.toMatchObject({ code: 'provider_model_not_found' });
@@ -1187,14 +1196,14 @@ describe('happier providers command domain', () => {
     const h = harness();
     await executeProvidersCommand(['add', contributionKey], h.deps);
     const result = await executeProvidersCommand([
-      'add-model', 'pc_1', '--models', ' Org/Model.V2 \ninvalid model\nsecond/model\nOrg/Model.V2 ',
+      'add-model', 'pc_1', '--models', ' Org/Model.V2 \n Model with space \nbad\tid\nsecond/model\nOrg/Model.V2 ',
     ], h.deps);
     expect(h.deps.mutateModelSettings).toHaveBeenCalledWith({
       action: 'manualAdd', machineId: 'machine-a', connectionId: 'pc_1', expectedConnectionRevision: 0,
-      models: [{ id: 'Org/Model.V2' }, { id: 'second/model' }],
+      models: [{ id: 'Org/Model.V2' }, { id: 'Model with space' }, { id: 'second/model' }],
     });
     expect(result).toMatchObject({ ok: true, kind: 'providers_add_model', data: {
-      accepted: ['Org/Model.V2', 'second/model'], rejected: [{ line: 2, value: 'invalid model' }],
+      accepted: ['Org/Model.V2', 'Model with space', 'second/model'], rejected: [{ line: 3, value: 'badid' }],
     } });
     await executeProvidersCommand(['remove-model', 'pc_1', '--model', 'Org/Model.V2'], h.deps);
     expect(h.deps.mutateModelSettings).toHaveBeenLastCalledWith({
