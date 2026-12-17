@@ -401,7 +401,9 @@ export async function revisionReclaimableBytes(dir, linkedRemovals = []) {
   const inodes = new Map();
   let uniqueBytes = 0;
   const visit = async path => {
-    const info = await lstat(path);
+    // Yield at each directory read. A thread-pool round trip per file
+    // made this walk alone take nearly 18 seconds on the Mac3 worker.
+    const info = lstatSync(path);
     const bytes = info.blocks === undefined ? info.size : info.blocks * 512;
     if (info.isDirectory()) {
       uniqueBytes += bytes;

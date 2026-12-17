@@ -1,19 +1,54 @@
-// @happier-test-preparation source
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
 import { test } from 'node:test';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { createDependencyGeneration, moveInPlaceInstallationIntoGeneration } from '../utils/proc/dependency_generations.mjs';
-import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks } from './source_revision_install.mjs';
+import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionReclaimableBytes } from './source_revision_install.mjs';
 import { resolveExpoBin } from '../utils/expo/command.mjs';
 
 const workspaceDirs = [join('apps', 'docs')];
+
+test('install accounting yields by directory and counts only the last removed link to shared data', async t => {
+  const fixture = await createTempFixture(t);
+  const install = fixture.path('install');
+  const clone = fixture.path('clone');
+  const file = join(install, 'package');
+  await mkdir(install);
+  await mkdir(clone);
+  await writeFile(file, 'package contents');
+  await link(file, join(clone, 'package'));
+  const allocated = async path => {
+    const info = await lstat(path);
+    return info.blocks === undefined ? info.size : info.blocks * 512;
+  };
+  // Count actual filesystem submissions without replacing the filesystem.
+  const { createHook } = await import('node:async_hooks');
+  async function measure() {
+    let requests = 0;
+    const hook = createHook({ init(_id, type) {
+      if (type === 'FSREQPROMISE' || type === 'FSREQCALLBACK') requests++;
+    } });
+    hook.enable();
+    try { return { bytes: await revisionReclaimableBytes(install), requests }; }
+    finally { hook.disable(); }
+  }
+  const single = await measure();
+  assert.equal(single.bytes, await allocated(install));
+  for (const name of ['second', 'third', 'fourth']) await link(file, join(install, name));
+  const shared = await measure();
+  assert.equal(shared.bytes, await allocated(install), 'the clone still owns a link');
+  assert.equal(await revisionReclaimableBytes(install, [clone]),
+    shared.bytes + await allocated(clone) + await allocated(file));
+  assert.equal(shared.requests, single.requests, 'additional files must not add event-loop round trips');
+});
 
 test('frozen installs keep held dependency trees outside replica source and restore the original trees', async t => {
   const { fixture, repoDir, env } = await createWorkspace(t);
@@ -144,6 +179,8 @@ test('maintenance preserves an authored rollback tree and qualifies a guest payl
 test('source-bundle maintenance protects HEAD and named cuts over a newer unrelated revision base', {
   skip: process.platform === 'win32',
 }, async t => {
+  // This fixture owns the cut log even when a worker inherited the controller's selections.
+  withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: '' });
   const { default: filesystem } = await import('node:fs');
   const { syncBuiltinESMExports } = await import('node:module');
   const readFileSync = filesystem.readFileSync;
