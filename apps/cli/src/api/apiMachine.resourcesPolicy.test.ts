@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { publishMachineMetadataOnce, readOpenedMachineMetadataSnapshot } from './machine/machineMetadataPublication';
+import { publishMachineMetadataOnce, readOpenedMachineMetadataSnapshot, type MachineMetadataChange } from './machine/machineMetadataPublication';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import type { Machine } from './types';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -41,9 +41,9 @@ describe('ApiMachine resources policy CAS', () => {
       version: machine.metadataVersion + 1, metadata: encodePlainMachineStoredContent(nextMetadata) }) });
     const context = { getMachine: () => machine, socket, codec: createMachineContentCodec(machine), expectedDataEncryptionKey: null,
       isContentCurrent: () => true, retireAndRefreshContent: async () => {},
-      notifyMetadataChanged(change?: Readonly<{ serviceWatchesChanged: boolean }>) {
-        if (change?.serviceWatchesChanged !== false) watchChanges++;
-        notify(change ?? { serviceWatchesChanged: true });
+      notifyMetadataChanged(change: MachineMetadataChange) {
+        if (change.serviceWatchesChanged) watchChanges++;
+        notify(change);
       } };
     try {
     expect(await detail()).toMatchObject({ kind: 'service', service: { name: 'Worker 17' } });
