@@ -6491,7 +6491,8 @@ test('a linked worktree launcher hands its own --repo dispatch to the primary ch
 });
 
 test('remote heavyweight admission starts from the configured repository when SSH login cwd is external', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-remote-cwd-'));
+  const fixture = await createTempFixture(t, { prefix: 'happier-preferred-launcher-remote-cwd-' });
+  const root = await realpath(fixture.root);
   const { launcher } = await installNativeAdmissionFixture({ root, prepareDependencies: true });
   const repoRoot = join(root, 'native-owner');
   const binDir = join(root, 'bin');
@@ -6499,7 +6500,6 @@ test('remote heavyweight admission starts from the configured repository when SS
   const machineHome = join(root, 'machine-home');
   const configPath = join(stackDir, 'dev-targets.json');
   const projectionPath = join(stackDir, 'dev-target-exec-v1.sh');
-  t.after(async () => await rm(root, { recursive: true, force: true }));
   await mkdir(binDir, { recursive: true });
   await mkdir(join(stackDir, 'mutagen', 'data'), { recursive: true });
   await writeFile(configPath, '{"version":1,"targets":[]}\n', 'utf8');
@@ -6520,7 +6520,8 @@ test('remote heavyweight admission starts from the configured repository when SS
     `target_1_remote_path='${binDir}:/usr/bin:/bin'`,
     '',
   ].join('\n'));
-  await executable(join(binDir, 'node'), '#!/bin/sh\nexit 0\n');
+  // Never report a successful projection refresh without writing one. The launcher would re-exec forever.
+  await executable(join(binDir, 'node'), '#!/bin/sh\ncase "$1" in *native_execution_projection.mjs) exit 97 ;; esac\n');
   await executable(join(binDir, 'mutagen'), '#!/bin/sh\nif [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"; fi\nexit 0\n');
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Darwin\\n"\n');
   await executable(join(binDir, 'tsc'), '#!/bin/sh\nprintf "remote-tsc\\n"\n');
@@ -6538,9 +6539,9 @@ test('remote heavyweight admission starts from the configured repository when SS
     '    ;;',
     'esac',
     '',
-  ].join('\n'));
+  ].join('\n'), { rawTransport: true });
 
-  const result = spawnSync('/bin/sh', [launcher, '--', 'tsc', '--version'], {
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=darwin', '--', 'tsc', '--version'], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
