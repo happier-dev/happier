@@ -1420,22 +1420,18 @@ export async function handleUpdateContainer(params: {
         log,
     });
 
-    const isPlainSessionBlockedByClientRequirement = (sessionId: string): boolean => {
-        const state = storage.getState();
-        const requirement = resolveUiClientEncryptionRequirement({
-            syncedSettings: state.settings,
-            localSettings: state.settings,
-        });
-        if (requirement !== 'require_e2ee') return false;
+    const clientAllowsSessionContent = (sessionId: string): boolean => {
+        const { settings } = storage.getState();
+        const requirement = resolveUiClientEncryptionRequirement({ syncedSettings: settings, localSettings: settings });
+        if (isUiSessionEncryptionModeAllowed({ mode: 'plain', requirement })) return true;
         const session = getSocketSessionApplyBase(sessionId);
-        const mode = session
-            ? (session.encryptionMode === 'plain' ? 'plain' : 'e2ee')
-            : undefined;
-        return mode !== 'e2ee';
+        // An absent session cannot prove that the Home stored it encrypted.
+        const mode = session && session.encryptionMode !== 'plain' ? 'e2ee' : 'plain';
+        return isUiSessionEncryptionModeAllowed({ mode, requirement });
     };
 
     if (updateData.body.t === 'new-message') {
-        if (isPlainSessionBlockedByClientRequirement(updateData.body.sid)) return;
+        if (!clientAllowsSessionContent(updateData.body.sid)) return;
         const getSessionMaterializedMaxSeqForGapDetection = (sessionId: string) =>
             Math.max(
                 getSessionMaterializedMaxSeq(sessionId),
@@ -1511,7 +1507,7 @@ export async function handleUpdateContainer(params: {
                 : undefined,
         }));
     } else if (updateData.body.t === 'message-updated') {
-        if (isPlainSessionBlockedByClientRequirement(updateData.body.sid)) return;
+        if (!clientAllowsSessionContent(updateData.body.sid)) return;
         const getSessionMaterializedMaxSeqForGapDetection = (sessionId: string) =>
             Math.max(
                 getSessionMaterializedMaxSeq(sessionId),
@@ -1677,7 +1673,7 @@ export async function handleUpdateContainer(params: {
             && canPatchRenderableWithoutDetailedSession
         ) {
             const previousRenderable = cachedRenderable as SessionListRenderableSession;
-            if (isPlainSessionBlockedByClientRequirement(updateData.body.id)) {
+            if (!clientAllowsSessionContent(updateData.body.id)) {
                 if (!hasSafeCacheOnlySessionProjectionFields(updateData.body)) return;
                 applyCacheOnlySessionUpdateProjectionPatch({
                     sessionId: updateData.body.id,
@@ -1787,7 +1783,7 @@ export async function handleUpdateContainer(params: {
             return;
         }
         if (!session) {
-            if (!isPlainSessionBlockedByClientRequirement(updateData.body.id)) {
+            if (clientAllowsSessionContent(updateData.body.id)) {
                 observeSocketReadyProjection(null, updateData.body, onReadyProjection);
             }
             requestTargetedSessionHydration({
@@ -1804,17 +1800,10 @@ export async function handleUpdateContainer(params: {
         }
 
         const sessionEncryptionMode: 'e2ee' | 'plain' = session.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-        const state = storage.getState();
-        const clientAllowsSessionContent = isUiSessionEncryptionModeAllowed({
-            mode: sessionEncryptionMode,
-            requirement: resolveUiClientEncryptionRequirement({
-                syncedSettings: state.settings,
-                localSettings: state.settings,
-            }),
-        });
-        const shouldHydrateMetadata = clientAllowsSessionContent && updateData.body.metadata != null;
+        const mayHydrateContent = clientAllowsSessionContent(updateData.body.id);
+        const shouldHydrateMetadata = mayHydrateContent && updateData.body.metadata != null;
         const shouldHydrateAgentState =
-            clientAllowsSessionContent
+            mayHydrateContent
             && (
             fullContentConsumerActive
             || shouldHydrateAgentStateForHiddenSession({
@@ -1902,7 +1891,8 @@ export async function handleUpdateContainer(params: {
             };
         }
         const agentState = nextSession.agentState;
-        const readyAdvanced = observeSocketReadyProjection(currentSession, updateData.body, onReadyProjection);
+        const readyAdvanced = clientAllowsSessionContent(updateData.body.id)
+            && observeSocketReadyProjection(currentSession, updateData.body, onReadyProjection);
         enqueueSocketSessionApplyGuarded(applySessions, [nextSession], shouldContinue);
         if (readyAdvanced || isTurnEndOrNewRequest(currentSession, nextSession)
             || currentSession.cloudCopyLeftAt !== nextSession.cloudCopyLeftAt) {
