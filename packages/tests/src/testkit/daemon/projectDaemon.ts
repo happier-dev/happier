@@ -424,10 +424,13 @@ export async function startProjectDaemonFixture(params: Readonly<{
         agentTarget?: AgentExecutionTargetV1;
         permissionMode?: SessionPermissionMode;
         useApprovalProfileDefaults?: boolean;
+        surface?: 'person';
       }> = {}) {
       const { agentTarget, permissionMode = 'read-only' } = options;
       const updatedAtMs = Date.now();
-      const execute = await resolveSessionControlExecute(account, machine);
+      const execute: Awaited<ReturnType<typeof resolveSessionControlExecute>> = options.surface === 'person'
+        ? (actionId, input, context) => account.withPersonActionClient(run => run(actionId, input, context), { surface: 'coreAction' })
+        : await resolveSessionControlExecute(account, machine);
       const result = await execute('session.spawn_new', {
         executionTarget: machine.target,
         directory: { kind: 'path', path: machine.workspaceDir },

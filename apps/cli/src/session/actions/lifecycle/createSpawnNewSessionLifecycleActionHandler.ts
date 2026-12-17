@@ -487,6 +487,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                 || (admitted.restrictedTarget !== true && requesterWorkAttribution?.accountId === admitted.accountId);
             if (!launchesAsRequester) return projectSpawnValidationFailure('credential_scope_denied');
         }
+        const retainedRequesterAttribution = requesterWorkAttribution ?? context?.localActionContext?.requesterWorkAttributionV1;
         const buildBaseSpawnOptions = (resolvedDirectory: string): SpawnSessionOptions => ({
             ...admittedSpawnOptions,
             ...(spawnActionContext ? { spawnActionContext } : {}),
@@ -494,8 +495,8 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
             ...(context?.multiProviderPoolLaunchAdmission
                 ? { multiProviderPoolLaunchAdmission: context.multiProviderPoolLaunchAdmission } : {}),
             ...(context?.beforeSessionRunnerLaunch ? { beforeSessionRunnerLaunch: context.beforeSessionRunnerLaunch } : {}),
+            ...(retainedRequesterAttribution ? { requesterWorkAttributionV1: retainedRequesterAttribution } : {}),
             ...(requesterWorkAttribution ? {
-                requesterWorkAttributionV1: requesterWorkAttribution,
                 verifyRequesterMachineAdmissionCurrent: requesterBootstrap
                     ? () => requesterBootstrap.isCurrent() : context!.verifyMachineAdmissionCurrent,
             } : {}),

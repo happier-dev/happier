@@ -570,8 +570,17 @@ resolveServerFeaturesSnapshot?: () =>
                     typeof resolvedSessionSpawnDirectTargetTransport.spawnedSession.spawn
                   >
                 ) => {
-                  if (await startsOnThisComputerSignIn(args[1]?.signal)) {
-                    return await resolvedSessionSpawnDirectTargetTransport.spawnedSession.spawn(...args);
+                  const [request, options] = args;
+                  if (await startsOnThisComputerSignIn(options?.signal)) {
+                    // The running Session uses the installed sign-in, while its process
+                    // marker retains the original admitted requester.
+                    return await resolvedSessionSpawnDirectTargetTransport.spawnedSession.spawn(request, {
+                      ...options,
+                      localActionContext: {
+                        ...options?.localActionContext,
+                        requesterWorkAttributionV1: requesterSpawnCustody.attribution,
+                      },
+                    });
                   }
                   const prepared = await (poolRequesterLaunch ?? prepareRequesterLaunch(args[1]?.signal));
                   if (!prepared)

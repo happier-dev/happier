@@ -3,12 +3,23 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
-import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesAnswerV1Schema, MachineProcessesScopedWatchResultV1Schema, MachineProcessesWatchResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { MachineWorkSummaryV1Schema } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
+import { findSessionMarkerTrackingKey, readSessionMarker } from '../../../../apps/cli/src/daemon/sessionRegistry';
+import { callExactMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
+import { readTrackedRunnerPid } from '../../src/testkit/providers/harness/daemonRunnerContinuity';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import {
+  createIsolatedFakeClaudeControlShim,
+  FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS,
+  readFakeClaudeLogEvents,
+} from '../../src/testkit/fakeClaude';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
@@ -19,6 +30,29 @@ let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undef
 afterEach(async () => {
   try { await fixture?.stop(); } finally { await postgres?.stop(); }
 }, 0);
+
+async function holdResourcesTurn(
+  account: Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>,
+  sessionId: string,
+  logPath: string,
+  marker: string,
+  signal?: AbortSignal,
+): Promise<number> {
+  const message = `DAEMON_RUNTIME_CONTINUITY_HOLD_RESOURCES_${marker}`;
+  expect(await account.executeAsPerson('session.message.send', { sessionId, message, reply: 'none' }, { signal }))
+    .toMatchObject({ ok: true });
+  let providerPid: number | undefined;
+  await waitFor(async () => {
+    const entered = (await readFakeClaudeLogEvents(logPath)).find(event =>
+      event.type === 'runtime_continuity_provider_effect_entered'
+      && typeof event.userTextPreview === 'string'
+      && event.userTextPreview.startsWith(message));
+    if (typeof entered?.pid === 'number') providerPid = entered.pid;
+    return providerPid !== undefined;
+  }, { context: 'the Session has a live provider child', timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS });
+  if (providerPid === undefined) throw new Error('The active provider should report its native PID');
+  return providerPid;
+}
 
 // Quotes here are literal argv bytes, exercising the Windows command display
 // forms through a real native census on Linux too. Native Windows OS collection
@@ -33,7 +67,16 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
   const owner = await fixture.createAccount('custodian');
   const member = await fixture.createAccount('member');
   const observer = await fixture.createAccount('observer');
-  const machine = await fixture.enrollDaemon(owner);
+  const outsider = await fixture.createAccount('ungranted');
+  const releaseTurn = join(testDir, 'release-resources-turn');
+  const provider = await createIsolatedFakeClaudeControlShim({
+    testDir,
+    scenario: 'daemon-runtime-continuity',
+    runtimeContinuityReleaseFile: releaseTurn,
+    captureEnvironmentKeys: [],
+    logFullStdin: false,
+  });
+  const machine = await fixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: provider.executablePath } });
   const ownerId = readAccountIdFromToken(owner.credentials.token);
   if (!ownerId) throw new Error('Machine custodian Account identity unavailable');
   await setUsername(fixture.server.baseUrl, owner.credentials.token, 'privacy_custodian');
@@ -114,11 +157,68 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
   expect(hidden.owners.flatMap(row => row.members).some(process => process.pid === workerPid)).toBe(false);
   expect(hidden.othersWork?.count).toBeGreaterThan(0);
   const observerRead = await observer.executeAsPerson('machines.terminal.read', { ...terminalTarget, byteOffset: 0 });
-  if (!observerRead.ok) throw new Error(`Observer terminal read Action refused (${observerRead.errorCode})`);
-  const deniedStream = TerminalStreamReadResponseSchema.parse(observerRead.result);
-  expect(deniedStream.ok).toBe(false);
-  if (deniedStream.ok) throw new Error('Observer received another person\'s terminal stream');
-  expect(deniedStream.code).toBe('terminal_forbidden');
+  expect(observerRead).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+  async function watch(account: typeof owner, method: string, request: Readonly<Record<string, unknown>>) {
+    return callExactMachineRpc({ credentials: account.credentials, serverUrl: fixture!.actionServerApiUrl,
+      machineId: machine.target.machineId, method, request: { ...machine.target, ...request } });
+  }
+  const broadInput = { scope: 'happier', view: 'tree' };
+  const broad = MachineProcessesWatchResultV1Schema.parse(await watch(member, RPC_METHODS.DAEMON_PROCESSES_WATCH, broadInput));
+  expect(broad).toMatchObject({ changed: true, answer: { owners: expect.arrayContaining([
+    expect.objectContaining({ members: expect.arrayContaining([expect.objectContaining({ pid: workerPid })]) }),
+  ]) } });
+  const refusalCode = await watch(outsider, RPC_METHODS.DAEMON_PROCESSES_WATCH, broadInput).then(
+    () => { throw new Error('Unadmitted requester reached the ordinary Processes watch'); },
+    error => readRpcErrorCode(error),
+  );
+  expect(refusalCode).toEqual(expect.any(String));
+  // Session Resources on these post-quantum Accounts (SR7 encrypted leg): the custodian's own Session, read through the
+  // scoped watch and the finite summary. A granted non-custodian and an outsider get no processes or totals from it.
+  const { sessionId: ownSessionId } = await fixture.assertKnownGoodSessionControl(owner, machine, { surface: 'person' });
+  const scopedMethod = RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1;
+  const scoped = async (account: typeof owner, request: Readonly<Record<string, unknown>>) =>
+    MachineProcessesScopedWatchResultV1Schema.parse(await watch(account, scopedMethod, request));
+  const providerPid = await holdResourcesTurn(owner, ownSessionId, provider.logPath, 'CUSTODIAN');
+  const runnerPid = await readTrackedRunnerPid({ daemon: machine.daemon.state, sessionId: ownSessionId });
+  const marker = await (async () => {
+    for (const publicReleaseRing of PUBLIC_RELEASE_RING_IDS) {
+      const scope = { happyHomeDir: machine.homeDir, publicReleaseRing };
+      const key = await findSessionMarkerTrackingKey({ pid: runnerPid, sessionId: ownSessionId }, scope);
+      if (key) return await readSessionMarker(key, scope);
+    }
+    return null;
+  })();
+  expect(marker?.requesterWorkAttributionV1, 'accepted runner marker retains the signed Session requester').toMatchObject({
+    accountId: ownerId, machineId: machine.target.machineId, serverId: machine.cliServerId,
+  });
+  await waitFor(async () => {
+    const own = await scoped(owner, { kind: 'detail', sessionId: ownSessionId });
+    return own.changed && own.answer.kind === 'detail' && own.answer.state === 'live'
+      && own.answer.sessionOwner?.members.some(process => process.pid === providerPid) === true;
+  }, { context: 'the custodian reads their own Session’s processes' });
+  expect(await scoped(owner, { kind: 'summary', sessionIds: [ownSessionId] })).toMatchObject({ changed: true,
+    answer: { kind: 'summary', sessions: [{ sessionId: ownSessionId, result: { state: 'live' } }] } });
+  expect(await owner.executeAsPerson('machines.processes.list', { ...machine.target, sessionId: ownSessionId,
+    view: 'session-summary' })).toMatchObject({ ok: true,
+    result: { kind: 'session-summary', sessionId: ownSessionId, result: { state: 'live' } } });
+  expect(await scoped(observer, { kind: 'detail', sessionId: ownSessionId })).toMatchObject({ changed: true,
+    answer: { kind: 'detail', state: 'empty', sessionId: ownSessionId } });
+  expect(await scoped(observer, { kind: 'summary', sessionIds: [ownSessionId] })).toMatchObject({ changed: true,
+    answer: { kind: 'summary', sessions: [{ sessionId: ownSessionId, result: { state: 'empty' } }] } });
+  expect(await observer.executeAsPerson('machines.processes.list', { ...machine.target, sessionId: ownSessionId,
+    view: 'session-summary' })).toMatchObject({ ok: true,
+    result: { kind: 'session-summary', sessionId: ownSessionId, result: { state: 'empty' } } });
+  for (const request of [{ kind: 'detail', sessionId: ownSessionId }, { kind: 'summary', sessionIds: [ownSessionId] }]) {
+    const code = await watch(outsider, scopedMethod, request).then(
+      () => { throw new Error('Unadmitted requester reached the scoped Processes watch'); },
+      error => readRpcErrorCode(error),
+    );
+    expect(code).toEqual(expect.any(String));
+  }
+  const outsiderSummary = await outsider.executeAsPerson('machines.processes.list', { ...machine.target, sessionId: ownSessionId,
+    view: 'session-summary' });
+  expect(outsiderSummary.ok).toBe(false);
+  await writeFile(releaseTurn, '');
   const summary = await workSummary();
   expect(summary).toMatchObject({ kind: 'current', requesters: expect.arrayContaining([
     expect.objectContaining({ accountId: memberId, terminals: 1 }),
