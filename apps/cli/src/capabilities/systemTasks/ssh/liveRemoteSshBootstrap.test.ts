@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +17,7 @@ type OpenSshFileTransferParams = Parameters<
 
 const {
   spawnSync,
+  spawn,
   mkdirSync,
   readFileSync,
   writeFileSync,
@@ -30,6 +33,7 @@ const {
   realTrustDirectories,
 } = vi.hoisted(() => ({
   spawnSync: vi.fn(),
+  spawn: vi.fn(),
   mkdirSync: vi.fn(),
   readFileSync: vi.fn(),
   writeFileSync: vi.fn(),
@@ -56,6 +60,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
     ...actual,
+    spawn: (...args: Parameters<typeof actual.spawn>) => args[0] === 'ssh-keyscan' || (args[0] === 'ssh' && args[1]?.includes('-G'))
+      ? spawn(...args) : actual.spawn(...args),
     // macOS temp-directory ownership probes the real local process via ps.
     spawnSync: (...args: Parameters<typeof actual.spawnSync>) => args[0] === 'ps'
       ? actual.spawnSync(...args)
@@ -205,11 +211,45 @@ let remoteEnrollmentCompleted = false;
 	const BRACKETED_PORT_HOST_KEY = '[127.0.0.1]:54470 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 	const UNBRACKETED_PORT_KEYSCAN_OUTPUT = '127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
 
+// Child processes are the system boundary; trust parsing and the OpenSSH runner stay real.
+function trustChild() {
+  return Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true),
+  });
+}
+
 describe('createLiveRemoteSshBootstrapTaskKind', () => {
   let payloadFixture: Awaited<ReturnType<typeof createCliPayloadFixture>>;
   beforeAll(async () => { payloadFixture = await createCliPayloadFixture(); });
   afterAll(async () => { await payloadFixture?.cleanup(); });
   afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(['scan', 'config'] as const)('keeps unrelated work responsive and cancels only the pending %s child', async phase => {
+    const child = trustChild();
+    spawn.mockReturnValueOnce(child);
+    const controller = new AbortController();
+    const pending = resolveLiveRemoteHostTrust({
+      ssh: { target: 'dev@example.test', auth: 'agent',
+        ...(phase === 'config' ? { sshConfigFile: '/tmp/ssh_config' } : {}) },
+      knownHostsMode: 'app', signal: controller.signal,
+    });
+    // Consume a possible synchronous-path success too, so RED does not leak a rejection.
+    let settled = false;
+    const outcome = pending.then(value => { settled = true; return value; },
+      (error: unknown) => { settled = true; return error; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      expect(settled).toBe(false);
+      expect(child.kill).not.toHaveBeenCalled();
+      controller.abort();
+      expect(await outcome).toBe(controller.signal.reason);
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    } finally {
+      controller.abort();
+      child.emit('close', null, 'SIGTERM');
+      await outcome;
+    }
+  });
 
   it('retains the SSH configuration exit status without exposing native output', async () => {
     spawnSync.mockReturnValueOnce({ status: 255, stdout: '', stderr: 'Invalid configuration at /private/native/path' });
@@ -393,6 +433,20 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    spawn.mockReset();
+    spawn.mockImplementation((command: string, args: readonly string[], options: unknown) => {
+      const child = trustChild();
+      const result = spawnSync(command, args, options) as {
+        status?: number | null; stdout?: string; stderr?: string; error?: Error;
+      };
+      queueMicrotask(() => {
+        if (result.error) { child.emit('error', result.error); return; }
+        child.stdout.end(result.stdout ?? '');
+        child.stderr.end(result.stderr ?? '');
+        child.emit('close', result.status ?? null, null);
+      });
+      return child;
+    });
     // Payload acquisition is an environment/filesystem boundary; keep the installer real.
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payloadFixture.payloadRoot);
     vi.stubEnv('HAPPIER_TOKEN', `hap_v1_123e4567-e89b-42d3-a456-426614174000_${'A'.repeat(43)}`);

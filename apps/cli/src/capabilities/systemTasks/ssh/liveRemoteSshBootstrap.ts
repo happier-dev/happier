@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { link, mkdtemp, rm } from 'node:fs/promises';
@@ -47,6 +46,8 @@ import {
 } from './sshTransport';
 import {
   buildSshKeyscanInvocation,
+  OpenSshExecutionError,
+  runOpenSshCommand,
   readKnownHostsTextSyncWithFs,
   resolveDefaultKnownHostsPath,
   runOpenSshRemoteCommand,
@@ -191,9 +192,10 @@ async function resolveLegacyApprovalSelection(
   };
 }
 
-function resolveSshEndpoint(params: Readonly<{
+async function resolveSshEndpoint(params: Readonly<{
   ssh: SystemTaskSshConnectionConfig;
-}>): Readonly<{ host: string; port?: number }> {
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ host: string; port?: number }>> {
   const parsedTarget = parseSshTarget(params.ssh.target);
   const explicitPort = typeof params.ssh.port === 'number' && Number.isFinite(params.ssh.port) && params.ssh.port > 0
     ? Math.floor(params.ssh.port)
@@ -207,12 +209,16 @@ function resolveSshEndpoint(params: Readonly<{
     };
   }
 
-  const result = spawnSync('ssh', ['-G', '-F', sshConfigFile, params.ssh.target], {
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  if (result.error) {
-    throw sshCommandFailure(result.error);
+  let result: RemoteCommandResult;
+  try {
+    result = await runOpenSshCommand({
+      command: 'ssh', args: ['-G', '-F', sshConfigFile, params.ssh.target],
+      signal: params.signal, timeoutMs: null, rejectOnNonZero: false,
+      errorPrefix: 'SSH configuration failed',
+    });
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    throw sshCommandFailure(error instanceof Error ? error : '');
   }
   if ((result.status ?? 1) !== 0) {
     const stdout = result.stdout ?? '';
@@ -244,27 +250,6 @@ function resolveSshEndpoint(params: Readonly<{
           ? { port: Math.floor(resolvedPort) }
           : (typeof baselinePort === 'number' ? { port: baselinePort } : {}))),
   };
-}
-
-function runCommandSync(params: Readonly<{
-  command: string;
-  args: readonly string[];
-  errorPrefix: string;
-  redactedLabel?: string;
-}>): string {
-  const result = spawnSync(params.command, [...params.args], {
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  if (result.error) {
-    throw sshCommandFailure(result.error.message);
-  }
-  if ((result.status ?? 1) !== 0) {
-    const stderr = String(result.stderr ?? '').trim();
-    const stdout = String(result.stdout ?? '').trim();
-    throw sshCommandFailure(stderr || stdout);
-  }
-  return String(result.stdout ?? '');
 }
 
 async function runSshCommand(params: Readonly<{
@@ -596,15 +581,25 @@ export async function resolveLiveRemoteHostTrust(params: Readonly<{
   if (params.knownHostsMode === 'system' && !params.ssh.hostKeyEvidence) return { status: 'trusted' };
   const knownHostsPath = resolveKnownHostsPath(params.ssh, params.knownHostsMode);
   const existingKnownHostsText = readKnownHostsText(knownHostsPath);
-  const parsedTarget = resolveSshEndpoint({ ssh: params.ssh });
+  const parsedTarget = await resolveSshEndpoint({ ssh: params.ssh, signal: params.signal });
   let scanned: ReturnType<typeof systemTasks.extractFirstScannedSshKnownHostLine>;
   const unavailable = (resultClass: Extract<MachineProvisionerNativeCauseV1, { localCause: 'ssh_keyscan_failed' }>['resultClass']) =>
     new ManagedMachineControllerError('native_ssh_host_key_unavailable', undefined,
       { kind: 'managedNative', nativeCause: { localCause: 'ssh_keyscan_failed', resultClass } });
   const invocation = buildSshKeyscanInvocation({ host: parsedTarget.host, port: parsedTarget.port, timeoutSec: 5, keyType: 'ed25519' });
-  const result = spawnSync(invocation.command, [...invocation.args], { encoding: 'utf8', windowsHide: true });
+  let result: RemoteCommandResult;
+  try {
+    result = await runOpenSshCommand({
+      command: invocation.command, args: invocation.args,
+      signal: params.signal, timeoutMs: null, rejectOnNonZero: false,
+      errorPrefix: 'ssh-keyscan failed',
+    });
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    throw unavailable(error instanceof OpenSshExecutionError && error.code === 'spawn_failed'
+      ? 'spawn_failed' : 'command_failed');
+  }
   params.signal?.throwIfAborted();
-  if (result.error) throw unavailable('spawn_failed');
   if (result.status !== 0) throw unavailable('command_failed');
   const keyscanOutput = String(result.stdout ?? '');
   try {

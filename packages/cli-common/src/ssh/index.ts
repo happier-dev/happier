@@ -44,6 +44,7 @@ export {
 
 export {
   OpenSshExecutionError,
+  runOpenSshCommand,
   runOpenSshRemoteCommand,
   transferOpenSshFile,
   copyLocalDirectoryToRemoteSync,

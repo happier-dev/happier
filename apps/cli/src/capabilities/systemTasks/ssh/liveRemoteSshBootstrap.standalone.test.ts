@@ -45,7 +45,9 @@ vi.mock('node:child_process', async importOriginal => {
     spawnSync: (...args: Parameters<typeof actual.spawnSync>) => args[0] === 'ssh-keyscan'
       ? { status: 0, stdout: hostKey + '\n', stderr: '' } : actual.spawnSync(...args),
     // The shared Node SSH transport reaches the SCP process boundary.
-    spawn: (...args: Parameters<typeof actual.spawn>) => args[0] === 'scp'
+    spawn: (...args: Parameters<typeof actual.spawn>) => args[0] === 'ssh-keyscan'
+      ? actual.spawn(process.execPath, ['-e', 'process.stdout.write(' + JSON.stringify(hostKey + '\n') + ')'])
+      : args[0] === 'scp'
       ? actual.spawn(process.execPath, ['-e', 'process.exit(0)']) : actual.spawn(...args),
   };
 });

@@ -47,7 +47,7 @@ function normalizePositiveInteger(value: number | undefined, fallback: number): 
   return Number.isFinite(value) && Number(value) > 0 ? Math.floor(Number(value)) : fallback;
 }
 
-async function runCommand(params: Readonly<{
+export async function runOpenSshCommand(params: Readonly<{
   command: string;
   args: readonly string[];
   env?: NodeJS.ProcessEnv;
@@ -261,7 +261,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
     serverAliveCountMax: params.serverAliveCountMax,
   });
 
-  return await runCommand({
+  return await runOpenSshCommand({
     command: invocation.command,
     args: invocation.args,
     ...(invocation.env ? { env: invocation.env } : {}),
@@ -313,7 +313,7 @@ export async function transferOpenSshFile(params: Readonly<{
     serverAliveIntervalSec: params.serverAliveIntervalSec,
     serverAliveCountMax: params.serverAliveCountMax,
   });
-  await runCommand({
+  await runOpenSshCommand({
     command: invocation.command,
     args: invocation.args,
     ...(invocation.env ? { env: invocation.env } : {}),
