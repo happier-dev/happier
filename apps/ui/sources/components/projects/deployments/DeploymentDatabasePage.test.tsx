@@ -2769,6 +2769,11 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
       expect(await view.settle('project-deployments.connect.reach:network:shop-net')).not.toBeNull();
       await view.screen.pressByTestIdAsync('project-deployments.connect.reach:network:shop-net');
+      const hostPortId = 'project-deployments.connect.hostPort';
+      expect(await view.settle(hostPortId)).not.toBeNull();
+      await act(async () => { changeTextTestInstance(view.screen.findHostByTestId(hostPortId)!, '65536'); });
+      expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(true);
+      await act(async () => { changeTextTestInstance(view.screen.findHostByTestId(hostPortId)!, '65535'); });
       await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
@@ -2789,7 +2794,7 @@ describe('Environment → Data → Database page (P9)', () => {
           service: 'postgres',
           containerPort: 5432,
           hostAddress: '100.81.1.12',
-          hostPort: 5432,
+          hostPort: 65535,
         },
         dataDeploy: { environmentId: view.environmentId },
       });

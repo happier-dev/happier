@@ -293,9 +293,6 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const privateShareAuthoring = React.useMemo(() => {
     if (!selectedReach || !sourceContent) return null;
-    if (selectedReach.kind === 'privateNetwork' && (!Number.isInteger(parsedHostPort) || parsedHostPort < 1 || parsedHostPort > 65535)) {
-      return null;
-    }
     try {
       return buildPrivateServiceExportAuthoring(sourceContent, {
         key: data.service,
