@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { appendFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { repoRootDir } from '../paths';
@@ -13,6 +14,8 @@ let spawnAttempt = 0;
 let sharedDepsBuildFailure: Error | undefined;
 let sharedDepsBuildCount = 0;
 let isolatedLeasesDir: string;
+let startupOutput: PassThrough | undefined;
+let outputDuringStop: string | undefined;
 
 vi.mock('node:net', () => ({
   createServer: () => ({
@@ -33,9 +36,11 @@ vi.mock('./spawnProcess', () => ({
     writeFileSync(params.stderrPath, `stderr attempt ${spawnAttempt}\n`, 'utf8');
 
     const child = new EventEmitter() as EventEmitter & {
+      stdout: PassThrough;
       exitCode: number | null;
       signalCode: NodeJS.Signals | null;
     };
+    child.stdout = startupOutput = new PassThrough();
     child.exitCode = null;
     child.signalCode = null;
 
@@ -43,21 +48,27 @@ vi.mock('./spawnProcess', () => ({
       child,
       stdoutPath: params.stdoutPath,
       stderrPath: params.stderrPath,
-      stop: async () => {},
+      stop: async () => {
+        if (outputDuringStop) child.stdout.write(outputDuringStop);
+      },
     };
   },
 }));
 
-vi.mock('../http', () => ({
-  waitForOkHealth: async () => {
-    healthAttempt += 1;
-    if (healthAttempt <= healthFailuresBeforeSuccess) {
-      const error = new Error('server-light lost the startup port') as Error & { code: string };
-      error.code = 'EADDRINUSE';
-      throw error;
-    }
-  },
-}));
+vi.mock('../http', async importOriginal => {
+  const { waitForOkHealth } = await importOriginal<typeof import('../http')>();
+  return {
+    waitForOkHealth: async (...args: Parameters<typeof waitForOkHealth>) => {
+      if (outputDuringStop) return waitForOkHealth(...args);
+      healthAttempt += 1;
+      if (healthAttempt <= healthFailuresBeforeSuccess) {
+        const error = new Error('server-light lost the startup port') as Error & { code: string };
+        error.code = 'EADDRINUSE';
+        throw error;
+      }
+    },
+  };
+});
 
 import { hasServerSharedDepsOutputs, prepareServerSharedDepsForRun, startServerLight } from './serverLight';
 
@@ -67,6 +78,8 @@ beforeEach(async () => {
   spawnAttempt = 0;
   sharedDepsBuildFailure = undefined;
   sharedDepsBuildCount = 0;
+  startupOutput = undefined;
+  outputDuringStop = undefined;
   isolatedLeasesDir = await mkdtemp(join(tmpdir(), 'happier-retry-diagnostic-leases-'));
   vi.stubEnv('HAPPIER_E2E_PROCESS_LEASES_DIR', isolatedLeasesDir);
 });
@@ -175,6 +188,36 @@ describe('startServerLight retry diagnostics', () => {
       await expect(readFile(join(testDir, 'server.stderr.log'), 'utf8')).resolves.toBe('stderr attempt 2\nstderr after startup\n');
     } finally {
       await server?.stop();
+      await rm(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports the final startup marker delivered during stop after a health timeout', async () => {
+    const testDir = await mkdtemp(join(tmpdir(), 'happier-server-light-late-startup-diagnostics-'));
+    const dataDir = join(testDir, 'server-light-data');
+    outputDuringStop = 'Initializing auth module...\n';
+    vi.stubGlobal('fetch', async () => {
+      startupOutput!.write('SQLite startup diagnostics\n');
+      throw new TypeError('fetch failed');
+    });
+
+    try {
+      await mkdir(dataDir, { recursive: true });
+      await writeFile(join(dataDir, 'reuse.marker'), 'reuse', 'utf8');
+
+      await expect(startServerLight({
+        testDir,
+        dbProvider: 'sqlite',
+        dataDirMode: 'reuse-existing',
+        extraEnv: {
+          HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
+          HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: '1',
+          HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '0',
+        },
+        startupTimeoutMs: 20,
+        port: 41_000,
+      })).rejects.toThrow(/Timed out waiting for \/health.*serverTail=SQLite startup diagnostics\s+Initializing auth module/);
+    } finally {
       await rm(testDir, { recursive: true, force: true });
     }
   });

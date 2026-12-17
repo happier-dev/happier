@@ -957,32 +957,22 @@ export async function startServerLight(params: {
           await proc.stop();
         },
       };
-    } catch (e) {
-      removeTailListeners();
-      if (exitHandler) proc.child.off('exit', exitHandler);
-      await proc.stop().catch(() => {});
-
-      const contextualError = attachServerStartTailToError({
-        error: e,
+    } catch (error) {
+      const shouldRetry = shouldRetryServerStartFromFailureContext({
+        attempt,
+        maxAttempts,
+        preflightPortAvailable,
+        error,
         stderrTail,
         stdoutTail,
       });
-      lastError = contextualError;
+      if (exitHandler) proc.child.off('exit', exitHandler);
+      // Keep the diagnostic tail attached while the child finishes writing.
+      await proc.stop().catch(() => {});
+      removeTailListeners();
 
-      if (
-        shouldRetryServerStartFromFailureContext({
-          attempt,
-          maxAttempts,
-          preflightPortAvailable,
-          error: contextualError,
-          stderrTail,
-          stdoutTail,
-        })
-      ) {
-        continue;
-      }
-
-      throw contextualError;
+      if (shouldRetry) continue;
+      throw attachServerStartTailToError({ error, stderrTail, stdoutTail });
     }
   }
 
