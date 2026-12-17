@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { StoredCredentials } from '@/persistence';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -218,7 +219,10 @@ export function createRequesterTeamCredentialDirectMaterialClient(input: Readonl
           seed.fill(0);
         }
       }
-      return { mode: 'e2ee', secretKeyOrSeed: resolveAccountContentSecretKey(encryption) };
+      const predecessor = resolveCliAccountScopedPredecessorMaterial(input.credentials);
+      return predecessor
+        ? { mode: 'e2ee', secretKeyOrSeed: resolveAccountContentSecretKey(predecessor) }
+        : { mode: 'e2ee_unavailable' };
     },
   });
 }

@@ -143,6 +143,37 @@ describe('TeamCredentialDirectMaterialClient', () => {
     });
   });
 
+  it('opens a classical Team envelope only with the requester’s retained classical custody', async () => {
+    const legacyContentKey = new Uint8Array(32).fill(7);
+    const recipientContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey;
+    const stored = createTeamCredentialDirectMaterialStoredV1({
+      payload, recipientMode: 'e2ee', recipientContentPublicKey, randomBytes: tweetnacl.randomBytes,
+    });
+    const read = {
+      status: 'ready' as const, recipientMode: 'e2ee' as const, stored,
+      expected: { ...payload, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload.sourceMember) },
+    };
+    vi.mocked(fetchTeamCredentialDirectMaterial).mockResolvedValueOnce(read).mockResolvedValueOnce(read);
+    const recoveryLocator = new Uint8Array(32).fill(28);
+    const rotatedOnly = createRequesterTeamCredentialDirectMaterialClient({
+      credentials: { token: 'token', encryption: {
+        type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(27), recoveryLocator,
+      } },
+      serverHttpBaseUrl: 'https://home.test',
+      readAccountEncryptionMode: async () => 'e2ee',
+    });
+    const retainedClassical = createRequesterTeamCredentialDirectMaterialClient({
+      credentials: { token: 'token', encryption: {
+        type: 'legacy', secret: new Uint8Array(32).fill(29), recoveryLocator, legacyContentKey,
+      } },
+      serverHttpBaseUrl: 'https://home.test',
+      readAccountEncryptionMode: async () => 'e2ee',
+    });
+    const input = { ...use, resourceId: payload.resourceId, teamId: payload.teamId };
+    await expect(retainedClassical.open(input)).resolves.toEqual({ ok: true, payload });
+    await expect(rotatedOnly.open(input)).resolves.toEqual({ ok: false, reason: 'recipient_binding_changed' });
+  });
+
   it('opens the current Team Direct tuple with rotated-only requester custody', async () => {
     const contentRoot = new Uint8Array(32).fill(27);
     const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
