@@ -23,7 +23,7 @@ function sourceHref(sourceId: string): string {
 
 /**
  * Settings → Plugins → Sources (P4 U6, F5): the same Registries view the Add modals open one level in, here as the
- * page body for plugin sources — built-in, added by a plugin, and the ones the person added.
+ * page body for every source — built-in, added by a plugin, and the ones the person added.
  *
  * The open source is the page's query state (`?source=`, like a Machine Defaults category), so a link opens it. On a
  * phone with native Back it is pushed: the header's Back resolves it to the list (`resolveSettingsRouteParentPathname`)
@@ -67,7 +67,7 @@ export const PluginSourcesScreen = React.memo(function PluginSourcesScreen() {
             <View style={[styles.body, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
                 <PageContentColumn>
                     <ListPresentationProvider value="page" pageInsets="contained">
-                        <RegistrySourcesView kind="plugin" enabled={focused && presented} pageSheet selection={selection} testID="settings.plugins.sources.registries" />
+                        <RegistrySourcesView enabled={focused && presented} pageSheet selection={selection} testID="settings.plugins.sources.registries" />
                     </ListPresentationProvider>
                 </PageContentColumn>
             </View>

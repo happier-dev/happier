@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import type { RegistryThemeAcquisitionV1 } from './registryThemeV1.js';
 import { checkRegistryUpstreamV1 } from './registryUpdatesV1.js';
 import type { RegistryContentRefV1, RegistryProvenanceV1 } from './registryItemsV1.js';
@@ -5,6 +6,7 @@ import { decodeBase64,encodeBase64 } from '../crypto/base64.js';
 import { REGISTRY_ACTION_INPUT_SCHEMAS_V1,REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,type RegistryActionIdV1 } from './registryActionsV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { githubRegistryAdapterV1,createGitHubRegistryOperationV1,readGitHubRepositoryV1 } from './formats/github.js';
+import { detectHappierCatalogV1 } from './formats/happierCatalog.js';
 import { detectDesignMdGitHubSourceV1 } from './formats/designMd.js';
 import { claudeMarketplaceRegistryAdapterV1, createClaudeMarketplaceRegistryAdapterV1 } from './formats/claudeMarketplace.js';
 import { couldReadWellKnownSkillsV1, readWellKnownSkillsV1 } from './formats/wellKnownSkills.js';
@@ -334,7 +336,28 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
   const mutate = async (mutation: RegistrySourcesMutationV1) => {
     if (!deps.mutateSources) throw new Error('registry_sources_write_unavailable');
     const result = await deps.mutateSources(mutation);
-    if (result.status !== 'updated') throw new Error(result.status === 'conflict' ? 'registry_revision_conflict' : result.reason);
+    if (result.status !== 'updated') {
+      const code = result.status === 'conflict' ? 'registry_revision_conflict' : result.reason;
+      throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, details: result });
+    }
+  };
+  /** Detects a link, with the credential of the source it names when that has one. */
+  const detectAdmitted = async (url: string, design: boolean, tokenSource?: RegistryRemoteSourceDescriptorV1,
+    knownFormat?: 'happier-catalog') => {
+    if (!tokenSource) {
+      const detection = await fetchRequest({ op: 'detect', url, ...(design ? { kind: 'designSystem' } : {}) });
+      if (detection.op === 'detect') return detection.detected;
+      throw new RegistryFetchErrorV1(detection.op === 'error' && detection.status.state !== 'ok'
+        ? detection.status : { state: 'invalid_source' });
+    }
+    const admittedCtx = deps.admitSource ? await deps.admitSource(tokenSource) : ctx;
+    if (knownFormat === 'happier-catalog') return detectHappierCatalogV1({ ...admittedCtx, http: wrapHttp(admittedCtx.http) }, url, tokenSource);
+    const http = admittedCtx === ctx ? ctx.http : wrapHttp(admittedCtx.http);
+    return detectRegistrySourceV1({ ...admittedCtx, http: {
+      getJson: target => http.getJson(target, { source: tokenSource }), getText: target => http.getText(target, { source: tokenSource }),
+      getBytes: target => http.getBytes(target, { source: tokenSource }),
+      ...(http.postForm ? { postForm: (target, body) => http.postForm!(target, body, { source: tokenSource }) } : {}),
+    } }, url, design ? 'designSystem' : undefined);
   };
   const linkSource = async (url: string): Promise<RegistryRemoteSourceDescriptorV1> => {
     const normalized = normalizeRegistrySourceUrlV1(url);
@@ -523,6 +546,28 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           || source.format === 'happier-catalog' && normalizeRegistrySourceUrlV1(source.url) === url));
         if (existing) {
           output = { source: existing, existing: true };
+          if (args.kinds || 'packageContent' in existing || existing.origin.kind !== 'user'
+            || existing.format !== 'happier-catalog') break;
+          if (existing.token && deps.host !== 'node') {
+            if (!deps.createSourceOnDaemon) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+            output = await deps.createSourceOnDaemon({ url });
+            break;
+          }
+          let detected;
+          try {
+            const tokenSource = existing.token ? existing : undefined;
+            detected = await detectAdmitted(url, design, tokenSource, 'happier-catalog');
+          } catch (error) {
+            if (error instanceof RegistryTransportFailureV1
+              || (error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable')) break;
+            throw error;
+          }
+          if (!detected || 'unsupported' in detected || detected.format !== existing.format) break;
+          const added = detected.kinds.filter(kind => !existing.kinds.includes(kind));
+          if (added.length) {
+            await mutate({ kind: 'update', sourceId: existing.id, addKinds: added });
+            output = { source: { ...existing, kinds: [...existing.kinds, ...added] }, existing: true };
+          }
           break;
         }
         if(args.token && deps.host!=='node') {
@@ -533,20 +578,8 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         const tokenSource:RegistryRemoteSourceDescriptorV1|undefined=args.token?{origin:{kind:'user'},removable:true,id:deriveRegistrySourceIdV1(url, design ? 'design-md' : 'git'),title:url,
           ...(design ? { format: 'design-md', kinds: ['designSystem'] } : { format: 'git', kinds: ['skill'] }),url,
           enabled:true,addedAt:0,token:args.token}:undefined;
-        const admittedCtx = tokenSource && deps.admitSource ? await deps.admitSource(tokenSource) : ctx;
-        const admittedHttp = admittedCtx === ctx ? ctx.http : wrapHttp(admittedCtx.http);
-        const tokenCtx:RegistryFetchContextV1=tokenSource?{...admittedCtx,http:{
-          getJson:(url)=>admittedHttp.getJson(url,{source:tokenSource}),getText:(url)=>admittedHttp.getText(url,{source:tokenSource}),
-          getBytes:(url)=>admittedHttp.getBytes(url,{source:tokenSource}),
-          ...(admittedHttp.postForm ? { postForm:(url,body)=>admittedHttp.postForm!(url,body,{source:tokenSource}) } : {}),
-        }}:ctx;
-        const detection = tokenSource?{op:'detect' as const,detected:await detectRegistrySourceV1(tokenCtx,url,design ? 'designSystem' : undefined)}
-          :await fetchRequest({ op: 'detect', url, ...(design ? { kind: 'designSystem' } : {}) });
-        if (detection.op !== 'detect') {
-          throw new RegistryFetchErrorV1(detection.op === 'error' && detection.status.state !== 'ok'
-            ? detection.status : { state: 'invalid_source' });
-        }
-        const detected = detection.detected;
+        const detected = await detectAdmitted(url, design, tokenSource);
+        if (!detected) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
         if ('unsupported' in detected) throw new Error(detected.unsupported);
         if (args.kinds?.some(kind => !detected.kinds.includes(kind))) throw new Error('invalid_source_kind');
         if(args.npmRegistryProfileId && detected.format!=='happier-catalog')throw new Error('invalid_source_profile');

@@ -1,4 +1,5 @@
 import {describe,expect,it} from 'vitest';
+import {createActionExecuteFailureError} from '../actions/actionExecutionResult.js';
 import {readFileSync} from 'node:fs';
 import {createRegistryHostV1, detectRegistrySourceV1} from './registryHostV1.js';
 import {listRegistrySourcesV1,type RegistrySourceDescriptorV1} from './registrySourcesV1.js';
@@ -445,11 +446,42 @@ describe('vendor marketplace detection', () => {
 });
 
 describe('registry source admission', () => {
+  it('preserves a stored catalog token refusal while leaving an unreachable source intact', async () => {
+    const existing: RegistrySourceDescriptorV1 = { ...source('existing'), format: 'happier-catalog',
+      kinds: ['plugin'], url: 'https://catalog.example/index.json',
+      token: { secretRef: 'happier:shared-secret:v1:private-resource' } };
+    const unused = async () => { throw new Error('Stored token detection must use admitted transport and leave the row intact'); };
+    let state: 'auth_failed' | 'unreachable' = 'auth_failed';
+    const host = createRegistryHostV1({ host: 'node', readSources: async () => [existing],
+      http: { getJson: unused, getText: unused, getBytes: unused }, mutateSources: unused,
+      admitSource: async () => ({ http: { getText: unused, getBytes: unused, getJson: async () => ({ ok: false, status: { state } }) } }),
+    });
+    await expect(host.execute('registries.sources.create', { url: existing.url })).rejects.toMatchObject({
+      code: 'auth_failed', status: { state: 'auth_failed' },
+    });
+    state = 'unreachable';
+    await expect(host.execute('registries.sources.create', { url: existing.url })).resolves.toEqual({ source: existing, existing: true });
+  });
+
+  it('carries a delegated re-add revision conflict back to the caller', async () => {
+    const existing: RegistrySourceDescriptorV1 = { ...source('existing'), format: 'happier-catalog',
+      kinds: ['plugin'], url: 'https://catalog.example/index.json',
+      token: { secretRef: 'happier:shared-secret:v1:private-resource' } };
+    const refusal = createActionExecuteFailureError({
+      ok: false, errorCode: 'registry_revision_conflict', error: 'registry_revision_conflict',
+    });
+    const unused = async () => { throw new Error('Credentialed re-add must use its daemon carrier'); };
+    const host = createRegistryHostV1({ host: 'web', readSources: async () => [existing],
+      http: { getJson: unused, getText: unused, getBytes: unused }, mutateSources: unused,
+      createSourceOnDaemon: async () => { throw refusal; } });
+    await expect(host.execute('registries.sources.create', { url: existing.url })).rejects.toBe(refusal);
+  });
+
   it.each(['git', 'happier-catalog'] as const)('returns an existing %s source for a canonical-equivalent URL before fetching or writing', async format => {
     const existing: RegistrySourceDescriptorV1 = { ...source('existing'), format,
       kinds: format === 'happier-catalog' ? ['plugin'] : ['skill'],
       url: format === 'happier-catalog' ? 'https://catalog.example/index.json' : 'https://github.com/acme/skills' };
-    const forbidden = async () => { throw new Error('An existing source must not fetch or write'); };
+    const forbidden = async () => { throw new TypeError('Catalog transport unavailable'); };
     const host = createRegistryHostV1({ host: 'node', readSources: async () => [existing],
       http: { getJson: forbidden, getText: forbidden, getBytes: forbidden }, mutateSources: forbidden });
     expect(await host.execute('registries.sources.create', {

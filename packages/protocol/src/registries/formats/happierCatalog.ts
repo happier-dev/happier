@@ -48,43 +48,46 @@ async function readCatalog(ctx: RegistryFetchContextV1, source: RegistrySourceV1
   return { catalog: { ...catalog, ...readMarketplaceSourceListingsV1(catalog, pinned) }, fetchedAt: response.fetchedAt };
 }
 
+export async function detectHappierCatalogV1(ctx: RegistryFetchContextV1, url: string, knownSource?: RegistrySourceV1):
+  ReturnType<NonNullable<RegistryFormatAdapterV1['detect']>> {
+  const response = knownSource ? await acquireCatalog(ctx, knownSource) : await ctx.http.getJson(url);
+  if (!response.ok) return null;
+  if (isHappierCatalogV1Envelope(response.value)) {
+    try {
+      const catalog = parseHappierCatalogV1(response.value);
+      const kinds = [...new Set(catalog.items.map(item => item.summary.kind))];
+      return { format: 'happier-catalog', kinds, title: new URL(url).hostname, itemCount: catalog.items.length };
+    } catch { return null; }
+  }
+  if (hasCatalogField(response.value, 'apps')) {
+    const apps = HappierAppCatalogV1Schema.safeParse(response.value);
+    return apps.success ? { format: 'happier-catalog', kinds: ['app'], title: new URL(url).hostname, itemCount: apps.data.apps.length } : null;
+  }
+  if (hasCatalogField(response.value, 'starters')) {
+    const starters = RegistryStarterCatalogV1Schema.safeParse(response.value);
+    return starters.success ? { format: 'happier-catalog', kinds: ['starter'], title: new URL(url).hostname, itemCount: starters.data.starters.length } : null;
+  }
+  let catalog;
+  try { catalog = parseMarketplaceIndexSourceSnapshotV1(response.value); }
+  catch { return null; }
+  const sourceUrl = normalizeMarketplaceSourceUrlV1(url);
+  bindRegistryMarketplaceCatalogV1(catalog, {
+    id: deriveMarketplaceSourceId(sourceUrl), url: sourceUrl, title: catalog.source.title, format: 'happier-catalog',
+    kinds: [...REGISTRY_FORMAT_KINDS_V1['happier-catalog']], enabled: true, addedAt: 0,
+  });
+  const kinds = [...new Set(['plugin' as const, ...catalog.picks.map(pick => pick.kind),
+      ...(catalog.entries.some(entry => registryPluginSupportsKindV1(entry, 'agent')) ? ['agent' as const] : []),
+      ...(catalog.browserExtensions?.length ? ['browserExtension' as const] : []),
+      ...(catalog.themes?.length ? ['theme' as const] : [])])];
+  // Detection has no requested kind, so a mixed catalog has no single-kind count.
+  return { format: 'happier-catalog', kinds, title: catalog.source.title,
+    ...(kinds.length === 1 ? { itemCount: catalog.entries.length } : {}) };
+}
+
 export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
   format: 'happier-catalog', kinds: REGISTRY_FORMAT_KINDS_V1['happier-catalog'], browserFetchable: () => true, supportsQuery: true,
   supportsContributionFamily: true,
-  async detect(ctx, url) {
-    const response = await ctx.http.getJson(url);
-    if (!response.ok) return null;
-    if (isHappierCatalogV1Envelope(response.value)) {
-      try {
-        const catalog = parseHappierCatalogV1(response.value);
-        const kinds = [...new Set(catalog.items.map(item => item.summary.kind))];
-        return { format: 'happier-catalog', kinds, title: new URL(url).hostname, itemCount: catalog.items.length };
-      } catch { return null; }
-    }
-    if (hasCatalogField(response.value, 'apps')) {
-      const apps = HappierAppCatalogV1Schema.safeParse(response.value);
-      return apps.success ? { format: 'happier-catalog', kinds: ['app'], title: new URL(url).hostname, itemCount: apps.data.apps.length } : null;
-    }
-    if (hasCatalogField(response.value, 'starters')) {
-      const starters = RegistryStarterCatalogV1Schema.safeParse(response.value);
-      return starters.success ? { format: 'happier-catalog', kinds: ['starter'], title: new URL(url).hostname, itemCount: starters.data.starters.length } : null;
-    }
-    let catalog;
-    try { catalog = parseMarketplaceIndexSourceSnapshotV1(response.value); }
-    catch { return null; }
-    const sourceUrl = normalizeMarketplaceSourceUrlV1(url);
-    bindRegistryMarketplaceCatalogV1(catalog, {
-      id: deriveMarketplaceSourceId(sourceUrl), url: sourceUrl, title: catalog.source.title, format: 'happier-catalog',
-      kinds: [...REGISTRY_FORMAT_KINDS_V1['happier-catalog']], enabled: true, addedAt: 0,
-    });
-    const kinds = [...new Set(['plugin' as const, ...catalog.picks.map(pick => pick.kind),
-        ...(catalog.entries.some(entry => registryPluginSupportsKindV1(entry, 'agent')) ? ['agent' as const] : []),
-        ...(catalog.browserExtensions?.length ? ['browserExtension' as const] : []),
-        ...(catalog.themes?.length ? ['theme' as const] : [])])];
-    // Detection has no requested kind, so a mixed catalog has no single-kind count.
-    return { format: 'happier-catalog', kinds, title: catalog.source.title,
-      ...(kinds.length === 1 ? { itemCount: catalog.entries.length } : {}) };
-  },
+  detect: detectHappierCatalogV1,
   async list(ctx, req) {
     try {
       const acquired = await acquireCatalog(ctx, req.source);

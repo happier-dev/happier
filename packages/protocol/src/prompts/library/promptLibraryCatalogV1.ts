@@ -450,7 +450,8 @@ export async function updatePromptLibraryRegistrySourcesV1(port: PromptLibrarySt
           ? {npmRegistryProfileId:(mutation.npmRegistryProfileId === undefined ? npmRegistryProfileId : mutation.npmRegistryProfileId)!}:{}),
       };
     }
-    else value.sources[index]={...value.sources[index]!,...(mutation.title !== undefined ? {title:mutation.title} : {}),...(mutation.enabled !== undefined ? {enabled:mutation.enabled} : {})};
+    else value.sources[index]={...value.sources[index]!,...(mutation.title !== undefined ? {title:mutation.title} : {}),...(mutation.enabled !== undefined ? {enabled:mutation.enabled} : {}),
+      ...(mutation.addKinds ? {kinds:[...new Set([...value.sources[index]!.kinds,...mutation.addKinds])]} : {})};
   }
   signal?.throwIfAborted(); port.assertCurrent();
   const result=await port.writeRecord({record:{key:'registry-sources',value},expectedRevision:read.revision,

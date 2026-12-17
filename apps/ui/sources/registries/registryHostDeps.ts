@@ -13,6 +13,7 @@ import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistry
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -274,7 +275,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             const machineId=carrierForSource();
             if(!machineId)throw new RegistryFetchErrorV1({state:'needs_machine'});
             const result=await executeOnMachine(machineId,'registries.sources.create',input);
-            if(!result.ok)throw Object.assign(new Error(result.error),result,{code:result.errorCode});
+            if(!result.ok)throw createActionExecuteFailureError(result);
             const created=REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.create'].parse(result.result);
             // The daemon wrote the Account row; a write from this client revalidates its own copy, this one must too.
             await invalidatePromptLibraryCatalogAfterAcknowledgedMutation({serverId:account.serverId,accountId:account.accountId},()=>account.assertCurrent());

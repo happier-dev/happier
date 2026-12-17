@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
-import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
+import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
+import { HAPPIER_PICKS_SOURCE_ID, readRegistrySourcesRecordV1 } from '@happier-dev/protocol/registries';
 import type { ExpoRouterParams } from '@/dev/testkit/mocks/router';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
@@ -71,5 +72,61 @@ describe('Settings → Plugins → Sources keeps the open source in its route', 
         await measure(screen, 390);
         await waitForHomeGovernance(() => expect(nav.replace).toHaveBeenCalledWith('/settings/plugins/sources'));
         expect(screen.findByTestId('settings.plugins.sources.registries:detail:refresh-now')).toBeNull();
+    });
+    const url = 'https://designs.acme.test/catalog.json';
+    const addUrl = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+        const add = 'settings.plugins.sources.registries:add';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${add}:link`)).not.toBeNull());
+        vi.useFakeTimers();
+        try {
+            await React.act(async () => { screen.changeTextByTestId(`${add}:link`, url); });
+            await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally { vi.useRealTimers(); }
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${add}:submit`)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(`${add}:submit`);
+    };
+    const external = async (candidate: string) => candidate === url ? Response.json({ v: 1, kind: 'happier-catalog', items: [
+        { summary: { sourceId: 'acme', kind: 'designTemplate', itemId: 'launch-page', version: '1', title: 'Launch page' } },
+        { summary: { sourceId: 'acme', kind: 'workflow', itemId: 'launch-checklist', version: '1', title: 'Launch checklist' } },
+    ] }) : null;
+    it('adds a catalog of Designs and Workflows with every kind it carries, then lists and opens it', async () => {
+        const { home } = await createRegistrySourcesUiHome('route-every-kind', { external });
+        nav.params = { source: 'registry:new' };
+        const screen = await renderScreen(page(false));
+        await measure(screen, 1200);
+        await addUrl(screen);
+        const added = () => readRegistrySourcesRecordV1(home.read().record.value).sources.find(source => source.url === url);
+        await waitForHomeGovernance(() => expect(added()?.kinds).toEqual(['designTemplate', 'workflow']));
+        const { id } = added()!;
+        await waitForHomeGovernance(() => expect(nav.replace)
+            .toHaveBeenCalledWith(`/settings/plugins/sources?source=${encodeURIComponent(id)}`));
+        await screen.unmount();
+        nav.params = { source: id };
+        const detail = await renderScreen(page(false));
+        await measure(detail, 1200);
+        await waitForHomeGovernance(() => expect(detail.findByTestId('settings.plugins.sources.registries:detail:refresh-now')).not.toBeNull());
+        expect(detail.getTextContent()).toContain('designs.acme.test');
+    });
+    it('re-adds a plugin-only link and extends the same saved source and revision', async () => {
+        const id = deriveMarketplaceSourceId(url);
+        const { home } = await createRegistrySourcesUiHome('route-more-kinds', { external, source: { id, url, title: 'Acme designs',
+            format: 'happier-catalog', kinds: ['plugin'], enabled: false, addedAt: 1 } });
+        nav.params = { source: 'registry:new' };
+        const screen = await renderScreen(page(false));
+        await measure(screen, 1200);
+        await addUrl(screen);
+        await waitForHomeGovernance(() => expect(readRegistrySourcesRecordV1(home.read().record.value).sources)
+            .toEqual([expect.objectContaining({ id, title: 'Acme designs', enabled: false, addedAt: 1,
+                kinds: ['plugin', 'designTemplate', 'workflow'] })]));
+        const revision = home.read().revision;
+        await screen.unmount();
+        nav.replace.mockClear();
+        nav.params = { source: 'registry:new' };
+        const reopened = await renderScreen(page(false));
+        await measure(reopened, 1200);
+        await addUrl(reopened);
+        await waitForHomeGovernance(() => expect(nav.replace)
+            .toHaveBeenCalledWith(`/settings/plugins/sources?source=${encodeURIComponent(id)}`));
+        expect(home.read().revision).toBe(revision);
     });
 });

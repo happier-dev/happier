@@ -3,7 +3,8 @@
 
 import type { RegistryKindV1 } from '@happier-dev/protocol/registries';
 
-type Kind = Readonly<{ kind: RegistryKindV1 }>;
+/** 'item' is the noun for a source read for every kind it carries. */
+type Kind = Readonly<{ kind: RegistryKindV1 | 'item' }>;
 type Count = Readonly<{ count: number }>;
 
 const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
@@ -52,6 +53,8 @@ const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
       return plural ? 'asset packs' : 'asset pack';
     case 'starter':
       return plural ? 'starters' : 'starter';
+    case 'item':
+      return plural ? 'items' : 'item';
   }
 };
 const compact = (count: number, decimal = '.'): string =>
@@ -220,7 +223,7 @@ const en: RegistriesTranslation = {
     acpRegistryTitle: 'An ACP Registry',
     acpRegistryBody: 'A registry.json listing agents and how to install them',
     catalogTitle: 'A Happier catalog',
-    catalogBody: 'A catalog.json listing plugins',
+    catalogBody: 'A catalog.json listing plugins, designs, workflows and more',
     submit: 'Add registry',
     cancel: 'Cancel',
     organisation: 'This is an organisation. Add one of its repositories.',
@@ -549,6 +552,7 @@ const caNouns = pairNouns({
   plugin: ['connector', 'connectors'],
   app: ['aplicació', 'aplicacions'],
   starter: ['plantilla inicial', 'plantilles inicials'],
+  item: ['element', 'elements'],
   designSystem: ["sistema de disseny", "sistemes de disseny"],
   designTemplate: ["plantilla de disseny", "plantilles de disseny"],
   workflow: ["flux de treball", "fluxos de treball"],
@@ -624,7 +628,7 @@ const ca: RegistriesTranslation = {
     acpRegistryTitle: 'Un registre ACP',
     acpRegistryBody: 'Un registry.json amb els agents i com instal·lar-los',
     catalogTitle: 'Un catàleg de Happier',
-    catalogBody: 'Un catalog.json amb connectors',
+    catalogBody: 'Un catalog.json amb connectors, dissenys, fluxos de treball i més',
     submit: 'Afegeix el registre',
     cancel: 'Cancel·la',
     organisation: 'Això és una organització. Afegeix-ne un dels repositoris.',
@@ -802,6 +806,7 @@ const deNouns = pairNouns({
   plugin: ['Plugin', 'Plugins'],
   app: ['App', 'Apps'],
   starter: ['Starter-Vorlage', 'Starter-Vorlagen'],
+  item: ['Eintrag', 'Einträge'],
   designSystem: ["Designsystem", "Designsysteme"],
   designTemplate: ["Designvorlage", "Designvorlagen"],
   workflow: ["Workflow", "Workflows"],
@@ -878,7 +883,7 @@ const de: RegistriesTranslation = {
     acpRegistryBody:
       'Eine registry.json mit Agenten und Hinweisen zur Installation',
     catalogTitle: 'Ein Happier-Katalog',
-    catalogBody: 'Eine catalog.json mit Plugins',
+    catalogBody: 'Eine catalog.json mit Plugins, Designs, Workflows und mehr',
     submit: 'Registry hinzufügen',
     cancel: 'Abbrechen',
     organisation:
@@ -1064,6 +1069,7 @@ const esNouns = pairNouns({
   plugin: ['plugin', 'plugins'],
   app: ['aplicación', 'aplicaciones'],
   starter: ['plantilla inicial', 'plantillas iniciales'],
+  item: ['elemento', 'elementos'],
   designSystem: ["sistema de diseño", "sistemas de diseño"],
   designTemplate: ["plantilla de diseño", "plantillas de diseño"],
   workflow: ["flujo de trabajo", "flujos de trabajo"],
@@ -1139,7 +1145,7 @@ const es: RegistriesTranslation = {
     acpRegistryTitle: 'Un registro ACP',
     acpRegistryBody: 'Un registry.json con agentes y cómo instalarlos',
     catalogTitle: 'Un catálogo de Happier',
-    catalogBody: 'Un catalog.json con plugins',
+    catalogBody: 'Un catalog.json con plugins, diseños, flujos de trabajo y más',
     submit: 'Añadir registro',
     cancel: 'Cancelar',
     organisation: 'Esto es una organización. Añade uno de sus repositorios.',
@@ -1319,6 +1325,7 @@ const frNouns = pairNouns(
     plugin: ['plugin', 'plugins'],
     app: ['application', 'applications'],
     starter: ['modèle de départ', 'modèles de départ'],
+    item: ['élément', 'éléments'],
     designSystem: ["système de design", "systèmes de design"],
     designTemplate: ["modèle de design", "modèles de design"],
     workflow: ["workflow", "workflows"],
@@ -1396,7 +1403,7 @@ const fr: RegistriesTranslation = {
     acpRegistryTitle: 'Un registre ACP',
     acpRegistryBody: 'Un registry.json listant des agents et leur installation',
     catalogTitle: 'Un catalogue Happier',
-    catalogBody: 'Un catalog.json listant des plugins',
+    catalogBody: 'Un catalog.json listant des plugins, des designs, des workflows et plus encore',
     submit: 'Ajouter le registre',
     cancel: 'Annuler',
     organisation:
@@ -1577,6 +1584,7 @@ const itNouns = pairNouns({
   plugin: ['plugin', 'plugin'],
   app: ['app', 'app'],
   starter: ['modello iniziale', 'modelli iniziali'],
+  item: ['elemento', 'elementi'],
   designSystem: ["sistema di design", "sistemi di design"],
   designTemplate: ["modello di design", "modelli di design"],
   workflow: ["flusso di lavoro", "flussi di lavoro"],
@@ -1651,7 +1659,7 @@ const it: RegistriesTranslation = {
     acpRegistryTitle: 'Un registro ACP',
     acpRegistryBody: 'Un registry.json che elenca gli agenti e come installarli',
     catalogTitle: 'Un catalogo Happier',
-    catalogBody: 'Un catalog.json che elenca i plugin',
+    catalogBody: 'Un catalog.json che elenca plugin, design, flussi di lavoro e altro',
     submit: 'Aggiungi registro',
     cancel: 'Annulla',
     organisation: 'Questa è un’organizzazione. Aggiungi uno dei suoi repository.',
@@ -1829,6 +1837,7 @@ const jaNouns = bareNouns({
   plugin: 'プラグイン',
   app: 'アプリ',
   starter: 'スターター',
+  item: '項目',
   designSystem: "デザインシステム",
   designTemplate: "デザインテンプレート",
   workflow: "ワークフロー",
@@ -1905,7 +1914,7 @@ const ja: RegistriesTranslation = {
     acpRegistryBody:
       'エージェントとそのインストール方法を一覧にした registry.json',
     catalogTitle: 'Happier カタログ',
-    catalogBody: 'プラグインを一覧にした catalog.json',
+    catalogBody: 'プラグイン、デザイン、ワークフローなどを一覧にした catalog.json',
     submit: 'レジストリを追加',
     cancel: 'キャンセル',
     organisation: 'これは組織です。その中のリポジトリを追加してください。',
@@ -2123,6 +2132,7 @@ const plNouns = slavicNouns(
       object: "szablony startowe",
     },
     designSystem: { one: "system projektowy", few: "systemy projektowe", many: "systemów projektowych", plural: "systemy projektowe", object: "systemy projektowe" },
+    item: { one: "element", few: "elementy", many: "elementów", plural: "elementy", object: "elementy" },
     designTemplate: { one: "szablon projektu", few: "szablony projektu", many: "szablonów projektu", plural: "szablony projektu", object: "szablony projektu" },
     workflow: { one: "przepływ pracy", few: "przepływy pracy", many: "przepływów pracy", plural: "przepływy pracy", object: "przepływy pracy" },
     asset: { one: "pakiet zasobów", few: "pakiety zasobów", many: "pakietów zasobów", plural: "pakiety zasobów", object: "pakiety zasobów" },
@@ -2200,7 +2210,7 @@ const pl: RegistriesTranslation = {
     acpRegistryBody:
       'Plik registry.json z listą agentów i sposobem ich instalacji',
     catalogTitle: 'Katalog Happier',
-    catalogBody: 'Plik catalog.json z listą wtyczek',
+    catalogBody: 'Plik catalog.json z listą wtyczek, projektów, przepływów pracy i nie tylko',
     submit: 'Dodaj rejestr',
     cancel: 'Anuluj',
     organisation: 'To organizacja. Dodaj jedno z jej repozytoriów.',
@@ -2383,6 +2393,7 @@ const ptNouns = pairNouns({
   plugin: ['plugin', 'plugins'],
   app: ['aplicativo', 'aplicativos'],
   starter: ['modelo inicial', 'modelos iniciais'],
+  item: ['item', 'itens'],
   designSystem: ["sistema de design", "sistemas de design"],
   designTemplate: ["modelo de design", "modelos de design"],
   workflow: ["fluxo de trabalho", "fluxos de trabalho"],
@@ -2458,7 +2469,7 @@ const pt: RegistriesTranslation = {
     acpRegistryTitle: 'Um registro ACP',
     acpRegistryBody: 'Um registry.json com agentes e como instalá-los',
     catalogTitle: 'Um catálogo do Happier',
-    catalogBody: 'Um catalog.json com plugins',
+    catalogBody: 'Um catalog.json com plugins, designs, fluxos de trabalho e mais',
     submit: 'Adicionar registro',
     cancel: 'Cancelar',
     organisation: 'Isto é uma organização. Adicione um dos repositórios dela.',
@@ -2681,6 +2692,7 @@ const ruNouns = slavicNouns(
       object: "стартовых шаблонов",
     },
     designSystem: { one: "дизайн-система", few: "дизайн-системы", many: "дизайн-систем", plural: "дизайн-системы", object: "дизайн-систем" },
+    item: { one: "элемент", few: "элемента", many: "элементов", plural: "элементы", object: "элементов" },
     designTemplate: { one: "шаблон дизайна", few: "шаблона дизайна", many: "шаблонов дизайна", plural: "шаблоны дизайна", object: "шаблонов дизайна" },
     workflow: { one: "рабочий процесс", few: "рабочих процесса", many: "рабочих процессов", plural: "рабочие процессы", object: "рабочих процессов" },
     asset: { one: "пакет ресурсов", few: "пакета ресурсов", many: "пакетов ресурсов", plural: "пакеты ресурсов", object: "пакетов ресурсов" },
@@ -2758,7 +2770,7 @@ const ru: RegistriesTranslation = {
     acpRegistryBody:
       'Файл registry.json со списком агентов и способом их установки',
     catalogTitle: 'Каталог Happier',
-    catalogBody: 'Файл catalog.json со списком плагинов',
+    catalogBody: 'Файл catalog.json со списком плагинов, дизайнов, рабочих процессов и другого',
     submit: 'Добавить реестр',
     cancel: 'Отмена',
     organisation: 'Это организация. Добавьте один из её репозиториев.',
@@ -2957,6 +2969,7 @@ const zhHansNouns = bareNouns({
   plugin: '插件',
   app: '应用',
   starter: '起始模板',
+  item: '项目',
   designSystem: "设计系统",
   designTemplate: "设计模板",
   workflow: "工作流",
@@ -3031,7 +3044,7 @@ const zhHans: RegistriesTranslation = {
     acpRegistryTitle: 'ACP 注册表',
     acpRegistryBody: '列出智能体及其安装方式的 registry.json',
     catalogTitle: 'Happier 目录',
-    catalogBody: '列出插件的 catalog.json',
+    catalogBody: '列出插件、设计、工作流等内容的 catalog.json',
     submit: '添加注册表',
     cancel: '取消',
     organisation: '这是一个组织。请添加它的某个仓库。',
@@ -3199,6 +3212,7 @@ const zhHantNouns = bareNouns({
   plugin: '外掛程式',
   app: '應用程式',
   starter: '起始範本',
+  item: '項目',
   designSystem: "設計系統",
   designTemplate: "設計範本",
   workflow: "工作流程",
@@ -3273,7 +3287,7 @@ const zhHant: RegistriesTranslation = {
     acpRegistryTitle: 'ACP 註冊表',
     acpRegistryBody: '列出代理及其安裝方式的 registry.json',
     catalogTitle: 'Happier 目錄',
-    catalogBody: '列出外掛程式的 catalog.json',
+    catalogBody: '列出外掛程式、設計、工作流程等內容的 catalog.json',
     submit: '新增註冊表',
     cancel: '取消',
     organisation: '這是一個組織。請新增它的其中一個儲存庫。',

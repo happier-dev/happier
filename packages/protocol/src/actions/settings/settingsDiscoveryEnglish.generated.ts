@@ -309,7 +309,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsPets.accountTitle": "Companion",
   "settingsPets.codexPetsTitle": "Codex pets",
   "settingsPets.desktopOverlayTitle": "Desktop overlay",
-  "settingsPlugins.sourceAdministration.subtitle": "Where Happier finds plugins to browse: built-in registries, ones your plugins add, and your own.",
+  "settingsPlugins.sourceAdministration.subtitle": "Where Happier finds what you can browse: built-in registries, ones your plugins add, and your own.",
   "settingsPlugins.surfaces.forDevelopers": "For developers",
   "settingsPlugins.surfaces.updatesTitle": "Updates",
   "settingsProviders.configuredTitle": "Your providers",

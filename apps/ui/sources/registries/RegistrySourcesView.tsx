@@ -72,11 +72,12 @@ const passThroughScroller = (children: React.ReactNode) => children;
  * Registries, one level in (P4 I-7, lab sa R1/R2): every source that lists this kind as a collection beside its
  * details — rename, use in Browse, refresh, the items added from it, remove — with "New registry" first, which opens
  * the add form (paste a link, live detection, name, Add registry). The same view is the body of Settings → Plugins →
- * Sources (kind "plugin").
+ * Sources, which names no kind: it lists every source and adds a link with every kind it carries.
  */
 export function RegistrySourcesView(
   props: Readonly<{
-    kind: RegistryKindV1;
+    /** The kind the opener browses; absent on the Sources page, which manages every source. */
+    kind?: RegistryKindV1;
     /** A retained management surface can withdraw acquisition without losing its draft/selection. */
     enabled?: boolean;
     lifetime?: ServerAccountScopeLifetime;
@@ -371,7 +372,7 @@ function formatClock(at: number): string {
 
 function RegistrySourceDetail(
   props: Readonly<{
-    kind: RegistryKindV1;
+    kind?: RegistryKindV1;
     enabled: boolean;
     lifetime?: ServerAccountScopeLifetime;
     sourceLoading: boolean;
@@ -396,9 +397,12 @@ function RegistrySourceDetail(
   }, [lifetime, noticeKey]);
   const [busy, setBusy] = React.useState<'remove' | 'enable' | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const copyKind = props.kind ?? 'item';
+  // With no kind named, the source answers for its plugins, else for the first kind it carries.
+  const readKind = props.kind ?? (source.kinds.some(kind => kind === 'plugin') ? 'plugin' : source.kinds[0]!);
   // The page of this source answers count, status and "Checked HH:MM"; it reads only while the source is on.
   const items = useRegistryItems(
-    { kind: props.kind, sourceIds: [source.id] },
+    { kind: readKind, sourceIds: [source.id] },
     props.enabled && source.enabled,
     scope,
   );
@@ -423,7 +427,7 @@ function RegistrySourceDetail(
         ? t('capabilities.registries.detail.pluginPurpose', {
             plugin: source.origin.pluginId,
           })
-        : t('capabilities.registries.detail.userPurpose', { kind: props.kind });
+        : t('capabilities.registries.detail.userPurpose', { kind: copyKind });
 
   const commitName = React.useCallback(() => {
     const next = name.trim();
@@ -506,7 +510,7 @@ function RegistrySourceDetail(
               },
             ]}
             footnote={t('capabilities.registries.detail.removeNote', {
-              kind: props.kind,
+              kind: copyKind,
             })}
           />
         ) : undefined
@@ -528,7 +532,7 @@ function RegistrySourceDetail(
             registrySourceKindLabel(source),
             ...(count === undefined
               ? []
-              : [registryItemCountLabel(props.kind, count)!]),
+              : [registryItemCountLabel(readKind, count)!]),
           ],
         }}
       />
@@ -603,7 +607,7 @@ function RegistrySourceDetail(
         <Item
           title={t('capabilities.registries.detail.useTitle')}
           subtitle={t('capabilities.registries.detail.useBody', {
-            kind: props.kind,
+            kind: copyKind,
           })}
           subtitleLines={0}
           rightElement={
@@ -619,7 +623,7 @@ function RegistrySourceDetail(
       {props.itemsFromSource.length > 0 ? (
         <ItemGroup
           title={t('capabilities.registries.detail.fromItTitle', {
-            kind: props.kind,
+            kind: copyKind,
           })}
         >
           {props.itemsFromSource.map((item, index) => (
@@ -644,8 +648,8 @@ function RegistrySourceDetail(
   );
 }
 
-/** The formats this kind can be browsed from, each with its words ("What you can add"). */
-function addableFormats(kind: RegistryKindV1): readonly RegistryFormatV1[] {
+/** The formats this kind (or, with none named, any link) can be added from, each with its words ("What you can add"). */
+function addableFormats(kind: RegistryKindV1 | undefined): readonly RegistryFormatV1[] {
   return (
     [
       'git',
@@ -655,11 +659,13 @@ function addableFormats(kind: RegistryKindV1): readonly RegistryFormatV1[] {
       'happier-catalog',
       'design-md',
     ] as const
-  ).filter((format) => REGISTRY_FORMAT_KINDS_V1[format].includes(kind));
+  ).filter((format) => kind ? REGISTRY_FORMAT_KINDS_V1[format].includes(kind)
+    // A GitHub link reads as DESIGN.md only when a design system is asked for.
+    : format !== 'design-md');
 }
 function formatOption(
   format: RegistryFormatV1,
-  kind: RegistryKindV1,
+  kind: RegistryKindV1 | undefined,
 ): Readonly<{ title: string; body: string }> {
   switch (format) {
     case 'claude-marketplace':
@@ -685,7 +691,7 @@ function formatOption(
     default:
       return {
         title: t('capabilities.registries.add.gitTitle'),
-        body: t('capabilities.registries.add.gitBody', { kind }),
+        body: t('capabilities.registries.add.gitBody', { kind: kind ?? 'skill' }),
       };
   }
 }
@@ -711,7 +717,7 @@ const DETECT_SETTLE_MS = 400;
 
 function RegistryAddForm(
   props: Readonly<{
-    kind: RegistryKindV1;
+    kind?: RegistryKindV1;
     scope?: ServerAccountScope;
     pushed: boolean;
     onCancel: () => void;
@@ -771,7 +777,7 @@ function RegistryAddForm(
   const supported =
     detected !== null &&
     'format' in detected &&
-    detected.kinds.includes(props.kind)
+    (props.kind ? detected.kinds.includes(props.kind) : detected.kinds.length > 0)
       ? detected
       : null;
   // A registry that asks for a token is not an error: the token row asks for it, and the add detects again with it.
@@ -797,7 +803,8 @@ function RegistryAddForm(
       const result = await mutations.create({
         url: link.trim(),
         ...(name.trim() ? { title: name.trim() } : {}),
-        kinds: [props.kind],
+        // With no kind named, the source keeps every kind its catalog carries.
+        ...(props.kind ? { kinds: [props.kind] } : {}),
         ...(needsToken && token !== null ? { token: { secretRef: token } } : {}),
       });
       props.onAdded(result.source.id);
@@ -848,7 +855,7 @@ function RegistryAddForm(
           {t('capabilities.registries.add.title')}
         </Text>
         <Text variant="reading" style={{ color: theme.colors.text.secondary }}>
-          {t('capabilities.registries.add.purpose', { kind: props.kind })}
+          {t('capabilities.registries.add.purpose', { kind: props.kind ?? 'item' })}
         </Text>
       </View>
       <ItemGroup>
@@ -923,7 +930,7 @@ function RegistryAddForm(
               supported.itemCount === undefined
                 ? t('capabilities.registries.add.foundNoCount')
                 : t('capabilities.registries.add.found', {
-                    kind: props.kind,
+                    kind: props.kind ?? (supported.kinds.length === 1 ? supported.kinds[0]! : 'item'),
                     count: supported.itemCount,
                   }),
             ].join(' · ')}
