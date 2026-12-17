@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalHostAdapter } from '@/integrations/terminalHost/_types';
 import type { Credentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import type { BorrowedTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 
-import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
+import { proveStrandedBorrowedRunnerExit, recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
 
 const credentials: Credentials = {
   token: 'token',
@@ -54,6 +55,26 @@ function createMetadata(overrides: Record<string, unknown> = {}): Record<string,
 
 describe('recoverStrandedTerminalControlServiceability', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([undefined, 'attachment-1', 'replacement'])('proves the exact borrowed runner exit with projection %s', async (projection) => {
+    const attachmentId = 'attachment-1' as BorrowedTerminalAttachmentInfo['attachmentId'];
+    const identity = { terminalId: 't1', sessionName: 'adopted-t1-123-456', socketPath: '/tmp/test-core.sock' };
+    const terminal = { mode: 'herdr_core', herdrCore: identity } as const;
+    const attachmentInfo: BorrowedTerminalAttachmentInfo = {
+      version: 3, lifecycle: 'borrowed', sessionId: 'session-1', attachmentId, terminal, updatedAt: 1,
+      handle: { kind: 'herdr_core', ...identity, paneId: identity.terminalId, attachmentId,
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
+      nativeClientProcess: { pid: 4322, processInstanceFingerprint: 'native-fingerprint' },
+    };
+    vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('no such process'), { code: 'ESRCH' }); });
+    await expect(proveStrandedBorrowedRunnerExit({
+      credentials, currentMachineId: 'machine-current', sessionId: 'session-1', attachmentInfo,
+      fetchSession: async () => createRawSession(createMetadata({ hostPid: 4321, terminal: {
+        ...terminal,
+        ...(projection ? { controlServiceabilityV1: { v: 1, attachmentId: projection, state: 'servable', observedAt: 100 } } : {}),
+      } })),
+    })).resolves.toBe(projection !== 'replacement');
+  });
 
   it.each([
     ['ESRCH', { status: 'stopped' }],
