@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -560,9 +560,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
         if (readOnlyAction) await assertReadCurrent();
         return result;
       } catch (error) {
-        // This Account owner supplies a typed refusal; publish its cause before
-        // the generic Action boundary classifies ordinary transport exceptions.
-        if (error instanceof AccountEncryptionCurrentnessUnavailableError) {
+        // The Action boundary already carries the Account owner's typed refusals.
+        // Supply a cause here for currentness failures without an Action result.
+        if (error instanceof AccountEncryptionCurrentnessUnavailableError && !parseActionExecuteFailure(error)) {
           throw createActionExecuteFailureError({ ok: false, errorCode: 'action_failed',
             error: 'Account encryption currentness is unavailable',
             failureCause: projectActionFailureCauseV1(error, undefined, { allowUnknownErrorCode: true }) });
