@@ -11,7 +11,7 @@ import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, Deploy
 import {
     createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -207,6 +207,57 @@ it.each(['deploy', 'rollback'] as const)('preserves the broker refusal for a leg
     });
     expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
     expect(homes.requestsFor(path)).toHaveLength(1);
+});
+
+it('deploys an enrolled Environment grant from the web Environment target without an installed signer', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    account?.dispose();
+    serverId = await homes.addHome({
+        name: 'Web Broker Home',
+        serverUrl: 'https://web-broker-grant.test',
+        serverIdentityId: 'srv_web_broker_grant',
+        accountId: 'owner',
+        currentAccount: true,
+        active: false,
+        accountEncryptionMode: 'plain',
+    });
+    account = await captureLazyActionAccountContext(serverId);
+    const writer = requireAccount();
+    const hostedCredential = { resourceId: 'broker:grant:cee8fa9f-abc1-4ad0-9c4a-0f65a3da5ff9', resourceRevision: 7 };
+    const environment = { ...createDeploymentEnvironmentDetailV1().environment,
+        id: 'hosted-env', projectSourceId: 'linked-source', controllerMachineId: null };
+    const contribution = { pluginId: 'happier.deploy.vercel', localId: 'targets-inspect-v1' };
+    const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'hosted-link', environmentId: environment.id,
+        revision: 3, source: { kind: 'plugin', contribution }, targetKind: 'vercel', machines: [], members: [] });
+    const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+        credentialPrincipal: { kind: 'account', accountId: writer.accountId,
+            purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential } },
+        providerIdentity: { providerAccountId: 'team_bound', providerResourceId: 'prj_bound', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        repositoryAccess: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } },
+    });
+    const { readHostedDeploymentTarget } = await import('@/components/projects/deployments/deploymentPresentation');
+    const branch = 'reviewed-branch';
+    const target = readHostedDeploymentTarget({ environment, runtimeTargetLink: targetLink,
+        targetLinks: [{ targetLink, content: provider }] }, targetLink.id, { operation: 'vercel.deploy', branch });
+    if (!target) throw new Error('Expected the mounted Environment’s hosted credential');
+    const environmentPath = `/v1/deployments/environments/${environment.id}`;
+    const deployPath = `${environmentPath}/deploy`;
+    homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+    const receipt = { ok: true, environmentId: environment.id, revision: 4,
+        deploymentId: 'grant-receipt', deploymentRevision: 1, state: 'queued' };
+    homes.answer(serverId, `POST ${deployPath}`, { select: payload => {
+        expect(payload).toEqual({ serverId: writer.serverIdentityId, environmentId: environment.id,
+            targetLinkId: targetLink.id, hostedCredential, branch, requestKey: 'grant-deploy' });
+        return { body: receipt };
+    } });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const result = await createDefaultActionExecutor().executeConfirmed('deployments.deploy',
+        { serverId, environmentId: environment.id, ...target, branch }, {
+            ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'grant-deploy',
+        });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: receipt });
+    expect(homes.requestsFor(deployPath)).toHaveLength(1);
 });
 
 it('signs the reviewed native deploy through the installed Action and refuses a substituted project before Home submission', async () => {

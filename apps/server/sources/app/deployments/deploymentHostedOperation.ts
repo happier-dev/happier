@@ -166,6 +166,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     if (brokerGrantEffect && (principal.target.kind !== 'hosted'
         || principal.target.hostedCredential.resourceRevision !== credential.resourceRevision
         || !claim.preparedNative?.gitBranch
+        || ('branch' in input && input.branch !== undefined && input.branch !== claim.preparedNative.gitBranch)
         || target !== readPlatformDeploymentTargetKey(PRIVATE_VERCEL_BROKER_PLUGIN_ID, 'vercel'))) {
         return deploymentFailure('deployment_conflict');
     }

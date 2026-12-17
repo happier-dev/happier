@@ -49,6 +49,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { preparePrivateBrokerDeploymentEffect, preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
+import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerEnrollmentPackageV1,
@@ -239,7 +240,9 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
                 : DeploymentActionInputSchemasV1[actionId], input: transportInput });
         let body = actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
             ? DeploymentCancelTransitionInputV1Schema.parse({ ...transportInput, kind: 'cancel' }) : bound.body;
-        if (hostedIntent && hostedCredential && isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
+        const grantDeploy = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && hostedCredential
+            && isDeploymentBrokerGrantResourceIdV1(hostedCredential.resourceId);
+        if (hostedIntent && hostedCredential && !grantDeploy && isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
             const review = 'brokerReview' in hostedIntent ? hostedIntent.brokerReview : undefined;
             if (!review || Platform.OS === 'web' || context.surface !== 'ui' || context.authority !== 'present_user'
                 || context.actionCaller?.kind !== 'host' || account.credentialAuthorityKind !== 'account'

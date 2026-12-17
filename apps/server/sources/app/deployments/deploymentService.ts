@@ -294,7 +294,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const brokerEffect = 'brokerEffect' in input ? input.brokerEffect : undefined;
     const grantDeploy = hosted && hostedCredential !== undefined && isDeploymentBrokerGrantResourceIdV1(hostedCredential.resourceId);
     if (grantDeploy && (operation !== 'deploy' || brokerEffect || 'contentArtifactId' in input
-        || ('branch' in input && input.branch !== undefined) || ('commitSha' in input && input.commitSha !== undefined))) {
+        || ('commitSha' in input && input.commitSha !== undefined))) {
         return deploymentFailure('deployment_conflict');
     }
     if (hosted) {

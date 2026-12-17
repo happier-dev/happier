@@ -1,3 +1,4 @@
+import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
@@ -565,7 +566,9 @@ export function privateDeploymentReview(scope: Readonly<{ projectSourceId?: stri
   expectedTargetLinkRevision?: number; hostedCredential: Readonly<{ resourceId: string }>;
   provider?: Partial<Pick<DeploymentTargetLinkProviderContentV1, 'providerIdentity' | 'providerEnvironment' | 'repositoryAccess'>> | null }>,
   operation?: PrivateDeploymentReview) {
-  if (!operation || !scope.projectSourceId || !isPrivateBrokerCredentialResourceId(scope.hostedCredential.resourceId)) return {};
+  const { resourceId } = scope.hostedCredential;
+  if (!operation || !scope.projectSourceId || !isPrivateBrokerCredentialResourceId(resourceId)
+    || isDeploymentBrokerGrantResourceIdV1(resourceId)) return {};
   const review = PrivateBrokerDeploymentEffectReviewV1Schema.safeParse({
     target: { projectSourceId: scope.projectSourceId, providerAccountId: scope.provider?.providerIdentity?.providerAccountId,
       providerProjectId: scope.provider?.providerIdentity?.providerResourceId, providerEnvironment: scope.provider?.providerEnvironment,

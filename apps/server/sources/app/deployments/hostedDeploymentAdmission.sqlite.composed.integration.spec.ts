@@ -1252,6 +1252,14 @@ describe('hosted deployment admission', () => {
                     const url = `${path}/deploy`;
                     const refused = await post(url, intent, other);
                     expect([403, 404], refused.body).toContain(refused.statusCode);
+                    const providerCalls = provider.mock.calls.length;
+                    for (const change of [{ branch: 'another-branch' }, { commitSha: 'a'.repeat(40) },
+                        { hostedCredential: { ...hostedCredential, resourceRevision: 2 } }]) {
+                        const conflict = await post(url, { ...intent, ...change });
+                        expect(conflict.statusCode, conflict.body).toBe(409);
+                        expect(conflict.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+                    }
+                    expect(provider.mock.calls).toHaveLength(providerCalls);
                     expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(0);
                     const deploy = async (send: () => ReturnType<typeof post>) => {
                         const admitted = await send();
@@ -1319,7 +1327,8 @@ describe('hosted deployment admission', () => {
                         expect(provider.mock.calls).toHaveLength(reads);
                     }
                     if (mode === 'e2ee') {
-                        await deploy(() => post(url, intent));
+                        // The installed draft carries the selected branch on its first Deploy request.
+                        await deploy(() => post(url, { ...intent, branch: selectedBranch }));
                         if (!admittedBrokerEffect) throw new Error('Home did not relay an admitted effect');
                         const requests = JSON.parse(admittedBrokerEffect);
                         const before = provider.mock.calls.filter(([, init]) => init?.method === 'POST').length;
