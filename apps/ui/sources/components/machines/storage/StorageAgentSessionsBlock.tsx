@@ -3,9 +3,7 @@ import * as React from 'react';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
-import { useMachineKeptReviewDate, useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryTotals } from '@/sync/domains/machines/storage/useMachineLocalHistory';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryTotals } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { t } from '@/text';
 
 import { showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
@@ -22,19 +20,19 @@ export function StorageKeptReviewDate({ dueAt }: Readonly<{ dueAt: number | null
     );
 }
 
-export function StorageAgentSessionsBlock(props: Readonly<{
-    machineId: string;
-    serverId: string;
-    revision: number;
+export type MachineStorageHistory = Readonly<{
+    target: ReturnType<typeof useMachineLocalHistory>;
+    totals: ReturnType<typeof useLocalHistoryTotals>;
+    due: ReturnType<typeof useLocalHistoryDue>;
+}>;
+
+export function StorageAgentSessionsBlock({ history, onOpen }: Readonly<{
+    history: MachineStorageHistory;
     onOpen: () => void;
 }>) {
-    const managesLocalHistory = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
-    const target = useMachineLocalHistory({ ...props, enabled: managesLocalHistory });
-    const state = useLocalHistoryTotals(target, props.revision);
-    const due = useLocalHistoryDue(target, useMachineKeptReviewDate(props));
-    const sources = state.value?.sources;
+    const { target, totals, due } = history;
+    const sources = totals.value?.sources;
     const dueRows = due.value?.rows;
-    if (!managesLocalHistory) return null;
     return (
         <ItemGroup title={t('machineStorage.localHistory.title')}>
             {sources?.map(row => (
@@ -43,11 +41,11 @@ export function StorageAgentSessionsBlock(props: Readonly<{
             ))}
             {dueRows?.length ? (
                 <Item title={t('machineStorage.localHistory.dueCount', { count: dueRows.length })}
-                    onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, onChanged: () => { state.retry(); due.retry(); } })} />
+                    onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, onChanged: () => { totals.retry(); due.retry(); } })} />
             ) : null}
             <Item testID="machine-storage-agent-sessions-entry"
                 title={t('machineStorage.localHistory.openTable')}
-                subtitle={t('machineStorage.localHistory.entryDescription')} onPress={props.onOpen} />
+                subtitle={t('machineStorage.localHistory.entryDescription')} onPress={onOpen} />
         </ItemGroup>
     );
 }

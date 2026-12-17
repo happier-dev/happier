@@ -18,32 +18,35 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
-import { useMachineKeptReviewDate, useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryPage, useLocalHistoryTotals, type LocalHistoryQuery } from '@/sync/domains/machines/storage/useMachineLocalHistory';
+import type { MachineStorageSummaryHookResult } from '@/sync/domains/machines/storage/useMachineStorageSummary';
+import { useLocalHistoryPage, type LocalHistoryQuery } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { t } from '@/text';
 
 import { AgentRetentionRow } from './AgentRetentionRow';
-import { StorageKeptReviewDate } from './StorageAgentSessionsBlock';
+import { StorageKeptReviewDate, type MachineStorageHistory } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
 import { formatLocalHistoryCount, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StoragePageHead } from './StoragePageHead';
 import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure, formatStorageSize } from './storageViewModel';
 
-type Target = Readonly<{ machineId: string; serverId: string; machineName: string }>;
 const SORTS = ['newest', 'oldest', 'largest', 'leaving'] as const satisfies readonly NonNullable<LocalHistoryQuery['sort']>[];
 const NO_ROWS: readonly LocalHistorySessionRowV1[] = [];
 const NO_SOURCES: readonly LocalHistorySourceStatus[] = [];
 
-export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () => void }>) {
-    const storage = useMachineStorageSummary(props);
-    const target = useMachineLocalHistory({ ...props, enabled: storage.agentSessionsAvailable === true });
+export function StorageAgentSessionsPage(props: Readonly<{
+    serverId: string;
+    machineName: string;
+    storage: MachineStorageSummaryHookResult;
+    history: MachineStorageHistory;
+    dueAt: number | null;
+    onBack: () => void;
+}>) {
+    const { storage, dueAt } = props;
+    const { target, totals, due } = props.history;
     const unsupported = storage.agentSessionsAvailable === false;
     const layout = useMachineTabCompactLayout();
     const revision = storage.itemsRevision;
-    const totals = useLocalHistoryTotals(target, revision);
-    const dueAt = useMachineKeptReviewDate(props);
-    const due = useLocalHistoryDue(target, dueAt);
     const dueRows = due.value?.rows;
     const [searchDraft, setSearchDraft] = React.useState('');
     const [projectDraft, setProjectDraft] = React.useState('');

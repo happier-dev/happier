@@ -32,7 +32,7 @@ import { useMachineStorageItems } from '@/sync/domains/machines/storage/useMachi
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { useAgentSessionsStorageDemand } from '@/sync/domains/machines/storage/useMachineStorage';
-import { useMachineKeptReviewDate } from '@/sync/domains/machines/storage/useMachineLocalHistory';
+import { useLocalHistoryDue, useLocalHistoryTotals, useMachineKeptReviewDate, useMachineLocalHistory } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -128,7 +128,6 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
   const agentSessions = params.page === 'agentSessions' || (params.page === 'category' && params.categoryId === 'agentSessions');
   const localHistoryShown = agentSessions || (!params.page && !params.prepare && params.view !== 'disk');
   useAgentSessionsStorageDemand({ machineId: props.machineId, serverId: props.serverId, enabled: managesLocalHistory && localHistoryShown });
-  if (agentSessions && managesLocalHistory) return <StorageAgentSessionsPage {...page} />;
   if (!agentSessions && params.page === 'category' && params.categoryId)
     return <StorageCategoryPage {...page} categoryId={params.categoryId} />;
   if (params.page === 'worktrees') return <StorageWorktreesPage {...page} />;
@@ -143,6 +142,9 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
       machineName={props.machineName}
       params={params}
       setParams={setParams}
+      managesLocalHistory={managesLocalHistory}
+      agentSessions={agentSessions && managesLocalHistory}
+      onBack={back}
       onOpenCategory={openCategory}
       onOpenAdminAccess={page.onOpenAdminAccess}
       barAccessoryShown={props.barAccessoryShown === true}
@@ -286,6 +288,9 @@ function StorageMainView(
     machineName: string;
     params: StorageParams;
     setParams: (next: MachinePageTabParams) => void;
+    managesLocalHistory: boolean;
+    agentSessions: boolean;
+    onBack: () => void;
     onOpenCategory: (categoryId: HappierStorageCategoryIdV1) => void;
     onOpenAdminAccess: (() => void) | undefined;
     barAccessoryShown: boolean;
@@ -310,6 +315,24 @@ function StorageMainView(
   const layout = useMachineTabCompactLayout();
   const { retry } = storage;
   const keptReviewDate = useMachineKeptReviewDate(props);
+  const disk = props.params.view === 'disk' && view.kind === 'ready' && !view.recipient;
+  const lowDisk = view.kind === 'ready' && !view.policyUnavailable && props.params.prepare === 'lowDisk'
+    ? view.summary.volumes.find(volume => volume.volume.volumeId === props.params.volumeId) ?? null
+    : null;
+  const overviewHasHistory = props.managesLocalHistory && view.kind === 'ready' && !view.recipient
+    && !disk && !lowDisk && view.summary.agentSessionsAvailable === true;
+  const target = useMachineLocalHistory({
+    machineId: props.machineId,
+    serverId: props.serverId,
+    enabled: props.agentSessions ? storage.agentSessionsAvailable === true : overviewHasHistory,
+  });
+  const totals = useLocalHistoryTotals(target, storage.itemsRevision);
+  const due = useLocalHistoryDue(target, keptReviewDate);
+  const history = { target, totals, due };
+
+  if (props.agentSessions) return <StorageAgentSessionsPage serverId={props.serverId}
+    machineName={props.machineName} storage={storage} history={history} dueAt={keptReviewDate}
+    onBack={props.onBack} />;
 
   // The page header says it is offline; with nothing read yet, the tab says what that means here (one notice per tab).
   if (view.kind === 'offline_empty') {
@@ -360,8 +383,6 @@ function StorageMainView(
       </ItemGroup>
     );
   }
-  const disk =
-    props.params.view === 'disk' && view.kind === 'ready' && !view.recipient;
   return (
     <View testID="machine-storage" onLayout={layout.onLayout}>
       {!props.barAccessoryShown ? (
@@ -413,11 +434,9 @@ function StorageMainView(
           onRetry={retry}
           onSizeAgain={storage.sizeAgain}
           compact={layout.compact}
-          lowDiskVolumeId={
-            props.params.prepare === 'lowDisk'
-              ? (props.params.volumeId ?? null)
-              : null
-          }
+          lowDisk={lowDisk}
+          agentSessions={overviewHasHistory ? <StorageAgentSessionsBlock history={history}
+            onOpen={() => props.onOpenCategory('agentSessions')} /> : null}
           onOpenCategory={props.onOpenCategory}
           setParams={props.setParams}
         />
@@ -441,16 +460,13 @@ function StorageHappierView(
     onRetry: () => void;
     onSizeAgain: () => Promise<unknown>;
     compact: boolean;
-    lowDiskVolumeId: string | null;
+    lowDisk: StorageSummary['volumes'][number] | null;
+    agentSessions: React.ReactNode;
     onOpenCategory: (categoryId: HappierStorageCategoryIdV1) => void;
     setParams: (next: MachinePageTabParams) => void;
   }>,
 ) {
-  const lowDisk = props.lowDiskVolumeId && !props.policyUnavailable
-    ? (props.summary.volumes.find(
-        (volume) => volume.volume.volumeId === props.lowDiskVolumeId,
-      ) ?? null)
-    : null;
+  const { lowDisk } = props;
   const custodian = !props.recipient;
   const sentence = describeStorageSentence(props.summary, props);
   const nothingToClear = sentence.tidy;
@@ -505,11 +521,7 @@ function StorageHappierView(
             cleanupHidden={props.policyUnavailable}
             onOpenCategory={props.onOpenCategory}
           />
-          {!lowDisk && props.summary.agentSessionsAvailable ? (
-            <StorageAgentSessionsBlock serverId={props.serverId} machineId={props.machineId}
-              revision={props.summary.itemsRevision ?? props.summary.revision}
-              onOpen={() => props.onOpenCategory('agentSessions')} />
-          ) : null}
+          {props.agentSessions}
           {props.summary.docker && !props.policyUnavailable ? (
             <StorageDockerCleanup
               serverId={props.serverId}

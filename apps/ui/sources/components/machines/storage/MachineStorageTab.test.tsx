@@ -254,8 +254,12 @@ describe('MachineStorageTab', () => {
         }, true);
         const historyWatches = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH
             && rpc.payload?.agentSessions === true);
+        const totalsReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.status
+            && rpc.payload?.includeTotals === true);
         await vi.waitFor(() => expect(screen.findByTestId('machine-storage-agent-sessions-entry')).not.toBeNull());
         await vi.waitFor(() => expect(historyWatches()).toHaveLength(1));
+        await vi.waitFor(() => expect(totalsReads()).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex'));
         expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list)).toBe(false);
         await screen.pressByTestIdAsync('machine-storage-agent-sessions-entry');
         expect(screen.findByTestId('machine-storage-agent-sessions')).not.toBeNull();
@@ -269,6 +273,10 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Follow-up changes'));
         expect(screen.getTextContent()).not.toContain('Bring session logs home');
         expect(historyWatches()).toHaveLength(1);
+        expect.soft(totalsReads(), 'opening detail reuses the loaded totals').toHaveLength(1);
+        await screen.pressByTestIdAsync('machine-storage-page-back');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex'));
+        expect(totalsReads(), 'returning to overview reuses the same totals').toHaveLength(1);
     });
 
     it.each([
