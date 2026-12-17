@@ -191,7 +191,7 @@ describe('one in-flow confirmation for the requested operation', () => {
     expect(prepared).toMatchObject({ kind: 'ready', operation: { actionId, safety: 'danger' } });
   });
 
-  it('prepares an unconfirmed review without creating custody, and running it still requires the ordinary Ask', async () => {
+  it('prepares an unconfirmed automation review without creating custody, and running it still requires the ordinary Ask', async () => {
     const actionId = 'notifications.webhooks.remove';
     const input = { channelId: 'spoken-webhook-removal' };
     let removed = 0;
@@ -204,8 +204,8 @@ describe('one in-flow confirmation for the requested operation', () => {
       observeActionExecution: async event => { observed.push(event); },
     });
     const prepared = await executor.prepare(actionId, input,
-      { ...context, externalActionTarget: undefined }, { reviewOnly: true });
-    expect(prepared).toMatchObject({ kind: 'ready', operation: { actionId,
+      { ...context, surface: 'agent', authority: 'account_automation', externalActionTarget: undefined }, { reviewOnly: true });
+    expect(prepared, JSON.stringify(prepared)).toMatchObject({ kind: 'ready', operation: { actionId,
       inputDigest: computeActionInputApprovalDigestV1(actionId, input), summary: expect.any(String) } });
     expect(approvals).toBe(0);
     expect(removed).toBe(0);
@@ -364,7 +364,8 @@ describe('one in-flow confirmation for the requested operation', () => {
     expect(applied).toBe(1);
     expect(childReads).toBe(1);
     // Reusing confirmation is not a second user intent, even for the same Action/input.
-    expect(await executor.execute(actionId, input, confirmed)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+    expect(await executor.execute(actionId, input, confirmed)).toMatchObject({ ok: false,
+      errorCode: surface === 'ui' ? 'action_interactive_review_required' : 'approvals_not_supported' });
     expect(applied).toBe(1);
   });
 
@@ -383,7 +384,8 @@ describe('one in-flow confirmation for the requested operation', () => {
         : variant === 'changed-target' ? { ...confirmed, externalActionTarget: { kind: 'machine' as const, machineId: 'other' } }
         : confirmed;
       const operand = variant === 'changed-input' ? { ...input, machineId: 'other' } : input;
-      expect(await executor.execute(actionId, operand, changedContext)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+      expect(await executor.execute(actionId, operand, changedContext)).toMatchObject({ ok: false,
+        errorCode: variant === 'agent' || variant === 'mcp' ? 'approvals_not_supported' : 'action_interactive_review_required' });
       expect(applied).toBe(0);
     },
   );
