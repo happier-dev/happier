@@ -38,7 +38,7 @@ function fixture() {
   return {
     executor, store,
     approval: () => readApproval('approval-0')!,
-    propose: () => executor.execute('prompt_doc.update', { artifactId: 'doc', title: 'Instructions', markdown: 'Accepted' },
+    propose: (markdown = 'Accepted') => executor.execute('prompt_doc.update', { artifactId: 'doc', title: 'Instructions', markdown },
       { ...agent, actionRequestId: `proposal-${approvals.size}` }),
     decide: (decision: 'approve' | 'reject', surface: 'ui' | 'voice' = 'ui') => executor.execute('approval.request.decide', { artifactId: 'approval-0', decision }, { ...person, surface }),
     facts: async (historical = false) => {
@@ -94,6 +94,17 @@ describe('Instructions accepted provenance and Agent write result', () => {
     expect(await f.facts()).toMatchObject({ provenance: {}, agentWriteResult: { status: 'denied' } });
     expect(readPromptDocUpdateApproval(f.approval())).toBeNull();
     expect(await readPromptDocInLibrary({ store: f.store, artifactId: 'doc' })).toMatchObject({ markdown: 'Previous' });
+  });
+
+  it.each(['', ' \n '])('reviews and applies the exact blank Agent proposal (%j) through private Instructions review', async markdown => {
+    const f = fixture();
+    await f.propose(markdown);
+    expect(await readPromptDocInLibrary({ store: f.store, artifactId: 'doc' })).toMatchObject({ markdown: 'Previous' });
+    expect(readPromptDocUpdateApproval(f.approval())).toMatchObject({ markdown, outcome: { status: 'pending' } });
+
+    expect((await f.decide('approve')).ok).toBe(true);
+    expect(await readPromptDocInLibrary({ store: f.store, artifactId: 'doc' })).toMatchObject({ markdown });
+    expect(f.approval().actionArgs).toEqual({ artifactId: 'doc' });
   });
 
   it('names the actual Agent and approving person only on the accepted revision, never on a later independent edit', async () => {
