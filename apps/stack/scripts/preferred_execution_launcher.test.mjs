@@ -5103,7 +5103,7 @@ exec /usr/bin/sed "$@"
 test('dead-controller dispatches do not affect placement and settle after remote absence is confirmed', async t => {
   // Keep CPU scores outside the owner's existing randomized peer band.
   const fixture = await memoryRoutingFixture(t, { availableKiB: 25 * 1024 * 1024, roomyLoad: 1.6 });
-  const retired = spawnSync('/bin/true');
+  const retired = spawnSync('/usr/bin/true');
   assert.equal(retired.status, 0);
   const executionId = 'native-retired-controller-1-0';
   const cache = join(fixture.stackDir, 'dev-target-command-load-native');
@@ -9872,7 +9872,7 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
       const leaked = async () => (await readdir(cache))
         .filter(name => /^(?:remote-custody|authoritative-ssh|admission-error)\.tmp\./.test(name));
       assert.ok((await leaked()).length > 0, 'the killed controller left its temporaries');
-      const next = spawnSync('/bin/sh', [launcher, '--', '/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
+      const next = spawnSync('/bin/sh', [launcher, '--', '/usr/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
       assert.equal(next.status, 0, next.stderr);
       assert.deepEqual(await leaked(), [], 'a later dispatch reclaims a killed controller\'s temporaries');
     }
@@ -9883,10 +9883,10 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
       const reservations = (await readdir(cache)).filter(name => name.startsWith('linux.active.'));
       assert.equal(reservations.length, 1, 'failed cancellation must retain the dispatch reservation');
       const retained = join(cache, reservations[0]);
-      const failedReap = spawnSync('/bin/sh', [launcher, '--', '/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
+      const failedReap = spawnSync('/bin/sh', [launcher, '--', '/usr/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
       await access(retained).catch(() => assert.fail(`failed orphan cancellation lost custody: ${failedReap.stderr}`));
       await unlink(cancelFailure);
-      const reaped = spawnSync('/bin/sh', [launcher, '--', '/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
+      const reaped = spawnSync('/bin/sh', [launcher, '--', '/usr/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
       assert.equal(reaped.status, 0, reaped.stderr);
       assert.match(reaped.stderr, /reaping remote execution/);
       assert.equal(await access(retained).then(() => true, () => false), false,
