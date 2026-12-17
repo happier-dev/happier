@@ -491,6 +491,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         token: params.token,
         sessionId: transport.sessionId,
         ...executionRunAuthorityCeiling(opts),
+        ...admittedRunReader(opts),
         request,
         skipLiveRpc: transport.rawSession.active === false,
         ...(opts?.signal ? { signal: opts.signal } : {}),

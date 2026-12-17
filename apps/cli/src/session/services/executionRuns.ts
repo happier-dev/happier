@@ -13,6 +13,7 @@ import { configuration } from '@/configuration';
 import { listExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
+import type { RetainedExecutionRunRecord } from '@/agent/runtime/bridges/executionRun/retainedState';
 import type {
     SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -202,19 +203,31 @@ function toExecutionRunPublicState(marker: ExecutionRunMarkerRecord): ExecutionR
     return parsed.success ? parsed.data : null;
 }
 
-async function listMarkerBackedExecutionRuns(params: Readonly<{ sessionId: string }>): Promise<ExecutionRunPublicState[]> {
+async function listMarkerBackedExecutionRuns(params: Readonly<{ sessionId: string; requesterAccountId?: string }>): Promise<ExecutionRunPublicState[]> {
     const markers = await listExecutionRunMarkers();
     const runs = markers
-        .filter((marker) => marker.happySessionId === params.sessionId)
+        .filter((marker) => marker.happySessionId === params.sessionId && isMarkerInRequesterScope(marker, params.requesterAccountId))
         .map((marker) => toExecutionRunPublicState(marker as ExecutionRunMarkerRecord))
         .filter((run): run is ExecutionRunPublicState => run !== null);
     runs.sort((left, right) => left.startedAtMs - right.startedAtMs);
     return runs;
 }
 
-async function listRetainedExecutionRuns(sessionId: string): Promise<readonly ExecutionRunPublicState[]> {
+/** A signed requester sees only its own retained Runs; unsigned local callers keep the Session scope. */
+function isRetainedRunInRequesterScope(record: RetainedExecutionRunRecord, requesterAccountId: string | undefined): boolean {
+    return requesterAccountId === undefined
+        || isExecutionRunInRequesterAccountScope(record, requesterAccountId, record.state.personStarterAccountId);
+}
+
+/** Run markers carry the same attribution; an unattributed marker belongs to no signed requester. */
+function isMarkerInRequesterScope(marker: Parameters<typeof isExecutionRunInRequesterAccountScope>[0], requesterAccountId: string | undefined): boolean {
+    return requesterAccountId === undefined || isExecutionRunInRequesterAccountScope(marker, requesterAccountId);
+}
+
+async function listRetainedExecutionRuns(sessionId: string, requesterAccountId?: string): Promise<readonly ExecutionRunPublicState[]> {
     return (await reconcileRetainedExecutionRunRecords({ nowMs: Date.now() }))
-        .filter((record) => record.state.sessionId === sessionId && record.state.status !== 'running')
+        .filter((record) => record.state.sessionId === sessionId && record.state.status !== 'running'
+            && isRetainedRunInRequesterScope(record, requesterAccountId))
         .map((record) => projectExecutionRunPublicState(record.state));
 }
 
@@ -224,9 +237,7 @@ async function getRetainedExecutionRun(
     const record = await reconcileRetainedExecutionRunRecord(params.runId, { nowMs: Date.now() });
     if (record === 'unavailable') return { ok: false, code: 'execution_run_target_unavailable' };
     if (!record || record.state.sessionId !== params.sessionId) return executionRunNotFound();
-    if (params.requesterAccountId !== undefined && !isExecutionRunInRequesterAccountScope(
-        record, params.requesterAccountId, record.state.personStarterAccountId,
-    )) return executionRunNotFound();
+    if (!isRetainedRunInRequesterScope(record, params.requesterAccountId)) return executionRunNotFound();
     if (record.state.status === 'running') return { ok: false, code: 'execution_run_target_unavailable' };
     return { ok: true, data: { run: projectExecutionRunPublicState(record.state) } };
 }
@@ -247,7 +258,7 @@ export async function readRetainedAttachedExecutionRun(params: Readonly<{
 async function getMarkerBackedExecutionRun(params: Readonly<{ sessionId: string; runId: string; requesterAccountId?: string }>): Promise<ExecutionRunPublicState | null> {
     const marker = await readExecutionRunMarker(params.runId);
     if (!marker || marker.happySessionId !== params.sessionId) return null;
-    if (params.requesterAccountId !== undefined && !isExecutionRunInRequesterAccountScope(marker, params.requesterAccountId)) return null;
+    if (!isMarkerInRequesterScope(marker, params.requesterAccountId)) return null;
     return toExecutionRunPublicState(marker as ExecutionRunMarkerRecord);
 }
 
@@ -326,9 +337,9 @@ async function buildExecutionRunListFallbackRuns(
     params: ExecutionRunRpcContext & Readonly<{ request: ExecutionRunListRequest }>,
 ): Promise<Readonly<{ runs: readonly ExecutionRunPublicState[] }>> {
     const [markerOutcome, transcriptOutcome, retainedOutcome] = await Promise.allSettled([
-        listMarkerBackedExecutionRuns({ sessionId: params.sessionId }),
+        listMarkerBackedExecutionRuns(params),
         tryListTranscriptBackedExecutionRuns(params),
-        listRetainedExecutionRuns(params.sessionId),
+        listRetainedExecutionRuns(params.sessionId, params.requesterAccountId),
     ]);
     if (markerOutcome.status === 'rejected') throw markerOutcome.reason;
     if (retainedOutcome.status === 'rejected') throw retainedOutcome.reason;
