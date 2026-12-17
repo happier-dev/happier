@@ -186,6 +186,8 @@ export type PluginSettingsScreenState = Readonly<{
     clearDiscoverSearch: () => void;
     canRefreshDiscover: boolean;
     canRunDiscoverActions: boolean;
+    /** Install on Machines picks its Machines in its own sheet: it needs a current catalog, not one chosen Machine. */
+    canChooseDiscoverInstallMachines: boolean;
     discoverInstallDisabledReason: string | null;
     canRefreshInstalledPlugins: boolean;
     daemonOperationsAvailable: boolean;
@@ -284,7 +286,7 @@ export type PluginGitSourcePreviewResult =
 
 type PluginListingActionExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
 export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEntries' | 'loadingDiscover' | 'unresolvedListing'
-    | 'refreshDiscover' | 'canRunDiscoverActions'> & Readonly<{
+    | 'refreshDiscover' | 'canRunDiscoverActions' | 'canChooseDiscoverInstallMachines'> & Readonly<{
     runCatalogAction: (request: PluginMarketplaceActionRequest, execution: PluginListingActionExecution) => Promise<PluginRoutineOperationSettlement | null>;
     runCatalogInstallOnMachines: (listing: Parameters<PluginSettingsScreenState['runCatalogInstallOnMachines']>[0],
         targets: Parameters<PluginSettingsScreenState['runCatalogInstallOnMachines']>[1], getSignal: () => AbortSignal) => Promise<void>;
@@ -1131,11 +1133,13 @@ export function usePluginSettingsScreenState(params: Readonly<{
         listingPane: catalog.paneListing ? {
             ...catalog.paneListing,
             canRunDiscoverActions: daemonTransportOnline && catalog.paneListing.current,
+            canChooseDiscoverInstallMachines: catalog.paneListing.current,
             runCatalogAction: runPaneCatalogAction,
             runCatalogInstallOnMachines: runPaneInstallOnMachines,
         } : null,
         catalogAccountLifetime: catalog.execution.binding,
         canRunDiscoverActions,
+        canChooseDiscoverInstallMachines: catalog.current,
         discoverInstallDisabledReason,
         canRefreshInstalledPlugins,
         daemonOperationsAvailable,

@@ -169,6 +169,8 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
         <ListingInstall
             entry={entry}
             disabled={!state.canRunDiscoverActions || state.loadingDiscover || state.isPluginActionInFlight(entry.id)}
+            installOnMachinesDisabled={!state.canChooseDiscoverInstallMachines || state.loadingDiscover
+                || state.isPluginActionInFlight(entry.id)}
             pending={state.isPluginActionInFlight(entry.id, entry.sourceId)}
             targetMachine={state.administrationTargetLabel?.machine ?? null}
             outcome={installOutcome ? { message: installOutcome.detail ?? installOutcome.message } : null}
@@ -389,6 +391,8 @@ function InstalledPluginListingSetup({ pluginId, title, host, project, state, on
 function ListingInstall(props: Readonly<{
     entry: PluginMarketplaceCatalogEntry;
     disabled: boolean;
+    /** Install on Machines chooses its Machines in its sheet, so it does not wait for one chosen Machine. */
+    installOnMachinesDisabled: boolean;
     /** The press is in flight: the button says what is happening, not only that it is unavailable. */
     pending: boolean;
     targetMachine: string | null;
@@ -434,7 +438,7 @@ function ListingInstall(props: Readonly<{
             <View style={styles.installRow}>
                 {props.onInstallOnMachines ? (
                     <TextLinkButton testID="settings.plugins.listing.installOnMachines" size="meta"
-                        label={t('settingsPlugins.installOnMachines')} disabled={props.disabled} onPress={props.onInstallOnMachines} />
+                        label={t('settingsPlugins.installOnMachines')} disabled={props.installOnMachinesDisabled} onPress={props.onInstallOnMachines} />
                 ) : <View />}
                 <RoundButton size="normal" titleNumberOfLines="complete"
                     testID="settings.plugins.listing.install"

@@ -13,6 +13,7 @@ import type { CapabilitiesInvokeRequest } from '@/sync/api/capabilities/capabili
 import type { IModal } from '@/modal';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
@@ -747,6 +748,21 @@ describe('Plugin install/update originating approval state', () => {
         expect(owner.artifacts.list()).toHaveLength(0);
         expect(owner.nativeInstallCommitCount()).toBe(1);
         expect(owner.actionRequests.filter(request => request.actionId === 'plugins.install')).toHaveLength(2);
+    });
+
+    it('opens the Machine chooser from the listing while two Machines are online and none is chosen', async () => {
+        // Install on Machines picks its Machines in its own sheet, so it must not wait for one chosen Machine.
+        const owner = await renderRemovalOwner('disable', [], { catalog: true, deferredInstall: true, noTarget: true });
+        const screen = await renderMountedPluginListing(owner.catalog.source.id);
+        // Both listing installs render once the catalog entry is read and both Machines are online, whatever their state.
+        await waitForControl(screen, 'settings.plugins.listing.install');
+        await waitForControl(screen, 'settings.plugins.listing.installOnMachines');
+        await flushHookEffects();
+        expect(screen.findByTestId('settings.plugins.listing.installOnMachines')?.props.disabled).not.toBe(true);
+        await act(async () => { screen.pressByTestId('settings.plugins.listing.installOnMachines'); });
+        await waitForControl(screen, 'settings.plugins.installOnMachines.target.controller-1');
+        await waitForControl(screen, 'settings.plugins.installOnMachines.target.controller-2');
+        expect(owner.actionRequests.filter(request => request.actionId === 'plugins.install')).toHaveLength(0);
     });
 
     it('reads a row whose Home this device cannot name to one sign-in as unavailable, with nothing to confirm', async () => {
