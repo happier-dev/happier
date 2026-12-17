@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   approvalArtifactBodyMatchesHeaderV1,
   buildApprovalRequestArtifactHeaderV1,
@@ -919,6 +919,18 @@ function approvalStatus(screen: Awaited<ReturnType<typeof renderScreen>>) {
   const header = screen.tree.root.findAll(node => node.props?.testID === 'approvals.header' && node.props?.title !== undefined)[0];
   const fact = (header?.props.meta as readonly { key: string; text: string }[] | undefined)?.find(item => item.key === 'status');
   return fact?.text ?? approvalItem(screen, 'approvals.status')?.props.detail;
+}
+
+async function observeApprovalFailureAlerts() {
+  const { Modal: fixture } = await import('@/modal');
+  const { Modal: actual } = await vi.importActual<typeof import('@/modal')>('@/modal');
+  const alert = vi.mocked(fixture.alert);
+  // The approval presenter may already be loaded through the transport graph.
+  if (actual !== fixture) {
+    const bridge = vi.spyOn(actual, 'alert').mockImplementation((...args) => alert(...args));
+    onTestFinished(() => { bridge.mockRestore(); });
+  }
+  return alert;
 }
 
 function decisionButton(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
@@ -1905,37 +1917,39 @@ describe('ApprovalDetailScreen', () => {
         'unconfirmed execution receipt': { ok: true, result: { status: 'failed', execution: { ...failure, executedAtMs: 3 } } },
         'stale refusal': { ...failure, errorCode: 'approval_stale', error: 'approval_stale' },
       }[failureKind];
-      const { Modal } = await import('@/modal');
+      const alert = await observeApprovalFailureAlerts();
       const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
       const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifact.id} />);
 
       expect(decisionButton(screen, 'approvals.approve')?.props.title).toBe('workflows.triggers.checks.allow');
       const readsBeforeAnswer = artifactReads(artifact.id).length;
       await screen.pressByTestIdAsync('approvals.approve');
-      await vi.waitFor(() => expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([
+      await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([
         expect.objectContaining({ input: expect.objectContaining({ input: expect.objectContaining({
           artifactId: artifact.id, decision: 'approve',
           triggerConsent: { automationId: selected.automationId, triggerId: selected.triggerId, decision: 'allow' },
         }) }) }),
       ]));
-      if (failureKind === 'stale refusal') {
-        await vi.waitFor(() => {
-          expect(artifactReads(artifact.id).length).toBeGreaterThan(readsBeforeAnswer);
-          expect(decisionButton(screen, 'approvals.approve')?.props.disabled).toBe(false);
-        });
-        expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.staleFailure');
-      } else {
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
-          'common.error', failureKind === 'decision refusal' ? 'workflows.triggers.checks.projectRequired' : 'workflows.contentUnavailable',
-          expect.anything(),
-        ));
-      }
+      await waitForHomeGovernance(() => {
+        if (failureKind === 'stale refusal') expect(artifactReads(artifact.id).length).toBeGreaterThan(readsBeforeAnswer);
+        expect(decisionButton(screen, 'approvals.approve')?.props.disabled).toBe(false);
+      });
+      const reason = {
+        'decision refusal': 'workflows.triggers.checks.projectRequired',
+        'unconfirmed execution receipt': 'workflows.contentUnavailable',
+        'stale refusal': 'approvals.staleFailure',
+      }[failureKind];
+      expect(alert).toHaveBeenCalledTimes(1);
+      const { t: translate } = await vi.importActual<typeof import('@/text')>('@/text');
+      expect([t('common.error'), translate('common.error')]).toContain(alert.mock.calls[0]?.[0]);
+      expect(alert.mock.calls[0]?.[1]).toBe(reason);
       expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody(artifact.id) ?? 'null')).toMatchObject({
         status: 'open', automaticChecks: { consents: [{ decision: 'pending' }] },
       });
     });
 
   it('shows a failed action inline after the person skips its shared check', async () => {
+    const alert = await observeApprovalFailureAlerts();
     const artifact = await createDaemonRoutedApprovalArtifact();
     const selected = { phase: 'before', actionIds: ['session.title.set'], mode: 'wait', onFailure: 'ask',
       automationId: 'automation-freeze', triggerId: 'trigger-freeze', triggerRevision: 1,
@@ -1958,9 +1972,8 @@ describe('ApprovalDetailScreen', () => {
     daemonReply = { ok: true, result: { status: 'failed', execution } };
 
     await screen.pressByTestIdAsync('approvals.reject');
-    await vi.waitFor(() => expect(approvalStatus(screen)).toBe('approvals.status.failed'));
-    const { Modal } = await import('@/modal');
-    expect(Modal.alert).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t('approvals.status.failed')));
+    expect(alert).not.toHaveBeenCalled();
     expect(screen.findByTestId('approvals.automatic-checks:consent')).toBeNull();
     expect(screen.findByTestId('approvals.automatic-checks:skipped:0')).not.toBeNull();
   });
@@ -2932,6 +2945,7 @@ describe('ApprovalDetailScreen', () => {
   });
 
   it.each(['approval_stale', 'action_failed'] as const)('refreshes a typed %s target refusal and only alerts non-stale failures', async (errorCode) => {
+    const alert = await observeApprovalFailureAlerts();
     currentArtifact = await createApiTargetActionApprovalArtifact();
     const request = TargetActionApprovalRequestV1Schema.parse({
       ...JSON.parse(currentArtifact.body), status: 'failed', updatedAtMs: 2,
@@ -2947,13 +2961,11 @@ describe('ApprovalDetailScreen', () => {
 
     if (errorCode === 'approval_stale') expect(approvalItem(screen, 'approvals.status')?.props.subtitle).toBe('approvals.staleFailure');
     expect(screen.findByTestId('approvals.execution-failure') === null).toBe(true);
-    expect(readRenderedText(screen)).toContain('approvals.status.failed');
-    expect(readRenderedText(screen)).not.toContain('approvals.status.approved');
+    expect(approvalStatus(screen)).toBe(t('approvals.status.failed'));
     expect(screen.findByTestId('approvals.approve')).toBeNull();
     expect(screen.findByTestId('approvals.reject')).toBeNull();
-    const { Modal } = await import('@/modal');
-    if (errorCode === 'approval_stale') expect(Modal.alert).not.toHaveBeenCalled();
-    else expect(Modal.alert).toHaveBeenCalled();
+    if (errorCode === 'approval_stale') expect(alert).not.toHaveBeenCalled();
+    else expect(alert).toHaveBeenCalledTimes(1);
     expect(clientExecutionEffects()).toHaveLength(0);
     expect(artifactWrites()).toHaveLength(0);
   });

@@ -55,6 +55,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         const result = await executeOriginalAccountMachineAction({ account, machineId,
             actionId: 'approval.request.decide', requestId: context.actionRequestId ?? randomUUID(),
             input: { artifactId: args.artifactId, decision: args.decision,
+                ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
                 serverIdentityId: route.serverIdentityId, originServerId: route.originServerId },
             ...(args.signal ? { signal: args.signal } : {}),
         });
