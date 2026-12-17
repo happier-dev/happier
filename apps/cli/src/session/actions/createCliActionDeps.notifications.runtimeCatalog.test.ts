@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createHmac } from 'node:crypto';
@@ -6,13 +6,14 @@ import {
   createActionExecutor, createWorkflowAccountRunActionOwner,
   normalizeActionsSettingsV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, validateWorkflowDefinition,
-  type ActionExecutorDeps,
+  FeaturesResponseSchema, type ActionExecutorDeps,
 } from '@happier-dev/protocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
-const boundary = vi.hoisted(() => ({ send: vi.fn(), get: vi.fn() }));
+const boundary = vi.hoisted(() => ({ send: vi.fn(), get: vi.fn(), request: vi.fn() }));
 // Expo and HTTP are genuine outward boundaries; the notification policy and
 // Action host composition stay real.
 vi.mock('expo-server-sdk', () => ({ Expo: class {
@@ -22,7 +23,7 @@ vi.mock('expo-server-sdk', () => ({ Expo: class {
 } }));
 vi.mock('axios', async (importOriginal) => {
   const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, get: boundary.get } };
+  return { ...actual, default: { ...actual.default, get: boundary.get, request: boundary.request } };
 });
 
 import { createCliActionDeps } from './createCliActionDeps';
@@ -38,7 +39,6 @@ import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogMutationV1Schema,
   NotificationChannelCatalogRecordV1Schema, NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import axios, { AxiosError } from 'axios';
-import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -58,6 +58,9 @@ import { recordPresentUserApprovalV1 } from '@happier-dev/protocol/actions/execu
 import type { ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+
+const accountToken = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+const systemFetch = globalThis.fetch;
 
 function confirmedAccountInvocation(actionId: ActionId, input: unknown, accountId = 'account', machineId = 'notification-machine', directory?: string): ActionExecutorContext {
   const requestId = crypto.randomUUID();
@@ -79,11 +82,11 @@ function hostParams(settings = accountSettingsParse({}), workflowAction?: Action
     // This suite begins with an admitted Account row, not a Settings root
     // manufacturing membership at dispatch time.
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'account-token', encryption: null }),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
       notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
   }
   return {
-    token: 'account-token', credentials: { token: 'account-token', encryption: null },
+    token: accountToken, credentials: { token: accountToken, encryption: null },
     sessionId: 'session-1', mode: 'plain' as const, ctx: null,
     actionsSettingsProvider: { getAccountSettings: () => settings,
       getActionsSettings: () => normalizeActionsSettingsV1(settings.actionsSettingsV1) },
@@ -100,6 +103,16 @@ describe('CLI Notify me host composition', () => {
     resetActiveAccountSettingsSnapshotForTests();
     vi.clearAllMocks();
     boundary.send.mockResolvedValue([{ status: 'ok', id: 'push-ticket' }]);
+    vi.stubGlobal('fetch', vi.fn((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      return path === '/v1/features'
+        ? Promise.resolve(Response.json(FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } } })))
+        : systemFetch(input, init);
+    }));
+    boundary.request.mockImplementation(async ({ url }: { url: string }) => {
+      expect(new URL(url).pathname).toBe(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1);
+      return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+    });
     boundary.get.mockImplementation(async (url: string) => ({ status: 200,
       data: new URL(url).pathname.startsWith('/v2/sessions/') ? { session: {
         ...createSessionNotificationContextFixture('session-1'), encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata()),
@@ -109,6 +122,8 @@ describe('CLI Notify me host composition', () => {
           ? { tokens: [{ id: 'device-1', token: 'ExponentPushToken[test]', createdAt: 1, updatedAt: 1 }] }
           : { badgeCount: 0 } }));
   });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
 
   it('reports an explicit Notify failure when every attempted delivery fails', async () => {
     boundary.send.mockResolvedValue([{ status: 'error', message: 'PRIVATE_PROVIDER_BODY', details: { error: 'DeviceNotRegistered' } }]);
@@ -139,7 +154,7 @@ describe('CLI Notify me host composition', () => {
     const channel = await createRequesterCurrentnessSocketHarness();
     const params = hostParams();
     const home = 'https://notification-requester.test';
-    const credentials = { token: 'requester-notification-token', encryption: null };
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
     const originalGet = boundary.get.getMockImplementation()!;
     boundary.get.mockImplementation(async (url: string, options: unknown) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'requester' } };
@@ -220,7 +235,7 @@ describe('CLI Notify me host composition', () => {
       });
       const admittedSnapshot = getActiveAccountSettingsSnapshot();
       if (!admittedSnapshot) throw new Error('Missing configured snapshot');
-      const operation = createInvocationSavedSecretOperationContextV1({ credentials: { token: 'account-token', encryption: null },
+      const operation = createInvocationSavedSecretOperationContextV1({ credentials: { token: accountToken, encryption: null },
         snapshot: admittedSnapshot, serverHttpBaseUrl: home, isCurrent: async () => true });
       const operations = createHostActionOperationRuntime({ machineId: 'notification-machine', resolveAccountId: async () => 'account' });
       const params = { ...hostParams(settings), savedSecretOperationContext: operation };
@@ -278,7 +293,7 @@ describe('CLI Notify me host composition', () => {
   it('refuses unavailable channel discovery and Notify me without substituting registered push', async () => {
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 4,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'account-token', encryption: null }),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
       notificationChannelCatalog: { status: 'unavailable', reason: 'invalid-stored-content' } });
     const deps = host(settings);
     await expect(deps.notificationChannelsList?.({ surface: 'cli' }))
@@ -300,7 +315,7 @@ describe('CLI Notify me host composition', () => {
       notificationChannelCatalog: { status: 'ready', revision: 9, diagnostics: [], channels: [
         NotificationChannelRecordV1Schema.parse({ v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {} }),
       ] } });
-    const credentials = { token: 'account-token', encryption: null };
+    const credentials = { token: accountToken, encryption: null };
     const requesterHome = 'https://requester-home.example';
     const operationContext = runWithServerHttpBaseUrl(requesterHome, () => createInvocationSavedSecretOperationContextV1({ credentials,
       snapshot: { settings, source: 'network', rawSettings: {}, settingsVersion: 2, loadedAtMs: 1,
@@ -321,7 +336,7 @@ describe('CLI Notify me host composition', () => {
 
   it('returns the canonical Action failure when a loading finite catalog cannot admit Account material', async () => {
     const settings = accountSettingsParse({});
-    const credentials = { token: 'account-token', encryption: null };
+    const credentials = { token: accountToken, encryption: null };
     const requesterHome = 'https://requester-material-home.example';
     const operationContext = runWithServerHttpBaseUrl(requesterHome, () => createInvocationSavedSecretOperationContextV1({ credentials,
       snapshot: { settings, source: 'network', rawSettings: {}, settingsVersion: 2, loadedAtMs: 1,
@@ -344,7 +359,7 @@ describe('CLI Notify me host composition', () => {
 
   it('refuses an uncaptured finite Home without publishing it as the global Account', async () => {
     const settings = accountSettingsParse({});
-    const deps = createCliActionDeps({ token: 'account-token', credentials: { token: 'account-token', encryption: null },
+    const deps = createCliActionDeps({ token: accountToken, credentials: { token: accountToken, encryption: null },
       sessionId: 'session-1', mode: 'plain', ctx: null,
       serverHttpBaseUrl: 'https://uncaptured-requester-home.example', serverId: 'uncaptured-home',
       actionsSettingsProvider: { getAccountSettings: () => settings,
@@ -361,7 +376,7 @@ describe('CLI Notify me host composition', () => {
   it('delivers a retained Workflow channel identity to the destination webhook after settings root removal', async () => {
     const observed: { body: Buffer; signature: string | undefined }[] = [];
     const storedCredentials = vi.spyOn(persistenceBoundary, 'readStoredCredentials')
-      .mockResolvedValue({ token: 'account-token', encryption: null });
+      .mockResolvedValue({ token: accountToken, encryption: null });
     const receiver = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -389,7 +404,7 @@ describe('CLI Notify me host composition', () => {
       const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, channels: { webhook: { enabled: true } },
         privacy: { defaultPreviewBehavior: 'status_only' } } });
       setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 4, loadedAtMs: 1,
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'account-token', encryption: null }),
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
         notificationChannelCatalog: { status: 'ready', revision: 8, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
           v: 1, kind: 'webhook', id: channelId, topics: {}, url: `http://127.0.0.1:${address.port}/notifications`,
           signingSecretRef: `happier:shared-secret:v1:${resourceId}`,
@@ -427,7 +442,8 @@ describe('CLI Notify me host composition', () => {
   it('dispatches through policy and suppresses a replay with the same Action request id', async () => {
     const release = publishServerHttpRuntimeOrigin('http://127.0.0.1:48189', 'iroh');
     try {
-    const deps = host();
+    const deps = host(accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1,
+      privacy: { defaultPreviewBehavior: 'include_preview' } } }));
     await expect(deps.notificationChannelsList?.({ surface: 'cli' })).resolves.toMatchObject({ items: [
       { value: 'builtin:expo_push', disabled: false },
     ] });
@@ -436,7 +452,8 @@ describe('CLI Notify me host composition', () => {
     await expect(deps.notificationsNotifyMe?.(input, context)).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
     await expect(deps.notificationsNotifyMe?.(input, context)).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ title: 'Deploy', body: 'Deployment ready' }]);
-    expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ data: { serverUrl: configuration.serverUrl } }]);
+    expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ data: { accountId: 'account', topic: 'notify_me' } }]);
+    expect(boundary.send.mock.calls[0]?.[0]?.[0]?.data).not.toHaveProperty('serverUrl');
     expect(boundary.send).toHaveBeenCalledTimes(1);
     const tokenReads = boundary.get.mock.calls.filter(([url]) => String(url).endsWith('/v1/push-tokens'));
     expect(tokenReads.length).toBeGreaterThan(0);
@@ -450,7 +467,7 @@ describe('CLI Notify me host composition', () => {
     boundary.get.mockImplementation(async (url: string) => new URL(url).pathname === `/v2/sessions/${sessionId}`
       ? { status: 200, data: { session: { ...createSessionNotificationContextFixture(sessionId),
         encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata()) } } } : get(url));
-    const sessionHome = { serverId: 'home', serverHttpBaseUrl: resolveServerHttpBaseUrl(), token: 'account-token' };
+    const sessionHome = { serverId: 'home', serverHttpBaseUrl: resolveServerHttpBaseUrl(), token: accountToken };
     const execute = createDaemonSessionAccountActionExecutor({ ...sessionHome,
       createExecutor: () => createCliActionExecutor({ ...hostParams(accountSettingsParse({ actionsSettingsV1: {
         v: 1, actions: { 'notifications.notify_me': { disabledSurfaces: ['agent'] } },
@@ -605,9 +622,9 @@ describe('CLI Notify me host composition', () => {
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
       blocks: ['work'],
     }).normalizedDefinition!;
-    const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine-a', origin: { kind: 'direct' },
+    const storage = createWorkflowRunStorageTestkit({ accountId: 'account', runId, machineId: 'machine-a', origin: { kind: 'direct' },
       acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account', runId },
         acceptedSnapshot: { definition, startedBy: 'user', authoredDefinition: definition,
           materializedLeaves: [], frozenChildren: {}, metadata: null, workDepth: 0,
           source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null },
@@ -619,7 +636,7 @@ describe('CLI Notify me host composition', () => {
       })),
     });
     const runOwner = createWorkflowAccountRunActionOwner({
-      resolveAccountId: async () => 'account-1', storage,
+      resolveAccountId: async () => 'account', storage,
       // Artifact storage is an unused boundary for a retained Run read.
       definitions: { get: async () => { throw new Error('must_not_read_mutable_definition'); } },
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
@@ -631,12 +648,12 @@ describe('CLI Notify me host composition', () => {
       try { return await runOwner.execute(args); }
       catch (error) { return normalizeWorkflowActionThrownError(error); }
     };
-    const operations = createHostActionOperationRuntime({ machineId: 'machine-a', resolveAccountId: async () => 'account-1' });
+    const operations = createHostActionOperationRuntime({ machineId: 'machine-a', resolveAccountId: async () => 'account' });
     const startInput = { runId, source: { kind: 'saved' as const, definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } } };
     const { executor: confirmedExecutor } = createCliActionExecutorHarness(hostParams(accountSettingsParse({}), workflowAction),
       { runActionOperation: operations.runActionOperation });
     await expect(confirmedExecutor.execute('workflow.run.start', startInput,
-      confirmedAccountInvocation('workflow.run.start', startInput, 'account-1', 'machine-a', '/repo')))
+      confirmedAccountInvocation('workflow.run.start', startInput, 'account', 'machine-a', '/repo')))
       .resolves.toMatchObject({ ok: true, result: { admission: 'existing', run: { id: runId } } });
     const deps = host(accountSettingsParse({}), workflowAction);
     const executor = createActionExecutor(deps);
@@ -650,7 +667,7 @@ describe('CLI Notify me host composition', () => {
       .resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
     await expect(executor.execute('notifications.notify_me', input, context))
       .resolves.toEqual({ ok: true, result: { attemptedChannels: 0, deliveredChannels: 0 } });
-    expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ title: 'Review', body: 'Panel finished', data: { runId } }]);
+    expect(boundary.send.mock.calls[0]?.[0]).toMatchObject([{ title: 'You have a new notification', body: '', data: { runId } }]);
     expect(boundary.send).toHaveBeenCalledTimes(1);
     await expect(deps.notificationsNotifyMe?.(input, { surface: 'cli',
       externalActionTarget: { kind: 'machine', machineId: 'another-machine' } }))
@@ -690,7 +707,8 @@ describe('CLI Notify me host composition', () => {
         resolveAccountId: async () => 'notification-account',
         resolveInstallationId: () => 'notification-installation', verifyExecutionAuthorization: async () => false,
         resolveTarget: async () => ({ kind: 'machine', machineId: 'notification-machine' }),
-        executor: createActionExecutor(host()),
+        executor: createActionExecutor(host(accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1,
+          privacy: { defaultPreviewBehavior: 'include_preview' } } }))),
       } },
     });
     await expect(manager.invokeLocal('notifications.notify_me', { message: 'RPC ready', title: 'Ready', channels: ['builtin:expo_push'] }))
