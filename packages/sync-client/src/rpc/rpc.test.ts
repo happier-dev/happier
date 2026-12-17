@@ -91,7 +91,7 @@ it.each(['plain', 'e2ee'] as const)('preserves an acknowledged handler failure t
 it.each(['plain', 'e2ee'] as const)('retains the Section root only for its exact signed Stop child (%s)', async mode => {
   const socket = await setup();
   const content = mode === 'plain' ? { mode: 'plain' } as const : cipher();
-  const envelope = { v: 1 as const, requestId: 'section-root', target: { kind: 'machine' as const, machineId: 'source' }, input: { sectionId: 'section' } };
+  const envelope = { v: 1 as const, requestId: 'section-root', target: { kind: 'machine' as const, machineId: 'source' }, input: { folderId: 'section' } };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
     accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home',
     machineId: 'source', custodianAccountId: 'account', installationId: 'source-installation',
