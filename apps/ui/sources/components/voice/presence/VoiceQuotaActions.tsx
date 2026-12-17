@@ -63,5 +63,5 @@ export function VoiceQuotaActions(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', maxWidth: '100%', alignItems: 'center', gap: theme.space.s8 },
 }));
