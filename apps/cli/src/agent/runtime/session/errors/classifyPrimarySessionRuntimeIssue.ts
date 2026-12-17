@@ -625,12 +625,13 @@ export function classifyPrimarySessionRuntimeIssue(
   const teamCredentialDenial = input.teamCredentialDenial
     ? { reasonCode: input.teamCredentialDenial.reasonCode, details: input.teamCredentialDenial }
     : readTeamCredentialDenial(input.error);
+  const teamTurnPublicationWithdrawal = input.cause === 'session_error' && isWithdrawnTeamTurnPublication(failureCause.data)
+    ? failureCause.data : undefined;
   const teamCredentialReason = teamCredentialDenial?.reasonCode
     ?? (declaredSource === 'team_credential' && failureCause.success
       ? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(failureCause.data.code).data
       : undefined)
-    ?? (input.cause === 'session_error' && isWithdrawnTeamTurnPublication(failureCause.data)
-      ? 'access_removed' : undefined);
+    ?? (teamTurnPublicationWithdrawal ? 'access_removed' : undefined);
   const teamCredential = teamCredentialDenial?.details ?? null;
   const providerCode = !teamCredentialDenial && input.cause === 'session_error' && errorCode.kind === 'string'
     ? ProviderErrorCodeV1Schema.safeParse(errorCode.value) : null;
@@ -778,7 +779,7 @@ export function classifyPrimarySessionRuntimeIssue(
       phase: input.startupPhase ?? 'turn' as const,
       failureReason: 'unknown' as const,
       ...(failureCause.success ? failureCause.data : {}),
-      code: teamCredentialReason,
+      code: teamTurnPublicationWithdrawal?.code ?? teamCredentialReason,
       ...(nativeFailureMessage === undefined ? {} : { providerErrorMessage: nativeFailureMessage }),
     } } : reLinkRequired ? { failureCause: { phase: input.startupPhase ?? 'turn' as const,
       code: PAIRING_CONTENT_RELINK_REQUIRED, failureReason: 'unknown' as const } }

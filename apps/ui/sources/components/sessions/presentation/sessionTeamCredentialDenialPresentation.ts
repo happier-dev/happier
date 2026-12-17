@@ -9,7 +9,7 @@ import {
 import { t } from '@/text';
 import { teamCredentialOwnerHandoffLabel, teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 
-import { presentSessionTeamCredentialBindingRejection } from './sessionRuntimeIssuePresentation';
+import { presentSessionTeamCredentialBindingRejection, readExecutionRunTeamCredentialRejection } from './sessionRuntimeIssuePresentation';
 
 export type SessionTeamCredentialDenialPresentation = Readonly<{
     kind: 'team-credential-denied';
@@ -48,11 +48,15 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
     const usageLimit = denial?.usageLimit ?? null;
     const reason = denial?.reasonCode
         ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(issue.failureCause?.code).data;
+    const bindingReason = reason === 'access_removed' ? reason
+        : reason === undefined
+            ? readExecutionRunTeamCredentialRejection(issue.failureCause?.code, issue.failureCause?.providerErrorCode)?.reason
+            : undefined;
     const reconnect = teamCredentialReconnectPresentation(reason);
     const details = [
         resourceId === null ? null : input.resolveResourceDisplayName(resourceId),
         // A reconnect refusal is its title; the body adds only who can reconnect it.
-        reason === 'access_removed' ? presentSessionTeamCredentialBindingRejection(reason)
+        bindingReason ? presentSessionTeamCredentialBindingRejection(bindingReason)
             : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : credentialApprovalFailureMessage(reason) ?? reason,
         usageLimit === null ? null : limitMetricLabel(usageLimit.metric),
         usageLimit === null ? null : t('teams.credentials.limits.remaining', { remaining: usageLimit.remaining }),

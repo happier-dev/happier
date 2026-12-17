@@ -727,7 +727,17 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'rejected_before_effect', reason: 'session_team_credential_binding_rejected', retryable: false,
-      diagnostic: expect.objectContaining({ code: 'session_team_credential_binding_rejected' }),
+      diagnostic: expect.objectContaining({
+        code: 'session_team_credential_binding_rejected',
+        details: expect.objectContaining({
+          source: 'team_credential',
+          failureCause: expect.objectContaining({
+            phase: 'turn_start',
+            code: 'session_team_credential_binding_rejected',
+            providerErrorCode: 'access_removed',
+          }),
+        }),
+      }),
     }));
   });
 

@@ -81,6 +81,25 @@ describe('presentSessionTeamCredentialDenial', () => {
         });
     });
 
+    it.each(['Home cause', 'older broker code'] as const)('shows the same withdrawal recovery from retained %s', format => {
+        const issue = runtimeIssue({ failureCause: {
+            phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'access_removed',
+            code: format === 'Home cause' ? 'session_team_credential_binding_rejected' : 'access_removed',
+        } });
+        const message = normalizeRawMessage('failure', 'failure', issue.occurredAt, {
+            role: 'agent', content: { type: 'acp', agentId: 'codex', data: {
+                type: 'message', message: issue.sanitizedPreview,
+            } }, meta: { source: 'runtime', runtimeIssueV1: issue },
+        }, { seq: 10 });
+        expect(presentSessionTeamCredentialDenial({
+            issue: readRuntimeIssueMessageMeta(message?.meta), resolveResourceDisplayName,
+        })).toMatchObject({
+            resourceId: null,
+            action: 'choose-model',
+            body: t('session.startFailure.teamCredentialBinding.access_removed'),
+        });
+    });
+
     it('names the exhausted shared credential, its measure and when the allowance returns', () => {
         const presentation = presentSessionTeamCredentialDenial({
             issue: runtimeIssue({

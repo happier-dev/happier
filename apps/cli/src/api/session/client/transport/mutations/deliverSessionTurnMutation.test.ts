@@ -28,7 +28,9 @@ it.each(['http', 'socket'] as const)('retains the Home Team withdrawal cause at 
         }
         const issue = classifyPrimarySessionRuntimeIssue({ provider: 'pi', cause: 'session_error',
             occurredAt: 200, error: new SessionTurnPublicationRejectedError(result.diagnostic) });
-        expect(issue).toMatchObject({ source: 'team_credential', failureCause: { code: 'access_removed' } });
+        expect(issue).toMatchObject({ source: 'team_credential', failureCause: {
+            code: 'session_team_credential_binding_rejected', providerErrorCode: 'access_removed',
+        } });
         if (transport === 'socket') expect(axios.post).not.toHaveBeenCalled();
     } finally { vi.mocked(axios.post).mockReset(); }
 });
