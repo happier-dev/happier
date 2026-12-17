@@ -349,6 +349,9 @@ function resolveWorkflowProblemCopy(
         if (error.rawCode === 'broker_enrollment_invalid' || error.rawCode === 'broker_scope_mismatch') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerPackageInvalid', repair: 'none',
         });
+        if (error.rawCode === 'hosted_data_view_schedule_start_past') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedScheduleStartPast', repair: 'none',
+        });
         if (error.rawCode === 'data_view_rearm_required') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedResultNeedsRearm', repair: 'none',
         });

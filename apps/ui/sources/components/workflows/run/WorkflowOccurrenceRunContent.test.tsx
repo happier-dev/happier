@@ -414,11 +414,13 @@ describe('canonical Run page occurrence target', () => {
         { name: 'due one-shot digest', series: { kind: 'digest' }, resume: 'once' },
         { name: 'due cron digest', series: { kind: 'digest' }, resume: 'cron' },
         { name: 'interval digest', series: { kind: 'digest' }, resume: 'interval' },
+        { name: 'interval digest with a stale Home preview', series: { kind: 'digest' }, resume: 'interval', stalePreview: true },
         { name: 'one-shot digest with rejected enable', series: { kind: 'digest' }, resume: 'once', rejectEnable: true },
     ] as const)(
         'renews $name through the strict schedule contract while preserving the reviewed series', async scenario => {
         const { resume, series } = scenario;
         const rejectEnable = 'rejectEnable' in scenario;
+        const stalePreview = 'stalePreview' in scenario;
         const { Platform } = await import('react-native');
         const { Modal } = await import('@/modal');
         const { Encryption } = await import('@/sync/encryption/encryption');
@@ -468,6 +470,7 @@ describe('canonical Run page occurrence target', () => {
             const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 3, triggerId });
             const paused = resume !== null;
             const dueAt = Date.now() - 1_000;
+            const nextActiveRunAt = dueAt + 86_400_000;
             const resumedSchedule = resume === 'cron'
                 ? { kind: 'cron', scheduleExpr: '0,15,30,45 * * * *', everyMs: null, timezone: 'UTC' } as const
                 : resume === 'interval'
@@ -479,11 +482,13 @@ describe('canonical Run page occurrence target', () => {
                 observationOnly: { kind: 'observationOnly', templateVersion: 3 }, hostedDataViewArtifactId: artifactId,
                 hostedDataViewDeliveryReview: { kind: 'delivery', target: { dataViewId: hostedDataViewId, revision: 1 }, series },
                 triggers: definition.triggers.map(trigger => ({ ...trigger, ...(paused ? { schedule: resumedSchedule } : {}),
-                    enabled: !paused, nextRunAt: paused ? null : 86_400_000 })),
+                    enabled: !paused, nextRunAt: paused ? null : nextActiveRunAt })),
             };
             let home = incumbent;
             harness.answer(serverId, 'GET /v3/automations/a1', { select: () => ({ body: home }) });
-            harness.answer(serverId, 'POST /v3/automations/query', { body: { status: 'ready', nextRunAt: resumedAt } });
+            harness.answer(serverId, 'POST /v3/automations/query', { body: {
+                status: 'ready', nextRunAt: stalePreview ? dueAt - 86_400_000 : resumedAt,
+            } });
             const reconciliations: unknown[] = [];
             const signedRequests: unknown[] = [];
             const armsAtDueAdmission: unknown[] = [];
@@ -500,11 +505,11 @@ describe('canonical Run page occurrence target', () => {
                 const templateVersion = home.templateVersion + 1;
                 home = { ...home, enabled, templateVersion, observationOnly: { kind: 'observationOnly', templateVersion },
                     triggers: home.triggers.map(trigger => ({ ...trigger, enabled, revision: trigger.revision + 1,
-                        nextRunAt: enabled ? (paused ? resumedAt : 86_400_000) : null })) };
+                        nextRunAt: enabled ? (paused ? resumedAt : nextActiveRunAt) : null })) };
                 return { body: home };
             } });
             harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: async input => {
-                if (resume === 'interval') {
+                if (resume === 'interval' && !stalePreview) {
                     intervalArmReceived.resolve();
                     await acceptIntervalArm.promise;
                 }
@@ -537,6 +542,12 @@ describe('canonical Run page occurrence target', () => {
             expect(signedRequests).toEqual([]);
             await screen.pressByTestIdAsync('hosted-terms-accept');
             await screen.pressByTestIdAsync('hosted-terms-continue');
+            if (stalePreview) {
+                await expect(reenabled).rejects.toMatchObject({ rawCode: 'hosted_data_view_schedule_start_past' });
+                expect(home.enabled).toBe(false);
+                expect(signedRequests).toEqual([]);
+                return;
+            }
             if (resume === 'interval') {
                 await intervalArmReceived.promise;
                 try {

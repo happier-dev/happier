@@ -308,11 +308,17 @@ async function writeHostedSchedule(draft: HostedDataViewAutomationDraft, operati
         brokerRefusal('data_view_rearm_required');
     }
     if (!draft.arm) {
-        const makeArm = (startsAt: number): ArmIntent => ({
-            operation: 'dataView.arm', ...identity, triggerRevision: expectedTriggerRevision, schedule, startsAt,
-            dataViewId: publication.target.dataViewId, dataViewRevision: publication.target.revision, source: publication.source,
-            ...(publication.series === undefined ? {} : { series: publication.series }),
-        });
+        const makeArm = (startsAt: number): ArmIntent => {
+            // Recurring cursors come from Home. One-shot dates come from the reviewed schedule.
+            if (schedule.kind !== 'once' && startsAt < Date.now()) {
+                brokerRefusal('hosted_data_view_schedule_start_past');
+            }
+            return {
+                operation: 'dataView.arm', ...identity, triggerRevision: expectedTriggerRevision, schedule, startsAt,
+                dataViewId: publication.target.dataViewId, dataViewRevision: publication.target.revision, source: publication.source,
+                ...(publication.series === undefined ? {} : { series: publication.series }),
+            };
+        };
         const earlyArm = resume ? makeArm(resume.startsAt) : null;
         if (resume && earlyArm) {
             await writeHostedDataViewBroker(enrollment, earlyArm, operation);

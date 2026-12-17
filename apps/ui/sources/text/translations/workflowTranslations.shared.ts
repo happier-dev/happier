@@ -121,6 +121,7 @@ const biCopy = {
     hostedResultRenewed: 'Cloud access renewed for future runs',
     hostedResultNeedsConsent: 'This View changed. Review it and give Cloud access again.',
     hostedResultNeedsRearm: 'Review and renew Cloud access for this scheduled View.',
+    hostedScheduleStartPast: 'Home returned a schedule start in the past. Check the date and time on this device and Home, then try again.',
     hostedAlertRearmReview: 'Keep the existing scheduled alert. Compare periods by {{seasonality}}.',
     hostedDigestRearmReview: 'Keep the existing scheduled digest.',
     hostedBrokerDatabaseLogin: 'Broker database connection string',
