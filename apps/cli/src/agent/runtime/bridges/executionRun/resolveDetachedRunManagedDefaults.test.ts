@@ -126,7 +126,7 @@ it.each(['owner', 'hosted member'] as const)('resolves the %s’s saved Muse pro
 });
 
 it('reads a local child Run’s defaults from its admitted requester Home, not the installed Home', async () => {
-  onTestFinished(() => vi.restoreAllMocks());
+  onTestFinished(() => { vi.restoreAllMocks(); });
   const requesterHome = 'https://requester-home.test';
   const installedHome = 'https://installed-home.test';
   const contributions = getResolvedContributionRegistry();
