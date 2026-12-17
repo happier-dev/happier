@@ -252,7 +252,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
           }
         } else {
           const result = await store.mutateCatalog({
-            expectedRevision: captured.revision, catalog, selectedSavedSecretId: options?.selectedSavedSecretId,
+            expectedRevision: captured.revision, catalog, selectedMachineSavedSecretId: options?.selectedSavedSecretId,
           });
           if (result.status === 'conflict' || result.status === 'settings-conflict') {
             throw createProviderErrorV1('provider_connection_changed', { machineId: input.machineId });

@@ -2,7 +2,7 @@ import type { CliMachineActionCall } from './machineTransport';
 import type { CliActionDepsParams } from './types';
 import { createCliProfileActionExecuteV1 } from './createCliProfileActionDeps';
 import { createCliMcpServerActionExecuteV1 } from './createCliMcpServerActionDeps';
-import { createCliProviderActionExecuteV1 } from './createCliProviderActionDeps';
+import { createCliProviderActionExecuteV1, prepareCliProviderActionInput } from './createCliProviderActionDeps';
 import { createCliRemoteHostActionExecuteV1 } from './createCliRemoteHostActionDeps';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -15,7 +15,7 @@ export function createCliConnectionsActionDeps(
     registryActionExecute: NonNullable<ActionExecutorDeps['registryActionExecute']>;
     resolveAuthorizationHeaders?: Parameters<typeof createCliMcpServerActionExecuteV1>[0]['resolveAuthorizationHeaders'];
   }>,
-): Pick<ActionExecutorDeps, 'profileActionExecute' | 'mcpServerAction' | 'providerActionExecute' | 'remoteHostActionExecute'> {
+): Pick<ActionExecutorDeps, 'profileActionExecute' | 'mcpServerAction' | 'prepareProviderActionInput' | 'providerActionExecute' | 'remoteHostActionExecute'> {
   return {
     profileActionExecute: params.credentials ? createCliProfileActionExecuteV1({
       credentials: params.credentials, serverId: projectHomeId,
@@ -32,6 +32,13 @@ export function createCliConnectionsActionDeps(
       registryActionExecute,
       personalSavedSecretActionExecute: params.personalSavedSecretActionExecute,
       resolveAuthorizationHeaders,
+    }) : undefined,
+    prepareProviderActionInput: params.credentials ? prepareCliProviderActionInput({
+      credentials: params.credentials, serverId: projectHomeId,
+      serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+      operationContext: params.savedSecretOperationContext,
+      preparedSavedSecret: params.providerPreparedSavedSecret,
+      isCredentialCurrent: params.isCredentialCurrent,
     }) : undefined,
     providerActionExecute: params.credentials ? createCliProviderActionExecuteV1({
       credentials: params.credentials, serverId: projectHomeId,

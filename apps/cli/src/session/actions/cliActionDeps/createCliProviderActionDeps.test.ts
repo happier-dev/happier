@@ -21,6 +21,11 @@ import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } fr
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createCliActionExecutorFromCredentials } from '../createCliActionExecutorFromCredentials';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
+import { createCliConnectionsActionDeps } from './connections';
 import { createCliProviderActionExecuteV1 } from './createCliProviderActionDeps';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -40,6 +45,66 @@ describe('Provider default preference Action at its Account Settings boundary', 
   const originalRequirement = configuration.clientEncryptionRequirement;
   const originalActiveServerDir = configuration.activeServerDir;
   let directory: string | undefined;
+  it.each(['cli', 'mcp', 'agent'] as const)('captures the requester Saved Secret in the %s approval', async surface => {
+    const credentialsFor = (accountId: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null,
+    });
+    const requester = credentialsFor('requester');
+    const installed = credentialsFor('installed');
+    const snapshotFor = (credentials: typeof requester) => ({ source: 'network' as const, settings: accountSettingsParse({}),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+    setActiveAccountSettingsSnapshot(snapshotFor(installed));
+    const serverHttpBaseUrl = 'https://requester.test';
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requester,
+      snapshot: snapshotFor(requester), serverHttpBaseUrl, isCurrent: async () => true });
+    const ref = formatSharedSavedSecretRefV1('new-saved-key');
+    const metadata = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+      expect(url).toBe(`${serverHttpBaseUrl}/v1/account/saved-secrets/resources`);
+      expect(options?.headers).toMatchObject({ Authorization: `Bearer ${requester.token}` });
+      return { status: 200, data: { resources: [{ ref, source: 'shared_resource', relationship: 'owner',
+        name: 'New key', kind: 'token', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] } };
+    });
+    const approvals: unknown[] = [];
+    const storage = {
+      approvalsCreate: async ({ request }: { request: unknown }) => { approvals.push(request); return { artifactId: 'provider-approval' }; },
+    };
+    const executorFor = (savedSecretOperationContext?: typeof operationContext) => createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createCliConnectionsActionDeps({ credentials: installed, savedSecretOperationContext, serverHttpBaseUrl }, {
+        projectHomeId: 'home', connectedServiceAction: undefined,
+        callMachineAction: async () => { throw new Error('An Account Provider request cannot use Machine RPC'); },
+        registryActionExecute: async () => { throw new Error('An Account Provider request cannot use the registry'); },
+      }),
+      ...storage,
+    });
+    const actionId = 'providers.connections.create_custom';
+    const input = {
+      action: 'createCustom', connectionId: 'provider', savedSecretId: 'new-saved-key', enable: false,
+      template: normalizeCustomProviderTemplateV1({ name: 'Custom', protocol: 'openai-responses',
+        baseUrl: 'https://example.com/v1', credentialStyle: 'bearer', catalog: 'manual' }),
+    };
+    const context = { surface, authority: 'account_automation', runtimeAccountId: 'requester', serverId: 'home',
+      serverIdentityId: 'home', actionRequestId: 'provider-request',
+      ...(surface === 'agent' ? { actionCaller: { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+        defaultSessionId: 'agent-session', defaultSessionMachineId: 'source-machine', callerPermissionMode: 'default' as const } : { actionCaller: { kind: 'host' as const } }),
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } }),
+    } as const;
+    try {
+      const result = await executorFor(operationContext).execute(actionId, input, context);
+      expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(ApprovalRequestV2Schema.parse(approvals[0])).toMatchObject({
+        actionArgs: { savedSecretId: ref }, executionOriginV1: { accountId: 'requester', caller: context.actionCaller },
+      });
+      metadata.mockClear();
+      await expect(executorFor().execute(actionId, input, context)).resolves.toMatchObject({
+        ok: false, errorCode: 'requester_account_context_unavailable', effectAttempted: false,
+      });
+      expect(approvals).toHaveLength(1);
+      expect(metadata).not.toHaveBeenCalled();
+    } finally { operationContext.withdrawCatalog(); }
+  });
+
   it('prepares machine endpoint confirmation with the admitted mutation purpose and leaves cancellation unwritten', async () => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'provider-root', binding: {
       accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },

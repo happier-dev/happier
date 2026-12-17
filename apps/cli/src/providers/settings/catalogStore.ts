@@ -152,12 +152,12 @@ function createCapturedStore(input: Readonly<{
     return { ...source, ...context };
   });
   const mutateCatalog = async (value: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number | 'absent';
-    sourceSettingsVersion?: number; selectedSavedSecretId?: string | null }>) => (async () => {
+    sourceSettingsVersion?: number; selectedMachineSavedSecretId?: string | null }>) => (async () => {
     const context = await readStorageContext();
     const { captureSavedSecretReferencesForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
     const capture = await runWithServerHttpBaseUrl(base, () => captureSavedSecretReferencesForOperation({ expectedScopeKey: input.scopeKey,
       references: listProviderConnectionsCatalogSavedSecretRefsV1(value.catalog).map(ref => ref.secretId),
-      canResolveResourceId: id => id === value.selectedSavedSecretId,
+      canResolveResourceId: id => id === value.selectedMachineSavedSecretId,
       operationContext: input.operationContext, signal: input.signal })).catch(error => {
         if (input.signal?.aborted) throw error;
         throw createLaunchSecretReferenceOverlayProviderErrorV1(error instanceof SavedSecretOperationAdmissionError

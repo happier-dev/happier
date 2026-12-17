@@ -47,9 +47,7 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
       readCatalog: () => store.readCatalogForMutation(row?.status === 'absent' ? undefined : row),
       writeCatalog: async value => {
         if (!params.preparedSavedSecret) {
-          const result = await store.mutateCatalog({
-            ...value, selectedSavedSecretId: 'savedSecretId' in request.input ? request.input.savedSecretId : undefined,
-          });
+          const result = await store.mutateCatalog(value);
           wroteCatalog = result.status === 'updated';
           return result;
         }

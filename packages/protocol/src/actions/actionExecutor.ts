@@ -3405,6 +3405,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (actionId === 'session.roles.apply_to_reports' && ctx.actionCaller?.kind === 'workflowRun') {
       return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
     }
+    if (!existingAdmission && !options?.approvalReplay && isProviderActionIdV1(actionId) && deps.prepareProviderActionInput) {
+      const request = { actionId, input: parsed.data } as ReturnType<typeof parseProviderActionRequestV1>;
+      const prepared = await deps.prepareProviderActionInput(request, ctx);
+      if (prepared && 'ok' in prepared) return prepared;
+      if (prepared) parsed = { success: true as const, data: { ...request.input, savedSecretId: prepared.savedSecretRef } };
+    }
     const requesterAppReview = !ctx.externalActionExecutionAuthorization && spec.approvalPolicy?.requesterAppReview
       ? requiresRequesterAppReview(spec, parsed.data, ctx.actionCaller, ctx.surface) : false;
     if (spec.clientActionDomainInputSchema && typeof readRecord(parsed.data).clientId === 'string'

@@ -2196,6 +2196,9 @@ export type ActionExecutorDeps = Readonly<{
   launchProfilePublish?: (input: Readonly<{ profileId: string }>, options?: Readonly<{ signal?: AbortSignal; context?: ActionExecutorContext }>) => Promise<Readonly<{ artifactId: string }>>;
   profileActionExecute?: (request: ProfileActionRequestV1, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   mcpServerAction?: (request: McpServerActionRequestV1) => Promise<ActionExecuteResult>;
+  /** Qualifies an explicitly selected Account Saved Secret before approval captures the input. */
+  prepareProviderActionInput?: (request: ProviderActionRequestV1, context: ActionExecutorContext) => Promise<
+    Readonly<{ savedSecretRef: string }> | ActionExecuteFailure | null>;
   providerActionExecute?: (request: ProviderActionRequestV1, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   /**
    * The exact Machine's admitted plugin projection with the `agentsById` and Provider-family sections

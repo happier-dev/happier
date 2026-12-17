@@ -2095,6 +2095,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ...(params.credentials ? {
       profileActionExecute: async (...args) => (await loadConnectionsDeps()).profileActionExecute!(...args),
       mcpServerAction: async (...args) => (await loadConnectionsDeps()).mcpServerAction!(...args),
+      prepareProviderActionInput: async (...args) => (await loadConnectionsDeps()).prepareProviderActionInput!(...args),
       providerActionExecute: async (...args) => (await loadConnectionsDeps()).providerActionExecute!(...args),
       remoteHostActionExecute: async (...args) => (await loadConnectionsDeps()).remoteHostActionExecute!(...args),
     } : {}),

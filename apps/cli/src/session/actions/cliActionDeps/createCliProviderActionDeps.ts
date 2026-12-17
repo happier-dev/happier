@@ -1,8 +1,8 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
-import { isProviderBatchActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { isProviderBatchActionRequestV1, resolveProviderActionOwnerV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
@@ -22,6 +22,69 @@ import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encrypti
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { dispatchOriginalAccountAction, readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+export function prepareCliProviderActionInput(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  serverHttpBaseUrl: string;
+  operationContext?: SavedSecretOperationContextV1;
+  preparedSavedSecret?: Parameters<typeof createCliAccountProviderActionExecuteV1>[0]['preparedSavedSecret'];
+  isCredentialCurrent?(): boolean | Promise<boolean>;
+}>): NonNullable<ActionExecutorDeps['prepareProviderActionInput']> {
+  return async (request, context) => {
+    if (params.preparedSavedSecret || !('savedSecretId' in request.input) || !request.input.savedSecretId
+      || resolveProviderActionOwnerV1(request) !== 'accountCatalog') return null;
+    const selectedId = request.input.savedSecretId;
+    const { captureSavedSecretReferencesForOperation, SavedSecretOperationAdmissionError } = await import('@/settings/secrets/savedSecretCatalogRead');
+    try {
+      if (parseSavedSecretRefV1(selectedId).kind === 'shared_resource') return null;
+      const authorization = context.externalActionExecutionAuthorization;
+      const { operation, credentials } = resolveRequesterSavedSecretActionCustody({ authorization,
+        credentials: params.credentials, operationContext: params.operationContext });
+      const requester = authorization?.binding.accountId ?? context.machineAdmission?.actorAccountId ?? context.runtimeAccountId;
+      if (requester && requester !== readAccountIdFromToken(credentials.token)) {
+        return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable', effectAttempted: false };
+      }
+      if (context.serverId && !await isServerProfileHomeIdentity(params.serverId, context.serverId)) {
+        return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch', effectAttempted: false };
+      }
+      const serverHttpBaseUrl = operation?.serverHttpBaseUrl ?? params.serverHttpBaseUrl;
+      return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        const scopeKey = resolveAccountSettingsScopeKey(credentials);
+        const snapshot = operation ? operation.readSnapshot() : getActiveAccountSettingsSnapshot();
+        if (snapshot?.scopeKey !== scopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
+        const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+        const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+        // A local host borrows only the snapshot matching its already admitted credentials.
+        const operationContext = operation ?? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
+          isCurrent: async () => getActiveAccountSettingsSnapshotLifetimeToken() === lifetime
+            && getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
+            && (!params.isCredentialCurrent || await params.isCredentialCurrent()),
+        });
+        try {
+          const captured = await captureSavedSecretReferencesForOperation({ expectedScopeKey: scopeKey,
+            references: [selectedId], canResolveResourceId: id => id === selectedId,
+            operationContext, signal: context.signal });
+          const savedSecretRef = captured.referenceRemapping?.[selectedId];
+          if (!savedSecretRef) throw new Error('saved_secret_reference_unavailable');
+          return { savedSecretRef };
+        } finally { if (!operation) operationContext.withdrawCatalog(); }
+      });
+    } catch (error) {
+      if (context.signal?.aborted) throw error;
+      const failure = parseActionExecuteFailure(error);
+      if (failure) return failure;
+      const { createLaunchSecretReferenceOverlayProviderErrorV1 } = await import('@/settings/secrets/secretReferenceOverlay');
+      const details = createLaunchSecretReferenceOverlayProviderErrorV1(error instanceof SavedSecretOperationAdmissionError
+        ? error.reason : 'reference_unavailable');
+      return { ok: false, errorCode: details.code, error: details.code, effectAttempted: false, details };
+    }
+  };
+}
 
 /** Provider Actions share admitted Account custody; only machine effects use exact-Machine RPC. */
 export function createCliProviderActionExecuteV1(params: Readonly<{
