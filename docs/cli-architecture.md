@@ -1954,14 +1954,17 @@ runner absence when the local borrowed descriptor matches the session's attachme
 or when that metadata records retirement and the local descriptor is absent. If the
 exact borrowed descriptor remains, Stop retries release through the existing
 terminal disposition owner and leaves the user's shell open. Release requires
-confirmed exit of any recorded native client process. A cleanup failure keeps
-the descriptor available for retry and yields an incomplete Stop. Retrying
-keeps the original serviceability retirement observation.
+confirmed exit of any recorded native client process before publishing retirement
+and removing the descriptor. A cleanup failure keeps Stop available for retry
+and yields an incomplete result. A failed process census leaves a retained launcher
+running so its descendants can still be found on retry. Retrying an already
+published retirement keeps its original observation.
 Runner absence requires a dead `hostPid` and a conclusive absence result from
 `classifySessionRunnerLockPresence`. A resumed runner claims that lock before
 it connects or rewrites `hostPid`, so metadata can still name the departed
 runner. A live or suspended holder blocks recovery, and unreadable lock
-evidence produces a missing-topology result.
+evidence produces a missing-topology result. An older borrowed descriptor without
+native client custody can also use a positively dead exact pane and an absent lock.
 Owned runner exit also invokes the existing disconnected-host supervisor: a
 positively dead pane retires its exact attachment, while an alive independent
 provider host remains recoverable rather than being closed on controller loss.

@@ -11,6 +11,10 @@ import { logger } from '@/ui/logger';
 
 type ProcessTreeOptions = Pick<ProcessTreeOwnerOptions, 'graceMs'>;
 
+export function isProcessTreeTerminationIncomplete(error: unknown): error is Error & { code: 'process_tree_termination_incomplete' } {
+  return error instanceof Error && 'code' in error && error.code === 'process_tree_termination_incomplete';
+}
+
 // The launcher requires this same CJS owner as a sidecar. Static imports bundle it
 // into the compiled CLI, including detached installer promotion runners.
 
@@ -23,7 +27,7 @@ export async function killProcessTree(proc: ProcessTreeRoot, opts?: ProcessTreeO
   } catch (error) {
     // Existing best-effort callers may catch cleanup rejection. Keep this outcome
     // observable at its canonical owner without exposing OS errors or terminal noise.
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'process_tree_termination_incomplete') {
+    if (isProcessTreeTerminationIncomplete(error)) {
       logger.infoFile('[process-tree] Owned process cleanup could not be verified', {
         code: 'process_tree_termination_incomplete',
         discoveryFailed: 'discoveryFailed' in error && error.discoveryFailed === true,

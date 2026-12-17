@@ -28,8 +28,7 @@ function readHostPid(metadata: Readonly<{ hostPid?: unknown }>): number | null {
  */
 async function proveRunnerAbsent(params: Readonly<{
   metadata: Readonly<{ hostPid?: unknown }>;
-  sessionId: string;
-  happyHomeDir: string;
+  readLockPresence: () => ReturnType<typeof classifySessionRunnerLockPresence>;
 }>): Promise<'absent' | 'present' | 'unproven' | 'missing_host_pid'> {
   const pid = readHostPid(params.metadata);
   if (pid === null) return 'missing_host_pid';
@@ -38,11 +37,7 @@ async function proveRunnerAbsent(params: Readonly<{
     if (state !== 'dead' && state !== 'zombie') return 'present';
   }
   // Stop does not claim the lock, so a suspended holder is a live replacement that SIGCONT revives.
-  const lockPresence = await classifySessionRunnerLockPresence({
-    sessionId: params.sessionId,
-    readSessionRunnerLockStatus: async ({ sessionId }) =>
-      await readSessionRunnerLockStatus({ sessionId, happyHomeDir: params.happyHomeDir }),
-  });
+  const lockPresence = await params.readLockPresence();
   if (lockPresence === 'unknown') return 'unproven';
   return lockPresence === 'absent' ? 'absent' : 'present';
 }
@@ -82,6 +77,11 @@ export async function recoverStrandedTerminalControlServiceability(params: Local
 }>): Promise<StopSessionResult | null> {
   const metadata = await readLocalSessionMetadata(params);
   if (!metadata) return null;
+  const readLockPresence = () => classifySessionRunnerLockPresence({
+    sessionId: params.sessionId,
+    readSessionRunnerLockStatus: ({ sessionId }) =>
+      readSessionRunnerLockStatus({ sessionId, happyHomeDir: params.happyHomeDir }),
+  });
 
   const parsedTerminal = SessionTerminalMetadataSchema.safeParse(metadata.terminal);
   // createSessionMetadata omits terminal when no terminal runtime was requested.
@@ -89,7 +89,7 @@ export async function recoverStrandedTerminalControlServiceability(params: Local
     if (params.expectedAttachment) return incompleteStopSession('attachment_mismatch');
     // Only the owning machine can prove this runner absent. The RPC server captures
     // publisher authority before Stop and fences the inactive transition after this proof.
-    const runner = await proveRunnerAbsent({ metadata, sessionId: params.sessionId, happyHomeDir: params.happyHomeDir });
+    const runner = await proveRunnerAbsent({ metadata, readLockPresence });
     if (runner === 'unproven' || runner === 'missing_host_pid') return incompleteStopSession('missing_topology_proof');
     return runner === 'absent' ? { status: 'stopped' } : incompleteStopSession('tracked_runner_absent');
   }
@@ -113,23 +113,26 @@ export async function recoverStrandedTerminalControlServiceability(params: Local
       return incompleteStopSession('attachment_mismatch');
     }
   }
-  const needsRunnerProof = expectedAttachment?.version === 3 || (!expectedAttachment && serviceability?.retired === true);
-  if (needsRunnerProof) {
+  const borrowed = expectedAttachment?.version === 3 ? expectedAttachment : undefined;
+  if (borrowed || (!expectedAttachment && serviceability?.retired === true)) {
     // A borrowed pane can stay alive independently of its runner. Stop uses this proof
     // to finish release of any retained borrowed descriptor through the disposition owner.
-    const runner = await proveRunnerAbsent({ metadata, sessionId: params.sessionId, happyHomeDir: params.happyHomeDir });
-    if (runner === 'unproven' || (expectedAttachment && runner === 'missing_host_pid')) {
+    const runner = await proveRunnerAbsent({ metadata, readLockPresence });
+    if (runner === 'absent') return { status: 'stopped' };
+    if (runner === 'unproven' || (borrowed?.nativeClientProcess && runner === 'missing_host_pid')) {
       return incompleteStopSession('missing_topology_proof');
     }
-    if (runner === 'absent') return { status: 'stopped' };
-    // A prior successful Stop cannot speak for the current lock holder.
-    // The daemon may treat not_found as a retry of that earlier operation.
-    return runner === 'present' ? incompleteStopSession('tracked_runner_absent') : null;
+    if (!borrowed || borrowed.nativeClientProcess) {
+      // The daemon may treat not_found as a retry of an earlier successful Stop.
+      return runner === 'present' ? incompleteStopSession('tracked_runner_absent') : null;
+    }
+    // Older borrowed descriptors have no native process custody. An ended exact pane
+    // remains evidence for them, provided no runner has since claimed the session lock.
   }
 
-  if (!terminal.mode || !serviceability || !attachmentId
-    || (serviceability.state !== 'servable' && serviceability.state !== 'recoverable_unservable')) return null;
-  const reconstructedHandle = buildTerminalHostHandleFromAttachmentMetadata(terminal);
+  if (!terminal.mode || !serviceability || !attachmentId || (!borrowed
+    && serviceability.state !== 'servable' && serviceability.state !== 'recoverable_unservable')) return null;
+  const reconstructedHandle = borrowed?.handle ?? buildTerminalHostHandleFromAttachmentMetadata(terminal);
   if (!reconstructedHandle) return incompleteStopSession('missing_topology_proof');
   const handle = reconstructedHandle.kind === 'zellij' && !reconstructedHandle.socketDir
     ? { ...reconstructedHandle, socketDir: resolveZellijSocketDir(params.happyHomeDir) }
@@ -142,6 +145,11 @@ export async function recoverStrandedTerminalControlServiceability(params: Local
   const probe = await evaluateTerminalHostLivenessForRecovery(adapter, handle);
   if (probe.status === 'alive') return incompleteStopSession('tracked_runner_absent');
   if (probe.status === 'inconclusive') return incompleteStopSession('missing_topology_proof');
+  if (borrowed) {
+    const lockPresence = await readLockPresence();
+    if (lockPresence === 'unknown') return incompleteStopSession('missing_topology_proof');
+    return lockPresence === 'absent' ? { status: 'stopped' } : incompleteStopSession('tracked_runner_absent');
+  }
   if (serviceability.retired === true) return { status: 'stopped' };
 
   try {
