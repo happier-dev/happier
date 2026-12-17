@@ -365,7 +365,8 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                 ) : variant.status === 'failed' ? (
                   <DesignIcon name="alert" size={13} className="bad" />
                 ) : null}
-                Variant #{variant.index}
+                <span>{variant.title}</span>{' '}
+                <small>#{variant.index}</small>
                 {count(variant.index)}
               </button>
             ))}
@@ -553,6 +554,7 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-head{display:flex;align-items:center;gap:8px;height:44px;padding:0 10px 0 8px}
 .dpc-tabs{display:flex;gap:2px}
 .dpc-tabs button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);color:var(--dce-text2)}
+.dpc-tabs small{font-size:var(--dce-micro-size);color:var(--dce-text2)}
 .dpc-tabs button:hover{color:var(--dce-text)}
 .dpc-tabs button.on{background:var(--dce-row-sel);color:var(--dce-text);font-weight:var(--dce-semi)}
 .dpc-tabs .bad{color:var(--happier-plugin-color-danger,#E5484D)}

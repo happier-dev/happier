@@ -35,6 +35,15 @@ export function collectDesignFontFaces(
     modeTokens: readonly Readonly<Record<string, string>>[] = [],
 ): readonly DesignPackageFontFaceV1[] {
     if (!faces?.length) return [];
+    const usedFamilies = collectDesignFontFamilies(scenes, modeTokens);
+    return faces.filter(face => usedFamilies.has(familyName(face.family)));
+}
+
+/** Named font references let callers acquire packaged media only for scenes that use it. */
+export function collectDesignFontFamilies(
+    scenes: readonly FontScene[],
+    modeTokens: readonly Readonly<Record<string, string>>[] = [],
+): ReadonlySet<string> {
     const usedFamilies = new Set<string>();
     for (const scene of scenes) {
         const fontValues = new Set<string>();
@@ -92,5 +101,5 @@ export function collectDesignFontFaces(
         for (const value of fontShorthands) includeFonts(valueParser(value).nodes, true);
     }
 
-    return faces.filter(face => usedFamilies.has(familyName(face.family)));
+    return usedFamilies;
 }

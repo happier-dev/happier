@@ -41,7 +41,8 @@ describe('Design panel card', () => {
     it('B: tabs for every variant, the focused variant live in a fixed 420 px preview, one filled Implement', async () => {
         const card = await mount('B', false);
         const tabs = [...card.container.querySelectorAll('[role=tab]')].map((tab) => tab.textContent);
-        expect(tabs).toEqual(['Variant #1', 'Variant #2', 'Variant #3']);
+        // ORCH 2026-12-16 D3: Work names identify tabs; numbers remain references.
+        expect(tabs).toEqual(VARIANTS.map((variant) => `${variant.title} #${variant.index}`));
         expect(card.container.querySelector<HTMLElement>('.dpc-live')?.style.height).toBe(`${DESIGN_PANEL_CARD_PREVIEW_HEIGHT}px`);
         expect(card.container.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Pricing that grows with your team');
         expect(card.container.querySelectorAll('.dce-btn.primary')).toHaveLength(1);
@@ -49,7 +50,7 @@ describe('Design panel card', () => {
         await act(async () => card.button('Open in Details').click());
         await act(async () => card.button('Select to Mix').click());
         await act(async () => card.button('Restore turn').click());
-        await act(async () => card.button('Variant #3').click());
+        await act(async () => card.button(VARIANTS[2]!.title).click());
         expect(card.calls.implement).toHaveBeenCalledWith('v2');
         expect(card.calls.open).toHaveBeenCalledWith('v2');
         expect(card.calls.mix).toHaveBeenCalledTimes(1);

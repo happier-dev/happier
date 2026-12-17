@@ -37,6 +37,7 @@ import { buildPluginProjectionV2 } from '../../../../../apps/cli/src/plugins/pro
 import { createPluginRuntimeOccurrenceId } from '../../../../../apps/cli/src/plugins/runtime/runtimeSlots';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { createDesignMixFixture, parentMessageRef, pinned, work } from '../../testkit/designMixFixture.js';
 import { designPanelStartAction } from '../actions/designPanelActions.js';
@@ -76,6 +77,15 @@ it.each([
     const saveFails = judge === 'save_failed';
     const savedRevision = { headerVersion: 2, bodyVersion: 1 };
     const seed = work('Original hero', { ...pinned('artifact'), frameId: 'hero', frameRevision: 3 });
+    seed.themeModes = [
+        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-brand': '#f03' } },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-brand': '#09f' } },
+    ];
+    seed.viewports = [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
+    seed.frames.hero!.viewportId = 'phone';
+    seed.frames.hero!.modeId = 'light';
+    seed.breakpoints = [1024];
+    seed.designSystem = { serverId: 'home', artifactId: 'brand-system', bodyVersion: 2 };
     const seedReads: unknown[] = [];
     const saved = new Map<string, { header: Record<string, unknown>; body: ReturnType<typeof work> }>();
     const candidate = (artifactId: string) => ({
@@ -119,7 +129,7 @@ it.each([
             const port = {
                 plugin: { id: DESIGN_PLUGIN_ID, version: PLUGIN_MANIFEST.version }, signal: signal ?? context.signal,
                 accountScope: { serverId: context.serverId, accountId: context.expectedAccountId },
-                services: { storage: { account: { kv: { get: async () => null } } }, actions: { async execute(id: string, value: unknown) {
+                services: { storage: { account: { kv: { get: async () => ({ value: { breakpoints: [390], alwaysIncludePersonalBreakpoints: true } }) } } }, actions: { async execute(id: string, value: unknown) {
                     expect(context.expectedAccountId).toBe(accountId);
                     if (id === 'artifact.create') {
                         const create = ArtifactActionInputSchemasV1[id].parse(value);
@@ -322,6 +332,15 @@ it.each([
     for (const [artifactId, artifact] of saved) {
         expect(artifactId).not.toBe(target.ref.artifactId);
         const frame = artifact.body.frames[candidate(artifactId).frameIds[0]!]!;
+        expect(artifact.body.themeModes).toEqual(seed.themeModes);
+        expect(artifact.body.breakpoints).toEqual(seed.breakpoints);
+        expect(artifact.body.designSystem).toEqual(seed.designSystem);
+        expect(frame.viewportId).toBe('phone');
+        expect(frame.modeId).toBe('light');
+        for (const mode of seed.themeModes) {
+            expect(resolveDesignRenderScene(artifact.body, { frameId: frame.frameId, frameRevision: 1, modeId: mode.id }))
+                .toMatchObject({ ok: true, viewport: { width: 390, height: 844 }, tokens: mode.tokens });
+        }
         expect(Object.values(frame.layerTree.nodes)).toContainEqual({ kind: 'text', text: artifact.header.title });
     }
     expect(candidateReads).toEqual(judge === 'absent' ? [] : candidates.map(({ variant }) =>

@@ -11,7 +11,7 @@ import { z } from 'zod/v4';
 import { designId } from '../artifacts/designMarkup.js';
 import { DesignPackageFontFacesV1Schema, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { DesignRepoManifestSchema } from '../artifacts/designRepoFormat.js';
-import { DesignTokenModesV1Schema } from '../artifacts/designSystemV1.js';
+import { DesignBreakpointProjectionSchema, DesignTokenModesV1Schema } from '../artifacts/designSystemV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 
 export const DESIGN_REPO_DIRECTORY = '.happier/designs';
@@ -218,7 +218,7 @@ export const DesignRepoReadResultSchema = z.strictObject({
 export const DesignRepoWorkReadResultSchema = DesignRepoReadResultSchema.extend({
     header: z.strictObject({ title: z.string(), kind: DesignWorkV1Schema.shape.kind }),
     breakpoints: z.array(z.number().positive()),
-    breakpointProjection: z.strictObject({ breakpoints: z.array(z.number().positive()), personalBreakpoints: z.array(z.number().positive()) }).optional(),
+    breakpointProjection: DesignBreakpointProjectionSchema.optional(),
 });
 export const DesignRepoSaveResultSchema = z.strictObject({
     repoSaveBasis: DesignRepoSaveBasisSchema,

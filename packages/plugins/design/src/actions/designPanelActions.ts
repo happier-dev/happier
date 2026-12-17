@@ -8,6 +8,7 @@ import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automatio
 import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 
+import { DesignPanelTargetSchema } from './designPanelResultActions.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { designPanelPublication, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
 import { defineDesignAccountAction } from './designActions.js';
@@ -22,9 +23,7 @@ const input = z.strictObject({
     runId: WorkflowDirectRunAdmissionIdV1Schema,
     sessionId: designId,
     brief: z.string().trim().min(1),
-    target: z.strictObject({ ...pinnedArtifact, frames: z.array(z.strictObject({
-        frameId: designId, frameRevision: z.number().int().positive(),
-    })).min(1) }),
+    target: DesignPanelTargetSchema,
     system: z.strictObject(pinnedArtifact).optional(),
     evidence: z.array(z.strictObject(pinnedArtifact)).optional(),
     engines: z.array(engineSelection).min(1),

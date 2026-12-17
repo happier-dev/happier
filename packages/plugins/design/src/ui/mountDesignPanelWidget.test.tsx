@@ -88,7 +88,7 @@ async function fixture(executeAction: Parameters<typeof mountDesignPanelWidget>[
     const readCandidate = vi.fn(async (ref: DesignPanelVariantRef) => {
         if (ref.artifactId === missing.artifactId) throw new Error('Artifact revision is unavailable.');
         const work = createPricingHeroResult();
-        return { artifactId: ref.artifactId, revision: ref.revision, title: ref.artifactId,
+        return { artifactId: ref.artifactId, revision: ref.revision, title: ref.artifactId === split.artifactId ? 'Pricing comparison' : 'Centered headline',
             work: ref.artifactId === split.artifactId
                 ? { ...work, frames: { ...work.frames, f1: { ...work.frames.f2!, frameId: 'f1' } } }
                 : work };
@@ -104,7 +104,9 @@ async function fixture(executeAction: Parameters<typeof mountDesignPanelWidget>[
     disposers.push(() => { dispose?.(); element.remove(); });
     const button = (text: string) => [...element.querySelectorAll('button')]
         .find(node => node.textContent?.trim() === text)!;
-    return { element, button, readCandidate, onOpenInDetails, onImplement, onSelectToMix, abort: () => lifetime.abort() };
+    const tab = (index: number) => [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')]
+        .find(node => node.textContent?.trim().endsWith(`#${index}`))!;
+    return { element, button, tab, readCandidate, onOpenInDetails, onImplement, onSelectToMix, abort: () => lifetime.abort() };
 }
 
 const disposers: (() => void)[] = [];
@@ -147,10 +149,12 @@ describe('mounted Design panel result', () => {
         expect(execute.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait']);
         expect(panel.readCandidate.mock.calls.map(([ref]) => ref)).toEqual([centered, split, missing]);
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
-        await act(async () => panel.button('Variant #2').click());
+        expect(panel.tab(1).textContent).toBe('Centered headline #1');
+        expect(panel.tab(2).textContent).toBe('Pricing comparison #2');
+        await act(async () => panel.tab(2).click());
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Pricing that grows with your team');
         expect(panel.element.querySelector('[aria-label="Judge"]')?.textContent).toContain('Keeps the comparison near the headline.');
-        expect(panel.element.querySelector<HTMLElement>('.djb-col')?.textContent).toContain('#2 split');
+        expect(panel.element.querySelector<HTMLElement>('.djb-col')?.textContent).toContain('#2 Pricing comparison');
         await act(async () => panel.button('Implement #2').click());
         expect(panel.onImplement).toHaveBeenCalledWith(expect.objectContaining({ ref: split, frameId: 'f1' }));
         await act(async () => panel.button('Select to Mix').click());
@@ -172,7 +176,7 @@ describe('mounted Design panel result', () => {
             critique: { status: 'completed', ranking: [{ variant: centered, observations: ['First revision'] }], missing: [revised] },
         } }));
 
-        await act(async () => panel.button('Variant #2').click());
+        await act(async () => panel.tab(2).click());
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent)
             .toContain('Pricing that grows with your team');
         await act(async () => panel.button('Open in Details').click());
@@ -187,13 +191,13 @@ describe('mounted Design panel result', () => {
         const execute = vi.fn(async () => get({ finished: true, output: summary }));
         const panel = await fixture(execute);
         expect(execute).toHaveBeenCalledTimes(1);
-        await act(async () => panel.button('Variant #3').click());
+        await act(async () => panel.tab(3).click());
         expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('Artifact revision is unavailable.');
         expect(panel.button('Open in Details').disabled).toBe(true);
         expect(panel.button('Implement #3').disabled).toBe(true);
-        await act(async () => panel.button('Variant #4').click());
+        await act(async () => panel.tab(4).click());
         expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('The model stopped.');
-        await act(async () => panel.button('Variant #2').click());
+        await act(async () => panel.tab(2).click());
         await act(async () => panel.button('Open in Details').click());
         expect(panel.onOpenInDetails).toHaveBeenCalledWith(
             expect.objectContaining({ ref: split, frameId: 'f1' }),

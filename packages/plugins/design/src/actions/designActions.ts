@@ -613,11 +613,12 @@ export const designActions = {
                 : await openSelectedWork(context, input.ref, input.revision, readOptions);
             const { work } = basis;
             const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis, preferences);
+            const breakpointProjection = { breakpoints: [...breakpoints], personalBreakpoints: [...personalBreakpoints] };
+            const mergedBreakpoints = [...new Set([...breakpoints, ...personalBreakpoints])];
             if ('repoSaveBasis' in basis) {
                 const { ref, title, header, repoSaveBasis, diagnostics, designSystemRef, media, repoTokenModes } = basis;
                 const baseResult: Record<string, JsonValue> = {
-                    ref, title, header, repoSaveBasis, diagnostics, work, breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])],
-                    breakpointProjection: { breakpoints: [...breakpoints], personalBreakpoints: [...personalBreakpoints] },
+                    ref, title, header, repoSaveBasis, diagnostics, work, breakpoints: mergedBreakpoints, breakpointProjection,
                     ...(designSystemRef ? { designSystemRef } : {}),
                     ...(repoTokenModes ? { repoTokenModes } : {}),
                 };
@@ -628,7 +629,7 @@ export const designActions = {
             }
             const { artifact } = basis;
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
-                breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])] };
+                breakpoints: mergedBreakpoints, breakpointProjection };
         }, { settings: true, returnsContent: 'files' }),
         resultSchema: { type: 'object' } satisfies PluginJsonSchema,
     },

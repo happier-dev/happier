@@ -26,6 +26,10 @@ export function resolveDesignBreakpoints(work?: readonly number[], project?: rea
     return work ?? project ?? account ?? DEFAULT_DESIGN_BREAKPOINTS;
 }
 
+export const DesignBreakpointProjectionSchema = z.strictObject({
+    breakpoints: z.array(z.number().positive()), personalBreakpoints: z.array(z.number().positive()),
+});
+
 export type DesignBreakpointProjection = Readonly<{
     breakpoints: readonly number[];
     personalBreakpoints: readonly number[];

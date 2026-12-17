@@ -3,6 +3,7 @@ import type { PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
 import type { PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
 import { document, input, literal, result } from '@happier-dev/plugin-sdk/automations';
 
+import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DesignPanelVariantDraftSchema } from '../actions/designPanelResultActions.js';
 import { DESIGN_PANEL_CARD_ID } from '../ui/designPage.js';
@@ -84,6 +85,8 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                             'The last two supplied values are your zero-based candidate index and total candidate count. With multiple candidates, use the numbered direction at index modulo the number of directions. With one candidate, follow the brief directly.',
                             'Express your assigned direction through composition, typography and visual hierarchy. Keep the brief and brand constraints.',
                             ...styleDirections.map((direction, index) => `${index}. ${direction}`),
+                            `The supplied Work's assets array lists existing asset ids. Reuse an image from its layers with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">, using its exact asset id. Do not invent ids or image URLs.`,
+                            'Preserve the supplied font-family references and font tokens when reusing the seed typography; the saved Work carries the referenced packaged fonts.',
                             'Return only a JSON object with title and html. Use a self-contained HTML fragment with inline styles for one editable frame.',
                             'The Workflow saves the draft. Do not call tools or return Artifact references.',
                         ].join('\n')),
@@ -96,7 +99,8 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                     {
                         kind: 'action', id: 'variant', name: 'Save the Design variant',
                         actionId: DESIGN_ACTION_IDS.panelSaveVariant,
-                        input: { title: result('draft', ['title']), html: result('draft', ['html']) },
+                        input: { title: result('draft', ['title']), html: result('draft', ['html']),
+                            target: input('target'), seed: result('seed', [], { kind: 'outer', levels: 1 }) },
                     },
                 ],
             },

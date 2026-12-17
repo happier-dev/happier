@@ -247,6 +247,7 @@ describe('Design export through the registered Actions', () => {
                 .resolves.toMatchObject({ code: expect.stringContaining('"width":"720px"') });
             const result = await invoke(DESIGN_ACTION_IDS.read, {}) as { work: typeof work; breakpoints: number[] };
             expect(result.breakpoints).toEqual([1200, 390, 720]);
+            expect(result).toMatchObject({ breakpointProjection: { breakpoints: [1200, 390], personalBreakpoints: [390, 720] } });
             expect(result.work.viewports).toEqual([]);
             expect(result.work.breakpoints).toBeUndefined();
             expect(reads).toEqual(['work', 'work', 'work']);
