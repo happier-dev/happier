@@ -60,6 +60,7 @@ import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTrans
 import { ReviewFindingsMessageCard } from '@/components/sessions/reviews/messages/ReviewFindingsMessageCard';
 import { SessionExecutionRunInfoCard } from './SessionExecutionRunInfoCard';
 import { SessionExecutionRunDetailsView, type SessionExecutionRunDetailsViewHandle } from './SessionExecutionRunDetailsView';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { SessionBrowserContextRuntimeProvider, useSessionBrowserContextRuntime,
     type SessionBrowserContextRuntime } from '@/components/sessions/browser/sessionBrowserContextRuntime';
 import { Modal, ModalProvider } from '@/modal';
@@ -684,6 +685,46 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).slice(getCount)).toEqual([
             [SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: 'run_1', includeStructured: true }],
         ]);
+    });
+
+    it('reads a retained detached Run only while its Details panel is presented', async () => {
+        runState = liveRun();
+        latestToolResult = 'Reply before switching tabs';
+        const panel = (isActive: boolean) => <RetainedPanelSurface isActive={isActive} mode="flow">
+            <SessionExecutionRunDetailsView sessionId={null} serverId={serverId} runId="run_1" presentation="panel"
+                workspace={{ machineId: 'm1', cwd: '/repo' }} />
+        </RetainedPanelSurface>;
+        screen = await renderScreen(panel(true));
+        await loaded();
+        await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
+        const composerInput = screen.findAllByTestId('new-session-composer-input')
+            .find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => { composerInput.props.onChangeText('My unfinished follow-up'); });
+        const accountSocket = boundary.accountSockets.find(socket =>
+            socket.serverUrl === home.homes.home!.serverUrl && socket.isConnected());
+        expect(accountSocket).toBeDefined();
+        const hint = () => accountSocket!.trigger('ephemeral', {
+            type: 'execution-run-updated', machineId: 'm1', runId: 'run_1',
+        });
+        const displayedResult = () => screen.findByTestId('session-run-details-latest-tool-result-raw')?.props.children;
+        const getCount = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        expect(getCount()).toBe(1);
+        await screen.update(panel(false));
+        for (const reply of ['First hidden reply', 'Second hidden reply', 'Latest hidden reply']) {
+            latestToolResult = reply;
+            await act(async () => { hint(); });
+        }
+        expect(getCount()).toBe(1);
+        await screen.update(panel(true));
+        await vi.waitFor(() => expect(displayedResult()).toBe(JSON.stringify('Latest hidden reply')));
+        expect(getCount()).toBe(2);
+        expect(readComposerText(screen.findByType(AgentInput))).toBe('My unfinished follow-up');
+        latestToolResult = 'Reply after returning to the tab';
+        await act(async () => { hint(); });
+        await vi.waitFor(() => expect(displayedResult()).toBe(JSON.stringify(latestToolResult)));
+        expect(getCount()).toBe(3);
+        expect(boundary.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET)
+            .map(request => request.targetId)).toEqual(['m1', 'm1', 'm1']);
     });
 
     it('sends one reply to a busy detached bounded Run while the first Send is pending', async () => {
@@ -1391,6 +1432,17 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(info().run).toEqual(runState);
     });
 
+    it('shows a committed Run marker without refetching already loaded Run Details', async () => {
+        runState = liveRun();
+        await mount(); await loaded();
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(1);
+
+        await act(async () => publishMarker());
+        await vi.waitFor(() => expect(screen.findAllByType(SessionMessageDetailsView)).toHaveLength(1));
+        expect(info().run).toEqual(runState);
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(1);
+    });
+
     it('opens detached Run Details without Session Run inventory or clock demand', async ({ onTestFinished }) => {
         const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
         const subscribe = vi.spyOn(sessionListRuntimeClock, 'subscribe');
@@ -1652,10 +1704,16 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await act(async () => settle({ ok: true }));
         await vi.waitFor(() => expect(info().stopAction?.stopping).toBe(false));
     });
-    it('falls back to retained transcript history, withholding mutable controls and daemon-marker queries without an exact Home', async () => {
-        publishMarker('succeeded');
+    it.each(['before', 'after'] as const)('uses retained transcript history arriving %s the Run is opened, without mutable controls or daemon-marker queries', async markerArrival => {
+        if (markerArrival === 'before') publishMarker('succeeded');
+        else getStorage().getState().applyMessagesLoaded('s1');
         getReply = async () => ({ ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' });
-        await mount({ serverId: undefined }); await loaded();
+        await mount({ serverId: undefined });
+        if (markerArrival === 'after') {
+            await vi.waitFor(() => expect(screen.findByTestId('session-run-details-gone')).not.toBeNull());
+            await act(async () => publishMarker('succeeded'));
+        }
+        await loaded();
         expect(info().run).toMatchObject({ runId: 'run_1', status: 'succeeded' });
         expect(composer()).toHaveLength(0);
         expect(mutationMethods.flatMap(method => calls(method))).toEqual([]);

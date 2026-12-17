@@ -245,6 +245,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         previousTranscriptFallback.current = next;
         return next;
     }, [props.runId, sessionMessages]);
+    const readTranscript = useEventCallback(() => ({ source, sessionMessagesLoaded, transcriptFallback }));
 
     // One Run address owns the loaded tree. A load for the address already on
     // screen is a background refresh: it must not replace the loaded surface
@@ -314,12 +315,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             setState({ status: 'loading' });
             setDaemonProcessLine(null);
         }
+        const openingTranscript = readTranscript().transcriptFallback;
         // Work and Details read the same retained transcript index. A terminal Run
         // remains readable after its parent stops, without contacting that runner.
-        if (props.sessionId !== null && session?.active === false && transcriptFallback
-            && transcriptFallback.run.status !== 'running') {
+        if (props.sessionId !== null && session?.active === false && openingTranscript
+            && openingTranscript.run.status !== 'running') {
             loadedRunAddressRef.current = runAddressKey;
-            setState({ status: 'loaded', ...transcriptFallback, source: 'transcript_fallback' });
+            setState({ status: 'loaded', ...openingTranscript, source: 'transcript_fallback' });
             return;
         }
         const first = await getRun({ runId: props.runId, includeStructured: true });
@@ -337,21 +339,23 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     : { status: 'error', error: String(result.error ?? t('runs.runDetails.failedToLoad')) });
                 return;
             }
-            if (result.errorCode === 'execution_run_not_found' && !sessionMessagesLoaded) {
-                await source?.history.loadOlder?.().catch(() => null);
+            const transcript = readTranscript();
+            if (result.errorCode === 'execution_run_not_found' && !transcript.sessionMessagesLoaded) {
+                await transcript.source?.history.loadOlder?.().catch(() => null);
                 if (!isCurrentRequest()) return;
             }
             const daemonFallback = await resolveDaemonExecutionRunFallback({
                 sessionId: props.sessionId,
                 serverId: explicitServerId,
                 runId: props.runId,
-                transcriptFallback,
+                transcriptFallback: readTranscript().transcriptFallback,
                 signal: controller.signal,
             }).catch(() => null);
             if (!isCurrentRequest()) return;
+            const latestTranscript = readTranscript();
             const fallbackState = resolveExecutionRunGetFailureLoadedState({
                 result,
-                transcriptFallback,
+                transcriptFallback: latestTranscript.transcriptFallback,
                 daemonFallback,
             });
             if (fallbackState) {
@@ -366,7 +370,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             // The host no longer has the Run and the loaded transcript does not hold it either: say
             // so, instead of a generic failure (or the endless spinner of audit B16). Only a loaded
             // transcript can vouch for that; an unloaded one is still a failure to read.
-            if (result.errorCode === 'execution_run_not_found' && sessionMessagesLoaded) {
+            if (result.errorCode === 'execution_run_not_found' && latestTranscript.sessionMessagesLoaded) {
                 setState({ status: 'gone' });
                 return;
             }
@@ -393,12 +397,33 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             structuredMeta: result.structuredMeta,
             source: 'session_rpc',
         });
-    }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, sessionMessagesLoaded, source, transcriptFallback]);
+    }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript]);
 
-    React.useEffect(() => {
+    const lastAutomaticLoad = React.useRef<typeof load | null>(null);
+    const observeRun = props.sessionId !== null || presented;
+    const reloadTranscriptFallback = useEventCallback(() => {
+        // A live reply owns Run state. Transcript rows can fill the tool view
+        // without waking the RPC. A pending read checks the latest transcript on failure.
+        if (state.status === 'loading' || (state.status === 'loaded' && state.source === 'session_rpc')) return;
         void load();
-        return () => loadControllerRef.current?.abort();
-    }, [load]);
+    });
+    React.useEffect(() => {
+        if (!observeRun) {
+            lastAutomaticLoad.current = null;
+            loadControllerRef.current?.abort();
+            return;
+        }
+        if (lastAutomaticLoad.current === load) {
+            reloadTranscriptFallback();
+            return;
+        }
+        lastAutomaticLoad.current = load;
+        void load();
+    }, [load, observeRun, reloadTranscriptFallback, sessionMessagesLoaded, source, transcriptFallback]);
+    React.useEffect(() => () => {
+        lastAutomaticLoad.current = null;
+        loadControllerRef.current?.abort();
+    }, []);
 
     React.useImperativeHandle(ref, () => ({
         reload: load,
@@ -418,14 +443,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         void load();
     });
     React.useEffect(() => {
-        if (!hasQualifiedSession || !runActivityServerId) return;
+        if (!observeRun || !hasQualifiedSession || !runActivityServerId) return;
         if (props.sessionId !== null) {
             return subscribeExecutionRunActivity({ serverId: runActivityServerId, sessionId: props.sessionId }, onRunActivity);
         }
         if (runActivityMachineId) {
             return subscribeExecutionRunActivity({ serverId: runActivityServerId, machineId: runActivityMachineId }, onRunActivity);
         }
-    }, [hasQualifiedSession, onRunActivity, props.sessionId, runActivityMachineId, runActivityServerId]);
+    }, [hasQualifiedSession, observeRun, onRunActivity, props.sessionId, runActivityMachineId, runActivityServerId]);
 
     const transcriptToolId = React.useMemo(() => {
         if (state.status !== 'loaded') return null;
