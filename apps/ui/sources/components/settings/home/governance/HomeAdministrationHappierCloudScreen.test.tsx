@@ -164,6 +164,34 @@ describe('HomeAdministrationHappierCloudScreen', () => {
         expect(harness.requestsFor(SETTINGS_GET)).toHaveLength(1);
     });
 
+    it.each([
+        { endpoint: 'https://api.happier.dev', unreadable: false, allowed: true },
+        { endpoint: 'https://other.example', unreadable: false, allowed: false },
+        { endpoint: 'https://api.happier.dev', unreadable: false, disabled: true, allowed: false },
+        { endpoint: 'https://api.happier.dev', unreadable: true, allowed: undefined },
+    ])('shows whether this Home allows Happier Cloud sign-in ($endpoint, unreadable=$unreadable, disabled=$disabled)', async ({ endpoint, unreadable, disabled, allowed }) => {
+        const home = await addHome();
+        const projection = homeGovernanceProjectionFixture();
+        harness.answer(home, GOVERNANCE_PATH, { body: {
+            ...projection,
+            authenticationOptions: { ...projection.authenticationOptions, signInService: { deploymentMode: 'external', canDisable: true } },
+            policy: { ...projection.policy, authentication: disabled ? {
+                status: 'narrowed', enabledMethodIds: null, permittedAccountModes: null,
+                recommendedProvisioningMode: null, admission: null, signInServiceDisabled: true,
+            } : { status: unreadable ? 'unreadable' : 'inherited' } },
+        } });
+        const settings = cloudProjection();
+        harness.answer(home, SETTINGS_GET, { body: { ...settings, entries: [
+            ...settings.entries,
+            { key: 'HAPPIER_AUTH_SIGN_IN_SERVICE_URL', value: endpoint, source: 'home', fixed: false, editable: 'home', apply: 'live' },
+        ] } });
+        const screen = await render(<HomeAdministrationHappierCloudScreen serverId={home} />, 'home-cloud-sign-in');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const row = screen.findAllByType(Item).find(node => node.props.testID === 'home-cloud-sign-in');
+        expect(row?.props.detail).toBe(allowed === undefined ? undefined : allowed ? 'homeGovernance.cloud.signInAllowed' : 'common.off');
+        expect(screen.getTextContent().includes('homeGovernance.cloud.recommendInactive')).toBe(allowed === false);
+    });
+
     it('shows an administrator who is not an owner the switches as words, with no control and no write', async () => {
         const home = await addHome({ admin: true });
         harness.answer(home, SETTINGS_GET, { body: cloudProjection() });

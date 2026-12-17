@@ -7589,19 +7589,19 @@ const zhHant: typeof en = {
         },
         publishToCommunity: {
             title: '發佈到 Happier 社群',
-            description: '允許從此 Home 發佈到 Happier 社群。',
+            description: "每個人都用自己的 Happier Cloud 帳號在 Happier 社群發布。",
         },
         hostLinks: {
             title: '在 Happier Cloud 託管連結',
-            description: '允許從此 Home 在 Happier Cloud 託管加密連結。',
+            description: "Happier Cloud 為每個連結儲存一份加密副本，計入發布者的雲端儲存空間。",
         },
         suggest: {
             title: '推薦 Happier Cloud',
-            description: '在可能有幫助時推薦 Happier Cloud 功能。',
+            description: "在合適的地方建議使用 Happier Cloud。每個人都能在帳號設定中關閉建議。",
         },
         builtInContentServices: {
             title: '內建內容服務',
-            description: '提供 GIF、照片和圖示的內建線上來源。',
+            description: "提供 KLIPY 的 GIF、Unsplash、Pexels 和 Pixabay 的圖片，以及 Iconify 的圖示。",
         },
     },
     localServices: {
@@ -9420,6 +9420,8 @@ const zhHant: typeof en = {
         switches: "開關",
         signIn: "使用 Happier Cloud 登入",
         signInBody: "誰可以使用 Happier Cloud 帳號登入，取決於此 Home 在「政策」中的登入規則。",
+        signInAllowed: "允許",
+        recommendInactive: "關閉 Happier Cloud 登入時，此設定不會生效。",
         contentServices: "內容服務",
         keys: "金鑰與伺服器",
         keysBody: "預設使用 Happier 的 App 金鑰。可在 Home 設定中為某項服務使用你自己的金鑰，或使用你自己的 Iconify 伺服器。",

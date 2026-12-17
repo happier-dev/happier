@@ -7684,19 +7684,19 @@ const de: typeof en = {
         },
         publishToCommunity: {
             title: 'In der Happier Community veröffentlichen',
-            description: 'Biete die Veröffentlichung in der Happier Community von diesem Home aus an.',
+            description: "Personen veröffentlichen mit ihrem eigenen Happier-Cloud-Konto in der Happier-Community.",
         },
         hostLinks: {
             title: 'Links in Happier Cloud hosten',
-            description: 'Biete von diesem Home aus verschlüsselte Link-Freigaben über Happier Cloud an.',
+            description: "Happier Cloud speichert für jeden Link eine verschlüsselte Kopie, die auf den Cloud-Speicher der veröffentlichenden Person angerechnet wird.",
         },
         suggest: {
             title: 'Happier Cloud vorschlagen',
-            description: 'Schlage bei Bedarf passende Happier-Cloud-Funktionen vor.',
+            description: "Happier Cloud vorschlagen, wenn es helfen kann. Jede Person kann Vorschläge in den Kontoeinstellungen ausschalten.",
         },
         builtInContentServices: {
             title: 'Integrierte Inhaltsdienste',
-            description: 'Biete integrierte Online-Quellen für GIFs, Fotos und Symbole an.',
+            description: "Bietet GIFs von KLIPY, Bilder von Unsplash, Pexels und Pixabay sowie Symbole von Iconify.",
         },
     },
     localServices: {
@@ -9515,6 +9515,8 @@ const de: typeof en = {
         switches: "Schalter",
         signIn: "Mit Happier Cloud anmelden",
         signInBody: "Wer sich mit einem Happier-Cloud-Konto anmelden kann, folgt den Anmelderegeln dieser Home unter Richtlinien.",
+        signInAllowed: "Erlaubt",
+        recommendInactive: "Dies hat keine Wirkung, solange die Anmeldung mit Happier Cloud deaktiviert ist.",
         contentServices: "Inhaltsdienste",
         keys: "Schlüssel und Server",
         keysBody: "Standardmäßig die App-Schlüssel von Happier. Verwende in den Home-Einstellungen deinen eigenen Schlüssel für einen Dienst oder deinen eigenen Iconify-Server.",

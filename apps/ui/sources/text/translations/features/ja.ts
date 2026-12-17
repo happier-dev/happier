@@ -7629,19 +7629,19 @@ const ja: typeof en = {
         },
         publishToCommunity: {
             title: 'Happier コミュニティに公開',
-            description: 'このホームから Happier コミュニティに公開できるようにします。',
+            description: "各ユーザーが自分の Happier Cloud アカウントで Happier コミュニティに公開します。",
         },
         hostLinks: {
             title: 'Happier Cloud でリンクをホスト',
-            description: 'このホームから暗号化リンクを Happier Cloud でホストできるようにします。',
+            description: "Happier Cloud はリンクごとに暗号化したコピーを保存します。コピーは公開者のクラウドストレージに計上されます。",
         },
         suggest: {
             title: 'Happier Cloud を提案',
-            description: '役立つ場面で Happier Cloud の機能を提案します。',
+            description: "役立つ場面で Happier Cloud を提案します。各ユーザーはアカウント設定で提案をオフにできます。",
         },
         builtInContentServices: {
             title: '組み込みコンテンツサービス',
-            description: 'GIF、写真、アイコンの組み込みオンラインソースを提供します。',
+            description: "KLIPY の GIF、Unsplash、Pexels、Pixabay の画像、Iconify のアイコンを提供します。",
         },
     },
     localServices: {
@@ -9460,6 +9460,8 @@ const ja: typeof en = {
         switches: "スイッチ",
         signIn: "Happier Cloud でサインイン",
         signInBody: "Happier Cloud アカウントでサインインできる人は、ポリシーにあるこの Home のサインインルールに従います。",
+        signInAllowed: "許可",
+        recommendInactive: "Happier Cloud でのサインインがオフの場合、この設定は適用されません。",
         contentServices: "コンテンツサービス",
         keys: "キーとサーバー",
         keysBody: "既定では Happier のアプリキーを使います。Home 設定で、サービスごとに独自のキー、または独自の Iconify サーバーを使えます。",

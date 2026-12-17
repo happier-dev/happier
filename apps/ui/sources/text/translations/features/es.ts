@@ -7568,19 +7568,19 @@ const es: typeof en = {
         },
         publishToCommunity: {
             title: 'Publicar en la comunidad de Happier',
-            description: 'Permite publicar en la comunidad de Happier desde este Hogar.',
+            description: "Cada persona publica en la comunidad de Happier con su propia cuenta de Happier Cloud.",
         },
         hostLinks: {
             title: 'Alojar enlaces en Happier Cloud',
-            description: 'Permite alojar enlaces cifrados en Happier Cloud desde este Hogar.',
+            description: "Happier Cloud guarda una copia cifrada por enlace y la cuenta en el almacenamiento de quien la publica.",
         },
         suggest: {
             title: 'Sugerir Happier Cloud',
-            description: 'Muestra sugerencias de funciones de Happier Cloud cuando puedan ayudar.',
+            description: "Sugiere Happier Cloud cuando puede ayudar. Cada persona puede desactivar las sugerencias en los ajustes de su cuenta.",
         },
         builtInContentServices: {
             title: 'Servicios de contenido integrados',
-            description: 'Ofrece fuentes en línea integradas de GIF, fotos e iconos.',
+            description: "Ofrece GIF de KLIPY, imágenes de Unsplash, Pexels y Pixabay, e iconos de Iconify.",
         },
     },
     localServices: {
@@ -9399,6 +9399,8 @@ const es: typeof en = {
         switches: "Interruptores",
         signIn: "Iniciar sesión con Happier Cloud",
         signInBody: "Quién puede iniciar sesión con una cuenta de Happier Cloud sigue las reglas de inicio de sesión de esta Home, en Políticas.",
+        signInAllowed: "Permitido",
+        recommendInactive: "Esto no tiene efecto mientras el inicio de sesión con Happier Cloud esté desactivado.",
         contentServices: "Servicios de contenido",
         keys: "Claves y servidores",
         keysBody: "Por defecto, las claves de la app de Happier. Usa tu propia clave para un servicio, o tu propio servidor Iconify, en los ajustes de la Home.",

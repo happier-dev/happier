@@ -7704,19 +7704,19 @@ const ru: typeof en = {
         },
         publishToCommunity: {
             title: 'Публикация в сообществе Happier',
-            description: 'Разрешает публиковать работы в сообществе Happier из этого дома.',
+            description: "Каждый публикует материалы в сообществе Happier со своей учётной записи Happier Cloud.",
         },
         hostLinks: {
             title: 'Размещение ссылок в Happier Cloud',
-            description: 'Разрешает размещать зашифрованные ссылки этого дома в Happier Cloud.',
+            description: "Для каждой ссылки Happier Cloud хранит зашифрованную копию. Она учитывается в хранилище автора публикации.",
         },
         suggest: {
             title: 'Предлагать Happier Cloud',
-            description: 'Предлагает функции Happier Cloud, когда они могут быть полезны.',
+            description: "Предлагать Happier Cloud там, где он может помочь. Каждый может отключить подсказки в настройках учётной записи.",
         },
         builtInContentServices: {
             title: 'Встроенные сервисы контента',
-            description: 'Предоставляет встроенные онлайн-источники GIF, фотографий и значков.',
+            description: "Предлагает GIF из KLIPY, изображения из Unsplash, Pexels и Pixabay и значки из Iconify.",
         },
     },
     localServices: {
@@ -9540,6 +9540,8 @@ const ru: typeof en = {
         switches: "Переключатели",
         signIn: "Вход через Happier Cloud",
         signInBody: "Кто может входить с аккаунтом Happier Cloud, определяют правила входа этого Home в разделе «Политики».",
+        signInAllowed: "Разрешено",
+        recommendInactive: "Эта настройка не действует, пока вход через Happier Cloud отключён.",
         contentServices: "Сервисы контента",
         keys: "Ключи и серверы",
         keysBody: "По умолчанию — ключи приложения Happier. В настройках Home можно указать свой ключ для сервиса или свой сервер Iconify.",

@@ -7708,19 +7708,19 @@ const fr: typeof en = {
         },
         publishToCommunity: {
             title: 'Publier dans la communauté Happier',
-            description: 'Permet de publier dans la communauté Happier depuis ce Home.',
+            description: "Chacun publie dans la communauté Happier avec son propre compte Happier Cloud.",
         },
         hostLinks: {
             title: 'Héberger des liens sur Happier Cloud',
-            description: 'Permet d’héberger des liens chiffrés sur Happier Cloud depuis ce Home.',
+            description: "Happier Cloud conserve une copie chiffrée pour chaque lien. Elle compte dans l’espace de stockage de la personne qui publie.",
         },
         suggest: {
             title: 'Suggérer Happier Cloud',
-            description: 'Suggère les fonctionnalités de Happier Cloud lorsqu’elles peuvent être utiles.',
+            description: "Suggère Happier Cloud lorsque cela peut aider. Chacun peut désactiver les suggestions dans les réglages de son compte.",
         },
         builtInContentServices: {
             title: 'Services de contenu intégrés',
-            description: 'Propose des sources en ligne de GIF, de photos et d’icônes.',
+            description: "Propose des GIF de KLIPY, des images d’Unsplash, Pexels et Pixabay, et des icônes d’Iconify.",
         },
     },
     localServices: {
@@ -9539,6 +9539,8 @@ const fr: typeof en = {
         switches: "Interrupteurs",
         signIn: "Se connecter avec Happier Cloud",
         signInBody: "Qui peut se connecter avec un compte Happier Cloud suit les règles de connexion de cette Home, dans Règles.",
+        signInAllowed: "Autorisé",
+        recommendInactive: "Cela n’a aucun effet lorsque la connexion avec Happier Cloud est désactivée.",
         contentServices: "Services de contenu",
         keys: "Clés et serveurs",
         keysBody: "Par défaut, les clés d’application de Happier. Utilisez votre propre clé pour un service, ou votre propre serveur Iconify, dans les réglages de la Home.",

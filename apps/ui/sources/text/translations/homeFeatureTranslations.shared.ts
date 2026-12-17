@@ -254,19 +254,19 @@ export const en = {
         },
         publishToCommunity: {
             title: 'Publish to the Happier Community',
-            description: 'Offer publishing to the Happier Community from this Home.',
+            description: "People publish to the Happier Community with their own Happier Cloud account.",
         },
         hostLinks: {
             title: 'Host links on Happier Cloud',
-            description: 'Offer encrypted link hosting on Happier Cloud from this Home.',
+            description: "Happier Cloud stores an encrypted copy for each link, counted against the publisher’s Cloud storage.",
         },
         suggest: {
             title: 'Suggest Happier Cloud',
-            description: 'Show suggestions for Happier Cloud features where they can help.',
+            description: "Suggest Happier Cloud where it can help. Each person can turn suggestions off in Account settings.",
         },
         builtInContentServices: {
             title: 'Built-in content services',
-            description: 'Offer built-in online sources for GIFs, photos, and icons.',
+            description: "Offer GIFs from KLIPY, images from Unsplash, Pexels and Pixabay, and icons from Iconify.",
         },
     },
     localServices: {

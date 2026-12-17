@@ -1331,6 +1331,8 @@ export const en = {
         switches: "Switches",
         signIn: "Sign in with Happier Cloud",
         signInBody: "Who can sign in with a Happier Cloud account follows this Home’s sign-in rules, in Policies.",
+        signInAllowed: "Allowed",
+        recommendInactive: "This has no effect while Happier Cloud sign-in is off.",
         contentServices: "Content services",
         keys: "Keys and servers",
         keysBody: "Happier’s app keys by default. Use your own key for a service, or your own Iconify server, in Home settings.",

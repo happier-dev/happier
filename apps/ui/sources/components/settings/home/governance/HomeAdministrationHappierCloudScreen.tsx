@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { FEATURE_IDS, type FeatureId } from '@happier-dev/protocol/features/catalog';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -140,6 +142,18 @@ const CloudPage = React.memo(function CloudPage(props: Readonly<{ context: HomeA
         );
     }
 
+    const authentication = context.projection.policy.authentication;
+    const signInMode = context.projection.authenticationOptions.signInService.deploymentMode;
+    let signInAllowed: boolean | undefined;
+    if (authentication.status !== 'unreadable' && signInMode !== null) {
+        if (signInMode === 'external' && !(authentication.status === 'narrowed' && authentication.signInServiceDisabled)) {
+            const endpoint = settings?.entries.find(({ key }) => key === SERVER_CONFIG.HAPPIER_AUTH_SIGN_IN_SERVICE_URL.key)?.value;
+            if (typeof endpoint === 'string') signInAllowed = isHappierCloudServerUrl(endpoint);
+        } else {
+            signInAllowed = false;
+        }
+    }
+
     return (
         <>
             {readOnlyNote}
@@ -149,6 +163,7 @@ const CloudPage = React.memo(function CloudPage(props: Readonly<{ context: HomeA
                 <Item
                     testID="home-cloud-sign-in"
                     title={t('homeGovernance.cloud.signIn')}
+                    detail={signInAllowed === undefined ? undefined : signInAllowed ? t('homeGovernance.cloud.signInAllowed') : t('common.off')}
                     subtitle={t('homeGovernance.cloud.signInBody')}
                     subtitleLines={0}
                     {...(policies ? { onPress: openPolicies } : { mode: 'info' as const, showChevron: false })}
@@ -157,6 +172,8 @@ const CloudPage = React.memo(function CloudPage(props: Readonly<{ context: HomeA
                     <FeatureSwitchRow
                         key={row.featureId}
                         {...row}
+                        description={row.featureId === 'happierCloud.recommendSignIn' && signInAllowed === false
+                            ? t('homeGovernance.cloud.recommendInactive') : undefined}
                         staged={inFlight && row.entry?.key === inFlight.key ? inFlight.value : undefined}
                         decisionsById={null}
                         readOnly={readOnly}

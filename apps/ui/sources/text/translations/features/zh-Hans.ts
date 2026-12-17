@@ -7569,19 +7569,19 @@ const zhHans: typeof en = {
         },
         publishToCommunity: {
             title: '发布到 Happier 社区',
-            description: '允许从此 Home 发布到 Happier 社区。',
+            description: "每个人都用自己的 Happier Cloud 帐号在 Happier 社区发布。",
         },
         hostLinks: {
             title: '在 Happier Cloud 托管链接',
-            description: '允许从此 Home 在 Happier Cloud 托管加密链接。',
+            description: "Happier Cloud 为每个链接保存一份加密副本，计入发布者的云存储空间。",
         },
         suggest: {
             title: '推荐 Happier Cloud',
-            description: '在可能有帮助时推荐 Happier Cloud 功能。',
+            description: "在合适的地方推荐 Happier Cloud。每个人都可以在帐号设置中关闭推荐。",
         },
         builtInContentServices: {
             title: '内置内容服务',
-            description: '提供 GIF、照片和图标的内置在线来源。',
+            description: "提供 KLIPY 的 GIF、Unsplash、Pexels 和 Pixabay 的图片，以及 Iconify 的图标。",
         },
     },
     localServices: {
@@ -9400,6 +9400,8 @@ const zhHans: typeof en = {
         switches: "开关",
         signIn: "使用 Happier Cloud 登录",
         signInBody: "谁可以使用 Happier Cloud 账号登录，取决于此 Home 在“策略”中的登录规则。",
+        signInAllowed: "允许",
+        recommendInactive: "关闭 Happier Cloud 登录时，此设置不起作用。",
         contentServices: "内容服务",
         keys: "密钥和服务器",
         keysBody: "默认使用 Happier 的应用密钥。可在 Home 设置中为某项服务使用你自己的密钥，或使用你自己的 Iconify 服务器。",

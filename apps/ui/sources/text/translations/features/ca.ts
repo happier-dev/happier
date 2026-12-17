@@ -7673,19 +7673,19 @@ const ca: typeof en = {
         },
         publishToCommunity: {
             title: 'Publica a la comunitat de Happier',
-            description: 'Ofereix la publicació a la comunitat de Happier des d’aquesta llar.',
+            description: "Les persones publiquen a la comunitat Happier amb el seu compte de Happier Cloud.",
         },
         hostLinks: {
             title: 'Allotja enllaços a Happier Cloud',
-            description: 'Ofereix l’allotjament d’enllaços xifrats a Happier Cloud des d’aquesta llar.',
+            description: "Happier Cloud desa una còpia xifrada per a cada enllaç que compta per a l’emmagatzematge de la persona que el publica.",
         },
         suggest: {
             title: 'Suggereix Happier Cloud',
-            description: 'Mostra suggeriments de funcions de Happier Cloud quan puguin ser útils.',
+            description: "Suggereix Happier Cloud quan pot ajudar. Cada persona pot desactivar els suggeriments als ajustos del compte.",
         },
         builtInContentServices: {
             title: 'Serveis de contingut integrats',
-            description: 'Ofereix fonts en línia integrades de GIF, fotos i icones.',
+            description: "Ofereix GIF de KLIPY, imatges d’Unsplash, Pexels i Pixabay, i icones d’Iconify.",
         },
     },
     localServices: {
@@ -9504,6 +9504,8 @@ const ca: typeof en = {
         switches: "Interruptors",
         signIn: "Inicia sessió amb Happier Cloud",
         signInBody: "Qui pot iniciar sessió amb un compte de Happier Cloud segueix les regles d’inici de sessió d’aquesta Home, a Polítiques.",
+        signInAllowed: "Permès",
+        recommendInactive: "Això no té cap efecte mentre l’inici de sessió amb Happier Cloud està desactivat.",
         contentServices: "Serveis de contingut",
         keys: "Claus i servidors",
         keysBody: "Per defecte, les claus de l’app de Happier. Fes servir la teva pròpia clau per a un servei, o el teu propi servidor Iconify, a la configuració de la Home.",

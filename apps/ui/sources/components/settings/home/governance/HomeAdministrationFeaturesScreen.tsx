@@ -173,11 +173,12 @@ export const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Home
     onStage: StageValue;
     onOpenFeature: (featureId: FeatureId) => void;
     showDivider?: boolean;
+    description?: string;
 }>) {
     const { featureId, entry, decision, staged, decisionsById, onStage, onOpenFeature } = props;
     const row = { entry, state: homeFeatureRowState(entry, decision) };
     const title = homeFeatureTitle(featureId);
-    const description = homeFeatureDescription(featureId);
+    const description = props.description ?? homeFeatureDescription(featureId);
     const line = stateLine(row, staged);
     const restart = row.entry?.apply === 'restart' && !row.entry.fixed;
     const ignoredReason = row.entry?.applied?.ignoredReason;
