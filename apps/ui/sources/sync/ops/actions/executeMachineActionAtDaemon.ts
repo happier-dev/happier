@@ -64,7 +64,8 @@ function readCarriedReview(result: Extract<ActionExecuteResult, { ok: false }>):
  * intent to its digest. Open replays the host-prepared destination. The receiving executor admits the confirmation
  * only while the reviewed consequences still hold. It never creates a self-approval request. A press that already carried a confirmation,
  * a refusal without a carried review, or any request that is not the person's own (Agent, Session, plugin, another
- * person) keeps the refusal and its own approval path.
+ * person) keeps the refusal and its own approval path. A Workflow Start routed through native requester review
+ * has already used the App's confirmation owner before mint. Return the receiver's review unchanged.
  *
  * `buildPreview` completes the carried review with what only this device knows (the requester disclosure of a
  * Session or Workflow start on another person's Machine). The Action executor passes its own builder. Plugin Resource
@@ -77,7 +78,7 @@ export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, co
     buildPreview?: BuildCarriedPreview): Promise<ActionExecuteResult> {
     if (result.ok || result.errorCode !== 'action_interactive_review_required' || !confirm || context.surface !== 'ui'
         || context.interactivePresentation === 'unavailable' || !isPresentUserHostInvocation(context)
-        || context.presentUserConfirmation) return result;
+        || context.presentUserConfirmation || context.requesterReviewRequired) return result;
     const review = readCarriedReview(result);
     if (!review) return result;
     const spec = getActionSpec(actionId);

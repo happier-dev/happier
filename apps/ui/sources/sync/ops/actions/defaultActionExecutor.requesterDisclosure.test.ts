@@ -351,7 +351,8 @@ describe('requester credential disclosure at the human Action front door', () =>
     it.each([
         ['explicit target', 'confirm', 'default'], ['origin Session', 'confirm', 'default'], ['explicit target', 'decline', 'default'],
         ['explicit target', 'confirm', 'allowed'], ['explicit target', 'confirm', 'ask'],
-    ] as const)('relays a Workflow start on another person\'s Machine only after one requester review (%s, %s, %s policy)', async (targetFrom, answer, policy) => {
+        ['explicit target', 'confirm', 'default', 'receiver review'],
+    ] as const)('relays a Workflow start on another person\'s Machine only after one requester review (%s, %s, %s policy)', async (targetFrom, answer, policy, daemonOutcome?) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-confirmed.test',
             serverIdentityId: 'srv_workflow_confirmed', accountId: 'bob', currentAccount: true });
         const originSessionId = 'alice-machine-origin';
@@ -384,11 +385,15 @@ describe('requester credential disclosure at the human Action front door', () =>
                 target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
             } }) };
         } });
-        // The receiving daemon holds the bound requester confirmation and settles without carrying a second requester review.
+        const receiverReview = {
+            ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+            details: { review: { actionArgs: null, preview: { summary: 'Review the receiving Machine' } }, reviewDigest: 'R'.repeat(43) },
+        } as const;
         harness.answer(serverId, '/v1/actions/workflow.run.start', { select: body => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, actionId: 'workflow.run.start', requestId: carried.envelope.requestId,
-                execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } } };
+                execution: daemonOutcome === 'receiver review' ? receiverReview
+                    : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } } };
         } });
         const prompts: Array<Readonly<{ preview: unknown; mintsBefore: number }>> = [];
         const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => {
@@ -425,6 +430,11 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(mint.workflowRequesterConfirmation).toEqual({ runId: '44444444-4444-4444-8444-444444444444',
             inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', relayedRun),
             requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: 'full' } });
+
+        if (daemonOutcome === 'receiver review') {
+            expect(result).toMatchObject(receiverReview);
+            return;
+        }
 
         // An earlier confirmation never answers the next Start: it asks again and carries its own Run.
         const nextRunId = '44444444-4444-4444-8444-444444444445';
