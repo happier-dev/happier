@@ -489,6 +489,8 @@ export type PluginUiProjectionModel = Readonly<{
     connectedAccountDescriptorsById?: Readonly<Record<string, PluginUiConnectedAccountDescriptorProjection>>;
     /** Exact current Resource declarations for host-owned qualified consumers. */
     resourcesById: Readonly<Record<string, PluginUiResourceProjection>>;
+    /** Exact Machine hosting declarations used by the connected-account purpose reader. */
+    familiesById?: Pick<DaemonContributionRegistryProjection['familiesById'], 'scmHostingProviders'>;
     machineProvisionersById: NonNullable<DaemonContributionRegistryProjection['familiesById']['machineProvisioners']>['entriesById'];
     inputTypesById: Readonly<Record<string, PluginUiInputTypeProjection>>;
     notificationCategoriesById: Readonly<Record<string, PluginUiNotificationCategoryProjection>>;
@@ -1131,6 +1133,9 @@ export function normalizePluginUiProjection(
     // from a feature-local declaration family.
     const actionsById = previous && previousInput?.actionsById === projection.actionsById ? previous.actionsById : Object.freeze({ ...projection.actionsById });
     const resourcesById = previous && previousInput?.resourcesById === projection.resourcesById ? previous.resourcesById : Object.freeze({ ...projection.resourcesById });
+    const scmHostingProviders = projection.familiesById.scmHostingProviders;
+    const purposeFamilies = previous && sameFamily('scmHostingProviders') ? previous.familiesById
+        : scmHostingProviders ? Object.freeze({ scmHostingProviders }) : undefined;
     const machineProvisionersById = previous && sameFamily('machineProvisioners') ? previous.machineProvisionersById : Object.freeze({ ...(projection.familiesById.machineProvisioners?.entriesById ?? {}) });
     const inputTypesById = previous && sameFamily('inputTypes') ? previous.inputTypesById : Object.freeze({ ...(projection.familiesById.inputTypes?.entriesById ?? {}) });
     const notificationCategoriesById = previous && sameFamily('notificationCategories') ? previous.notificationCategoriesById : Object.freeze({ ...(projection.familiesById.notificationCategories?.entriesById ?? {}) });
@@ -1218,6 +1223,7 @@ export function normalizePluginUiProjection(
             composerReferencesById,
             actionsById,
             resourcesById,
+            ...(purposeFamilies ? { familiesById: purposeFamilies } : {}),
             machineProvisionersById,
             inputTypesById,
             notificationCategoriesById,
@@ -1427,6 +1433,7 @@ export function normalizePluginUiProjection(
         composerReferencesById,
         actionsById,
         resourcesById,
+        ...(purposeFamilies ? { familiesById: purposeFamilies } : {}),
         machineProvisionersById,
         inputTypesById,
         notificationCategoriesById,

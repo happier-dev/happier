@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
@@ -12,6 +13,15 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema,
+    DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contributionKey';
+import { SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../../../packages/plugins/scm-github/src/manifest';
 import { PLUGIN_MANIFEST as GITLAB_MANIFEST } from '../../../../../../../packages/plugins/scm-gitlab/src/manifest';
 import { GITLAB_CONNECTED_ACCOUNT_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_TRIAGE_ACTION_IDS } from '../../../../../../../packages/plugins/scm-gitlab/src/triage/contribution';
 import { GITLAB_PERSONAL_ACCESS_TOKEN_MODE_ID } from '../../../../../../../packages/plugins/scm-gitlab/src/auth/connectedAccountRuntime';
@@ -25,6 +35,8 @@ vi.mock('react-native', async () => {
     return await vi.importActual(createRequire(import.meta.url).resolve('react-native-web'));
 });
 vi.mock('@/text', async () => await vi.importActual('@/text'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaWebHostsMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
 vi.mock('react-native-keyboard-controller', async () => {
@@ -47,6 +59,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { resetConnectedAccountCatalogEngineForTests } = await import('@/sync/engine/settings/connectedAccountCatalogEngine');
 const { resetConnectedAccountCatalogSnapshotsForTests } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
 const gitlab = PluginPortableReleaseManifestV1Schema.parse(GITLAB_MANIFEST);
+const github = PluginPortableReleaseManifestV1Schema.parse(GITHUB_MANIFEST);
 const features = createRootLayoutFeaturesResponse({ capabilities: { connectedServices: {
     credentialDelete: { revisionGuard: false },
     qualifiedAccounts: { protocolVersion: 4 },
@@ -64,6 +77,7 @@ afterEach(async () => {
     await account.reset();
     resetConnectedAccountCatalogEngineForTests();
     resetConnectedAccountCatalogSnapshotsForTests();
+    rpc.reset();
 });
 
 it('reveals purpose pickers with their settled heading and saved choices after declaration loading', async () => {
@@ -211,4 +225,112 @@ it.each([390, 1440])('changes an Account purpose through the plugin Host produce
     await expect(recovered.result).resolves.toEqual({ kind: 'selected', account: current.ref });
     expect(value.bindings).toEqual([{ purpose, target: { kind: 'account', account: current.ref } }]);
     expect(rpc.state.requests).toHaveLength(0);
+});
+
+it.each([gitlab, github])('opens and saves $id repository access on the selected Machine', async manifest => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const provider = manifest.contributes.scmHostingProviders.find(entry => entry.authService !== undefined)!;
+    const consumer = { pluginId: manifest.id, localId: provider.id };
+    const purpose = { consumer, purpose: SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID };
+    const service = qualifyPluginContributionReferenceV1(provider.authService!, manifest.id);
+    const descriptor = manifest.contributes.connectedAccountDescriptors.find(entry => entry.id === service.localId)!;
+    const connected = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: `${provider.kind}-owner` },
+        status: 'connected', authenticationModeId: descriptor.authentication.defaultModeId,
+        revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        configurationReady: true, configurationRevision: null, displayName: `${provider.kind} repository account`, scopes: [] });
+    const machine = createMachineFixture({ id: `${provider.kind}-repository-machine`, activeAt: Date.now() });
+    const scope = await account.restore({ machines: [machine], currentAccount: true, features,
+        waivedActions: ['connectedServices.purposes.default.set'] });
+    storage.setState({ endpointStatus: 'online' });
+    const profile = { ...storage.getState().profile, connectedAccountsV4: [connected] };
+    storage.getState().applyProfile(profile);
+    account.home.answer(scope.serverId, '/v1/account/profile', { body: profile });
+    const catalog = createConnectedPurposeCatalogHttpBoundary();
+    account.home.answer(scope.serverId, catalog.path, { select: async (_input, request) => {
+        const response = await catalog.handle(request.url, request.init);
+        if (!response) throw new Error('Expected the Home purpose ledger');
+        return { status: response.status, body: await response.json() };
+    } });
+
+    // Run the real daemon builders with the CLI's source paths, outside Vitest's DOM module graph.
+    const { execFileSync } = getVitestNodeBuiltin<typeof import('node:child_process')>('node:child_process');
+    const { resolve } = getVitestNodeBuiltin<typeof import('node:path')>('node:path');
+    const repo = resolve('../..');
+    const cli = resolve(repo, 'apps/cli');
+    const loader = resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs');
+    const fixture = resolve(cli, 'src/plugins/projection/registry/projection/scmHostingPurpose.test-fixture.ts');
+    const { admission: admissionProjection, full: fullProjection } = JSON.parse(execFileSync(process.execPath, [
+        '--conditions=happier-source', '--import', loader, fixture,
+    ], {
+        cwd: cli, encoding: 'utf8', input: JSON.stringify(manifest),
+        env: { ...process.env, TSX_TSCONFIG_PATH: resolve(cli, 'tsconfig.runtime.json') },
+    }));
+    const admission = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+        projectionDigest: 'a'.repeat(64), projection: admissionProjection });
+    const full = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+        projectionDigest: 'b'.repeat(64), projection: fullProjection });
+    const deferred = buildDeferredDaemonProjectionSections(full);
+    const requests: ReturnType<typeof DaemonContributionRegistryProjectionDescribeRequestSchema.parse>[] = [];
+    const describedBodies: Array<ReadonlySet<string>> = [];
+    rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, ({ payload, machineId }) => {
+        expect(machineId).toBe(machine.id);
+        const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
+        requests.push(request);
+        if (request.selection === 'connectedAccountAdmission') return admission;
+        expect(request.selection).toBeUndefined();
+        const read = request.sectionRead;
+        if (read) return deferred.read(read.digest, read.offset, read.includeDigests);
+        const described = deferred.describe(request.sectionDemand);
+        describedBodies.push(new Set(described.bodies?.map(body => body.digest)));
+        return described;
+    });
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    onTestFinished(async () => { await act(async () => root.unmount()); container.remove(); });
+    await act(async () => root.render(<ModalProvider><React.Fragment /></ModalProvider>));
+    await act(async () => root.render(<ModalProvider><InjectedAuthProvider credentials={null}>
+        <ModalProvider active><React.Fragment /></ModalProvider>
+    </InjectedAuthProvider></ModalProvider>));
+    let result!: ReturnType<typeof openPluginConnectedAccountSheet>;
+    await act(async () => { result = openPluginConnectedAccountSheet({ scope, request: { service, purpose },
+        machineId: machine.id, serverId: scope.serverId }); });
+    const choice = await waitForHomeGovernance(() => {
+        const unavailable = document.querySelector('[data-testid="connect-sheet:unavailable"]') !== null;
+        const row = document.querySelector<HTMLElement>(`[data-testid="connect-sheet:saved:${connected.ref.accountId}"]`);
+        expect(unavailable || row !== null, 'The sheet should show a settled repository access state').toBe(true);
+        return { unavailable, row };
+    });
+    expect(choice.unavailable, 'Repository access should open').toBe(false);
+    expect(choice.row !== null, 'The sheet should show the repository account').toBe(true);
+    expect(requests.map(request => request.selection)).toEqual(['connectedAccountAdmission']);
+    expect(catalog.writes).toHaveLength(0);
+    await act(async () => { choice.row!.click(); });
+    const use = await waitForHomeGovernance(() => {
+        const button = document.querySelector<HTMLElement>('[data-testid="connect-sheet:use"]');
+        expect(button !== null, 'The sheet should show the Use action').toBe(true);
+        expect(button?.getAttribute('aria-disabled')).not.toBe('true');
+        return button!;
+    });
+    await act(async () => { use.click(); });
+    await waitForHomeGovernance(() => expect(catalog.writes, 'The shared projection demand should admit the save').toHaveLength(1));
+    await expect(result).resolves.toEqual({ kind: 'selected', account: connected.ref });
+    expect(catalog.value.bindings).toEqual([{ purpose, target: { kind: 'account', account: connected.ref } }]);
+
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { readControllerConnectedAccountReadiness } = await import('@/sync/ops/connectedAccounts/readControllerConnectedAccountReadiness');
+    const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    onTestFinished(() => context.dispose());
+    expect(await readControllerConnectedAccountReadiness({ account: context, machineId: machine.id,
+        machineAccess: null, purpose }), 'The saved repository account should be usable').toMatchObject({
+        kind: 'personal', purpose, usable: true,
+    });
+    const hostingDigest = deferred.manifest.sections['familiesById.scmHostingProviders']!;
+    const accountDigest = deferred.manifest.sections['familiesById.connectedAccounts']!;
+    const hostingAnswers = describedBodies.filter(digests => digests.has(hostingDigest));
+    expect(hostingAnswers).toHaveLength(1);
+    expect(hostingAnswers[0]?.has(accountDigest)).toBe(true);
+    expect(requests.some(({ sectionRead }) => sectionRead?.digest === hostingDigest
+        || sectionRead?.includeDigests?.includes(hostingDigest))).toBe(false);
 });

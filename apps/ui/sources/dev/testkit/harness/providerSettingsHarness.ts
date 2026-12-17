@@ -34,7 +34,11 @@ import {
     type DaemonProviderProfileMigrationConflictConfirmResponseV1,
 } from '@happier-dev/protocol/rpc';
 import { ProviderBatchResultV1Schema, type ProviderBatchResultV1 } from '@happier-dev/protocol/providers/contributions';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    DaemonContributionRegistryProjectionDescribeResponseSchema,
+    DaemonProjectionDeferredSectionsResponseSchema,
+    DaemonProjectionSectionBodyResponseSchema,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { vi } from 'vitest';
 import { createSessionReadBatchFetchBoundary } from './sessionReadBatchHttpBoundary';
 import type { Socket } from 'socket.io-client';
@@ -100,6 +104,8 @@ type ProviderRpcResponse =
     | CapabilitiesDetectResponse
     | CapabilitiesInvokeResponse
     | ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>
+    | ReturnType<typeof DaemonProjectionDeferredSectionsResponseSchema.parse>
+    | ReturnType<typeof DaemonProjectionSectionBodyResponseSchema.parse>
     | DaemonProviderConnectionsDescribeResponseV1
     | DaemonProviderConnectionMutationResponseV1
     | DaemonProviderBindingStatusResponseV1
@@ -346,6 +352,10 @@ function parseResponse(method: string, response: unknown): ProviderRpcResponse {
         case RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS:
             return DaemonProviderBindingStatusResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE:
+            if (response && typeof response === 'object') {
+                if ('deferredSections' in response) return DaemonProjectionDeferredSectionsResponseSchema.parse(response);
+                if ('sectionBody' in response) return DaemonProjectionSectionBodyResponseSchema.parse(response);
+            }
             return DaemonContributionRegistryProjectionDescribeResponseSchema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE:
             return DaemonProviderConnectionsDescribeResponseV1Schema.parse(response);

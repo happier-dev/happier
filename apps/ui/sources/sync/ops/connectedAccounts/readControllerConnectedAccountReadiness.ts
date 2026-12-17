@@ -107,7 +107,7 @@ export async function readControllerConnectedAccountReadiness({
       projection, machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {},
       accounts: profile?.connectedAccountsV4 ?? [], groups: profile?.connectedAccountGroupsV4 ?? [],
       now: Date.now(), teamResource: resource, readAuthentication: service => {
-        const matching = descriptors.filter(descriptor => descriptor.pluginId === service.pluginId && descriptor.serviceId === service.localId);
+        const matching = descriptors.filter(descriptor => descriptor.pluginId === service.pluginId && descriptor.id === service.localId);
         return matching.length === 1 ? matching[0]!.authentication : null;
       } });
 }
