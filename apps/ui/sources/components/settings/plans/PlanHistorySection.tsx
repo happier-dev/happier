@@ -20,6 +20,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { fetchSessionRetentionSummary, type SessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { useAccountPlan, useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { captureActiveServerAccountScopeCurrentness, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -43,22 +45,35 @@ function exportEverything(totalSessions: number | null): void {
 }
 
 type SummaryState = Readonly<{ status: 'idle' | 'ready' | 'error'; summary: SessionRetentionSummary | null; readAtMs: number }>;
+const IDLE_SUMMARY: SummaryState = { status: 'idle', summary: null, readAtMs: 0 };
 
-/** The ribbon's data: one read when the section opens with plans on, none otherwise (plan 02 F4). */
-function useRetentionSummaryOnOpen(enabled: boolean): SummaryState {
-    const [state, setState] = React.useState<SummaryState>({ status: 'idle', summary: null, readAtMs: 0 });
+/** Read once per eligible scope while Storage is open. */
+function useRetentionSummaryOnOpen(enabled: boolean, serverId: string): SummaryState {
+    const lifetime = useActiveServerAccountScopeLifetime(enabled);
+    const [state, setState] = React.useState<(SummaryState & Readonly<{
+        serverId: string;
+        lifetime: ActiveServerAccountScopeLifetime | null;
+    }>) | null>(null);
     React.useEffect(() => {
         if (!enabled) return undefined;
         const controller = new AbortController();
+        const account = lifetime ?? captureActiveServerAccountScopeCurrentness();
+        const retirement = account.onRetire(() => controller.abort());
+        const isCurrent = () => !controller.signal.aborted && account.isCurrent();
         fetchSessionRetentionSummary(controller.signal).then(
-            (summary) => setState({ status: 'ready', summary, readAtMs: Date.now() }),
+            (summary) => {
+                if (isCurrent()) setState({ serverId, lifetime, status: 'ready', summary, readAtMs: Date.now() });
+            },
             () => {
-                if (!controller.signal.aborted) setState({ status: 'error', summary: null, readAtMs: Date.now() });
+                if (isCurrent()) setState({ serverId, lifetime, status: 'error', summary: null, readAtMs: Date.now() });
             },
         );
-        return () => controller.abort();
-    }, [enabled]);
-    return state;
+        return () => {
+            retirement.dispose();
+            controller.abort();
+        };
+    }, [enabled, serverId, lifetime]);
+    return enabled && state?.serverId === serverId && state.lifetime === lifetime ? state : IDLE_SUMMARY;
 }
 
 /**
@@ -105,11 +120,11 @@ export function PlanHistoryBody() {
     const { theme } = useUnistyles();
     const data = useAccountPlan(selectData);
     const settledWithoutPlan = useAccountPlanValue(selectSettledWithoutPlan);
-    const { serverUrl } = useActiveServerSnapshot();
+    const { serverId, serverUrl } = useActiveServerSnapshot();
     const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
     const compact = useDeviceType() === 'phone';
     const showRetention = data !== null && (isOfficialCloud || data.limits.sessionRetentionDays !== null);
-    const summaryState = useRetentionSummaryOnOpen(showRetention);
+    const summaryState = useRetentionSummaryOnOpen(showRetention, serverId);
     // The server's history heading leads while the plan reads, so the common case (a card) never retitles on arrival.
     const serverTitle = t(isOfficialCloud ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle');
     if (!data) return <YourHistoryGroup title={settledWithoutPlan ? t('planSurface.yourHistoryTitle') : serverTitle} totalSessions={null} />;

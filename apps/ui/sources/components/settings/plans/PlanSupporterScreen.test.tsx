@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
+import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 import { BILLING_PLAN_CANCEL_PATH_V1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
@@ -15,7 +16,8 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { CreditsScreen } from '@/components/settings/credits/CreditsScreen';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
+import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
@@ -30,7 +32,7 @@ import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
 import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
-import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
@@ -809,17 +811,66 @@ describe('PlanSupporterScreen', () => {
         expect(screen.root.findAllByProps({ testID: 'plan-export-everything' }).length).toBeGreaterThan(0);
     });
 
+    it('shows only the current Home’s Storage summary when a previous Home answers late', async () => {
+        const firstUrl = 'https://storage-first.example.test';
+        const secondUrl = 'https://storage-second.example.test';
+        const firstReply = createDeferred<Response>();
+        const summaryHomes: string[] = [];
+        const answer = (sessions: number) => Response.json({
+            rule: null, windowDays: 90, sessions, ticks: [], pinnedOlderThanCutoff: 0,
+        });
+
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/account/plan') return Response.json(freeOnCloud([]));
+            if (url.pathname !== SESSION_RETENTION_SUMMARY_PATH_V1) return Response.json({});
+            summaryHomes.push(url.origin);
+            return url.origin === firstUrl
+                ? waitForNetworkResponseForTests(firstReply.promise, init?.signal)
+                : answer(923);
+        });
+
+        const secondHome = await upsertAndActivateServer({ serverUrl: secondUrl });
+        await refreshAccountPlan();
+        expect(getAccountPlanEntry().status).toBe('ready');
+        await upsertAndActivateServer({ serverUrl: firstUrl });
+        await refreshAccountPlan();
+        expect(getAccountPlanEntry().status).toBe('ready');
+
+        const screen = await renderScreen(<PlanHistoryBody />);
+        try {
+            await vi.waitFor(() => expect(summaryHomes).toEqual([firstUrl]));
+            await act(async () => {
+                await setActiveServer({ serverId: secondHome.id });
+                firstReply.resolve(answer(812));
+            });
+            expect(getActiveServerSnapshot().serverId).toBe(secondHome.id);
+            expect(getAccountPlanEntry().data?.limits.sessionRetentionDays).toBe(60);
+            await flush();
+
+            expect(texts(screen.root as never).split(' | ')).toContain('923');
+            expect(texts(screen.root as never).split(' | ')).not.toContain('812');
+            expect(summaryHomes).toEqual([firstUrl, secondUrl]);
+        } finally {
+            firstReply.resolve(answer(812));
+            await screen.unmount();
+        }
+    });
+
     it('leaves the history card out on a self-hosted server that keeps everything, and keeps export under Your history', async () => {
         await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
-        const keepsEverything = freeOnCloud([]);
-        respond = () => Response.json({ ...keepsEverything, limits: limits(null, null, null) });
+        respond = () => Response.json({ ...freeOnCloud([]), limits: limits(null, null, null) });
         const screen = await renderScreen(<PlanHistoryBody />);
-        await flush();
+        try {
+            await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
 
-        expect(screen.root.findAll((node) => node.props.testID === 'plan-history-stats')).toHaveLength(0);
-        expect(screen.root.findAllByProps({ testID: 'plan-export-everything' }).length).toBeGreaterThan(0);
-        expect(texts(screen.root as never)).not.toContain('Your history on this server');
-        expect(texts(screen.root as never).split(' | ')).toContain('Your history');
+            expect(screen.findAllHostsByTestId('plan-history-stats')).toHaveLength(0);
+            expect(screen.findHostByTestId('plan-export-everything')).toBeTruthy();
+            expect(texts(screen.root as never).split(' | ')).toContain(t('planSurface.yourHistoryTitle'));
+            expect(texts(screen.root as never).split(' | ')).not.toContain(t('planSurface.selfHistoryTitle'));
+        } finally {
+            await screen.unmount();
+        }
     });
 
     const planWith = (planLimits: AccountPlanResponseV1['limits'], usage: AccountPlanResponseV1['usage']) => () =>
@@ -838,7 +889,7 @@ describe('PlanSupporterScreen', () => {
         await flush();
 
         const headings = [t('planSurface.selfHistoryTitle'), t('planSurface.yourHistoryTitle')];
-        const shown = screen.root.findAll((node) => node.type === 'Text')
+        const shown = screen.findAllByType('Text')
             .map((node) => [node.props.children].flat(Infinity).filter((value) => typeof value === 'string').join(''))
             .filter((text) => headings.includes(text));
         expect(shown).toEqual([t(heading)]);
