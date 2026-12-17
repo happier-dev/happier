@@ -788,7 +788,7 @@ describe('computeVisibleSessionListIndex', () => {
             { type: 'header', headerKind: 'project', title: '~/repo', serverId: 's1', groupKey },
             { type: 'session', sessionId: 'ready', serverId: 's1', section: 'active', groupKey, groupKind: 'project' },
             { type: 'session', sessionId: 'working', serverId: 's1', section: 'active', groupKey, groupKind: 'project' },
-            { type: 'session', sessionId: 'retained-working', serverId: 's1', section: 'active', groupKey, groupKind: 'project' },
+            { type: 'session', sessionId: 'long-running', serverId: 's1', section: 'active', groupKey, groupKind: 'project' },
             { type: 'session', sessionId: 'idle', serverId: 's1', section: 'active', groupKey, groupKind: 'project' },
         ];
         const rows = {
@@ -809,7 +809,7 @@ describe('computeVisibleSessionListIndex', () => {
                 latestTurnStatus: 'in_progress' as const,
                 latestTurnStatusObservedAt: now - 1_000,
             }),
-            's1:retained-working': makeSessionRow('retained-working', {
+            's1:long-running': makeSessionRow('long-running', {
                 active: true,
                 activeAt: now - 130_000,
                 presence: 'online' as const,
@@ -850,7 +850,7 @@ describe('computeVisibleSessionListIndex', () => {
             },
             workingPlacement: {
                 mode: 'global',
-                retainSessionKeys: ['s1:retained-working'],
+                retainSessionKeys: ['s1:long-running'],
             },
         })!;
 
@@ -864,7 +864,7 @@ describe('computeVisibleSessionListIndex', () => {
             's:ready:attention:permission_required',
             'h:working',
             's:working:working:working',
-            's:retained-working:working:working-retained',
+            's:long-running:working:working',
             'h:active',
             'h:project',
             's:idle:project:none',
@@ -872,14 +872,14 @@ describe('computeVisibleSessionListIndex', () => {
         expect(combinedRowResolutions).toBe(attentionOnlyRowResolutions);
     });
 
-    it('keeps old and recent canonical active-turn projections live', () => {
+    it('places recent and long-running active turns in Working on a cold index', () => {
         const now = Date.now();
         const activeGroup = 'server:s1:active:project:repo';
         const source: SessionListIndexItem[] = [
             { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1' },
             { type: 'header', headerKind: 'project', title: '~/repo', serverId: 's1', groupKey: activeGroup },
             { type: 'session', sessionId: 'live-working', serverId: 's1', section: 'active', groupKey: activeGroup, groupKind: 'project' },
-            { type: 'session', sessionId: 'retained-working', serverId: 's1', section: 'active', groupKey: activeGroup, groupKind: 'project' },
+            { type: 'session', sessionId: 'long-running', serverId: 's1', section: 'active', groupKey: activeGroup, groupKind: 'project' },
         ];
 
         const result = computeVisibleSessionListIndex({
@@ -895,13 +895,12 @@ describe('computeVisibleSessionListIndex', () => {
                     latestTurnStatusObservedAt: now - 1_000,
                     updatedAt: 10,
                 }),
-                's1:retained-working': makeSessionRow('retained-working', {
+                's1:long-running': makeSessionRow('long-running', {
                     active: true,
-                    activeAt: now - 130_000,
+                    activeAt: now - (13 * 60 * 60 * 1000),
                     presence: 'online',
-                    thinking: true,
                     latestTurnStatus: 'in_progress',
-                    latestTurnStatusObservedAt: now - 130_000,
+                    latestTurnStatusObservedAt: now - (13 * 60 * 60 * 1000),
                     updatedAt: 20,
                 }),
             }),
@@ -909,12 +908,7 @@ describe('computeVisibleSessionListIndex', () => {
             pinnedSessionKeysV1: [],
             sessionListGroupOrderV1: {},
             presentation: { enabled: false, presentation: 'grouped', selectedServerIds: [] },
-            workingPlacement: {
-                mode: 'global',
-                retainSessionKeys: ['s1:retained-working'],
-            },
-        } as Parameters<typeof computeVisibleSessionListIndex>[0] & {
-            workingPlacement: { mode: 'global'; retainSessionKeys: string[] };
+            nowMs: now,
         })!;
 
         const sessions = result.filter(
@@ -922,7 +916,7 @@ describe('computeVisibleSessionListIndex', () => {
         );
         expect(sessions.map((item) => `${item.sessionId}:${item.workingPlacementReason ?? 'none'}`)).toEqual([
             'live-working:working',
-            'retained-working:working-retained',
+            'long-running:working',
         ]);
     });
 
@@ -972,8 +966,9 @@ describe('computeVisibleSessionListIndex', () => {
                 's1:stale-working': makeSessionRow('stale-working', {
                     ...staleWorkingRow,
                     seq: 4,
-                    active: false,
+                    active: true,
                     latestTurnStatus: 'completed',
+                    updatedAt: now,
                     latestTurnStatusObservedAt: now - 1_000,
                     lastTurnCompletedAt: now - 1_000,
                     lastViewedSessionSeq: 3,
@@ -1032,96 +1027,7 @@ describe('computeVisibleSessionListIndex', () => {
         ]);
     });
 
-    it('does not extend expired Working eligibility from an old projected turn alone', () => {
-        vi.useFakeTimers();
-        const now = new Date(2026, 4, 19, 10, 0).getTime();
-        vi.setSystemTime(now);
-        try {
-            const activeGroup = 'server:s1:active:project:repo';
-            const source: SessionListIndexItem[] = [
-                { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1' },
-                { type: 'header', headerKind: 'project', title: '~/repo', serverId: 's1', groupKey: activeGroup },
-                { type: 'session', sessionId: 'stale-working', serverId: 's1', section: 'active', groupKey: activeGroup, groupKind: 'project' },
-            ];
 
-            const result = computeVisibleSessionListIndex({
-            sessionListAttentionPlacementV1: 'top',
-                source,
-                resolveSessionRow: makeResolver({
-                    's1:stale-working': makeSessionRow('stale-working', {
-                        active: true,
-                        activeAt: now - (13 * 60 * 60 * 1000),
-                        presence: 'online',
-                        latestTurnStatus: 'in_progress',
-                        latestTurnStatusObservedAt: now - (13 * 60 * 60 * 1000),
-                        updatedAt: now - (13 * 60 * 60 * 1000),
-                    }),
-                }),
-                hideInactiveSessions: false,
-                pinnedSessionKeysV1: [],
-                sessionListGroupOrderV1: {},
-                presentation: { enabled: false, presentation: 'grouped', selectedServerIds: [] },
-                workingPlacement: { mode: 'global', retainSessionKeys: ['s1:stale-working'] },
-            } as Parameters<typeof computeVisibleSessionListIndex>[0] & {
-                workingPlacement: { mode: 'global'; retainSessionKeys: string[] };
-            })!;
-
-            expect(describeItems(result)).toEqual([
-                'h:active:Active',
-                'h:project:~/repo',
-                's:stale-working:project:server:s1:active:project:repo',
-            ]);
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('does not refresh expired Working eligibility from generic row updates', () => {
-        vi.useFakeTimers();
-        const now = new Date(2026, 4, 19, 10, 0).getTime();
-        vi.setSystemTime(now);
-        try {
-            const staleAnchor = now - (13 * 60 * 60 * 1000);
-            const activeGroup = 'server:s1:active:project:repo';
-            const source: SessionListIndexItem[] = [
-                { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1' },
-                { type: 'header', headerKind: 'project', title: '~/repo', serverId: 's1', groupKey: activeGroup },
-                { type: 'session', sessionId: 'stale-working', serverId: 's1', section: 'active', groupKey: activeGroup, groupKind: 'project' },
-            ];
-
-            const result = computeVisibleSessionListIndex({
-            sessionListAttentionPlacementV1: 'top',
-                source,
-                resolveSessionRow: makeResolver({
-                    's1:stale-working': makeSessionRow('stale-working', {
-                        active: true,
-                        activeAt: staleAnchor,
-                        presence: 'online',
-                        latestTurnStatus: 'in_progress',
-                        latestTurnStatusObservedAt: staleAnchor,
-                        thinkingAt: staleAnchor,
-                        optimisticThinkingAt: staleAnchor,
-                        updatedAt: now - 1_000,
-                    }),
-                }),
-                hideInactiveSessions: false,
-                pinnedSessionKeysV1: [],
-                sessionListGroupOrderV1: {},
-                presentation: { enabled: false, presentation: 'grouped', selectedServerIds: [] },
-                workingPlacement: { mode: 'global', retainSessionKeys: ['s1:stale-working'] },
-            } as Parameters<typeof computeVisibleSessionListIndex>[0] & {
-                workingPlacement: { mode: 'global'; retainSessionKeys: string[] };
-            })!;
-
-            expect(describeItems(result)).toEqual([
-                'h:active:Active',
-                'h:project:~/repo',
-                's:stale-working:project:server:s1:active:project:repo',
-            ]);
-        } finally {
-            vi.useRealTimers();
-        }
-    });
 
     it('uses a stable caller timestamp for placement recomputes', () => {
         vi.useFakeTimers();
