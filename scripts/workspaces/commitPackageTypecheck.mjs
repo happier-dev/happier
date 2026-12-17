@@ -81,6 +81,19 @@ const RUNTIME_ENTRY_LANE = 'entryloads';
 const LINUX_GIT_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3', 'linux1'];
 const LINUX_EXACT_GIT_WORKERS = [...LINUX_GIT_WORKERS, 'windows1-linux'];
 const CHANGED_TESTS_LANE = 'changed-tests';
+// These suites exercise flock directly or through a cold Git worker. Their
+// local SSH fixtures run on the test host, even when they name a Linux peer.
+const FLOCK_TESTS = new Set([
+  'apps/stack/scripts/admission_convoy.test.mjs',
+  'apps/stack/scripts/dev_target_control.test.mjs',
+  'apps/stack/scripts/native_admission_capacity.test.mjs',
+  'apps/stack/scripts/preferred_execution_launcher.test.mjs',
+  'apps/stack/scripts/utils/dev_targets/controller_coalescing.test.mjs',
+  'apps/stack/scripts/utils/dev_targets/dispatch_reservation_custody.test.mjs',
+  'apps/stack/scripts/utils/proc/admission_broker.test.mjs',
+  'scripts/testing/runExactTree.test.mjs',
+  'scripts/workspaces/commitPackageTypecheck.test.mjs',
+]);
 const COHERENCE_LANE = 'coherence';
 const EXACT_TESTS_LANE = 'exact-tests';
 const EXACT_TURN_LANES = new Set([
@@ -2467,7 +2480,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const pool = granted ? [granted.worker] : transport ? filterExecutionWorkers(workers ?? [], env)
       : (workers ?? configured).filter(worker => connections.has(worker));
     // The projected pool already applies each target's configured admission classes.
-    const supportedWorkers = exactTests ? LINUX_EXACT_GIT_WORKERS
+    const needsFlock = lane === CHANGED_TESTS_LANE && request.some(file => FLOCK_TESTS.has(file));
+    const supportedWorkers = exactTests || needsFlock ? LINUX_EXACT_GIT_WORKERS
       : rollingCli || lane === COHERENCE_LANE ? LINUX_GIT_WORKERS : null;
     const remaining = new Set(supportedWorkers ? pool.filter(worker => supportedWorkers.includes(worker)) : pool);
     const lockScope = lane === RUNTIME_ENTRY_LANE

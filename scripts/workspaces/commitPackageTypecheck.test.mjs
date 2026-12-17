@@ -2522,7 +2522,7 @@ test('a rolling worker declaration failure retains its typed stage in the verdic
     /ROLLING-INCOMPLETE .*failure=head:apps\/cli:declaration-preparation:UNKNOWN stalePackages=apps\/cli.*tsconfig\.test\.json: TS2322 worker evidence/u);
 });
 
-async function exactTreeWorkerFixture(t, { verifyCompiler = true, worker = 'test-worker' } = {}) {
+async function exactTreeWorkerFixture(t, { verifyCompiler = true, worker = 'test-worker', focusedWorkers = [worker] } = {}) {
   const { repo, commit } = await workspace(t);
   const source = fileURLToPath(new URL('../../', import.meta.url));
   const workerHome = join(repo, 'worker-home');
@@ -2573,7 +2573,13 @@ if [ "$1" = --execution-workers-with-memory-floor=gate-entry-loads ]; then
   printf '%s\\0' nl3 configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
   exit 0
 fi
-if [ "$1" = --execution-workers-with-memory-floor=gate-package-typecheck ] || [ "$1" = --execution-workers-with-memory-floor=compilation ] || [ "$1" = --execution-workers-with-memory-floor=focused-validation ]; then
+if [ "$1" = --execution-workers-with-memory-floor=focused-validation ]; then
+  for name in ${focusedWorkers.join(' ')}; do
+    printf '%s\\0' "$name" configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
+  done
+  exit 0
+fi
+if [ "$1" = --execution-workers-with-memory-floor=gate-package-typecheck ] || [ "$1" = --execution-workers-with-memory-floor=compilation ]; then
   printf '%s\\0' ${worker} configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
   exit 0
 fi
@@ -2838,6 +2844,38 @@ else {
     await watched.return();
     await done;
   }
+});
+
+test('rolling changed tests keep flock fixtures off Mac and retry the unchanged range on Linux', { skip: process.platform !== 'linux' }, async t => {
+  const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, {
+    verifyCompiler: false, focusedWorkers: ['mac-host', 'linux1'],
+  });
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const run = workers => spawnSync(process.execPath, [entry, '--rolling-changed-tests'], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`,
+      HAPPIER_COMMIT_TYPECHECK_DIR: state, HAPPIER_COMMIT_TYPECHECK_WORKERS: workers },
+  });
+  const add = async file => {
+    await write(file, "import test from 'node:test'; test('worker ran', () => {});\n");
+    git('add', '--', file);
+    git('commit', '-qm', 'change ' + file);
+    return git('rev-parse', 'HEAD');
+  };
+  const ledger = () => readFileSync(join(state, 'verdicts.log'), 'utf8');
+  const portable = await add('scripts/workspaces/portable.test.mjs');
+  const first = run('mac-host');
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(ledger(), /CHANGED-TESTS-GREEN .*worker=mac-host/u);
+
+  await add('scripts/workspaces/another.test.mjs');
+  const head = await add('apps/stack/scripts/preferred_execution_launcher.test.mjs');
+  const refused = run('mac-host');
+  assert.equal(refused.status, 75, refused.stderr);
+  assert.match(ledger(), /CHANGED-TESTS-INCOMPLETE .*not run/u);
+  assert.equal(readFileSync(join(state, 'rolling-head-changed-tests'), 'utf8'), portable);
+  const retried = run('mac-host linux1');
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.match(ledger(), new RegExp(`CHANGED-TESTS-GREEN .*head=${head} base=${portable} .*worker=linux1 .*coalesced=true`, 'u'));
 });
 
 test('rolling changed tests judge committed source even when the dirty checkout passes', { skip: process.platform === 'win32' }, async t => {
