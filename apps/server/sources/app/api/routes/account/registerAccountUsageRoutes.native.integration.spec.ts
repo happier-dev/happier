@@ -9,6 +9,7 @@ import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
+import { registerNativeUsageCoverageRouteTests } from './nativeUsageCoverageRoute.testkit';
 import { eventRouter } from '@/app/events/eventRouter';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
@@ -34,6 +35,8 @@ describe('native usage HTTP admission', () => {
             () => db.session.deleteMany(), () => db.machine.deleteMany(), () => db.account.deleteMany(),
         ]);
     });
+
+    registerNativeUsageCoverageRouteTests();
 
     it.each(['json', 'ndjson', 'compact-json', 'compact-ndjson'])('reports duration-only batch phases with unchanged %s results', async format => {
         const account = await db.account.create({ data: { publicKey: `usage-timing-${format}` } });

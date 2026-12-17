@@ -268,8 +268,8 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 async dispose() { disposed = true; await refreshDemand?.catch(() => {}); await demand?.dispose(); },
             };
         },
-        publishNativeBatch: async (observations, signal, checkpointFallback, startIndex) => await publisher.publishNativeBatch(observations,
-            signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal, checkpointFallback, startIndex),
+        publishNativeBatch: async (observations, signal, checkpointFallback, startIndex, sourceCoverage) => await publisher.publishNativeBatch(observations,
+            signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal, checkpointFallback, startIndex, sourceCoverage),
         deleteHistory: async (source, dateRange) => {
             lifetime.signal.throwIfAborted();
             const response = await axios.post(`${input.serverHttpBaseUrl}/v2/usage-events/delete-native-history`, {

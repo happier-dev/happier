@@ -15,6 +15,7 @@ import { orderRuntimeObservations, usageAccountingSubjectKey } from './query/res
 import { toScopedUsageEventRow, toScopedUsageEvidenceRow, type ScopedUsageEvidenceRow } from './query/scopedUsageEventRow';
 import { projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
 import { resolveCapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
+import { nativeUsageCoverageKey } from './nativeUsageSourceCoverage';
 import { projectUsageAnalytics, type UsageAnalyticsSnapshot } from './usageQueryService';
 import { buildClaudeAssistantUsageObservation } from '../../../../../packages/plugins/claude/src/agent/usage/buildAssistantObservation';
 import { buildClaudeSdkResultUsageObservation } from '../../../../../packages/plugins/claude/src/agent/usage/buildSdkResultObservation';
@@ -278,12 +279,12 @@ function queries(from: number, to: number): Query[] {
     }));
 }
 
-function snapshot(rows: readonly Row[]): UsageAnalyticsSnapshot {
-    return { rows: [...rows], legacyReports: [], priceCatalog: catalogCapture, messageCountsBySession: undefined };
+function snapshot(rows: readonly Row[], nativeCoverage?: UsageAnalyticsSnapshot['nativeCoverage']): UsageAnalyticsSnapshot {
+    return { rows: [...rows], legacyReports: [], priceCatalog: catalogCapture, messageCountsBySession: undefined, nativeCoverage };
 }
 
-const batch = async (rows: readonly Row[], requests: readonly Query[], compact: boolean) => {
-    const captured = snapshot(rows);
+const batch = async (rows: readonly Row[], requests: readonly Query[], compact: boolean, nativeCoverage?: UsageAnalyticsSnapshot['nativeCoverage']) => {
+    const captured = snapshot(rows, nativeCoverage);
     return projectUsageAnalyticsBatch({ priceCatalog: catalogCapture,
         snapshots: new Map(requests.map(query => [getUsageAnalyticsQueryRequestKey(query), captured])) },
         requests, !compact, compact);
@@ -561,10 +562,12 @@ describe('accounting fold compatibility', () => {
         const explicit = [checkpoint(0, 'runtime', 100, 70, 30, 10, 0.1), checkpoint(1, 'native', 135, 90, 45, 10, 0.135)];
         const requests = [...queries(0, 1), ...queries(1, 2), ...queries(0, 2)];
         const bytes = createHash('sha256');
+        const accountId = 'imported-history';
+        const nativeCoverage = { accountId, completeKeys: new Set([nativeUsageCoverageKey(accountId, subject)]) };
         for (const rows of [sparse, explicit]) {
-            const scalar = requests.map(query => projectUsageAnalytics(snapshot(rows), query, catalog));
-            const rich = await batch(rows, requests, false);
-            const compact = await batch(rows, requests, true);
+            const scalar = requests.map(query => projectUsageAnalytics(snapshot(rows, nativeCoverage), query, catalog));
+            const rich = await batch(rows, requests, false, nativeCoverage);
+            const compact = await batch(rows, requests, true, nativeCoverage);
             bytes.update(JSON.stringify([scalar, rich.results, compact.results]));
         }
         // Round 17 before normalizing overlapping parts in the mixed fold.
@@ -592,11 +595,13 @@ describe('accounting fold compatibility', () => {
         })];
         for (const { seed, rows, truth } of cases) {
             const requests = truth.flatMap((_, day) => queries(day, day + 1));
-            const rich = await batch(rows, requests, false);
-            const compact = await batch(rows, requests, true);
+            const accountId = 'imported-history';
+            const nativeCoverage = { accountId, completeKeys: new Set([nativeUsageCoverageKey(accountId, subject)]) };
+            const rich = await batch(rows, requests, false, nativeCoverage);
+            const compact = await batch(rows, requests, true, nativeCoverage);
             for (const [index, request] of requests.entries()) {
-                const actual = projectUsageAnalytics(snapshot(rows), request, catalog);
-                const expected = projectUsageAnalytics(snapshot(rows), request, catalog, headPopulation(rows, request));
+                const actual = projectUsageAnalytics(snapshot(rows, nativeCoverage), request, catalog);
+                const expected = projectUsageAnalytics(snapshot(rows, nativeCoverage), request, catalog, headPopulation(rows, request));
                 const day = Math.floor(index / modes.length);
                 const label = `seed ${seed}, ${modes[index % modes.length]![0]}, day ${day}`;
                 const richResult = rich.results[index]!;

@@ -4,8 +4,10 @@ import {
     type UsageEventIngestRefusal,
     type UsageEventIngestRefusalCode,
     type UsageEventIngestRequest,
+    type UsageNativeSourceCoverage,
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { log } from '@/utils/logging/log';
+import { isSameNativeUsageCoverageSource } from './nativeUsageSourceCoverage';
 import { recordNativeUsageEventBatch, recordUsageEvent } from './usageWriteService';
 
 export type UsageEventIngestOutcome =
@@ -41,12 +43,13 @@ export async function ingestUsageEvent(accountId: string, request: UsageEventIng
 }
 
 /** Admit each native event once. A typed refusal stops and acknowledges the committed prefix. */
-export async function ingestNativeUsageEvents(accountId: string, rows: readonly unknown[], isReaderClosed: () => boolean) {
+export async function ingestNativeUsageEvents(accountId: string, rows: readonly unknown[], isReaderClosed: () => boolean, sourceCoverage?: UsageNativeSourceCoverage) {
     const events: Array<Parameters<typeof recordNativeUsageEventBatch>[1][number]> = [];
     let inputRefusal: UsageEventIngestRefusalCode | undefined;
     for (const row of rows) {
         const parsed = UsageEventIngestRequestSchema.safeParse(row);
-        if (!parsed.success || !parsed.data.subject) {
+        if (!parsed.success || !parsed.data.subject
+            || (sourceCoverage && !isSameNativeUsageCoverageSource(sourceCoverage, parsed.data.subject))) {
             inputRefusal = 'invalid-params';
             break;
         }
@@ -57,7 +60,7 @@ export async function ingestNativeUsageEvents(accountId: string, rows: readonly 
         events.push({ ...parsed.data, subject: parsed.data.subject });
     }
     try {
-        const { acknowledgedCount, refusal, writeError } = await recordNativeUsageEventBatch(accountId, events, isReaderClosed);
+        const { acknowledgedCount, refusal, writeError } = await recordNativeUsageEventBatch(accountId, events, isReaderClosed, rows.length, sourceCoverage);
         if (writeError) {
             log({ module: 'api', level: 'error' }, `Failed to save usage event: ${writeError.cause}`);
             return { acknowledgedCount, failure: { status: 500 as const, error: 'Failed to save usage event' } };

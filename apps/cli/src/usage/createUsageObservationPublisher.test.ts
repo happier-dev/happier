@@ -2,7 +2,7 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
 import { UsageEventIngestRequestSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
-import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import { createUsageObservationPublisher, NATIVE_USAGE_UPLOAD_WINDOW_ROWS } from './createUsageObservationPublisher';
 import { logger } from '@/ui/logger';
@@ -75,9 +75,10 @@ describe('createUsageObservationPublisher', () => {
         }
     });
 
-    it('splits the unconfirmed suffix of a Home transaction refusal', async () => {
+    it.each([false, true])('splits the unconfirmed suffix of a Home transaction refusal (completion: %s)', async complete => {
         const accepted: string[] = [];
         const attempts: string[][] = [];
+        const statuses: string[] = [];
         const publisher = createUsageObservationPublisher({
             token: 'token', apiServerUrl: 'https://api.example.test', emitUsageEvent: () => null,
             postJson: async ({ path, body }) => {
@@ -85,6 +86,8 @@ describe('createUsageObservationPublisher', () => {
                     || !('events' in body) || !Array.isArray(body.events)) throw new Error('Expected native batch');
                 const keys = body.events.map(row => UsageEventIngestRequestSchema.parse(row).externalKey!);
                 attempts.push(keys);
+                const fact = UsageNativeEventIngestBatchRequestSchema.parse(body).sourceCoverage;
+                if (fact) statuses.push(fact.status);
                 if (keys.length > 2) {
                     accepted.push(keys[0]);
                     return { ok: true, data: { acknowledgedCount: 1, failure: { status: 500, error: 'Failed to save usage event' } } };
@@ -96,7 +99,12 @@ describe('createUsageObservationPublisher', () => {
         const events = ['first', 'second', 'third', 'fourth', 'fifth']
             .map(externalKey => ({ subject: nativeSubject, externalKey, observation: nativeObservation }));
 
-        expect(await publisher.publishNativeBatch(events)).toEqual({ acknowledgedCount: events.length });
+        const fact = complete ? { machineId: nativeSubject.machineId, agent: nativeSubject.agent,
+            sourceRootKey: nativeSubject.sourceRootKey, sequence: 42, status: 'complete' as const } : undefined;
+        expect(await publisher.publishNativeBatch(events, undefined, undefined, 0, fact)).toEqual({
+            acknowledgedCount: events.length, ...(complete ? { coverageConfirmed: true } : {}),
+        });
+        expect(statuses).toEqual(complete ? ['complete', 'partial', 'complete'] : []);
         expect(attempts).toEqual([['first', 'second', 'third', 'fourth', 'fifth'], ['second', 'third'], ['fourth', 'fifth']]);
         expect(accepted).toEqual(['first', 'second', 'third', 'fourth', 'fifth']);
     });
@@ -127,6 +135,25 @@ describe('createUsageObservationPublisher', () => {
         expect(await publisher.publishNativeBatch(clean)).toEqual({ acknowledgedCount: clean.length });
         expect(accepted.size).toBe(clean.length);
         expect(cleanUploadSizes.at(-1)).toBe(NATIVE_USAGE_UPLOAD_WINDOW_ROWS);
+    });
+
+    it('does not confirm a completion carried by a row that fell back to the singleton route', async () => {
+        const paths: string[] = [];
+        const publisher = createUsageObservationPublisher({
+            token: 'token', apiServerUrl: 'https://api.example.test', emitUsageEvent: () => null,
+            postJson: async ({ path }) => {
+                paths.push(path);
+                if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                    throw Object.assign(new Error('Batch unavailable'), { response: { status: 404 } });
+                }
+                return { ok: true };
+            },
+        });
+        expect(await publisher.publishNativeBatch([{ subject: nativeSubject, externalKey: 'row', observation: nativeObservation }],
+            undefined, undefined, 0, { machineId: nativeSubject.machineId, agent: nativeSubject.agent,
+                sourceRootKey: nativeSubject.sourceRootKey, sequence: 42, status: 'complete' }))
+            .toEqual({ acknowledgedCount: 1, usedSingletonFallback: true });
+        expect(paths).toEqual([USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, '/v2/usage-events']);
     });
 
     it.each([404, 413])('checkpoints singleton confirmations before continuing a %s fallback drain', async status => {

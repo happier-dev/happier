@@ -5,6 +5,7 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { UsageNativeEventIngestBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
+import { registerNativeUsageCoverageRouteTests } from '@/app/api/routes/account/nativeUsageCoverageRoute.testkit';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -33,6 +34,8 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
     afterAll(async () => {
         await shutdownDbClient();
     });
+
+    registerNativeUsageCoverageRouteTests();
 
     it('updates native retention boundaries in one statement per Account while preserving earlier coverage loss', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

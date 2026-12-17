@@ -7,12 +7,14 @@ import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
 import { usageEventEvidenceSelect, usageEventSelect, usageReportSelect, type UsageQueryEvent } from './loadUsageEventsForQuery';
 import type { ScopedUsageEvidenceDbRow } from './scopedUsageEventRow';
 import { legacyUsageReportAgentId, legacyUsageReportCanonicalOrder } from '../legacyUsageReportSchema';
+import { nativeUsageCoverageKeySql, nativeUsageCoverageKind, nativeUsageCoverageSourceSql } from '../nativeUsageSourceCoverage';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export type CapturedUsageAccountingRow = ({ captureKind: 'body' } & UsageQueryEvent)
     | ({ captureKind: 'evidence' } & ScopedUsageEvidenceDbRow)
     | { captureKind: 'report'; id: string; sessionId: string | null; createdAt: Date;
-        reportKey: string; reportData: unknown; reportUpdatedAt: Date };
+        reportKey: string; reportData: unknown; reportUpdatedAt: Date }
+    | { captureKind: 'native_coverage'; id: string };
 
 type PackedUsageAccountingRow = { payload: string; observedAt: Date | null;
     createdAt: Date; reportUpdatedAt: Date | null };
@@ -72,9 +74,25 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const reportOrder = prismaRuntime.join(legacyUsageReportCanonicalOrder.flatMap(order => Object.entries(order)
         .map(([key, direction]) => prismaRuntime.raw(`r."${key}" ${direction}`))));
     const bodyPayload = prismaRuntime.sql`json_build_array('body', ${selectPackedFields(bodyFields, 'e')})::text AS payload`;
-    const body = prismaRuntime.sql`SELECT ${bodyPayload}, e."observedAt", e."createdAt", NULL::timestamp AS "reportUpdatedAt"`;
+    const bodySource = nativeUsageCoverageSourceSql(hints);
+    const historySource = nativeUsageCoverageSourceSql(prismaRuntime.sql`h."metadata"`);
+    const body = prismaRuntime.sql`SELECT ${bodyPayload}, e."observedAt", e."createdAt",
+        NULL::timestamp AS "reportUpdatedAt", ${bodySource} AS "coverageSource"`;
     const scopedSessionIds = queries.length > 0 && queries.every(query => (query.filters?.sessionIds?.length ?? 0) > 0)
         ? [...new Set(queries.flatMap(query => query.filters!.sessionIds!))] : undefined;
+    // Current facts are limited to the captured candidates and independent of
+    // Activity dates. Reuse the capture to keep rows and facts in one snapshot.
+    const withNativeCoverage = prismaRuntime.sql`SELECT payload, "observedAt", "createdAt", "reportUpdatedAt" FROM captured
+        UNION ALL
+        SELECT json_build_array('native_coverage', p."recordKey")::text,
+            NULL::timestamp, NULL::timestamp, NULL::timestamp
+        FROM (
+            SELECT DISTINCT "coverageSource" FROM captured
+            WHERE "coverageSource" IS NOT NULL AND array_position("coverageSource", NULL) IS NULL
+        ) represented
+        JOIN "UsageAccountingProjection" p
+            ON p."recordKey" = ${nativeUsageCoverageKeySql(accountId, prismaRuntime.sql`represented."coverageSource"`)}
+        WHERE p."accountId" = ${accountId} AND p."kind" = ${nativeUsageCoverageKind} AND p."payload" = 'complete'`;
     if (scopedSessionIds) {
         // Every query in this batch is scoped to named Sessions. Read those
         // Sessions directly through the sessionId index, plus only unkeyed
@@ -93,7 +111,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
                     (${hints}) #>> '{accountingSubject,nativeSessionKey}' AS native,
                     COALESCE('key:' || ((${hints}) #>> '{usageAccounting,nativeSessionKey}'),
                         'id:' || regexp_replace((${hints}) #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g')) AS producer,
-                    ${hasKeyedThread} AS "hasKeyedThread"
+                    ${hasKeyedThread} AS "hasKeyedThread", ${bodySource} AS "coverageSource"
                 FROM "UsageEvent" e
                 WHERE ${accountingScope} AND e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))
             ), seed_native AS (
@@ -117,12 +135,13 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
                 WHERE ${accountingScope}
                     AND (e."sessionId" IS NULL OR NOT (e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))))
                     AND NOT (${hasKeyedThread})
-            )
-            SELECT s.payload, s."observedAt", s."createdAt", NULL::timestamp AS "reportUpdatedAt" FROM session_seed s
-            UNION ALL ${body} FROM linked_candidates c JOIN "UsageEvent" e ON e."id" = c."id"
-            UNION ALL (SELECT json_build_array('report', ${selectPackedFields(reportFields, 'r')})::text,
-                NULL::timestamp, r."createdAt", r."updatedAt"
-            FROM retained_reports r ORDER BY ${reportOrder})`);
+            ), captured AS MATERIALIZED (
+                SELECT s.payload, s."observedAt", s."createdAt", NULL::timestamp AS "reportUpdatedAt", s."coverageSource" FROM session_seed s
+                UNION ALL ${body} FROM linked_candidates c JOIN "UsageEvent" e ON e."id" = c."id"
+                UNION ALL (SELECT json_build_array('report', ${selectPackedFields(reportFields, 'r')})::text,
+                    NULL::timestamp, r."createdAt", r."updatedAt", NULL::text[]
+                FROM retained_reports r ORDER BY ${reportOrder})
+            ) ${withNativeCoverage}`);
     }
     const allHistory = queries.some(query => query.dateRange?.startMs === undefined);
     const evidenceKeys = Object.keys(usageEventEvidenceSelect);
@@ -149,7 +168,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     // non-null observedAt, the time complement excludes the same unique rows
     // without joining and materializing the captured identities again.
     const candidates = allHistory ? prismaRuntime.empty : prismaRuntime.sql`, window_rows AS MATERIALIZED (
-        SELECT ${identities}, e."createdAt", ${bodyPayload}
+        SELECT ${identities}, e."createdAt", ${bodyPayload}, ${bodySource} AS "coverageSource"
         FROM "UsageEvent" e WHERE ${accountingScope} AND (${windows})
     ), history AS MATERIALIZED (
         SELECT ${identities}, "createdAt", ${historyDimensions}, ${endPartition} AS "endPartition",
@@ -193,7 +212,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         GROUP BY ${groupColumns}, h."metadata", h."endPartition", h."exactId"
     )`;
     const windowBodies = allHistory ? prismaRuntime.sql`${body} FROM "UsageEvent" e WHERE ${accountingScope}`
-        : prismaRuntime.sql`SELECT w.payload, w."observedAt", w."createdAt", NULL::timestamp AS "reportUpdatedAt" FROM window_rows w`;
+        : prismaRuntime.sql`SELECT w.payload, w."observedAt", w."createdAt", NULL::timestamp AS "reportUpdatedAt", w."coverageSource" FROM window_rows w`;
     // Window rows already qualify by date. Rejoin only the distinct historical
     // IDs selected by the replay closure and keep the two body populations disjoint.
     const historicalBodies = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
@@ -202,7 +221,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     // evidence. Only the history arm needs a deterministic group order.
     const evidence = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
         UNION ALL (SELECT json_build_array('evidence', ${selectPackedFields(evidenceFields, 'h')}, h."historicalEventCount")::text,
-            h."observedAt", h."createdAt", NULL::timestamp
+            h."observedAt", h."createdAt", NULL::timestamp, ${historySource}
         FROM historical_coverage h ORDER BY h."observedAt", h."id")`;
     // Keep one text cell for accounting values and native columns for dates.
     // Each arm packs its own fields, so evidence never serializes body placeholders.
@@ -210,12 +229,13 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         WITH retained_reports AS MATERIALIZED (
             SELECT ${reportSelect}
             FROM "UsageReport" WHERE "accountId" = ${accountId} ${reportEnd}
-        ) ${candidates}
-        ${windowBodies}
-        ${historicalBodies} ${evidence}
-        UNION ALL (SELECT json_build_array('report', ${selectPackedFields(reportFields, 'r')})::text,
-            NULL::timestamp, r."createdAt", r."updatedAt"
-        FROM retained_reports r ORDER BY ${reportOrder})`);
+        ) ${candidates}, captured AS MATERIALIZED (
+            ${windowBodies}
+            ${historicalBodies} ${evidence}
+            UNION ALL (SELECT json_build_array('report', ${selectPackedFields(reportFields, 'r')})::text,
+                NULL::timestamp, r."createdAt", r."updatedAt", NULL::text[]
+            FROM retained_reports r ORDER BY ${reportOrder})
+        ) ${withNativeCoverage}`);
 }
 
 function createPackedUsageAccountingRowDecoder() {
@@ -229,6 +249,9 @@ function createPackedUsageAccountingRowDecoder() {
     return (row: PackedUsageAccountingRow) => {
         const values: unknown[] = JSON.parse(row.payload);
         const kind = values[0];
+        if (kind === 'native_coverage' && typeof values[1] === 'string') {
+            return { captureKind: kind, id: values[1] } satisfies CapturedUsageAccountingRow;
+        }
         const { fields, template } = kind === 'body' ? body : kind === 'evidence' ? evidence : report;
         // The layout is constant for each role. Clone its shape and populate the
         // admitted cells instead of rebuilding an object from entries per row.

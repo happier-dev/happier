@@ -89,11 +89,15 @@ export const UsageObservationContextSchema = lazyZodSchema(() => z.strictObject(
 export type UsageObservationContext = z.infer<typeof UsageObservationContextSchema>;
 
 /** Device-keyed identifiers identify native accounting without disclosing source paths. */
-export const UsageNativeAccountingSubjectSchema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('native'),
+const usageNativeSourceShape = () => ({
   machineId: z.string().check(z.trim(), z.minLength(1)),
   agent: asProtocolZod(PluginContributionIdentityV1Schema),
   sourceRootKey: NonBlankOpaqueIdentifierSchema,
+});
+
+export const UsageNativeAccountingSubjectSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('native'),
+  ...usageNativeSourceShape(),
   nativeSessionKey: NonBlankOpaqueIdentifierSchema,
   linkedSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
@@ -198,11 +202,23 @@ export type UsageEventIngestRequest = z.infer<typeof UsageEventIngestRequestSche
 
 export const USAGE_NATIVE_EVENT_INGEST_BATCH_PATH = '/v2/usage-events/batch';
 
+// A durable per-source logical clock carried as a safe JSON integer.
+export const UsageNativeSourceCoverageSequenceSchema = lazyZodSchema(() =>
+  z.number().check(z.int(), z.minimum(1)));
+export const UsageNativeSourceCoverageSchema = lazyZodSchema(() => z.strictObject({
+  ...usageNativeSourceShape(),
+  sequence: UsageNativeSourceCoverageSequenceSchema,
+  status: z.enum(['partial', 'complete']),
+}));
+export type UsageNativeSourceCoverage = z.infer<typeof UsageNativeSourceCoverageSchema>;
+
 // Each row is parsed when its commit is due. A bad row must not erase or
 // prevent the acknowledgement of the valid prefix.
 export const UsageNativeEventIngestBatchRequestSchema = lazyZodSchema(() => z.strictObject({
-  events: z.array(z.unknown()).check(z.minLength(1)),
-}));
+  events: z.array(z.unknown()),
+  sourceCoverage: z.optional(UsageNativeSourceCoverageSchema),
+}).check(z.refine(({ events, sourceCoverage }) => events.length > 0 || sourceCoverage !== undefined,
+'An empty native batch requires source coverage.')));
 export const UsageNativeEventIngestBatchResponseSchema = lazyZodSchema(() => z.strictObject({
   acknowledgedCount: z.number().check(z.int(), z.minimum(0)),
   failure: z.optional(z.strictObject({

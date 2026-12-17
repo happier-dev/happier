@@ -1,3 +1,4 @@
+import { nativeUsageCoverageKey, nativeUsageCoverageSourceParts, readCompleteNativeUsageCoverageKeys } from '../nativeUsageSourceCoverage';
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { prepareUsageAnalyticsProjectionSteps, type UsageAnalyticsProjectionContext, type UsageAnalyticsSnapshot } from '../usageQueryService';
@@ -12,7 +13,8 @@ import { setImmediate } from 'node:timers/promises';
 import type { UsageQueryTiming } from './usageQueryTiming';
 import { projectUsageCoverageEvidence } from './projectUsageCoverageEvidence';
 import { loadRetainedLegacyUsageReports, loadUsageEventEvidenceForQuery, loadUsageEventsForQuery } from './loadUsageEventsForQuery';
-import { createScopedUsageEvidenceRowNormalizer, toScopedUsageEvidenceRow, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
+import { createScopedUsageEvidenceRowNormalizer, readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
+import { matchesUsageFilters } from './usageQueryFilters';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { decodePackedUsageAccountingRows, loadUsageAccountingRowsForQuery, readPackedUsageAccountingRows,
@@ -86,7 +88,7 @@ function* prepareUsageBatchPopulation(snapshot: UsageAnalyticsSnapshot, query: U
         next = advance();
     }
     const population = next.value;
-    return { ...population, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(population.evidenceRows, query.dateRange), evidenceRows: [] };
+    return { ...population, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(population.evidenceRows, query.dateRange, snapshot.nativeCoverage), evidenceRows: [] };
 }
 
 async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
@@ -97,15 +99,17 @@ async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: 
     return { priceCatalog, counts };
 }
 
-function assemblePostgresUsageBatch(captured: readonly CapturedUsageAccountingRow[],
+function assemblePostgresUsageBatch(accountId: string, captured: readonly CapturedUsageAccountingRow[],
     queries: readonly UsageAnalyticsQueryRequest[], support: Awaited<ReturnType<typeof captureUsageBatchSupportInTx>>,
     isReaderClosed?: () => boolean): UsageAnalyticsBatchSnapshot {
     if (isReaderClosed?.()) throw new Error('Usage reader closed');
     const rows: UsageAnalyticsSnapshot['rows'] = [];
     const rawEvidenceRows: NonNullable<UsageAnalyticsSnapshot['rawEvidenceRows']>[number][] = [];
     const legacyReports: UsageAnalyticsSnapshot['legacyReports'] = [];
+    const completeKeys = new Set<string>();
     for (const row of captured) {
-        if (row.captureKind === 'report') legacyReports.push({ id: row.id, sessionId: row.sessionId,
+        if (row.captureKind === 'native_coverage') completeKeys.add(row.id);
+        else if (row.captureKind === 'report') legacyReports.push({ id: row.id, sessionId: row.sessionId,
             key: row.reportKey, data: row.reportData, createdAt: row.createdAt, updatedAt: row.reportUpdatedAt });
         else {
             rawEvidenceRows.push(row);
@@ -114,7 +118,7 @@ function assemblePostgresUsageBatch(captured: readonly CapturedUsageAccountingRo
     }
     const snapshots = new Map<string, UsageAnalyticsSnapshot>();
     for (const query of queries) snapshots.set(getUsageAnalyticsQueryRequestKey(query), {
-        rows, rawEvidenceRows, legacyReports, priceCatalog: support.priceCatalog,
+        rows, rawEvidenceRows, legacyReports, nativeCoverage: { accountId, completeKeys }, priceCatalog: support.priceCatalog,
         messageCountsBySession: hasUsageMessageCountDemand(query)
             ? support.counts.get(getUsageMessageCountRangeKey(query)) : undefined,
     });
@@ -144,7 +148,7 @@ async function capturePostgresUsageBatch(accountId: string, queries: readonly Us
     // slice yields, so a disconnected reader releases work without holding a connection.
     const captured = await completeUsageAnalyticsProjection(
         decodePackedUsageAccountingRows(packed, usageQuerySliceMs), isReaderClosed);
-    return assemblePostgresUsageBatch(captured, queries, { priceCatalog, counts }, isReaderClosed);
+    return assemblePostgresUsageBatch(accountId, captured, queries, { priceCatalog, counts }, isReaderClosed);
 }
 
 /** Composing snapshot readers use the same accounting statement, without another admission path. */
@@ -156,7 +160,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
         const [captured, support] = await Promise.all([
             loadUsageAccountingRowsForQuery(tx, accountId, queries), captureUsageBatchSupportInTx(tx, accountId, queries, priceCapture),
         ]);
-        return assemblePostgresUsageBatch(captured, queries, support, isReaderClosed);
+        return assemblePostgresUsageBatch(accountId, captured, queries, support, isReaderClosed);
     }
     const ends = queries.map(query => query.dateRange?.endMs);
     const endMs = ends.some(end => end === undefined) ? undefined
@@ -175,34 +179,37 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     ]);
     const { priceCatalog, counts } = support;
     if (isReaderClosed?.()) throw new Error('Usage reader closed');
-    let rows: UsageAnalyticsSnapshot['rows'];
-    let evidenceRows: ScopedUsageEvidenceRow[] | undefined;
+    const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
+    const evidenceRows = ('evidence' in events ? events.evidence : events.rows).map(normalizeEvidence);
     const preparedPopulations = new Map<string, UsageAnalyticsSnapshot>();
-    // Subject selection feeds later reads in this snapshot. Do not yield while
-    // holding its connection; the committed projection below owns cooperative work.
+    const selectedEventIds = new Set<string>();
+    const populations = new Map<string, UsageAnalyticsQueryRequest>();
+    for (const query of queries) {
+        if ('evidence' in events || query.filters) populations.set(getUsageAnalyticsPopulationKey(query), query);
+    }
+    // Same replay admission for the body reads and the current source facts.
+    const prepareHistory = createUsageAnalyticsReplayPreparation();
+    for (const [populationKey, query] of populations) {
+        const prepared = prepareUsageAnalyticsSnapshot({ rows: [], evidenceRows, legacyReports,
+            priceCatalog, messageCountsBySession: undefined }, query, prepareHistory);
+        preparedPopulations.set(populationKey, prepared);
+        for (const id of prepared.replayContext!.selectedEventIds) selectedEventIds.add(id);
+    }
+    if (isReaderClosed?.()) throw new Error('Usage reader closed');
+    const represented = new Map<string, string>();
+    for (const row of evidenceRows) {
+        const { accounting, subject } = readScopedUsageAccountingEvidence(row);
+        if (accounting?.path !== 'native' || !subject) continue;
+        if (!selectedEventIds.has(row.id) && !queries.some(query =>
+            (query.dateRange?.endMs === undefined || row.observedAt.getTime() < query.dateRange.endMs)
+            && matchesUsageFilters(row, query.filters))) continue;
+        const identity = JSON.stringify(nativeUsageCoverageSourceParts(subject));
+        if (!represented.has(identity)) represented.set(identity, nativeUsageCoverageKey(accountId, subject));
+    }
+    const completeKeys = await readCompleteNativeUsageCoverageKeys(tx, accountId, new Set(represented.values()));
+
+    let rows: UsageAnalyticsSnapshot['rows'];
     if ('evidence' in events) {
-        evidenceRows = [];
-        for (const row of events.evidence) {
-            const evidence = toScopedUsageEvidenceRow(row);
-            evidenceRows.push(evidence);
-        }
-        const selectedEventIds = new Set<string>();
-        const populations = new Map<string, UsageAnalyticsQueryRequest>();
-        for (const query of queries) {
-            const populationKey = getUsageAnalyticsPopulationKey(query);
-            if (!populations.has(populationKey)) populations.set(populationKey, query);
-        }
-        // The existing replay owner discovers in-window subjects and selects their
-        // complete histories, including native competitors without a Session id.
-        const prepareHistory = createUsageAnalyticsReplayPreparation();
-        for (const [populationKey, query] of populations) {
-            const prepared = prepareUsageAnalyticsSnapshot({ rows: [], evidenceRows, legacyReports,
-                priceCatalog, messageCountsBySession: undefined }, query, prepareHistory);
-            preparedPopulations.set(populationKey, prepared);
-            for (const id of prepared.replayContext!.selectedEventIds) selectedEventIds.add(id);
-        }
-        if (isReaderClosed?.()) throw new Error('Usage reader closed');
-        // Both reads share the same account/time/source scope in this snapshot.
         // A replay closure may include virtual legacy IDs, so count alone cannot
         // establish that every stored event was selected.
         const allBodiesSelected = events.evidence.length > 0 && selectedEventIds.size >= events.evidence.length
@@ -225,7 +232,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
             ...(prepared ?? { evidenceRows, legacyReports }),
             rows: prepared?.rows ?? rows,
             preparedQueryKey: prepared ? requestKey : undefined,
-            priceCatalog, messageCountsBySession });
+            priceCatalog, messageCountsBySession, nativeCoverage: { accountId, completeKeys } });
     }
     return { snapshots, priceCatalog };
 }

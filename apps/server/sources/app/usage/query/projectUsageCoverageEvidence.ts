@@ -1,4 +1,5 @@
 import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage, UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { nativeUsageCoverageKey } from '../nativeUsageSourceCoverage';
 import type { CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
@@ -41,11 +42,13 @@ function publishCoverageSource(identity: UsageCoverageIdentity, facts: UsageCove
 type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
     & Partial<Pick<ScopedUsageEventRow, 'scope' | 'observedAt'>>
     & Pick<ScopedUsageEvidenceRow, 'historicalEventCount'>
-    & ({ captureKind?: undefined } | Pick<Exclude<CapturedUsageAccountingRow, { captureKind: 'report' }>,
+    & ({ captureKind?: undefined } | Pick<Exclude<CapturedUsageAccountingRow, { captureKind: 'report' | 'native_coverage' }>,
         'captureKind' | 'observedAt' | 'createdAt' | 'id'>);
 
 /** After reconciliation, coverage needs producer groups rather than historical row bodies. */
-export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], dateRange?: UsageAnalyticsQueryRequest['dateRange']): UsageCoverageEvidence {
+export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], dateRange?: UsageAnalyticsQueryRequest['dateRange'],
+    native?: { accountId: string; completeKeys: ReadonlySet<string> }): UsageCoverageEvidence {
+    const completeBySource = new Map<string, boolean>();
     const compareWitnesses = (leftIndex: number, rightIndex: number): number => {
         const left = rows[leftIndex]!;
         const right = rows[rightIndex]!;
@@ -75,15 +78,27 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], d
             }
             continue;
         }
-        const { accounting } = readScopedUsageAccountingEvidence(row);
+        const { accounting, subject } = readScopedUsageAccountingEvidence(row);
         const source = row.source ?? 'unknown';
         const path = accounting?.path ?? 'unknown';
         // Released totals are measured but do not establish a complete history.
-        const status = path === 'legacy' ? 'partial' : accounting?.status ?? 'unknown';
+        let historyComplete = accounting?.historyComplete;
+        let status = path === 'legacy' ? 'partial' : accounting?.status ?? 'unknown';
+        if (path === 'native') {
+            const key = subject && JSON.stringify([subject.machineId, subject.agent.pluginId, subject.agent.localId, subject.sourceRootKey]);
+            let complete = key ? completeBySource.get(key) : undefined;
+            if (complete === undefined && key && native && subject) {
+                complete = native.completeKeys.has(nativeUsageCoverageKey(native.accountId, subject));
+                completeBySource.set(key, complete);
+            }
+            historyComplete = complete === true;
+            if (historyComplete) status = 'available';
+            else if (status === 'available') status = 'partial';
+        }
         const machineId = row.machineId;
         const key = usageCoverageSourceKey(source, path, status, machineId);
         const previous = sources.get(key);
-        const facts = accumulateCoverageFacts(previous?.facts, row.historicalEventCount ?? 1, accounting?.asOfMs, accounting?.historyComplete);
+        const facts = accumulateCoverageFacts(previous?.facts, row.historicalEventCount ?? 1, accounting?.asOfMs, historyComplete);
         if (previous) {
             if (compareWitnesses(index, previous.first) < 0) previous.first = index;
         } else {
@@ -97,7 +112,7 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], d
             && (firstUnknownSource === undefined || compareWitnesses(index, firstUnknownSource) < 0)) {
             firstUnknownSource = index;
         }
-        if ((accounting?.historyComplete !== true || status !== 'available')
+        if ((historyComplete !== true || status !== 'available')
             && (firstIncompleteHistory === undefined || compareWitnesses(index, firstIncompleteHistory) < 0)) {
             firstIncompleteHistory = index;
         }

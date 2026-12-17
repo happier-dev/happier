@@ -13,6 +13,7 @@ import { resolveCapturedUsageModelPriceCatalog, type CapturedUsageModelPriceCata
 import type { ScopedUsageContribution, ScopedUsageReplayContext } from "./query/resolveScopedUsageContributions";
 import { createEmptyUsageCost, createEmptyUsageTokens } from "./usageMetrics";
 import type { UsageQueryEvent } from "./query/loadUsageEventsForQuery";
+import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
 import { buildUsageResultProjection, projectUsageResultDimensions } from "./query/buildUsageResultProjection";
 import { addUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageContributionTotals } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
@@ -77,6 +78,7 @@ export async function captureUsageAnalytics(accountId: string, request: UsageAna
 
 export interface UsageAnalyticsSnapshot {
     rows: Array<Omit<UsageQueryEvent, 'agentId'> & Pick<ScopedUsageEvidenceRow, 'agentId'>>;
+    nativeCoverage?: { accountId: string; completeKeys: ReadonlySet<string> };
     /** PostgreSQL capture leaves historical metadata opaque until the read completes. */
     rawEvidenceRows?: readonly import('./query/scopedUsageEventRow').ScopedUsageEvidenceDbRow[];
     evidenceRows?: readonly ScopedUsageEvidenceRow[];
@@ -243,7 +245,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
         return ranked;
     };
     const { projectCoverage, ...projection } = buildUsageResultProjection({
-        contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence, missingDimensions,
+        contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(evidenceRows, request.dateRange, snapshot.nativeCoverage), missingDimensions,
         coverageReasons: totalContributions.flatMap((row) => row.coverageReasons ?? []),
         timelineTruncated: timelineTruncatedFor(request), request, ranked: rankedFor(request),
     });

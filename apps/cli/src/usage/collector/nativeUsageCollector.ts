@@ -1,3 +1,4 @@
+import type { UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsReadAccountingRequest, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import type { UsageSourceDateRangeV1, UsageSourceDeleteLocalSettlementV1, UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -77,6 +78,17 @@ export type NativeUsageCollectorDependencies = Readonly<{
     onSourceChanged?(): void;
 }>;
 
+class NativeUsageStateSaveError extends Error {
+    constructor(cause: unknown) {
+        super('native_usage_state_save_failed', { cause });
+    }
+}
+
+function coverageStatus(source: NativeUsageCaptureSource): UsageNativeSourceCoverage['status'] {
+    return source.supported && source.coverage?.complete === true && !source.error && source.pending.length === 0
+        ? 'complete' : 'partial';
+}
+
 export function createNativeUsageCollector(input: NativeUsageCollectorDependencies) {
     let sources: NativeUsageCaptureSource[] = [];
     const stateLock = new AsyncLock();
@@ -91,6 +103,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         refusedRows: Map<string, string>;
         changedNativeSessions?: Map<string, Set<string> | null>;
         readingViewObserved?: true;
+        confirmedCoverageSequence?: number;
         unwrittenCheckpoint?: { rows: ReadonlySet<PendingObservation>; failure?: string };
         importRun?: ImportRun;
         subscription?: Awaited<ReturnType<NativeUsageCollectorDependencies['subscribeSource']>>; setup?: Promise<void>; task?: Promise<void>;
@@ -159,13 +172,33 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }
         source.threadLinks = Object.fromEntries(Object.entries(source.threadLinks).filter(([key]) => keys.has(key)));
     }
-    async function commit(mutate: (next: NativeUsageCaptureSource[]) => boolean, retireAfterSave?: readonly string[]) {
+    function advanceCoverageSequence(source: NativeUsageCaptureSource): void {
+        source.coverageSequence = Math.max(Date.now(), (source.coverageSequence ?? 0) + 1);
+    }
+
+    async function commit(mutate: (next: NativeUsageCaptureSource[]) => boolean, retireAfterSave?: readonly string[],
+        confirmedDrainSourceId?: string) {
         const retirements = await stateLock.inLock(async () => {
             const startedAtMs = performance.now();
             const next = sources.map(source => ({ ...source }));
             if (mutate(next)) {
+                for (const [index, source] of next.entries()) {
+                    if (!source.consented) continue;
+                    const previous = sources[index];
+                    if (source.coverageSequence === undefined || !previous) advanceCoverageSequence(source);
+                    else if (source.coverageSequence === previous.coverageSequence && source.sourceId !== confirmedDrainSourceId
+                        && (coverageStatus(previous) !== coverageStatus(source)
+                            || previous.coverage?.complete !== source.coverage?.complete
+                            || (source.error && !isNativeIngestError(source.error) && previous.error !== source.error))) {
+                        advanceCoverageSequence(source);
+                    }
+                }
                 // Swap the committed snapshot only after the atomic state write.
-                await input.store.save({ v: 1, authority: input.authority, sources: next }, startedAtMs);
+                try {
+                    await input.store.save({ v: 1, authority: input.authority, sources: next }, startedAtMs);
+                } catch (cause) {
+                    throw new NativeUsageStateSaveError(cause);
+                }
                 sources = next;
             }
             // Abort stale capture before a waiting writer can use the saved state.
@@ -208,7 +241,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         const window = createServerHttpRequestBodyItemBudgetV1({ events: [] });
         return source.pending.some(row => !window.tryAdmit(row));
     }
-    async function settlePublication(life: Lifetime, failure?: string, confirmed: ReadonlySet<PendingObservation> = new Set()) {
+    async function settlePublication(life: Lifetime, failure?: string, confirmed: ReadonlySet<PendingObservation> = new Set(),
+        drainConfirmed = false, invalidatedSequence?: number) {
         try {
             await commit(next => {
                 if (!isActive(life)) return false;
@@ -217,13 +251,18 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 if (confirmed.size) {
                     current.pending = current.pending.filter(row => !confirmed.has(row));
                     retainPendingThreadLinks(current);
+                    // A legacy singleton may invalidate the fact even if more
+                    // rows wait. Reserve a newer sequence with this checkpoint.
+                    if (invalidatedSequence !== undefined && current.coverageSequence === invalidatedSequence) {
+                        advanceCoverageSequence(current);
+                    }
                 }
                 if (!previousError || isNativeIngestError(previousError)) {
                     if (failure) current.error = failure;
                     else delete current.error;
                 }
                 return confirmed.size > 0 || previousError !== current.error;
-            });
+            }, undefined, drainConfirmed ? life.sourceId : undefined);
         } catch (error) {
             if (confirmed.size) {
                 life.unwrittenCheckpoint = { rows: confirmed, failure };
@@ -237,9 +276,33 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             identityCache.prunePending(source.agent, source.sourceKey, source.pending);
         }
     }
-    async function publish(life: Lifetime): Promise<Publication> {
+    function nativeCoverageFact(source: NativeUsageCaptureSource, sequence: number, status: UsageNativeSourceCoverage['status']): UsageNativeSourceCoverage {
+        return { machineId: input.authority.machineId, agent: source.agent, sourceRootKey: source.sourceId, sequence, status };
+    }
+
+    async function publishCoverage(life: Lifetime): Promise<void> {
+        // A restored v1 source may not have a sequence yet. Drain its existing
+        // custody first so an unwritable state file never prevents an upload.
+        if (requireSource(life.sourceId).coverageSequence === undefined) {
+            await commit(next => isActive(life) && next.some(source =>
+                source.sourceId === life.sourceId && source.coverageSequence === undefined));
+        }
+        if (!isActive(life)) return;
+        const source = requireSource(life.sourceId);
+        const sequence = source.coverageSequence;
+        if (sequence === undefined || sequence === life.confirmedCoverageSequence) return;
+        const fact = nativeCoverageFact(source, sequence, coverageStatus(source));
+        const result = await input.publishNativeBatch([], life.controller.signal, undefined, 0, fact);
+        if (result.coverageConfirmed) life.confirmedCoverageSequence = sequence;
+    }
+
+    async function publish(life: Lifetime, mayFinishInBatch: boolean): Promise<Publication> {
         const checkpoint = life.unwrittenCheckpoint;
-        if (checkpoint) await settlePublication(life, checkpoint.failure, checkpoint.rows);
+        if (checkpoint) {
+            // The failed save kept the old sequence, possibly after a
+            // singleton acknowledgement. Reuse the normal durable checkpoint.
+            await settlePublication(life, checkpoint.failure, checkpoint.rows, false, requireSource(life.sourceId).coverageSequence);
+        }
         if (!isActive(life)) return { stopped: 'transport' };
         const source = requireSource(life.sourceId);
         const resolveProject = input.beginProjectResolution?.(life.controller.signal);
@@ -247,7 +310,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         const refusedRows = life.refusedRows;
         const attemptedRefusals = new Set<PendingObservation>();
         if (!links || !source.pending.length) {
-            const result = await publishRows(life, resolveProject, refusedRows, attemptedRefusals);
+            const result = await publishRows(life, mayFinishInBatch, resolveProject, refusedRows, attemptedRefusals);
             await settlePublication(life, result.failure);
             return result;
         }
@@ -270,7 +333,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             }
         }
         // Ready rows can publish while Machine identity backfill is still unavailable.
-        const ready = await publishRows(life, resolveProject, refusedRows, attemptedRefusals, claimsPresent);
+        const ready = await publishRows(life, mayFinishInBatch, resolveProject, refusedRows, attemptedRefusals, claimsPresent);
         if (!isActive(life)) return ready;
         if (ready.stopped === 'transport' || !unresolved.size) {
             await settlePublication(life, ready.failure);
@@ -291,7 +354,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }
         if (!isActive(life)) return ready;
         for (const [key, link] of claims.claims) if (unresolved.has(key)) threadLinks[key] = link;
-        const linked = await publishRows(life, resolveProject, refusedRows, attemptedRefusals, claimsPresent,
+        const linked = await publishRows(life, mayFinishInBatch, resolveProject, refusedRows, attemptedRefusals, claimsPresent,
             claims.claims.size ? threadLinks : undefined, ready.failure);
         const failure = linked.stopped === 'transport' ? linked.failure
             : claims.failed ? 'native_session_link_lookup_failed'
@@ -303,6 +366,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     }
     async function publishRows(
         life: Lifetime,
+        mayFinishInBatch: boolean,
         resolveProject: ReturnType<NonNullable<NativeUsageCollectorDependencies['beginProjectResolution']>> | undefined,
         refusedRows: Map<string, string>,
         attemptedRefusals: Set<PendingObservation>,
@@ -359,7 +423,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         type PublishInput = Parameters<NativeUsageCollectorDependencies['publishNativeBatch']>[0][number];
         // Keep disk checkpoints at the measured legacy drain size while the
         // publisher bounds each Home transaction independently.
-        let window = createServerHttpRequestBodyItemBudgetV1({ events: [] });
+        const envelope = { events: [], ...(source.coverageSequence === undefined ? {}
+            : { sourceCoverage: nativeCoverageFact(source, source.coverageSequence, 'partial') }) };
+        let window = createServerHttpRequestBodyItemBudgetV1(envelope);
         let batch: Array<{ observation: PendingObservation; request: PublishInput }> = [];
         let confirmedAny = false;
         const sendWindow = async (): Promise<boolean> => {
@@ -367,6 +433,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             const confirmed = new Set<PendingObservation>();
             let offset = 0;
             let stopped = false;
+            let drainConfirmed = false;
+            let invalidatedSequence: number | undefined;
             const confirm = (from: number, to: number) => {
                 for (let i = from; i < to; i++) {
                     const row = batch[i];
@@ -384,13 +452,23 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             };
             while (offset < batch.length && isActive(life)) {
                 let checkpointed = 0;
+                const canFinish = mayFinishInBatch && !life.dirty && offset === 0 && !failure && source.coverage?.complete
+                    && (!source.error || isNativeIngestError(source.error))
+                    && batch.length === requireSource(life.sourceId).pending.length;
+                const sequence = requireSource(life.sourceId).coverageSequence;
+                const fact = sequence === undefined ? undefined : nativeCoverageFact(source, sequence, canFinish ? 'complete' : 'partial');
                 const result = await input.publishNativeBatch(requests, life.controller.signal,
-                    async acknowledgedCount => {
+                    async (acknowledgedCount, usedSingletonFallback) => {
                         confirm(offset + checkpointed, offset + acknowledgedCount);
-                        await settlePublication(life, failure, confirmed);
+                        await settlePublication(life, failure, confirmed, false, usedSingletonFallback ? sequence : undefined);
                         confirmed.clear();
                         checkpointed = acknowledgedCount;
-                    }, offset);
+                    }, offset, fact);
+                if (fact && result.coverageConfirmed) {
+                    life.confirmedCoverageSequence = fact.sequence;
+                    drainConfirmed = fact.status === 'complete';
+                }
+                if (result.usedSingletonFallback) invalidatedSequence = sequence;
                 confirm(offset + checkpointed, offset + result.acknowledgedCount);
                 offset += result.acknowledgedCount;
                 if (offset >= batch.length && !result.failure) break;
@@ -414,9 +492,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }
             }
             // Persist the confirmed prefix of each window even on a later scope failure.
-            if (confirmed.size) await settlePublication(life, failure, confirmed);
+            if (confirmed.size) await settlePublication(life, failure, confirmed, drainConfirmed, invalidatedSequence);
             batch = [];
-            window = createServerHttpRequestBodyItemBudgetV1({ events: [] });
+            window = createServerHttpRequestBodyItemBudgetV1(envelope);
             return stopped;
         };
         for (const observation of source.pending) {
@@ -548,6 +626,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 current.cursor = value.nextCursor;
                 if (current.coverage?.reason !== 'source_replaced' && current.coverage?.reason !== 'gap_or_cursor_expired') current.coverage = value.coverage;
                 if (!isNativeIngestError(current.error)) delete current.error;
+                // New rows must outrank a terminal batch whose response may still be in flight.
+                if (changedRows) advanceCoverageSequence(current);
                 return changedRows || cursor !== current.cursor || asOf !== current.asOf
                     || previousError !== current.error || !isDeepStrictEqual(coverage, current.coverage);
             });
@@ -605,7 +685,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     let transportStopped = stoppedPublication === life.refusedRows;
                     if (publishNow && !transportStopped) {
                         const attempt = life.refusedRows;
-                        const publication = await publish(life);
+                        const publication = await publish(life, !readNow);
                         transportStopped = publication.stopped === 'transport';
                         if (transportStopped && !life.publish) stoppedPublication = attempt;
                         // A held pass can finish entirely in microtasks. Give the daemon's
@@ -625,6 +705,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     const progress = await capture(life, changes, reconcile);
                     continuation = progress?.reading === true;
                     life.dirty ||= continuation;
+                    if (continuation && !requireSource(life.sourceId).pending.length) await publishCoverage(life);
                     // A cursor or coverage change alone does not make held rows eligible.
                     if (progress?.changedRows && stoppedPublication !== life.refusedRows) life.publish = true;
                 }
@@ -633,11 +714,15 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }
             }
             await settleImport(life);
-        }).catch(async () => {
+            if (isActive(life) && !life.publish) await publishCoverage(life);
+        }).catch(async cause => {
+            // Retry durable work on the next real wake. An unsaved checkpoint
+            // already carries its own failure and must not trigger another write.
+            life.publish = false;
             if (isActive(life)) {
                 life.dirty = true;
                 life.changedNativeSessions = undefined;
-                if (!life.unwrittenCheckpoint) {
+                if (!(cause instanceof NativeUsageStateSaveError) && !life.unwrittenCheckpoint) {
                     await error(life, 'accounting_read_failed');
                     await settleImport(life);
                 }
@@ -648,6 +733,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         void task.finally(() => {
             if (life.task === task) life.task = undefined;
             release();
+            if (isActive(life) && life.publish) void queue(life, false);
             const readingViewObserved = life.readingViewObserved;
             delete life.readingViewObserved;
             // A reader that actually saw "reading" needs the settled view too,
@@ -898,7 +984,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             await initialize();
             await Promise.all(sources.flatMap(source => {
                 const life = active.get(source.sourceId);
-                if (!life || !source.pending.length) return [];
+                if (!life) return [];
+                delete life.confirmedCoverageSequence;
                 life.refusedRows = new Map();
                 return [queue(life, false)];
             }));

@@ -3621,8 +3621,18 @@ admission. The response acknowledges the committed prefix with
 fails. The unacknowledged suffix stays in Machine custody for replay. The client
 splits batches at the Home HTTP body limit and uses the singleton route when a
 batch is unsupported, rejected for size, or loses its acknowledgement in transit.
-Replays preserve each event's existing key. Both ingest routes acknowledge an
-older replay without replacing a newer same-key settlement. The writer compares
+Replays preserve each event's existing key. A batch may also carry
+`sourceCoverage` with its Machine, qualified Agent, source root, sequence and
+`partial` or `complete` status. The Home settles that fact in the same transaction
+as the acknowledged prefix. A terminal batch can carry completion when its rows
+finish the source's read. The Home records completion only if it accepts every
+row in that batch. A retry can complete that same frontier. The Machine can also
+send completion without events after a durable drain. The newest source sequence applies across
+the source's history, including outside the queried date range. Missing or older
+coverage stays partial. Stopping collection or removing the Machine preserves
+the completeness of history already counted.
+
+Both ingest routes acknowledge an older replay without replacing a newer same-key settlement. The writer compares
 the source record timestamp first, then the capture frontier when the timestamps
 match and both events provide one.
 

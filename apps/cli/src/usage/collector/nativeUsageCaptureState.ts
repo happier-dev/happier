@@ -4,7 +4,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { AgentExternalSessionAccountingObservationSchema, AgentExternalSessionAccountingCoverageSchema } from '@happier-dev/protocol/sessions/external/accounting';
-import { UsageNativeSessionLinkSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageNativeSessionLinkSchema, UsageNativeSourceCoverageSequenceSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageSourceImportV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -37,6 +37,7 @@ export const NativeUsageCaptureSourceSchema = z.strictObject({
     pending: z.array(NativeUsagePendingObservationSchema),
     threadLinks: z.optional(z.record(z.string(), z.nullable(asHostProtocolZod(UsageNativeSessionLinkSchema)))),
     coverage: z.optional(AgentExternalSessionAccountingCoverageSchema),
+    coverageSequence: z.optional(asHostProtocolZod(UsageNativeSourceCoverageSequenceSchema)),
     asOf: z.optional(z.number().check(z.int(), z.nonnegative())),
     error: z.optional(z.string()),
     latestImport: z.optional(asHostProtocolZod(UsageSourceImportV1Schema)),

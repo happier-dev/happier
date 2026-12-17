@@ -13,6 +13,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from "./query/readUsageAnalyticsBatch";
 import { prepareUsageAnalyticsSnapshot } from './query/projectUsageAnalyticsPopulation';
 import { captureUsageAnalyticsInTx, projectUsageAnalytics, queryUsageAnalytics } from "./usageQueryService";
+import { saveNativeUsageSourceCoverage } from './nativeUsageSourceCoverage';
 import { deleteNativeUsageHistory, recordLegacyUsageReport, recordNativeUsageEventBatch, recordUsageEvent } from "./usageWriteService";
 
 async function createUsageOwner(label: string): Promise<{ accountId: string; sessionId: string }> {
@@ -764,6 +765,7 @@ describe("usageQueryService scoped aggregation", () => {
         });
         await db.usageEvent.createMany({ data: [event('2026-06-30T10:00:00Z', 50, scope), event('2026-07-01T10:00:00Z', 100, scope),
             event('2026-07-03T10:00:00Z', nextTokens, nextScope)] });
+        await inTx(tx => saveNativeUsageSourceCoverage(tx, owner.accountId, { ...subject, status: 'complete', sequence: 1 }));
         const period = { dateRange: { startMs: Date.parse('2026-07-02'), endMs: Date.parse('2026-07-04') } };
         const olderPeriod = { dateRange: { startMs: Date.parse('2026-06-30'), endMs: Date.parse('2026-07-01') } };
         expect((await querySession(owner.accountId, owner.sessionId, period)).totals.tokens.total).toBe(20);

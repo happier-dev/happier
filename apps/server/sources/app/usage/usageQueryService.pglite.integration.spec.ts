@@ -803,7 +803,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                 await tx.$executeRaw(prismaRuntime.sql`SET LOCAL enable_hashagg = ${prismaRuntime.raw(hashAgg)}`);
                 return loadUsageAccountingRowsForQuery(tx, account.id, [query]);
             });
-            const witnesses = rows.filter(row => row.captureKind !== 'report');
+            const witnesses = rows.filter(row => row.captureKind === 'body' || row.captureKind === 'evidence');
             const coverage = projectUsageCoverageEvidence(witnesses);
 
             expect.soft({
@@ -814,7 +814,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                     ['h-candidate', 1], ['z-window', 1], ['a-window', 1], ['m-window', 1], ['l-window', 1],
                     ['grouped-history', 2],
                 ],
-                reasons: ['unknown_source', 'incomplete_history'],
+                reasons: ['incomplete_history', 'unknown_source'],
             });
 
             // A later witness for the same source must not displace its earlier
@@ -823,7 +823,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                 id: `${account.id}-later-z`, observedAt: new Date(2_000), createdAt: new Date(2_000) };
             const reordered = projectUsageCoverageEvidence([later, ...witnesses.reverse()]);
             expect.soft(reordered.reasons, `reordered enable_hashagg = ${hashAgg}`)
-                .toEqual(['unknown_source', 'incomplete_history']);
+                .toEqual(['incomplete_history', 'unknown_source']);
             expect.soft(reordered.sources.map(({ source, eventCount }) => [source, eventCount]),
                 `reordered enable_hashagg = ${hashAgg}`).toEqual([
                 ['h-candidate', 1], ['z-window', 2], ['a-window', 1], ['m-window', 1], ['l-window', 1],

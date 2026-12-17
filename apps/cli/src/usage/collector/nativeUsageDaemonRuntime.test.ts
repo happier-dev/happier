@@ -65,6 +65,7 @@ describe('native usage daemon lifetime', () => {
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (new URL(url).pathname === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
                 const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                if (events.length === 0) return { status: 200, data: { acknowledgedCount: 0 } };
                 const firstEvent = UsageEventIngestRequestSchema.parse(events[0]);
                 if (firstEvent.observedAt === 10) {
                     refusals++;
@@ -125,7 +126,17 @@ describe('native usage daemon lifetime', () => {
         }] }] });
         let release!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });
-        const post = vi.spyOn(axios, 'post').mockImplementation(async () => {
+        const facts: string[] = [];
+        let rowRequests = 0;
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (new URL(url).pathname === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                const { events, sourceCoverage } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                expect(events).toHaveLength(0);
+                if (sourceCoverage) facts.push(sourceCoverage.status);
+                return { status: 200, data: { acknowledgedCount: 0 } };
+            }
+            expect(new URL(url).pathname).toBe('/v2/usage-events');
+            rowRequests++;
             await held;
             return { status: 200, data: { ok: true } };
         });
@@ -153,7 +164,8 @@ describe('native usage daemon lifetime', () => {
             release();
             await reconnect;
             await vi.waitFor(async () => expect((await store.load()).sources[0].pending).toHaveLength(0));
-            expect(post).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(facts).toEqual(['partial']));
+            expect(rowRequests).toBe(1);
         } finally {
             release();
             await reconnect;
@@ -237,22 +249,18 @@ describe('native usage daemon lifetime', () => {
                 legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
         const published: unknown[] = [];
         let lookups = 0;
-        let ingestRequests = 0;
+        const ingest: Array<{ count: number; coverage?: 'partial' | 'complete' }> = [];
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = new URL(url).pathname;
             if (path === '/v2/sessions/lookup-by-tags') {
                 lookups++;
                 return { status: 200, data: { sessions: [], externalIdentities: [] } };
             }
-            ingestRequests++;
-            if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
-                const events = (body as { events: UsageEventIngestRequest[] }).events;
-                published.push(...events);
-                return { status: 200, data: { acknowledgedCount: events.length } };
-            }
-            if (path !== '/v2/usage-events') throw new Error('Unexpected capture HTTP request');
-            published.push(body);
-            return { status: 200, data: { ok: true } };
+            if (path !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) throw new Error('Unexpected capture HTTP request');
+            const { events, sourceCoverage } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+            ingest.push({ count: events.length, coverage: sourceCoverage?.status });
+            published.push(...events);
+            return { status: 200, data: { acknowledgedCount: events.length } };
         });
         let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
         try {
@@ -314,7 +322,7 @@ describe('native usage daemon lifetime', () => {
             expect(parsedRecords.map(ref => ref.deref() === undefined)).toEqual(Array(6).fill(true));
             expect(parsedPayloads.map(ref => ref.deref() === undefined)).toEqual(Array(6).fill(true));
             expect(lookups).toBe(1);
-            expect(ingestRequests).toBe(1);
+            expect(ingest).toEqual([{ count: 2, coverage: 'complete' }]);
         } finally {
             await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
             profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();
@@ -440,7 +448,7 @@ describe('native usage daemon lifetime', () => {
     });
     it('reapplies a recovered Claude root without its stale failure and resumes daemon capture', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-claude-retry-'));
-        vi.stubEnv('CLAUDE_CONFIG_DIR', directory);
+        vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', directory);
         const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
         const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
@@ -450,8 +458,11 @@ describe('native usage daemon lifetime', () => {
             capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
                 legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
         const published: unknown[] = [];
-        const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
-            published.push(body); return { status: 200, data: { ok: true } };
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            expect(new URL(url).pathname).toBe(USAGE_NATIVE_EVENT_INGEST_BATCH_PATH);
+            const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+            published.push(...events);
+            return { status: 200, data: { acknowledgedCount: events.length } };
         });
         let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
         try {
@@ -608,8 +619,15 @@ describe('native usage daemon lifetime', () => {
             return { status: 200, data: { mode: 'e2ee', updatedAt: 0 } };
         });
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
-            bearers.push(String(config?.headers?.Authorization));
-            if (new URL(String(url)).pathname === '/v2/usage-events') return { status: 200, data: { ok: true } };
+            const bearer = String(config?.headers?.Authorization);
+            const path = new URL(String(url)).pathname;
+            if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                expect(bearer).toBe(`Bearer ${token}`);
+                if (events.length) bearers.push(bearer);
+                return { status: 200, data: { acknowledgedCount: events.length } };
+            }
+            bearers.push(bearer);
             return await projectHttp(String(url), body);
         });
         const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
