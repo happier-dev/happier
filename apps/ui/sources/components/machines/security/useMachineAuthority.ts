@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { presentMachineAuthorityV1, type MachineAuthorityInputV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import { useMachineFields } from '@/sync/store/hooks';
 
@@ -24,7 +25,11 @@ export function useMachineAuthority(input: UseMachineAuthorityInput) {
     AUTHORITY_FIELDS,
     options,
   );
-  const presentation = presentMachineAuthorityV1({ ...input, observation, isolation, desiredAdminAccess, platform, isolationPolicy, serviceManaged });
-  // The raw observation rides along for facts the presentation doesn't carry (daemon user, typed reason).
-  return { ...presentation, observation: observation ?? null };
+  const { freshness, sharedMachine, engine } = input;
+  return useMemo(() => {
+    const presentation = presentMachineAuthorityV1({ freshness, sharedMachine, engine,
+      observation, isolation, desiredAdminAccess, platform, isolationPolicy, serviceManaged });
+    // Keep the raw observation for facts the presentation doesn't carry (daemon user, typed reason).
+    return { ...presentation, observation: observation ?? null };
+  }, [freshness, sharedMachine, engine, observation, isolation, desiredAdminAccess, platform, isolationPolicy, serviceManaged]);
 }

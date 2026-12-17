@@ -1749,6 +1749,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/machines/scheduled/actionIdsV1': () => require('@happier-dev/protocol/machines/scheduled/actionIdsV1'),
     '@happier-dev/protocol/machines/scheduled/scheduledV1': () => require('@happier-dev/protocol/machines/scheduled/scheduledV1'),
     '@happier-dev/protocol/machines/security/machineSecurityInspectV1': () => require('@happier-dev/protocol/machines/security/machineSecurityInspectV1'),
+    '@happier-dev/protocol/machines/security/projectMachineSecurityUpdateV1': () => require('@happier-dev/protocol/machines/security/projectMachineSecurityUpdateV1'),
     '@happier-dev/protocol/machines/setup/backupReceiverV1': () => require('@happier-dev/protocol/machines/setup/backupReceiverV1'),
     '@happier-dev/protocol/machines/setup/machineFirewallV1': () => require('@happier-dev/protocol/machines/setup/machineFirewallV1'),
     '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1': () => require('@happier-dev/protocol/machines/setup/machineRecipeReferenceV1'),

@@ -5,6 +5,7 @@ import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machi
 import type { MachineUpdatesObservation } from '../useMachineUpdates';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { projectMachineSecurityUpdateV1 } from '@happier-dev/protocol/machines/security/projectMachineSecurityUpdateV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 
 import type { MachineSecurityRepairControls } from '@/components/machines/security/MachineSecuritySection';
@@ -75,7 +76,7 @@ export function machineSecurityGradeView(
     const gradeStale = projectedRows.some((row, index) => row.state !== security.projection!.rows[index]?.state);
     return {
       kind: 'ready',
-      result: gradeStale ? { ...security.projection, rows: projectedRows } : security.projection,
+      result: { ...security.projection, rows: projectedRows },
       gradeStale,
     };
   }
@@ -104,34 +105,7 @@ function projectOsUpdatesRowWithLiveUpdates(
   updates: MachineUpdatesObservation | null,
   options: Readonly<{ machineId?: string; canManage: boolean }>,
 ): Row {
-  if (row.check !== 'osUpdates') return row;
-  if (updates === null) {
-    return row.state === 'unread' ? row : { check: 'osUpdates', state: 'unread', reason: 'updates_observation_unavailable' };
-  }
-  // Mirror apps/cli/src/machines/security/projectMachineSecurity.ts:95-128 classification semantics.
-  const fresh = updates.status === 'satisfied' || updates.status === 'drifted';
-  const pendingAll = fresh ? updates.pendingAll : undefined;
-  const pendingSecurity = fresh ? updates.pendingSecurity : undefined;
-  if (pendingSecurity !== undefined && pendingSecurity > 0) {
-    if (row.state === 'fail') return row;
-    return {
-      check: 'osUpdates', state: 'fail', risk: 'gap',
-      ...(options.canManage && options.machineId
-        ? { repair: { actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, target: { machineId: options.machineId }, inputHints: { scope: 'security' } } }
-        : {}),
-    };
-  }
-  if (pendingSecurity === 0 || pendingAll === 0) {
-    return row.state === 'pass' ? row : { check: 'osUpdates', state: 'pass' };
-  }
-  const reason: UnreadRow['reason'] = fresh
-    ? 'security_updates_unclassified'
-    : updates.status === 'unsupported'
-      ? 'updates_unsupported'
-      : updates.reason && updates.reason !== 'required_fact_unavailable'
-        ? updates.reason
-        : 'updates_observation_unavailable';
-  return row.state === 'unread' && row.reason === reason ? row : { check: 'osUpdates', state: 'unread', reason };
+  return row.check === 'osUpdates' ? projectMachineSecurityUpdateV1('osUpdates', updates, options) : row;
 }
 
 /**

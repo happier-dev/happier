@@ -1750,6 +1750,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/scheduled/actionIdsV1': () => import('../../machines/scheduled/actionIdsV1.js'),
     '@happier-dev/protocol/machines/scheduled/scheduledV1': () => import('../../machines/scheduled/scheduledV1.js'),
     '@happier-dev/protocol/machines/security/machineSecurityInspectV1': () => import('../../machines/security/machineSecurityInspectV1.js'),
+    '@happier-dev/protocol/machines/security/projectMachineSecurityUpdateV1': () => import('../../machines/security/projectMachineSecurityUpdateV1.js'),
     '@happier-dev/protocol/machines/setup/backupReceiverV1': () => import('../../machines/setup/backupReceiverV1.js'),
     '@happier-dev/protocol/machines/setup/machineFirewallV1': () => import('../../machines/setup/machineFirewallV1.js'),
     '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1': () => import('../../machines/setup/machineRecipeReferenceV1.js'),

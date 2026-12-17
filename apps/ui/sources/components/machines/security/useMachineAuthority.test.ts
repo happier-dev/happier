@@ -92,3 +92,17 @@ describe('useMachineAuthority', () => {
       groupMembership: { state: 'pendingRestart', addedGroups: ['docker'], removedGroups: [] } });
   });
 });
+
+it('retains the authority reference across unrelated rerenders and replaces it for a consumed input', async () => {
+  const machine = createMachineFixture({ daemonState: { status: 'running', adminAccess: observation } });
+  storage.setState({ machines: { [machine.id]: machine } });
+  const hook = await renderHook(({ freshness }: { freshness: 'current' | 'stale'; unrelated: number }) =>
+    useMachineAuthority({ machineId: machine.id, freshness }),
+  { initialProps: { freshness: 'current', unrelated: 0 } });
+  const first = hook.getCurrent();
+  await hook.rerender({ freshness: 'current', unrelated: 1 });
+  expect(hook.getCurrent()).toBe(first);
+  await hook.rerender({ freshness: 'stale', unrelated: 2 });
+  expect(hook.getCurrent()).not.toBe(first);
+  expect(hook.getCurrent().hostAuthority).toBe('unknown');
+});

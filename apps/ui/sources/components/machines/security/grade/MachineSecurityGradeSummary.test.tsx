@@ -62,6 +62,7 @@ async function render(
       view={view}
       updates={liveUpdates}
       machineName="shop-prod"
+      machineId="shop-prod"
       fix={{ onFix, onRecover, onRecheck: vi.fn(), busy: false, canFix, canRecheck: true }}
     />,
   );
@@ -462,4 +463,31 @@ describe('Machine Security grade summary', () => {
     expect(gapToUnreadScreen.findByTestId('machine-security-grade-fix-osUpdates')).toBeNull();
     expect(gapToUnreadScreen.findByTestId('machine-security-grade-unread')?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
   });
+});
+
+// PERF-ADJUDICATOR-1216 F19: live unread facts keep the owner's recovery, including same-state updates.
+it.each([
+  { live: { status: 'unavailable', reason: 'package_manager_busy' } as const, actionId: 'machines.security.inspect' },
+  { live: { status: 'unavailable', reason: 'needs_admin_to_check' } as const, actionId: 'machines.setup.adminAccess.set' },
+])('keeps the recovery action when live OS updates become Not checked ($actionId)', async ({ live, actionId }) => {
+  const onRecover = vi.fn();
+  const fix = { onFix: vi.fn(), onRecover, onRecheck: vi.fn(), busy: false, canFix: true, canRecheck: true };
+  const projection = failing();
+  const renderView = (observation: React.ComponentProps<typeof MachineSecurityGradeSummary>['updates']) => (
+    <MachineSecurityGradeSummary machineId="shop-prod" machineName="shop-prod" fix={fix} updates={observation}
+      view={machineSecurityGradeView({ status: 'ready', projection, failure: null, refresh: vi.fn(),
+        updates: { observation } }, { machineId: 'shop-prod', canManage: true })} />
+  );
+  const screen = await renderScreen(renderView(updates));
+  expect(screen.findByTestId('machine-security-grade-fix-osUpdates')).not.toBeNull();
+  await screen.update(renderView(live));
+  const recovery = screen.findAll(node => node.props.testID === 'machine-security-grade-recover-osUpdates'
+    && typeof node.props.onPress === 'function')[0];
+  expect(recovery).toBeDefined();
+  await act(async () => recovery!.props.onPress());
+  expect(onRecover).toHaveBeenLastCalledWith({ actionId, target: { machineId: 'shop-prod' } });
+  // The snapshot is unread too: changing just its reason/recovery must still reach the row.
+  projection.rows = [{ check: 'osUpdates', state: 'unread', reason: 'updates_unsupported' }];
+  await screen.update(renderView(live));
+  expect(screen.findByTestId('machine-security-grade-recover-osUpdates')).not.toBeNull();
 });

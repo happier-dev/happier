@@ -1,8 +1,7 @@
 import type { MachineSecurityInspectResultV1, MachineSecurityRouteRepairV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
-import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { projectMachineSecurityUpdateV1 } from '@happier-dev/protocol/machines/security/projectMachineSecurityUpdateV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { SSH_HARDENING_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
@@ -92,43 +91,13 @@ export function projectMachineSecurity(params: Readonly<{
   const adminRecovery = (reason: UnreadRow['reason']) =>
     canManage && (reason === 'needs_admin_to_check' || reason === 'admin_access_unavailable')
       ? { recovery: { actionId: MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1, target } } : undefined;
-  const fresh = updates.status === 'satisfied' || updates.status === 'drifted';
-  const pendingAll = fresh ? updates.pendingAll : undefined;
-  const pendingSecurity = fresh ? updates.pendingSecurity : undefined;
-  const rebootNeeded = fresh ? updates.rebootNeeded : undefined;
-  const packageCounts = {
-    ...(pendingAll === undefined ? {} : { pendingAll }),
-    ...(pendingSecurity === undefined ? {} : { pendingSecurity }),
+  const updateObservation = (check: 'osUpdates' | 'rebootRequired', maximum: number): Observation => {
+    const row = projectMachineSecurityUpdateV1(check, updates, { machineId, canManage });
+    const penalty = row.state === 'fail' ? maximum : 0;
+    return { row, family: check, minimum: penalty, maximum: row.state === 'unread' ? maximum : penalty };
   };
-  const maintenance = (check: Row['check'], penalty: Penalty, evidence: Row['evidence'], repair?: Row['repair']) =>
-    checked(check, check, penalty, { evidence, ...(repair && canManage ? { repair } : {}) });
-  const missingUpdateFact = (check: 'osUpdates' | 'rebootRequired', maximum: number): Observation => {
-    const reason = fresh
-      ? check === 'osUpdates' ? 'security_updates_unclassified' : 'reboot_status_unreported'
-      : updates.status === 'unsupported' ? 'updates_unsupported'
-        : updates.reason && updates.reason !== 'required_fact_unavailable' ? updates.reason : 'updates_observation_unavailable';
-    const needsAdmin = reason === 'needs_admin_to_check' || reason === 'admin_access_unavailable';
-    const retryable = reason === 'package_manager_busy' || reason === 'updates_observation_unavailable';
-    const actionId = needsAdmin && canManage ? MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1
-      : retryable ? MACHINE_SECURITY_INSPECT_ACTION_ID_V1 : undefined;
-    return unread(check, check, maximum, reason, {
-      ...(check === 'osUpdates' && pendingAll !== undefined ? { evidence: packageCounts } : {}),
-      ...(actionId ? { recovery: { actionId, target } } : {}),
-    });
-  };
-  let update: Observation;
-  if (pendingSecurity !== undefined && pendingSecurity > 0) {
-    update = maintenance('osUpdates', 2, packageCounts, {
-      actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, target, inputHints: { scope: 'security' },
-    });
-  } else if (pendingSecurity === 0 || pendingAll === 0) {
-    update = maintenance('osUpdates', 0, packageCounts);
-  } else {
-    update = missingUpdateFact('osUpdates', 2);
-  }
-  const reboot = rebootNeeded === undefined ? missingUpdateFact('rebootRequired', 1)
-    : maintenance('rebootRequired', rebootNeeded ? 1 : 0, { rebootNeeded },
-      rebootNeeded ? { actionId: MACHINE_REBOOT_ACTION_IDS[0], target } : undefined);
+  const update = updateObservation('osUpdates', 2);
+  const reboot = updateObservation('rebootRequired', 1);
   const ssh = host?.kind === 'observed' ? host.ssh : host;
   const sshCheck = (check: 'sshRootCredential' | 'sshPassword', weight: Exclude<Penalty, 0>, allowed: boolean | null | undefined) => {
     if (ssh?.kind === 'no_reachable_listener') return inapplicable(check, 'no_reachable_ssh_listener');
