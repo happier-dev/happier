@@ -229,7 +229,7 @@ async function prepareGeneratedInputs({ git, tree, dir, installDir, root, env, s
   const reusable = installIdentity && !git(['ls-tree', '--name-only', tree, '--', GENERATED]).toString().trim();
   // A hardlink clone, never a symlink: the clients resolve their runtime packages from their real path,
   // which must stay inside the tree. Entry loads only read them; a matching stamp makes derivation a no-op.
-  const { cloneTree } = await import(new URL('apps/stack/scripts/build/source_revision_install.mjs', tooling).href);
+  const { cloneTree } = await import(new URL('apps/stack/scripts/build/source_immutable_payload.mjs', tooling).href);
   if (reusable && existsSync(cached)) await cloneTree(cached, own);
   await deriveTreeGeneratedInputs({ dir, installDir, env, signal });
   if (reusable && !existsSync(cached) && (await lstat(own).catch(() => null))?.isDirectory()) {
@@ -1945,7 +1945,7 @@ function bundledProjectionCapturePaths(git, tree, paths) {
 /* A passing group needs one disposable source tree for its selected entry loads. */
 async function withMountedCommitTree({ repo, tree, installDir, root, env, signal, timings, waitForDependencies, paths }, run) {
   const { assertCommitGateDisk, commitGateScratchRoot } = await import('./commitGateScratch.mjs');
-  const { extractRevision } = await import(new URL('apps/stack/scripts/build/source_revision_install.mjs', tooling).href);
+  const { extractRevision } = await import(new URL('apps/stack/scripts/build/source_immutable_payload.mjs', tooling).href);
   const { mountCapturedWorkspaceDependencies } = await import(new URL('scripts/workspaces/buildInputConvergence.mjs', tooling).href);
   const { readWorkspacePackages } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const { withDependencyConsumption } = await import(new URL('apps/stack/scripts/utils/proc/dependency_refresh.mjs', tooling).href);

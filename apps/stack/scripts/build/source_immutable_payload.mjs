@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, linkSync, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
-import { link, lstat, mkdtemp, readdir, readFile, rename, rmdir, unlink } from 'node:fs/promises';
-import { dirname, join, relative, sep } from 'node:path';
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rmdir, symlink, unlink } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 async function statIfPresent(path) {
   try { return await lstat(path); }
@@ -47,6 +47,83 @@ export function linkMatchingRevisionFile(source, prepared, destination, next = l
   } finally {
     if (!matches) unlinkSync(destination);
   }
+}
+
+export function isInsideDir(root, path) {
+  const rel = relative(root, path);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/** Hardlink files and recreate links in the clone's own directories. */
+export async function cloneTree(from, to, roots = { base: from, clone: to }, donor = roots.sealedBase) {
+  roots.signal?.throwIfAborted();
+  // Never descend through a symlink in another revision.
+  if (donor && !lstatSync(donor, { throwIfNoEntry: false })?.isDirectory()) donor = null;
+  const [, entries] = await Promise.all([
+    mkdir(to, { recursive: true }),
+    readdir(from, { withFileTypes: true }),
+  ]);
+  const subdirs = [];
+  const fileOps = [];
+  for (const entry of entries) {
+    if (roots.skip?.includes(entry.name) && from === roots.base) continue;
+    fileOps.push(async () => {
+      let source = join(from, entry.name);
+      const target = join(to, entry.name);
+      let info = entry;
+      if (from === roots.base && roots.projectedRoot && entry.isSymbolicLink()) {
+        // A checkout projects the generation's root entries while retaining its
+        // own readiness files. Read a projected link at its original depth.
+        const projected = resolve(from, await readlink(source));
+        if (isInsideDir(roots.projectedRoot, projected)) {
+          source = projected;
+          info = await lstat(source);
+        }
+      }
+      if (info.isSymbolicLink()) {
+        let value = await readlink(source);
+        if (roots.rewriteLink) value = roots.rewriteLink(source, target, value);
+        else if (isAbsolute(value) && value.startsWith(roots.base + sep)) value = join(roots.clone, relative(roots.base, value));
+        if (value !== null) await symlink(value, target);
+      } else if (info.isDirectory()) {
+        subdirs.push([source, target, donor && join(donor, entry.name)]);
+      } else {
+        if (donor && info.isFile() && linkMatchingRevisionFile(join(donor, entry.name), source, target)) return;
+        await link(source, target);
+      }
+    });
+  }
+  const results = await Promise.allSettled(fileOps.map(op => op()));
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  for (const [source, target, childDonor] of subdirs) await cloneTree(source, target, roots, childDonor);
+  if (roots.sealDirectories) await chmod(to, 0o555);
+}
+
+/**
+ * A revision's tracked bytes, from Git objects only: `git archive <revision>` from
+ * a checkout that has them, or (`archivePath`) the controller's archive of the same
+ * revision on a host whose mirror has no Git objects. Unpacked into outputDir with
+ * tar, which every supported OS ships.
+ */
+export async function extractRevision({ repoDir, revision, outputDir, archivePath, paths = [] }) {
+  const { spawn } = await import('node:child_process');
+  await new Promise((resolvePromise, reject) => {
+    const archive = archivePath ? null : spawn('git', ['--literal-pathspecs', '-C', repoDir, 'archive', '--format=tar', revision, '--', ...paths], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const tar = spawn('tar', archivePath ? ['-xzf', archivePath, '-C', outputDir] : ['-x', '-C', outputDir],
+      { stdio: [archive ? 'pipe' : 'ignore', 'ignore', 'pipe'] });
+    const errors = [];
+    archive?.stderr.on('data', chunk => errors.push(chunk));
+    tar.stderr.on('data', chunk => errors.push(chunk));
+    archive?.stdout.pipe(tar.stdin);
+    let pending = archive ? 2 : 1;
+    const settle = name => code => {
+      if (code !== 0) reject(new Error(`[source-tree] ${name} of ${revision} failed (${code}): ${Buffer.concat(errors).toString().trim()}`));
+      else if (--pending === 0) resolvePromise();
+    };
+    archive?.once('error', reject); tar.once('error', reject);
+    archive?.once('close', settle('git archive')); tar.once('close', settle('tar extract'));
+  });
 }
 
 async function sharePayloadFiles(source, output, options) {
