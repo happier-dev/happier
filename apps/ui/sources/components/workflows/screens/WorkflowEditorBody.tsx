@@ -1246,10 +1246,21 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         if (runDisabled) { refuse(runReason); return; }
         onRunNow?.();
     }, [documentEditable, onRunNow, projectUnresolved, props.onChangeProjectTarget, refuse, runBlockedReason, runDisabled, runPending, runReason, setCardExpanded]);
+    const nameInputRef = React.useRef<TextInput | null>(null);
+    // Save asked for a name: the page shows why until there is one, and the caret waits in the title.
+    const [saveAskedForName, setSaveAskedForName] = React.useState(false);
+    const nameRequired = commandFacts.saveBlockedReason === 'name_required';
+    const nameRequiredReason = saveAskedForName && nameRequired ? saveReason : null;
     const submitSave = React.useCallback(() => {
+        if (savePending !== true && nameRequired && saveReason !== null) {
+            setSaveAskedForName(true);
+            announceWorkflowCommandRefused(saveReason);
+            nameInputRef.current?.focus();
+            return;
+        }
         if (saveDisabled) { refuse(saveReason); return; }
         onSave?.();
-    }, [onSave, refuse, saveDisabled, saveReason]);
+    }, [nameRequired, onSave, refuse, saveDisabled, savePending, saveReason]);
     // Triggers are part of this page's draft (04 §5.4): "schedule" opens When it runs, never a handoff.
     const submitSchedule = React.useCallback(() => setCardExpanded(WORKFLOW_WHEN_CARD_ID, true), [setCardExpanded]);
     const submitExport = React.useCallback(() => {
@@ -1275,7 +1286,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         return handlers;
     }, [onRunNow, onSave, submitRun, submitSave]));
 
-    const nameInputRef = React.useRef<TextInput | null>(null);
     React.useEffect(() => {
         if (props.focusNameOnMount === true) nameInputRef.current?.focus();
     }, [props.focusNameOnMount, draftId]);
@@ -1750,6 +1760,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const readinessNode = errorCount === 0 && runBlockedReason === null
         ? null
         : issuesRevealed ? validityNodeFor() : null;
+    // A phone has no line under a band, so its save line itself says a name is missing.
+    const saveReadout = compactLayout && nameRequiredReason !== null ? (
+        <WorkflowStatusReadout testID={`${testIDPrefix}-name-required`} text={nameRequiredReason} onPress={() => nameInputRef.current?.focus()} />
+    ) : readinessNode;
     // Run now is the page's one primary and Save is the status line's own action (07 §3 "One primary per view",
     // lab `editor-E1`), at every width. A phone has no bar of its own: the shell's tab bar keeps the bottom (owner 25).
     // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
@@ -1758,7 +1772,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowEditorSaveStatus
             draftStore={draftStore}
             localDescription={props.description}
-            readout={readinessNode}
+            readout={saveReadout}
             state={props.saveConflict && props.saveStatus?.kind !== 'checkingAutomations'
                 ? { kind: 'conflict', conflict: props.saveConflict } : (props.saveStatus ?? { kind: 'notSaved' })}
             {...(onSave === undefined ? {} : { onSave: submitSave })}
@@ -1871,8 +1885,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const band = !toolBand ? null : {
         facts: bandFacts,
         status: headerStatus,
-        // The band has one facts line: a failed save says why under the band, never as a second line inside it.
-        reason: saveStatusNode !== null && !props.saveConflict && props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null,
+        // The band has one facts line: a save that failed, or that needs a name first, says why under the band,
+        // never as a second line inside it.
+        reason: saveStatusNode === null || props.saveConflict ? null
+            : nameRequiredReason ?? (props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null),
         // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
         views: (
             <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}

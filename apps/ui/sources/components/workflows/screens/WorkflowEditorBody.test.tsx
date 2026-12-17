@@ -2843,7 +2843,11 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-schedule')).toBeNull();
     });
 
-    it('refuses Save without a name through the same gate and states the reason once', async () => {
+    it.each([
+        [1440, 'workflow-editor-save-reason'],
+        [390, 'workflow-editor-name-required'],
+    ])('refuses Save without a name at %s px, says why on the page and announces it once', async (width, reasonTestID) => {
+        viewport.window = { width, height: 900 };
         const harness = await loadHarness();
         const saved = vi.fn();
         const screen = await renderBody(harness, {
@@ -2851,10 +2855,13 @@ describe('workflow editor body', () => {
             onSave: saved,
             saveStatus: { kind: 'unsaved' },
         });
+        // Untouched, the page does not nag about the name.
+        expect(screen.findByTestId(reasonTestID)).toBeNull();
 
         await screen.pressByTestIdAsync('workflow-editor-save');
         expect(saved).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(readAnnouncements()[0]).toContain('workflows.save.nameRequired'));
+        expect(screen.findHostByTestId(reasonTestID)).not.toBeNull();
     });
 
     it('registers Save and Run through the canonical catalog and calls the visible-action owners', async () => {
