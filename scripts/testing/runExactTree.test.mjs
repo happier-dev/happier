@@ -1320,8 +1320,8 @@ workerTest('removes a RED tree with read-only directories and still runs GREEN',
   assert.equal(existsSync(scratch), false);
 });
 
-workerTest('generates Server provider outputs from each mounted judgment tree', async t => {
-  const { start } = await workerFixture(t, {
+workerTest('generates Server provider outputs from each mounted judgment tree and retains copies only for a shared pair', async t => {
+  const { start, git, remote, ref, green } = await workerFixture(t, {
     component: 'apps/server',
     workspaceLinks: { 'node_modules/@happier-dev/protocol': 'packages/protocol' },
     setupSource(repo) {
@@ -1337,7 +1337,7 @@ workerTest('generates Server provider outputs from each mounted judgment tree', 
       mkdirSync(directory, { recursive: true });
       writeFileSync(join(directory, 'pm.mjs'), `
         import assert from 'node:assert/strict';
-        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
         import { join } from 'node:path';
         import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
         export async function ensureServerGeneratedProviderOutputs(componentDir, repoDir, { runLocalOnly }) {
@@ -1345,22 +1345,37 @@ workerTest('generates Server provider outputs from each mounted judgment tree', 
           assert.equal(runLocalOnly, true);
           assert.ok(existsSync(join(repoDir, 'node_modules')));
           assert.ok(parseBooleanEnv('true'));
-          writeFileSync(join(componentDir, 'prisma-ready'), readFileSync(join(componentDir, 'value')));
+          mkdirSync(join(componentDir, 'generated'), { recursive: true });
+          writeFileSync(join(componentDir, 'generated/prisma-ready'), readFileSync(join(componentDir, 'value')));
           console.log('SERVER_PROVIDER_READY');
         }
       `);
     },
   });
-  let output = '';
-  const result = await start([process.execPath, '-e', `
+  const payload = [process.execPath, '-e', `
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
+    const { join } = require('node:path');
     const bytes = fs.readFileSync('value');
-    assert.deepEqual(fs.readFileSync('prisma-ready'), bytes);
+    assert.deepEqual(fs.readFileSync('generated/prisma-ready'), bytes);
+    console.log('SERVER_PRIVATE_COPY=' + fs.existsSync(join(process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, 'generated')));
     process.exitCode = bytes.toString() === 'red\\n' ? 1 : 0;
-  `], undefined, data => { output += data; });
+  `];
+  let output = '';
+  const result = await start(payload, t.signal, data => { output += data; });
   assert.equal(result.status, 0, output);
   assert.match(output, /^\[exact-tree\] RED wait=[\s\S]*^SERVER_PROVIDER_READY$[\s\S]*^\[exact-tree\] GREEN wait=[\s\S]*^SERVER_PROVIDER_READY$/mu);
+  assert.match(output, /^SERVER_PRIVATE_COPY=true$/mu, output);
+
+  for (const [phase, commit] of [['RED', `${green}^`], ['GREEN', green]]) {
+    git('push', '--quiet', remote, `${commit}:refs/heads/${ref}`);
+    let phaseOutput = '';
+    const phaseResult = await start(payload, t.signal, data => { phaseOutput += data; }, {
+      args: ['--worker', `--ref=${ref}`, `--phase=${phase}`],
+    });
+    assert.equal(phaseResult.status, 0, phaseOutput);
+    assert.match(phaseOutput, /^SERVER_PRIVATE_COPY=false$/mu, phaseOutput);
+  }
 });
 
 workerTest('prepares the Server run-local Prisma clients for every tree whose tests run Server sources', async t => {

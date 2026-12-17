@@ -161,10 +161,10 @@ async function reportCoreSlowPreparationFailure(source, cwd, phase, env) {
 
 const waitingPhase = process.env.HAPPIER_EXACT_WAIT === '1' ? process.env.HAPPIER_GIT_WORKER_REQUEST + '.waiting' : undefined;
 
-async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, request) {
+async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, isolatedPhaseRequest) {
   if (waitingPhase) await unlink(waitingPhase);
   delete process.env.HAPPIER_EXACT_WAIT;
-  request ??= await readWorkerRequest();
+  const request = isolatedPhaseRequest ?? await readWorkerRequest();
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, validationKind,
     prepareUiCompilerBundles, serverSource, command, tests, cliTestPreparations } = request;
   const admittedPreparationScope = cliTestPreparations?.[tree]?.scope;
@@ -181,7 +181,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
       + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s`);
     await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
-      serverSource, retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env, installIdentity }) => {
+      serverSource, retainGeneratedClients: name === 'RED' && !isolatedPhaseRequest, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
       const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native');
