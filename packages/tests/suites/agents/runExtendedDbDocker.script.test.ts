@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 
 // Docker and Yarn are external process boundaries; exercise the real runner.
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 
 import * as runExtendedDbDockerScript from '../../scripts/run-extended-db-docker.mjs';
 import { parseArgs, resolveExtendedDbCommandTimeoutMs, resolveExtendedDbStepTimeoutMs } from '../../scripts/run-extended-db-docker.mjs';
+import { extendedDbOwnerToken } from '../../scripts/extended-db-docker.ownership.mjs';
 import { buildExtendedDbCommandPlan } from '../../scripts/extended-db-docker.plan.mjs';
 
 type PnpmInvocationResolver = (
@@ -14,9 +16,14 @@ type PnpmInvocationResolver = (
 ) => Readonly<{ command: string; args: string[]; windowsVerbatimArguments?: boolean }>;
 
 describe('extended-db container ownership', () => {
-  const originalSignals = new Map((['SIGINT', 'SIGTERM'] as const).map(signal => [signal, process.listeners(signal)] as const));
+  const originalSignals = new Map((['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map(signal => [signal, process.listeners(signal)] as const));
+  // Keep the mocked package-manager argv independent of the launcher's JS or cmd shim.
+  beforeEach(() => {
+    vi.stubEnv('npm_execpath', 'fixture-pnpm');
+  });
   afterEach(() => {
     vi.mocked(spawnSync).mockReset();
+    vi.unstubAllEnvs();
     for (const [signal, original] of originalSignals) {
       for (const listener of process.listeners(signal)) if (!original.includes(listener)) process.removeListener(signal, listener);
     }
@@ -52,6 +59,51 @@ describe('extended-db container ownership', () => {
       .map(([, args]) => args)).toEqual([]);
   });
 
+  it.each([
+    { behavior: 'starts normally after successful orphan removal', removal: 'success', readbackStatus: 0, survivor: false, starts: true },
+    { behavior: 'starts when all orphans disappear before removal', removal: 'failed', readbackStatus: 0, survivor: false, starts: true },
+    { behavior: 'propagates removal failure when a batch member survives', removal: 'failed', readbackStatus: 0, survivor: true, starts: false },
+    { behavior: 'propagates the removal timeout when readback is unavailable', removal: 'timeout', readbackStatus: 1, survivor: false, starts: false },
+  ])('$behavior', async ({ removal, readbackStatus, survivor, starts }) => {
+    const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+    const deadOwner = extendedDbOwnerToken(child.pid);
+    await once(child, 'exit');
+
+    const orphanIds = ['949c3f638522c56e36902f1d8a697dbf2a0c68b5161151fe0c333bef17e07948', 'b'.repeat(64)];
+    const activeId = 'c'.repeat(64);
+    const newId = 'd'.repeat(64);
+    const rows = [...orphanIds.map(id => `${id} ${deadOwner}`), `${activeId} ${extendedDbOwnerToken()}`].join('\n');
+    const remaining = survivor ? [orphanIds[1], activeId] : [activeId];
+    vi.mocked(spawnSync).mockImplementation((command, args) => {
+      const result = { status: 0, signal: null, pid: 1, output: [], stdout: '', stderr: '' };
+      if (command !== 'docker') return result;
+      if (args?.[0] === 'ps') {
+        return args.includes('--filter') ? { ...result, stdout: rows }
+          : { ...result, status: readbackStatus, stdout: remaining.join('\r\n') };
+      }
+      if (args?.[0] === 'rm' && args.includes(orphanIds[0])) {
+        if (removal === 'timeout') return { ...result, status: null, error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) };
+        return { ...result, status: removal === 'success' ? 0 : 1 };
+      }
+      return { ...result, stdout: args?.[0] === 'run' ? newId
+        : args?.[0] === 'inspect' ? 'healthy' : args?.[0] === 'port' ? '127.0.0.1:54321' : '' };
+    });
+
+    const run = runExtendedDbDockerScript.main(['node', 'runner', '--db', 'postgres', '--mode', 'contract']);
+    if (starts) await expect(run).resolves.toBe(0);
+    else await expect(run).rejects.toThrow(removal === 'timeout' ? /Command timed out.*docker rm/ : /Command failed: docker rm/);
+
+    const calls = vi.mocked(spawnSync).mock.calls;
+    const [reclaim] = calls.filter(([command, args]) => command === 'docker' && args?.[0] === 'rm');
+    expect(reclaim?.[1]).toEqual(['rm', '-f', '-v', ...orphanIds]);
+    expect(calls.find(([, args]) => args?.includes('test:db-contract'))?.[2]?.env?.HAPPIER_DB_CONTRACT_CONTAINER_ID)
+      .toBe(starts ? newId : undefined);
+    if (removal === 'success') {
+      expect(calls.some(([command, args]) => command === 'docker' && args?.[0] === 'ps' && !args.includes('--filter'))).toBe(false);
+    }
+  });
+
   it('runs repeated server contract file selections against one disposable database', async () => {
     const id = 'e'.repeat(64);
     const files = [
@@ -70,10 +122,33 @@ describe('extended-db container ownership', () => {
     expect(contract?.[2]?.env).toMatchObject({ HAPPIER_DB_PROVIDER: 'mysql', HAPPIER_DB_CONTRACT_CONTAINER_ID: id });
   });
 
+  it('prepares shared CLI dependencies once before running the bundled e2e harness', async () => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '0');
+    const id = 'a'.repeat(64);
+    vi.mocked(spawnSync).mockImplementation((command, args) => ({
+      status: 0, signal: null, pid: 1, output: [], stderr: '',
+      stdout: command !== 'docker' ? '' : args?.[0] === 'run' ? id
+        : args?.[0] === 'inspect' ? 'healthy' : args?.[0] === 'port' ? '127.0.0.1:54321' : '',
+    }));
+
+    await runExtendedDbDockerScript.main(['node', 'runner', '--db', 'postgres', '--mode', 'e2e']);
+
+    const steps = vi.mocked(spawnSync).mock.calls.filter(([command]) => command !== 'docker');
+    const cliBuild = ['--silent', '--filter', '@happier-dev/cli', 'run'];
+    expect(steps.map(([, args]) => args)).toEqual([
+      [...cliBuild, 'build:shared'],
+      [...cliBuild, 'build:prepared'],
+      ['run', 'test:e2e'],
+    ]);
+    expect(steps.slice(0, 2).map(([, , options]) => options?.env?.CI)).toEqual(['1', '1']);
+    expect(steps[2]?.[2]?.env).toMatchObject({ HAPPIER_DB_CONTRACT_CONTAINER_ID: id });
+  });
+
   it.each([
     ['suites/core-e2e/teamSetup.D.existingClones.slow.e2e.test.ts'],
     ['suites/core-e2e/teamSetup.F.storage.slow.e2e.test.ts', 'suites/core-e2e/teamSetup.F.resources.slow.e2e.test.ts'],
   ].map(files => ({ files })))('runs the selected composed files $files against one disposable database and cleans up only its container', async ({ files }) => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     const id = 'b'.repeat(64);
     vi.mocked(spawnSync).mockImplementation((command, args) => ({
       status: 0, signal: null, pid: 1, output: [], stderr: '',
@@ -83,6 +158,7 @@ describe('extended-db container ownership', () => {
     await runExtendedDbDockerScript.main(['node', 'runner', '--db', 'postgres', '--mode', 'e2e',
       ...files.flatMap(file => ['--e2e-file', file])]);
     const focused = vi.mocked(spawnSync).mock.calls.find(([, args]) => args?.includes(files[0]));
+    expect(vi.mocked(spawnSync).mock.calls.some(([, args]) => args?.includes('@happier-dev/cli'))).toBe(false);
     expect(focused?.[1]).toEqual(['--filter', '@happier-dev/tests', 'exec', 'node',
       'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts', ...files]);
     expect(focused?.[2]?.env).toMatchObject({

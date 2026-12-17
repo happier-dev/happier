@@ -153,7 +153,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
   const prebuildCliStep = {
     kind: 'prebuild-cli',
     command: 'pnpm',
-    args: ['--silent', '--filter', resolveCliAppWorkspaceName(), 'run', 'build'],
+    args: ['--silent', '--filter', resolveCliAppWorkspaceName(), 'run', 'build:prepared'],
     env: { CI: '1' },
   };
 

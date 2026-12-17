@@ -184,7 +184,19 @@ export async function main(argv = process.argv) {
   const orphaned = selectOrphanedExtendedDbContainers(ownedRows);
   if (orphaned.length) {
     console.log(`[extended-db] Containers left by exited harness runs: ${orphaned.join(', ')}`);
-    runOrThrow('docker', ['rm', '-f', '-v', ...orphaned], { stdio: 'ignore', env: dockerEnv(), timeoutMs: dockerCommandTimeoutMs });
+    const options = { env: dockerEnv(), timeoutMs: dockerCommandTimeoutMs };
+    try {
+      runOrThrow('docker', ['rm', '-f', '-v', ...orphaned], { ...options, stdio: 'ignore' });
+    } catch (removalError) {
+      // Another harness may have removed the same containers after the first snapshot.
+      let remaining;
+      try {
+        remaining = new Set(runCapture('docker', ['ps', '-a', '--no-trunc', '--format', '{{.ID}}'], options).split(/\s+/u));
+      } catch {
+        throw removalError;
+      }
+      if (orphaned.some(id => remaining.has(id))) throw removalError;
+    }
   }
 
   const plan = buildDbContainerPlan({ db, name: nameArg });
