@@ -7,7 +7,8 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { readApprovalActionTitle } from '@/components/approvals/approvalRequestTitle';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
@@ -270,7 +271,9 @@ describe('Project destination instance titles', () => {
     it('restores a decided approval subject before and after its artifact arrives without a mounted page', async () => {
         const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
-            actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename session' };
+            actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename session',
+            decision: { kind: 'approve' as const, decidedAtMs: 2 },
+            execution: { executedAtMs: 3, ok: true as const } };
         const ref = destination('/inbox/approvals/restored-decision');
         const entries = [{ key: 'restored', ref, fallbackTitle: 'Rename session · Release planning' }];
         const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
@@ -286,7 +289,7 @@ describe('Project destination instance titles', () => {
         await hook.unmount();
     });
 
-    it('derives cold approval tab labels from known headers over saved or null titles and follows status changes without saving them', async () => {
+    it('derives cold approval tab labels from known headers over saved or null titles, withholds an outcome only the body proves, and follows status changes without saving them', async () => {
         const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
             actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename session' };
@@ -297,7 +300,8 @@ describe('Project destination instance titles', () => {
         const ref = destination('/inbox/approvals/cold-decision');
         const entries = [{ key: 'saved', ref, fallbackTitle: 'Previous subject' }, { key: 'synced', ref, fallbackTitle: null }];
         const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
-        expect([...hook.getCurrent().values()]).toEqual(entries.map(() => `${request.summary} · ${t('approvals.status.executed')}`));
+        // A stored header carries the lifecycle, not the outcome: the body can still read Executed as Failed.
+        expect([...hook.getCurrent().values()]).toEqual(entries.map(() => request.summary));
         const unchanged = hook.getCurrent();
         await act(async () => storage.setState({ isDataReady: true }));
         expect(hook.getCurrent()).toBe(unchanged);
@@ -332,9 +336,73 @@ describe('Project destination instance titles', () => {
                 .toBe(`List Machine services · Build Machine · ${t('approvals.status.failed')}`);
             expect(readDestinationInstanceTitle(catalog, ref, { publishedTitle: { ref, title: 'Approval', source: 'fallback' } }))
                 .toBe(readDestinationInstanceTitle(catalog, ref));
-            // Without its body this device can only read the stored header's status.
+            // Without its body this device can't tell Executed from Failed, so the tab claims neither.
             storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [stored.id]: { ...stored, body: undefined } } }));
-            expect(readDestinationInstanceTitle(catalog, ref)).toMatch(new RegExp(`${t('approvals.status.executed')}$`));
+            expect(readDestinationInstanceTitle(catalog, ref)).not.toContain(t('approvals.status.executed'));
+            expect(readDestinationInstanceTitle(catalog, ref)).not.toContain(' · ');
+        } finally {
+            storage.setState((state) => ({ ...state, artifacts: before }));
+        }
+    });
+
+    it('reopens an uncertain Pending withdrawal without claiming it executed, then reads it as unknown once its body loads', () => {
+        const request = { v: 2 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'system' as const, sessionId: 'session-1' }, requestedSurface: 'ui' as const,
+            executionOriginV1: { v: 1 as const, authority: 'present_user' as const, surface: 'ui' as const,
+                caller: { kind: 'host' as const }, serverId: scope.serverId, sessionId: 'session-1',
+                target: { kind: 'session' as const, sessionId: 'session-1' },
+                actionId: 'session.pending.withdraw' as const, requestId: 'request-withdraw' },
+            actionId: 'session.pending.withdraw' as const,
+            actionArgs: { sessionId: 'session-1', localId: 'local-1', serverId: scope.serverId }, summary: 'Remove queued message',
+            decision: { kind: 'approve' as const, decidedAtMs: 2 },
+            execution: { executedAtMs: 3, ok: true as const, result: { outcome: 'delivery_unknown' } } };
+        const header = { id: 'uncertain-withdrawal', isDecrypted: true, title: request.summary,
+            header: buildApprovalRequestArtifactHeaderV1(request),
+            createdAt: 1, updatedAt: 3, headerVersion: 1, seq: 1 } as unknown as DecryptedArtifact;
+        const before = storage.getState().artifacts;
+        try {
+            storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [header.id]: header } }));
+            const ref = destination(`/inbox/approvals/${header.id}`);
+            const cold = readDestinationInstanceTitle(catalog, ref);
+            expect(cold).toBeTruthy();
+            expect(cold).not.toContain(t('approvals.status.executed'));
+            expect(cold).not.toContain(' · ');
+            storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts,
+                [header.id]: { ...header, body: JSON.stringify(request), bodyVersion: 1 } } }));
+            expect(readDestinationInstanceTitle(catalog, ref)).toBe(`${cold} · ${formatApprovalStatusLabel('outcome_unknown')}`);
+        } finally {
+            storage.setState((state) => ({ ...state, artifacts: before }));
+        }
+    });
+
+    it('keeps the settled status of a plugin Approval once its body loads, and names none from its header alone', () => {
+        const request = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+            qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' },
+            secretInputPaths: [], inputFields: [{ path: 'releaseTag', title: 'Release tag' }],
+            sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish release notes',
+            replayPlacement: { serverId: scope.serverId, machineId: 'machine-exact' },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                serverId: scope.serverId, accountId: 'account-a', machineId: 'machine-exact',
+                actionId: 'action.invoke', requestId: 'plugin-executed' },
+            decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { executedAtMs: 3, ok: true, result: { published: true } },
+        });
+        const artifact = { id: 'plugin-executed', isDecrypted: true, title: request.summary,
+            header: buildTargetActionApprovalArtifactHeaderV1(request),
+            createdAt: 1, updatedAt: 3, headerVersion: 1, seq: 1 } as unknown as DecryptedArtifact;
+        const before = storage.getState().artifacts;
+        try {
+            storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [artifact.id]: artifact } }));
+            const ref = destination(`/inbox/approvals/${artifact.id}`);
+            const cold = readDestinationInstanceTitle(catalog, ref);
+            expect(cold).toBeTruthy();
+            expect(cold).not.toContain(' · ');
+            storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts,
+                [artifact.id]: { ...artifact, body: JSON.stringify(request), bodyVersion: 1 } } }));
+            expect(readDestinationInstanceTitle(catalog, ref)).toBe(`${cold} · ${formatApprovalStatusLabel('executed')}`);
         } finally {
             storage.setState((state) => ({ ...state, artifacts: before }));
         }

@@ -75,10 +75,21 @@ export function resolveApprovalDisplayStatus(
     return failure ? failure.effectAttempted === false ? 'not_run' : 'failed' : request.status;
 }
 
-/** The tab's status: from the loaded request when this device holds its body, else the stored header's. */
+/**
+ * Lifecycle statuses whose outcome only the request body decides: {@link resolveApprovalDisplayStatus}
+ * reads an execution as Failed, Not run, Not entered or Outcome unknown, and the header has no execution.
+ */
+const BODY_DECIDED_APPROVAL_STATUSES: ReadonlySet<string> = new Set(['executed', 'failed']);
+
+/**
+ * The tab's status: from the loaded request, of any approval family, when this device holds its body.
+ * The stored header carries only the lifecycle, so without the body it names no outcome the body
+ * could contradict.
+ */
 export function readApprovalArtifactDisplayStatus(artifact: Pick<DecryptedArtifact, 'header' | 'body'>): string | null {
     const parsed = typeof artifact.body === 'string'
         ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-    if (parsed?.family === 'built_in') return resolveApprovalDisplayStatus(parsed.request);
-    return typeof artifact.header?.approvalStatus === 'string' ? artifact.header.approvalStatus : null;
+    if (parsed) return parsed.family === 'built_in' ? resolveApprovalDisplayStatus(parsed.request) : parsed.request.status;
+    const status = artifact.header?.approvalStatus;
+    return typeof status === 'string' && !BODY_DECIDED_APPROVAL_STATUSES.has(status) ? status : null;
 }

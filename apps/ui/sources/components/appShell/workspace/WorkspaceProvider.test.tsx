@@ -1958,16 +1958,17 @@ describe('consumed workspace navigation owner', () => {
         expect(publication).toEqual([1, 0]);
         expect(nav().readDestinationTitles?.()[tabId]?.source).toBe('page');
         expect(title()).toBe(`${pageTitle} · ${t('approvals.status.open')}`);
-        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('executed') } }));
-        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.executed')}`);
+        // Header-only lifecycle states the tab can name; Executed and Failed wait for the body.
+        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('rejected') } }));
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.rejected')}`);
         expect(nav().state.fallbackTitlesByTabId[tabId]).toBe(pageTitle);
         showPage = false;
         await screen.update(scene());
-        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.executed')}`);
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.rejected')}`);
         await act(async () => { nav().publishDestinationTitle?.(tabId, nav().state.tabs[tabId].target, 'Approval', 'fallback'); });
-        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.executed')}`);
-        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('failed') } }));
-        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.failed')}`);
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.rejected')}`);
+        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('canceled') } }));
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.canceled')}`);
         await act(async () => { nav().openHref('/inbox', { mode: 'newTab' }); });
         const key = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'main' });
         const saved = JSON.parse(JSON.stringify(serializeWorkspaceLayout(nav().state)));
@@ -1991,8 +1992,8 @@ describe('consumed workspace navigation owner', () => {
         expect(parseWorkspaceLayout(workspaceLayoutsState.readStrict(key))?.fallbackTitlesByTabId[tabId]).toBe(pageTitle);
         expect(coldNav.state.groups[coldNav.state.focusedGroupId].activeTabId).not.toBe(tabId);
         expect(cold.root.findByType('DestinationTitles').props.titles.get(tabId)).toBe(pageTitle);
-        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('failed') } }));
-        expect(cold.root.findByType('DestinationTitles').props.titles.get(tabId)).toBe(`${request.summary} · ${t('approvals.status.failed')}`);
+        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('canceled') } }));
+        expect(cold.root.findByType('DestinationTitles').props.titles.get(tabId)).toBe(`${request.summary} · ${t('approvals.status.canceled')}`);
         expect(parseWorkspaceLayout(workspaceLayoutsState.readStrict(key))?.fallbackTitlesByTabId[tabId]).toBe(pageTitle);
     });
 
@@ -2030,7 +2031,9 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { navigation().publishDestinationTitle?.(tabId, navigation().state.tabs[tabId].target, 'Earlier page title'); });
         for (const status of ['approved', 'executed', 'rejected', 'failed', 'canceled'] as const) {
             await act(async () => storage.setState({ artifacts: { 'request-a': artifact(status) } }));
-            const settledTitle = `${request.summary} · ${t(`approvals.status.${status}`)}`;
+            // The stored header names no outcome its body could contradict (Executed may read as Failed).
+            const settledTitle = status === 'executed' || status === 'failed'
+                ? request.summary : `${request.summary} · ${t(`approvals.status.${status}`)}`;
             expect(title()).toBe(settledTitle);
             if (phone) expect(screen.root.findByType('PhoneTitles').props.tabs.tabs[0].title).toBe(settledTitle);
         }
