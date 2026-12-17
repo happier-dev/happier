@@ -19,10 +19,10 @@ const styles = StyleSheet.create(theme => ({
     destructive: { color: theme.colors.state.danger.textForeground },
 }));
 
-function ShareText({ tone = 'primary', ...props }: HappierShareTextProps) {
+function ShareText({ tone = 'primary', variant = 'label', ...props }: HappierShareTextProps) {
     // Inside a row's description the words take that line's own size; everywhere else this is null.
     const rowLine = useItemSubtitleTextStyle();
-    return <Text {...props} style={[rowLine, styles[tone]]} />;
+    return <Text {...props} variant={variant} emphasis="regular" style={[rowLine, styles[tone]]} />;
 }
 
 /** A grant's levels on the app's one segmented value control, with its sliding thumb. */
