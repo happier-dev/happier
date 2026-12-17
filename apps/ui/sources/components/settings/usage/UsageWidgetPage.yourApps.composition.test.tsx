@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
-import { renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
+import { renderScreen, standardCleanup, flushHookEffects, createDeferred } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -12,7 +12,7 @@ import { createTelemetryCollectorActionBoundary } from '@/dev/testkit/harness/te
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
@@ -23,6 +23,8 @@ import { registerCurrentUiContextActionPort } from '@/components/appShell/curren
 import { usageAppCallsSourceId } from '@/sync/domains/usage/usageAppCallsSource';
 import { t } from '@/text';
 import { UsageWidgetPage } from './UsageWidgetPage';
+import { useUsageAppEnvironments } from './useUsageAppEnvironments';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { UsageFilterBar } from './UsageFilterBar';
 import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
 import { HappierDataMetric, HappierProvenanceChip, UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
@@ -196,6 +198,7 @@ const visibleGeometry = {
 async function mountUsagePageWithApps(
   items: readonly ReturnType<typeof operand>[],
   costMode?: 'reported',
+  beforeEnvironmentResponse?: () => Promise<void>,
 ) {
     const serverIdentityId = 'srv_usage_apps_page';
     const callCount = items.reduce((sum, item) => sum + item.callCount, 0);
@@ -215,7 +218,7 @@ async function mountUsagePageWithApps(
           currentAccount: true,
         },
       ],
-      route: (request) => {
+      route: async (request) => {
         if (
           request.path === '/v1/features' ||
           request.path === '/v1/features/authenticated'
@@ -227,7 +230,8 @@ async function mountUsagePageWithApps(
           return Response.json(agentAccounting);
         if (request.path === '/v1/account/usage/prices')
           return Response.json(catalog);
-        if (request.path === '/v1/deployments/environments')
+        if (request.path === '/v1/deployments/environments') {
+          await beforeEnvironmentResponse?.();
           return Response.json({
             ok: true,
             nextCursor: null,
@@ -245,6 +249,7 @@ async function mountUsagePageWithApps(
               },
             ],
           });
+        }
         const collected = collector.handle(request);
         if (collected) return collected;
         return (
@@ -312,6 +317,56 @@ async function openSources(screen: Awaited<ReturnType<typeof mountUsagePageWithA
 }
 
 describe('Usage Sources: Agents or Your apps', () => {
+  it('keeps hidden Sources inventory idle and resumes it on presentation', async () => {
+    const allowFirst = createDeferred<void>();
+    let delayed = false;
+    const { mountedHome } = await mountUsagePageWithApps([], undefined, () => {
+      if (delayed) return Promise.resolve();
+      delayed = true;
+      return allowFirst.promise;
+    });
+    const authority = captureActiveServerAccountScopeLifetime()!;
+    const reads = () => mountedHome.httpRequests.filter(request => request.path === '/v1/deployments/environments');
+    let renders = 0;
+    let names: readonly string[] | undefined;
+    const Inventory = React.memo(function Inventory() {
+      renders++;
+      names = useUsageAppEnvironments(authority, true)?.map(environment => environment.name);
+      return null;
+    });
+    const layout = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider
+      active={presented} presentationActive={presented}><Inventory /></PluginSurfaceFocusEligibilityProvider>;
+    const inventory = await renderScreen(layout(false));
+    try {
+      await flushHookEffects({ cycles: 12, turns: 12 });
+      const hiddenMountReads = reads().length;
+      expect.soft(hiddenMountReads).toBe(0);
+      await inventory.update(layout(true));
+      await expect.poll(() => reads().length).toBe(1);
+      await inventory.update(layout(false));
+      const rendersOnHide = renders;
+      const abortedWhileHidden = reads()[0]?.signal?.aborted;
+      allowFirst.resolve();
+      await flushHookEffects({ cycles: 20, turns: 20 });
+      const hiddenResponseRenders = renders - rendersOnHide;
+      console.info('[usage-waste] hidden inventory', { hiddenMountReads, abortedWhileHidden, hiddenResponseRenders });
+      expect.soft(abortedWhileHidden).toBe(true);
+      expect.soft(hiddenResponseRenders).toBe(0);
+      expect.soft(names).toBeUndefined();
+      await inventory.update(layout(true));
+      await expect.poll(() => names).toEqual(['Production']);
+      const reopenedReads = reads().length;
+      await inventory.update(layout(false));
+      await inventory.update(layout(true));
+      await flushHookEffects({ cycles: 12, turns: 12 });
+      expect.soft(reopenedReads).toBe(2);
+      expect(reads()).toHaveLength(reopenedReads);
+    } finally {
+      allowFirst.resolve();
+      await inventory.unmount();
+    }
+  });
+
   it("switches the same Costs widgets to the apps' collector calls at the viewer's prices and back, never summing the two", async () => {
     const { screen, collector, filters, sources, costFacts, mountedHome } = await mountUsagePageWithApps(
       [operand('gpt-5-mini', 3), operand('llama-3.3-70b', 1)]);

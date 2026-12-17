@@ -221,18 +221,20 @@ describe('Usage settings UI Action admission', () => {
         await screen.unmount();
     });
 
-    it('round-trips mounted Save and Clear through quota read-back when the provider reports no subscription', async () => {
+    it('updates and clears the mounted Plan fit price without reacquiring usage', async () => {
         const { ProviderAccountUsageSnapshotV1Schema, buildProviderAccountUsageRecordId} = await import('@happier-dev/protocol/connect/account-usage-primitives');
-        const { ConnectedServiceQuotaGetResultV1Schema } = await import('@happier-dev/protocol/connect/providerAccountUsageHistory');
-        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        const { createUiConnectedServiceAction } = await import('@/sync/ops/actions/connectedServiceActionDeps');
+        const { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore } =
+            await import('@/sync/api/account/usageQueryResource');
+        const { UsagePlanFitWidget } = await import('./widgets/UsagePlanFitWidget');
+        const { projectNativeJsonValueForTransport } = await import('@happier-dev/protocol/json/strictJsonValue');
         const ref = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'personal' };
         const source = { ref, bindingKind: 'account' as const };
         const recordKey = { providerId: 'claude', accountSubjectId: ref.accountId, subjectKind: 'account' as const, quotaScope: 'account' as const };
         const now = Date.now();
         const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
             providerId: 'claude', accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: now, fetchedAtMs: now,
-            staleAfterMs: 60000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [] });
+            staleAfterMs: 60000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [{ meterId: 'weekly', label: 'Weekly', used: 40, limit: 100,
+                utilizationPct: 40, unit: 'requests', status: 'ok', resetsAt: now + 86_400_000, windowDurationMs: 604_800_000, details: {} }] });
         const profile = AccountProfileSchema.parse({ id: 'usage-account', connectedAccountsV4: [{ ref,
             status: 'connected', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
             revisionSemantics: 'legacy_unfenced', credentialRevision: null }] });
@@ -253,46 +255,111 @@ describe('Usage settings UI Action admission', () => {
             record = body.content.v;
             return { body: { status: 'updated', revision: ++revision, cursor: revision } };
         } });
-        harness.answer(serverId, '/v4/connect/qualified/provider-account-usage/sources/resolve', { body: {
-            source, recordId: snapshot.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60000,
-        } });
-        harness.answer(serverId, '/v4/connect/qualified/provider-account-usage/record', { body: {
-            content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: now, staleAfterMs: 60000, status: 'ok' }, sources: [source],
-        } });
-        harness.answer(serverId, 'POST /v2/pending/reset-starts/read', { body: { entries: [] } });
-        const captured = await captureLazyActionAccountContext(serverId);
-        const action = createUiConnectedServiceAction(captured);
-        const initial: React.ComponentProps<typeof UsageSubscriptionPriceEditor>['account'] = { key: 'subscription', source, service: ref.service, accountId: ref.accountId,
-            groupId: null, planLabel: null, accountLabel: null, state: { source: 'quota', status: 'available' }, read: null,
-            windows: [], headline: null, quotaExhausted: false, stale: false, observedAtMs: now, subscription: null,
-            prices: { paid: null, list: null, entered: null }, recoveryCredits: undefined };
-        let readBack: Promise<void> | undefined;
-        function MountedEditor() {
-            const [account, setAccount] = React.useState(initial);
-            return <UsageSubscriptionPriceEditor account={account} serverId={serverId} testID="roundtrip" onSettled={() => {
-                readBack = action({ actionId: 'connectedServices.quota.get', input: { source }, context: { surface: 'ui', authority: 'present_user' } })
-                    .then(read => setAccount({ ...initial, subscription: ConnectedServiceQuotaGetResultV1Schema.parse(read).current?.subscription ?? null }));
-            }} />;
+        const credentials = (await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test'))!;
+        const captured = captureUiUsageQueryAccountContext(credentials)!;
+        const query = normalizeUsageQuery({ includeQuota: true, includeQuotaHistory: false, includeAccounting: false,
+            includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
+        const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+            input: projectNativeJsonValueForTransport({ queries: [query] }) });
+        const subscribe = (listener: () => void) => entry.subscribe(listener, true);
+        const shownPrice = () => {
+            const value = entry.getSnapshot().value;
+            return value && decodeUsageQueryResource(value).results[0]?.quota?.[0]?.current?.subscription?.enteredMonthlyPrice?.amount;
+        };
+        function MountedPlanFit() {
+            const snapshot = React.useSyncExternalStore(subscribe, entry.getSnapshot);
+            const slice = snapshot.value && decodeUsageQueryResource(snapshot.value).results[0];
+            if (!slice) return null;
+            const identity = { query, authority: captured.accountLifetime.scope };
+            const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice,
+                pending: false, error: snapshot.error ?? null, freshness: snapshot.freshness, updatingPreviousPeriod: false,
+                refreshing: snapshot.pending !== 'idle', refresh: async () => { await entry.refresh(); } };
+            return <UsagePlanFitWidget id="usage_plan_fit" testID="fit" serverId={serverId} query={query} slice={slice} model={model} />;
         }
-        const screen = await renderScreen(<MountedEditor />);
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const { serveProviderUsageCoverage } = await import('@/dev/testkit/harness/providerUsageCoverageHttpBoundary');
+        const { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+        const requested = { batches: 0, sources: 0, records: 0 };
+        // The Home governance harness serves the Action write. Use its sibling
+        // HTTP fixture for the Resource's streamed quota acquisition.
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            if (url.origin !== 'https://usage-settings.test' || url.pathname !== PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH
+                || init?.method !== 'POST') return next(input, init);
+            const headers = new Headers(init.headers);
+            expect(headers.get('Authorization') === `Bearer ${credentials.token}`).toBe(true);
+            requested.batches++;
+            return serveProviderUsageCoverage({
+                home: serverId, method: 'POST', path: url.pathname, url, accountId: profile.id, headers,
+                body: JSON.parse(String(init.body)), signal: init.signal,
+            }, {
+                resolve: requestedSource => {
+                    if (requestedSource.bindingKind !== 'account' || requestedSource.ref.accountId !== ref.accountId) return null;
+                    requested.sources++;
+                    return { source, recordId: snapshot.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60_000 };
+                },
+                readRecord: recordId => {
+                    if (recordId !== snapshot.recordId) return null;
+                    requested.records++;
+                    return { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' }, sources: [source] };
+                },
+            })!;
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><MountedPlanFit /></InjectedAuthProvider>)
+            .catch(error => { restoreFetch(); throw error; });
         try {
-            await screen.pressByTestIdAsync('roundtrip-header');
-            const field = (name: string) => screen.findAllByType(FieldTextInput).find(input => input.props.testID === `roundtrip.${name}`)!;
-            await act(async () => { field('amount').props.onChangeText('1.23'); field('currency').props.onChangeText('USD'); });
-            await screen.pressByTestIdAsync('roundtrip.save');
-            await waitForHomeGovernance(() => expect(record.entries[0]?.subscriptionMonthlyPrice).toMatchObject({ amount: 1.23, currency: 'USD' }));
-            expect(readBack).toBeDefined();
-            await act(async () => { await readBack; });
-            expect(screen.findByTestId('roundtrip.clear')).toBeTruthy();
-            expect(field('amount').props.value).toBe('1.23');
-            await screen.pressByTestIdAsync('roundtrip.clear');
-            await waitForHomeGovernance(() => expect(record.entries).toEqual([]));
-            await act(async () => { await readBack; });
-            expect(screen.findByTestId('roundtrip.clear')).toBeNull();
-            expect(field('amount').props.value).toBe('');
+            await act(async () => { await entry.refresh(); });
+            await waitForHomeGovernance(() => {
+                expect(entry.getSnapshot().subscription).toBe('live');
+                expect(entry.getSnapshot().pending).toBe('idle');
+                expect(decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.quota?.[0]?.current?.recordId).toBe(snapshot.recordId);
+                expect(screen.findByTestId('fit.plan.personal.details-header')).toBeTruthy();
+            });
+            const editor = 'fit.plan.personal.priceEditor';
+            const field = (name: string) => screen.findAllByType(FieldTextInput).find(input => input.props.testID === `${editor}.${name}`);
+            const openEditor = async () => {
+                if (field('amount')) return;
+                if (!screen.findByTestId(`${editor}-header`)) await screen.pressByTestIdAsync('fit.plan.personal.details-header');
+                await screen.pressByTestIdAsync(`${editor}-header`);
+            };
+            await openEditor();
+            const counts = () => [
+                requested.batches, requested.sources, requested.records,
+                harness.requestsFor('/v2/pending/reset-starts/read').length,
+                harness.requestsFor('/v2/usage/query-batch').length,
+            ];
+            expect(requested.records).toBeGreaterThan(0);
+            const before = counts();
+            await act(async () => { field('amount')!.props.onChangeText('1.23'); field('currency')!.props.onChangeText('USD'); });
+            await screen.pressByTestIdAsync(`${editor}.save`);
+            await waitForHomeGovernance(() => {
+                expect(record.entries[0]?.subscriptionMonthlyPrice).toMatchObject({ amount: 1.23, currency: 'USD' });
+                expect(shownPrice()).toBe(1.23);
+                expect(entry.getSnapshot().pending).toBe('idle');
+            });
+            const afterSave = counts();
+            console.info('[usage-waste] price save additional batches, source, record, Pending and accounting reads', afterSave.map((n, i) => n - before[i]!));
+            expect.soft(afterSave, 'Saving the mounted Plan price does not reacquire usage').toEqual(before);
+            await openEditor();
+            await screen.pressByTestIdAsync(`${editor}.clear`);
+            await waitForHomeGovernance(() => {
+                expect(record.entries).toEqual([]);
+                expect(shownPrice()).toBeUndefined();
+                expect(screen.findByTestId(`${editor}.clear`)).toBeNull();
+                expect(entry.getSnapshot().pending).toBe('idle');
+            });
+            const afterClear = counts();
+            console.info('[usage-waste] price clear additional batches, source, record, Pending and accounting reads', afterClear.map((n, i) => n - afterSave[i]!));
+            expect.soft(afterClear, 'Clearing the mounted Plan price does not reacquire usage').toEqual(afterSave);
+            await openEditor();
+            expect(field('amount')!.props.value).toBe('');
             expect(revision).toBe(3);
-        } finally { captured.dispose(); await screen.unmount(); }
+        } finally {
+            restoreFetch();
+            await screen.unmount();
+        }
     });
+
     it('sets and clears a monthly price in Plan fit before the owned account has a quota reading', async () => {
         const { UsagePlanFitWidget } = await import('./widgets/UsagePlanFitWidget');
         const { projectProviderAccountUsageQuotaReadV1 } = await import('@happier-dev/protocol/connect/providerAccountUsageHistory');

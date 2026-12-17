@@ -2012,7 +2012,6 @@ export async function readUiUsageQueryBatch(
         const ownedQuota = readOpenedQuota(context, quotaQueries, previous);
         let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota);
         let pools: readonly UsagePoolSourceSnapshot[] | undefined;
-        let affectedAccounts: ReadonlyMap<string, ReadonlySet<string>> | undefined;
         const reproject: UsageQueryReprojection = projectionSignal => retainedProjection(projectionSignal, { quota, pools, nowMs: accountingNowMs });
         let progress: void | Promise<void> = undefined;
         try {
@@ -2020,19 +2019,24 @@ export async function readUiUsageQueryBatch(
                 await readOptions.onAccountingSettled(await reproject(signal));
                 readOptions.onAccountingSettled = undefined;
             }
-            quota = await readAllowanceEvidence(ownedQuota, value => {
-                    quota = value;
-                    progress = readOptions.onProgress?.(reproject);
-                }, undefined,
-                accounts => { if (readOptions.allowanceTargets) affectedAccounts = accounts; });
-            // A quota update can change the daemon's preferred member without changing group state.
-            if (affectedAccounts === undefined || affectedAccounts.size > 0) {
-                const opened = readOpenedUsagePools(context, quotaQueries, affectedAccounts, previous);
+            const readPools = async (accounts?: ReadonlyMap<string, ReadonlySet<string>>) => {
+                if (accounts?.size === 0) return;
+                const opened = readOpenedUsagePools(context, quotaQueries, accounts, previous);
                 pools = await readUiUsagePools(context, opened, signal, value => {
                     pools = value;
                     progress = readOptions.onProgress?.(reproject);
                 });
-            }
+            };
+            let poolRead: Promise<void> | undefined;
+            const allowanceRead = readAllowanceEvidence(ownedQuota, value => {
+                quota = value;
+                progress = readOptions.onProgress?.(reproject);
+            }, undefined, readOptions.allowanceTargets ? accounts => {
+                // Admission identifies the changed accounts before either transport is opened.
+                // The daemon ranks those pools from its own observations.
+                poolRead = readPools(accounts);
+            } : undefined).then(value => { quota = value; });
+            await Promise.all([allowanceRead, poolRead ?? readPools()]);
             readOptions.onAllowanceSettled?.();
             await progress;
             return reproject(signal);

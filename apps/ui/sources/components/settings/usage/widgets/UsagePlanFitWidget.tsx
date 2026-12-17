@@ -118,7 +118,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
     planFitGaps.attribution && !attributionInDetails ? t('usage.board.plans.attributionNote') : null,
     planFitGaps.history ? t('usage.board.plans.moreDetailLater') : null].filter((line): line is string => line !== null);
   const planRows = <PlanFitRows rows={rows} nameOf={nameOf} nowMs={nowMs} target={target} compact={tile}
-    serverId={props.serverId} onSettled={props.model.refresh} planInsights={props.slice.planInsights}
+    serverId={props.serverId} planInsights={props.slice.planInsights}
     noPriceSaidOnce={noPriceOnce} sharedFitReason={sharedFitReason} testID={`${props.testID}.plan`} />;
   // The recorded week and the pace target do not depend on plan prices or ended windows: every state keeps them.
   const recordedWeek = props.slice.planInsights?.recordedWeek.status === 'available'
@@ -214,7 +214,6 @@ function PlanFitRows({ rows, nameOf, planInsights, testID, ...rowProps }: Readon
   target: number | null;
   compact: boolean;
   serverId: string;
-  onSettled(): void;
   noPriceSaidOnce: boolean;
   sharedFitReason: UsagePlanFit['reason'];
 }>) {
@@ -274,7 +273,6 @@ function PlanRow(
     compact: boolean;
     testID: string;
     serverId: string;
-    onSettled(): void;
     insights?: UsagePlanInsights['accounts'][number];
     /** Every row lacks a price and the list says so once; the row stays quiet about it. */
     noPriceSaidOnce?: boolean;
@@ -448,7 +446,7 @@ function PlanRow(
             {account.source ? <View style={styles.actions}>
               <UsageBillingButton account={{ ...account, source: account.source }} serverId={props.serverId} testID={`${props.testID}.billing`} />
               <UsageSubscriptionPriceEditor account={{ ...account, source: account.source }} serverId={props.serverId}
-                testID={`${props.testID}.priceEditor`} onSettled={props.onSettled} />
+                testID={`${props.testID}.priceEditor`} />
             </View> : null}
           </View>
         </UsagePlanDisclosure>

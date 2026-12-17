@@ -5873,6 +5873,9 @@ describe('usage query captured Resource adapter', () => {
     const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine });
     const poolReads: string[] = [];
     let selectedId = 'two';
+    const changedRecordStarted = createDeferred<void>();
+    const releaseChangedRecord = createDeferred<void>();
+    let holdChangedRecord = false;
     scmTransport.mockImplementation(async (input: { payload: { group: { groupId: string } } }) => {
       const { group } = input.payload;
       poolReads.push(group.groupId);
@@ -5910,6 +5913,10 @@ describe('usage query captured Resource adapter', () => {
       }
       if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
         const index = snapshots.findIndex(snapshot => snapshot.recordId === request.url.searchParams.get('recordId'));
+        if (index === 1 && holdChangedRecord) {
+          changedRecordStarted.resolve();
+          await releaseChangedRecord.promise;
+        }
         return Response.json({ content: { t: 'plain', v: snapshots[index] },
           metadata: { fetchedAt: now, staleAfterMs: 600_000, status: 'ok' }, sources: [sources[index]] });
       }
@@ -5969,13 +5976,22 @@ describe('usage query captured Resource adapter', () => {
       const beforeSelection = poolReads.length;
       let before = counts();
       selectedId = 'one';
+      holdChangedRecord = true;
       snapshots[1] = { ...snapshots[1]!, meters: snapshots[1]!.meters.map(meter => ({ ...meter, used: 30, remaining: 70, utilizationPct: 30 })) };
       changes = [
         { kind: 'account', entityId: 'provider-account-usage', cursor: ++cursor, changedAt: now,
           hint: { providerAccountUsageRecordId: snapshots[1]!.recordId } },
         { kind: 'account', entityId: `provider-account-usage-record:${snapshots[1]!.recordId}`, cursor: ++cursor, changedAt: now },
       ];
-      await sync.resumeSync('socket-reconnect');
+      const reconnect = sync.resumeSync('socket-reconnect');
+      await changedRecordStarted.promise;
+      await flushHookEffects({ cycles: 25, turns: 25 });
+      const inFlightPoolReads = poolReads.slice(beforeSelection);
+      console.info('[usage-waste] selector RPCs while the changed quota record is held', inFlightPoolReads);
+      expect.soft(inFlightPoolReads).toEqual(['shared']);
+      expect(quota().find(row => row.source.bindingKind === 'account' && row.source.ref.accountId === 'two')?.current?.meters[0]?.used).toBe(10);
+      releaseChangedRecord.resolve();
+      await reconnect;
       await expect.poll(() => quota().find(row => row.source.bindingKind === 'account' && row.source.ref.accountId === 'two')?.current?.meters[0]?.used).toBe(30);
       await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
       expect(counts()).toEqual(before.map((count, index) => ({ resolves: count.resolves, records: count.records + (index === 1 ? 1 : 0) })));
@@ -6037,7 +6053,8 @@ describe('usage query captured Resource adapter', () => {
         await expect.poll(() => counts()).toEqual(before.map(count => ({ resolves: count.resolves + 1, records: count.records + 1 })));
         await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
       }
-    } finally { release(); }
+    } finally {
+      releaseChangedRecord.resolve(); release(); }
   });
 
   it('reacquires only named quota sources on a record wake and reuses daily history across Source and period changes', async () => {
