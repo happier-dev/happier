@@ -17,11 +17,11 @@ export function useWorkflowEditorRun(runId: string | null, accountLifetime?: Ser
     const history = useWorkflowRunInvocationHistory(runId, lifetime);
     const runStoreKey = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
     const runScope = React.useMemo(
-        () => ({ workflowRunsById: runStoreKey ? [runStoreKey] as const : [] as readonly string[] }),
+        () => ({ workflowRunDetailsById: runStoreKey ? [runStoreKey] as const : [] as readonly string[] }),
         [runStoreKey],
     );
     const detail = useStorage(state => runStoreKey === null ? undefined
-        : state.workflowRunsById[runStoreKey]?.detail, runScope);
+        : state.workflowRunDetailsById[runStoreKey], runScope);
     const { attempt, reportFailure } = history;
     useHostActivelyViewedEffect((activelyViewed) => {
         if (runId === null || detail !== undefined || lifetime === null || !visible || !activelyViewed) return;

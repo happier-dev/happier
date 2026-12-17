@@ -275,7 +275,7 @@ describe('opened habit History result', () => {
             if (typeof node.type !== 'string') continue;
             expect(node.props.testID).not.toBe('workflow-run-row:habit-run');
         }
-        expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.detail).toBeUndefined();
+        expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')]).toBeUndefined();
         expect(http.requests.slice(before).filter(request => request.path === route)).toHaveLength(0);
     });
     it.each([
@@ -571,7 +571,7 @@ describe('opened habit History result', () => {
         await waitForHomeGovernance(() => {
             expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
         });
-        expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.detail)
+        expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')])
             .toMatchObject({ result: detail.result, finalOutputInvocationId: 'chosen-output' });
         expect(http.requestsFor(route).filter(request => request.input && typeof request.input === 'object'
             && 'operation' in request.input && request.input.operation === 'get').map(request => request.input))
@@ -584,7 +584,7 @@ describe('opened habit History result', () => {
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
             {...{ includeResult: true }} />);
         await waitForHomeGovernance(() => {
-            expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.detail).toBeDefined();
+            expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')]).toBeDefined();
         });
         await flushHookEffects({ cycles: 10 });
         expect(screen.getTextContent()).not.toContain('workflows.finalOutput.none');
@@ -599,7 +599,7 @@ describe('opened habit History result', () => {
         await waitForHomeGovernance(() => {
             expect(JSON.stringify(screen.tree.toJSON())).toContain('workflows.contentUnavailable');
         });
-        expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.detail).toBeUndefined();
+        expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')]).toBeUndefined();
         serve();
         const stopPropagation = vi.fn();
         await act(async () => {

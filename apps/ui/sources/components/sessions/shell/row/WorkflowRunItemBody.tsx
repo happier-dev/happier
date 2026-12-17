@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { readExactWorkflowRun, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -176,7 +176,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     if (dataActive || retained.current === null || retained.current.scopeKey !== scopeKey
         || retained.current.serverId !== props.serverId || retained.current.runId !== props.runId) {
         retained.current = { scopeKey, serverId: props.serverId, runId: props.runId,
-            row: inScope ? live ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(props.runId, scope)] ?? null : null };
+            row: inScope ? live ?? readExactWorkflowRun(getStorage().getState(), workflowRunStoreKey(props.runId, scope)) : null };
     }
     // A hidden surface retains its body, never another Account's body.
     const row = inScope && retained.current.scopeKey === scopeKey ? retained.current.row : null;

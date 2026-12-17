@@ -167,10 +167,10 @@ function publishWorkflowRunUsageFromLoadedPages(
 ): void {
     const store = getStorage().getState();
     const key = workflowRunStoreKey(runId, scope);
-    const row = store.workflowRunsById[key];
-    const detail = row?.detail;
+    const summary = store.workflowRunsById[key]?.summary;
+    const detail = store.workflowRunDetailsById[key];
     if (!detail || !isTerminalWorkflowRunState(detail.run.state) || (detail.usage ?? detail.run.usageSummary) !== undefined) return;
-    if (row.summary?.revision !== detail.run.revision) return;
+    if (summary?.revision !== detail.run.revision) return;
     const invocationEntry = store.workflowRunInvocationsByRunId[key];
     const history = invocationEntry?.history;
     if (!history?.loaded || history.nextCursor !== null || history.parentRevision !== detail.run.revision) return;
@@ -761,7 +761,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
          * or that newer shared row is what triggered this load.
          */
         const isBackgroundRefresh = loadedDetail !== null && loadedDetail.contentIdentity === contentIdentity
-            && getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail !== undefined;
+            && getStorage().getState().workflowRunDetailsById[workflowRunStoreKey(runId, lifetime.scope)] !== undefined;
         let cancelled = false;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
@@ -895,7 +895,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     const history = await historyPromise;
                     const indices = extraIndices.length === 0 ? history.invocations
                         : [...new Map([...history.invocations, ...extraIndices].map(index => [index.id, index])).values()];
-                    const accepted = detail ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail;
+                    const accepted = detail ?? getStorage().getState().workflowRunDetailsById[workflowRunStoreKey(runId, lifetime.scope)];
                     const structure = projectWorkflowInvocationStructure({
                         definition: accepted?.definition ?? null, frozenChildren: accepted?.acceptedContext?.frozenChildren,
                         invocations: indices,
@@ -941,7 +941,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                             if (observedRunState === 'succeeded') return null;
                         }
                         if (observedRunState === 'succeeded') {
-                            const accepted = detail ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.detail;
+                            const accepted = detail ?? getStorage().getState().workflowRunDetailsById[workflowRunStoreKey(runId, lifetime.scope)];
                             if (!workflowHasCollectOutcomesPolicy(accepted?.definition, accepted?.acceptedContext?.frozenChildren)) {
                                 return null;
                             }

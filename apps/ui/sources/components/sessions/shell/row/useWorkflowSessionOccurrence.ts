@@ -4,7 +4,7 @@ import type { SessionAwarenessOriginV1 } from '@happier-dev/protocol/sessions/aw
 import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { useStorage } from '@/sync/domains/state/storageStore';
-import type { WorkflowRunRow, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
+import type { WorkflowRunListRow, WorkflowRunRow, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
 import { formatWorkflowOccurrenceLabel, projectWorkflowFlowRunStates, projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
@@ -17,17 +17,17 @@ type Facts = WorkflowRunInvocations['factsById'];
 
 // Sibling conversation rows consume one projection of the same immutable Run/fact
 // snapshot. Rebuilding the whole invocation tree for each child would be quadratic.
-const projections = new WeakMap<WorkflowRunRow, WeakMap<Facts, Readonly<{
-    language: string; occurrences: ReadonlyMap<string, Occurrence>;
+type Detail = NonNullable<WorkflowRunRow['detail']>;
+const projections = new WeakMap<Detail, WeakMap<Facts, Readonly<{
+    language: string; summary: WorkflowRunListRow['summary']; occurrences: ReadonlyMap<string, Occurrence>;
 }>>>();
 
-function projectConversationOccurrences(row: WorkflowRunRow, facts: Facts, language: string): ReadonlyMap<string, Occurrence> {
-    let byFacts = projections.get(row);
+function projectConversationOccurrences(detail: Detail, summary: WorkflowRunListRow['summary'], facts: Facts, language: string): ReadonlyMap<string, Occurrence> {
+    let byFacts = projections.get(detail);
     const cached = byFacts?.get(facts);
-    if (cached?.language === language) return cached.occurrences;
+    if (cached?.language === language && cached.summary === summary) return cached.occurrences;
     const result = new Map<string, Occurrence>();
-    if (!row.detail) return result;
-    const { definition, acceptedContext } = row.detail;
+    const { definition, acceptedContext } = detail;
     const invocations = Object.values(facts);
     const evidence = new Map(invocations.flatMap(fact => fact.opened ? [[fact.id, fact.opened] as const] : []));
     const progress = new Map([...evidence].map(([id, opened]) => [id, opened.progress]));
@@ -43,7 +43,7 @@ function projectConversationOccurrences(row: WorkflowRunRow, facts: Facts, langu
             || execution?.kind !== 'session') continue;
         const sessionId = execution.sessionId;
         const attention = isWorkflowAttentionInvocation(occurrence.lifecycle,
-            structure.get(occurrence.invocationId)?.coverageKind, row.summary?.state);
+            structure.get(occurrence.invocationId)?.coverageKind, summary?.state);
         // Like Review next, the first actionable occurrence leads. Unsettled
         // work leads settled siblings; only an entirely settled conversation
         // falls back to its last indexed occurrence, not its creation title.
@@ -59,11 +59,11 @@ function projectConversationOccurrences(row: WorkflowRunRow, facts: Facts, langu
             title: [node.stepOrdinal, node.label, formatWorkflowOccurrenceLabel(coordinates, projection)]
                 .filter(Boolean).join(' · '),
             lifecycle: occurrence.lifecycle, blockKind: opened.progress.blockKind,
-            runStopPending: isWorkflowRunStopPending(row.summary ?? row.detail.run),
+            runStopPending: isWorkflowRunStopPending(summary ?? detail.run),
         });
     }
-    if (!byFacts) { byFacts = new WeakMap(); projections.set(row, byFacts); }
-    byFacts.set(facts, { language, occurrences: result });
+    if (!byFacts) { byFacts = new WeakMap(); projections.set(detail, byFacts); }
+    byFacts.set(facts, { language, summary, occurrences: result });
     return result;
 }
 
@@ -76,11 +76,13 @@ export function useWorkflowSessionOccurrence(params: Readonly<{
     const runKey = candidateRunId && scope
         && (!params.serverId || areServerProfileIdentifiersEquivalent(scope.serverId, params.serverId))
         ? workflowRunStoreKey(candidateRunId) : null;
-    const row = useStorage(state => runKey ? state.workflowRunsById[runKey] ?? null : null,
+    const summary = useStorage(state => runKey ? state.workflowRunsById[runKey]?.summary ?? null : null,
         runKey ? { workflowRunsById: [runKey] } : undefined);
+    const detail = useStorage(state => runKey ? state.workflowRunDetailsById[runKey] : undefined,
+        runKey ? { workflowRunDetailsById: [runKey] } : undefined);
     const facts = useStorage(state => runKey ? state.workflowRunInvocationsByRunId[runKey]?.factsById ?? null : null,
         runKey ? { workflowRunInvocationsByRunId: [runKey] } : undefined);
-    const hasOccurrenceInputs = Boolean(row?.detail && facts);
+    const hasOccurrenceInputs = Boolean(detail && facts);
     const subscribeLanguage = React.useCallback((listener: () => void) =>
         hasOccurrenceInputs ? subscribePreferredLanguage(listener) : () => {}, [hasOccurrenceInputs]);
     const readLanguage = () => hasOccurrenceInputs ? getPreferredLanguage() : null;
@@ -88,6 +90,6 @@ export function useWorkflowSessionOccurrence(params: Readonly<{
     return React.useMemo(() => {
         // Without exact evidence, keep the canonical saved Session title. History
         // must not replace the authored step name with a generic Workflow label.
-        return row && facts && language ? projectConversationOccurrences(row, facts, language).get(params.sessionId) ?? null : null;
-    }, [facts, language, params.sessionId, row]);
+        return detail && facts && language ? projectConversationOccurrences(detail, summary, facts, language).get(params.sessionId) ?? null : null;
+    }, [detail, facts, language, params.sessionId, summary]);
 }

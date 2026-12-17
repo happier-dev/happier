@@ -49,9 +49,11 @@ import type { PrimaryTurnStatusV1 } from '@happier-dev/protocol/sessions/control
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { readSessionListRenderableOwnerMetadataView, readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import {
+  readExactWorkflowRun,
   resolveAutomationRunProjections,
   resolveWorkflowRunRows,
   workflowRunStoreKey,
+  type WorkflowRunListRow,
   type WorkflowRunRow,
 } from '@/sync/store/domains/workflowRuns';
 import { isSessionRetiredForServer, resolveSessionListMachineDisplaysForServer } from '@/sync/store/domains/sessions';
@@ -4430,15 +4432,15 @@ export function useWorkflowRun(runId: string | null | undefined, options: Readon
     catchUpDeferredWorkflowRuns(lifetime, [activeRunId]);
     return release;
   }, [activeRunId, scope?.serverId, scope?.accountId]);
-  return useStorage((state) => (activeRunId ? state.workflowRunsById[workflowRunStoreKey(activeRunId, scope)] ?? null : null),
-    { workflowRunsById: activeRunId ? [workflowRunStoreKey(activeRunId, scope)] : [] });
+  const key = activeRunId ? workflowRunStoreKey(activeRunId, scope) : null;
+  const keys = key === null ? [] : [key];
+  return useStorage(state => key === null ? null : readExactWorkflowRun(state, key),
+    { workflowRunsById: keys, workflowRunDetailsById: keys }, shallow);
 }
 
 /**
- * An ordered window of Run ids, projected onto the shared bodies.
- *
- * The storage subscription wakes only for the Run keys named by this window.
- * The shared projection keeps window order and skips bodies that are still cold.
+ * An ordered window of Run ids projected onto shared list facts.
+ * Opening exact detail wakes the exact reader without projecting this window.
  */
 type UseWorkflowRunRowsOptions = Readonly<{
   scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
@@ -4449,11 +4451,11 @@ export function useWorkflowRunRows(
   runIds: readonly string[],
   scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null,
   options?: Readonly<{ retainDemand?: boolean }>,
-): WorkflowRunRow[];
+): WorkflowRunListRow[];
 export function useWorkflowRunRows(
   runIds: readonly string[],
   options: UseWorkflowRunRowsOptions,
-): WorkflowRunRow[];
+): WorkflowRunListRow[];
 export function useWorkflowRunRows(
   runIds: readonly string[],
   scopeOrOptions?:
@@ -4461,7 +4463,7 @@ export function useWorkflowRunRows(
     | null
     | UseWorkflowRunRowsOptions,
   options?: Readonly<{ retainDemand?: boolean }>,
-): WorkflowRunRow[] {
+): WorkflowRunListRow[] {
   const isOptionsArg = scopeOrOptions !== null && typeof scopeOrOptions === 'object' && !('serverId' in scopeOrOptions);
   const scope = isOptionsArg ? scopeOrOptions.scope : scopeOrOptions;
   const retainDemand = (isOptionsArg ? scopeOrOptions.retainDemand : options?.retainDemand) === true;
@@ -4479,7 +4481,7 @@ export function useWorkflowRunRows(
     return release;
   }, [activeLifetime, retainDemand, runIdsKey, scope?.serverId, scope?.accountId]);
   const selectRows = React.useCallback((state: StorageState) => runIds.length === 0
-    ? emptyArray as WorkflowRunRow[]
+    ? emptyArray as WorkflowRunListRow[]
     : resolveWorkflowRunRows(state.workflowRunsById, runIds, rowScope), [runIds, rowScope]);
   return useStorage(selectRows, subscription, shallow);
 }

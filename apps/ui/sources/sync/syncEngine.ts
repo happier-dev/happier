@@ -4047,6 +4047,7 @@ class Sync {
             // retired together, so a new Account can never resolve a stale
             // private row through a window this reset forgot.
             workflowRunsById: {},
+            workflowRunDetailsById: {},
             workflowRunReviewBuffers: new Map(),
             workflowRunListWindows: {},
             workflowRunInvocationsByRunId: {},

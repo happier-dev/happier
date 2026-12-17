@@ -78,7 +78,7 @@ it('shows the review hold reason before the Run attention window catches up', as
     const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" />);
     expect(screen.getTextContent()).toContain(t('workflows.runState.waiting_for_review'));
     expect(screen.getTextContent()).toContain('Prepare the 0.3 release');
-    expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.id, RUN_SCOPE)]?.detail).toBeUndefined();
+    expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey(run.id, RUN_SCOPE)]).toBeUndefined();
 });
 
 it('identifies a finished history Run by its frozen workflow name and visible age without opening a body', async () => {
@@ -90,7 +90,7 @@ it('identifies a finished history Run by its frozen workflow name and visible ag
     expect(screen.getTextContent()).toContain('Release review');
     expect(screen.findByTestId(`workflow-run-row:${run.id}:age`)).toBeTruthy();
     expect(screen.getTextContent()).toContain(formatShortRelativeTimeAt(Date.parse(run.updatedAt), Date.now()));
-    expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.id, RUN_SCOPE)]?.detail).toBeUndefined();
+    expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey(run.id, RUN_SCOPE)]).toBeUndefined();
 });
 
 it('shows observed authored-step progress and trigger origin together on the Run context line', async () => {
@@ -101,7 +101,7 @@ it('shows observed authored-step progress and trigger origin together on the Run
         { kind: 'available', value: { title: 'Prepare the release' } })], RUN_SCOPE);
     const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" />);
     expect(screen.getTextContent()).toContain(`${t('workflows.list.stepsProgress', run.stepProgress!)} · ${t('workflows.list.startedByTrigger')}`);
-    expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.id, RUN_SCOPE)]?.detail).toBeUndefined();
+    expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey(run.id, RUN_SCOPE)]).toBeUndefined();
 });
 
 it('says an interrupted Run in its word alone, with no tinted row, as a Session row says it (lab convo-N4)', async () => {
@@ -233,5 +233,5 @@ it('keeps quiet placement unnamed without exposing a Machine id or opening a bod
     const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" />);
     expect(screen.getTextContent()).toContain('Nothing to do');
     expect(screen.getTextContent()).not.toContain('unknown-quiet-machine');
-    expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.id, RUN_SCOPE)]?.detail).toBeUndefined();
+    expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey(run.id, RUN_SCOPE)]).toBeUndefined();
 });

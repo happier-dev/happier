@@ -498,7 +498,7 @@ describe('workflow run body store', () => {
         } };
         harness.get().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run), detail }]);
         harness.get().upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, revision: 5 })]);
-        expect(harness.get().workflowRunsById['run-1']).toHaveProperty('detail', detail);
+        expect(harness.get().workflowRunDetailsById['run-1']).toBe(detail);
     });
 
     it('keeps an opened invocation observation on an equal-token index refresh', () => {

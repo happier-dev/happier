@@ -52,7 +52,7 @@ export function discussionWorkflowRunListFilterId(discussionId: string): `discus
  * persisted currentness counter, so each slot knows independently how fresh it
  * is and a read from one transport never blanks what the other observed.
  */
-export type WorkflowRunRow = Readonly<{
+export type WorkflowRunListRow = Readonly<{
     id: string;
     /** The newest Run revision observed through any transport. */
     revision: number;
@@ -62,14 +62,14 @@ export type WorkflowRunRow = Readonly<{
     /** Account-private accepted display metadata, never sourced from the public summary. */
     metadata: WorkflowRunPrivateMetadataV1 | null;
     automation: AutomationDefinitionRun | null;
-    /** Opened exact content; list/control projections never erase this observation. */
-    detail?: WorkflowRunGetResultV1;
     /** Authored support, opened by the list owner; lifecycle and permission stay separate. */
     supportsAnotherRound?: boolean;
     callerAccess?: WorkflowRunGetResultV1['callerAccess'];
 }>;
 
-export type WorkflowRunsById = Record<string, WorkflowRunRow>;
+export type WorkflowRunRow = WorkflowRunListRow & Readonly<{ detail?: WorkflowRunGetResultV1 }>;
+export type WorkflowRunsById = Record<string, WorkflowRunListRow>;
+type WorkflowRunDetailsById = Partial<Record<string, WorkflowRunGetResultV1>>;
 
 export type WorkflowReviewDraft = Readonly<{ text: string; contentRevision: string; editedAt?: number; rawTextValues?: Readonly<Record<string, string>>; note?: string }>;
 export type WorkflowReviewReading = Readonly<{ value: JsonValue | undefined; revision: string }>;
@@ -79,12 +79,13 @@ export type WorkflowInvocationReviewBuffers = Readonly<{
 }>;
 
 /**
- * The one Account-scoped map of workflow Run bodies. Every transport that reads
- * Runs normalizes into it and keeps only its own ordered `runId` window beside
- * it, so two surfaces showing the same Run cannot diverge.
+ * Account-scoped Run facts share the same identity and merge owner. Collections
+ * subscribe to list facts, while exact reads also observe the opened content.
  */
 export type WorkflowRunsDomain = {
     workflowRunsById: WorkflowRunsById;
+    /** Opened exact content; list/control projections never erase this observation. */
+    workflowRunDetailsById: WorkflowRunDetailsById;
     /** Unsaved review values live with their Account/Run, across Discuss and Back. */
     workflowRunReviewBuffers: Map<string, WorkflowInvocationReviewBuffers>;
     getWorkflowRunReviewBuffers: (runId: string, scope?: ServerAccountScope | null) => WorkflowInvocationReviewBuffers;
@@ -649,7 +650,7 @@ export function workflowRunRowFromSummary(
     metadata: WorkflowRunPrivateMetadataV1 | null = null,
     supportsAnotherRound?: boolean,
     callerAccess?: WorkflowRunGetResultV1['callerAccess'],
-): WorkflowRunRow {
+): WorkflowRunListRow {
     return {
         id: summary.id,
         revision: summary.revision,
@@ -663,7 +664,7 @@ export function workflowRunRowFromSummary(
 }
 
 /** Normalize the incumbent Automation REST projection into a shared row. */
-export function workflowRunRowFromAutomationRun(run: AutomationDefinitionRun): WorkflowRunRow {
+export function workflowRunRowFromAutomationRun(run: AutomationDefinitionRun): WorkflowRunListRow {
     return {
         id: run.id,
         revision: run.revision,
@@ -699,9 +700,9 @@ function selectCurrentProjection<T extends Readonly<{ revision: number }>>(
 }
 
 function selectCurrentSummaryProjection(
-    stored: Pick<WorkflowRunRow, 'summary' | 'metadata'>,
-    incoming: Pick<WorkflowRunRow, 'summary' | 'metadata'>,
-): Pick<WorkflowRunRow, 'summary' | 'metadata'> {
+    stored: Pick<WorkflowRunListRow, 'summary' | 'metadata'>,
+    incoming: Pick<WorkflowRunListRow, 'summary' | 'metadata'>,
+): Pick<WorkflowRunListRow, 'summary' | 'metadata'> {
     if (!incoming.summary) return stored;
     if (!stored.summary) return incoming;
     let incomingSummary = incoming.summary;
@@ -786,7 +787,7 @@ function selectCurrentSummaryProjection(
     return { summary, metadata };
 }
 
-function mergeRow(stored: WorkflowRunRow, incoming: WorkflowRunRow): WorkflowRunRow {
+function mergeListRow(stored: WorkflowRunListRow, incoming: WorkflowRunListRow): WorkflowRunListRow {
     const summaryProjection = selectCurrentSummaryProjection(stored, incoming);
     const { summary, metadata } = summaryProjection;
     const automation = selectCurrentProjection(
@@ -794,13 +795,10 @@ function mergeRow(stored: WorkflowRunRow, incoming: WorkflowRunRow): WorkflowRun
         incoming.automation,
         (value) => value.updatedAt,
     );
-    const detail = incoming.detail && (!stored.detail || incoming.detail.run.revision >= stored.detail.run.revision)
-        ? (stored.detail && sameStrictJsonValue(stored.detail, incoming.detail) ? stored.detail : incoming.detail)
-        : stored.detail;
     const supportsAnotherRound = incoming.supportsAnotherRound ?? stored.supportsAnotherRound;
     const callerAccess = incoming.callerAccess === undefined ? stored.callerAccess
         : incoming.callerAccess.canEdit === stored.callerAccess?.canEdit ? stored.callerAccess : incoming.callerAccess;
-    if (summary === stored.summary && automation === stored.automation && metadata === stored.metadata && detail === stored.detail
+    if (summary === stored.summary && automation === stored.automation && metadata === stored.metadata
         && supportsAnotherRound === stored.supportsAnotherRound && callerAccess === stored.callerAccess) return stored;
     const revision = Math.max(summary?.revision ?? 0, automation?.revision ?? 0);
     // `updatedAt` follows whichever projection carries the newest revision, so
@@ -810,7 +808,7 @@ function mergeRow(stored: WorkflowRunRow, incoming: WorkflowRunRow): WorkflowRun
         : automation && automation.revision === revision
             ? automation.updatedAt
             : stored.updatedAt;
-    return { id: stored.id, revision, updatedAt, summary, metadata, automation, ...(detail ? { detail } : {}),
+    return { id: stored.id, revision, updatedAt, summary, metadata, automation,
         ...(supportsAnotherRound === undefined ? {} : { supportsAnotherRound }),
         ...(callerAccess === undefined ? {} : { callerAccess }) };
 }
@@ -830,10 +828,35 @@ export function mergeWorkflowRunBodies(
     for (const row of incoming) {
         const key = workflowRunStoreKey(row.id, scope);
         const stored = (next ?? previous)[key];
-        const current = stored ? mergeRow(stored, row) : row;
+        const current = stored ? mergeListRow(stored, row) : runListFacts(row);
         if (current === stored) continue;
         next = next ?? { ...previous };
         next[key] = current;
+        changedKeys.push(key);
+    }
+    return next ? markChangedStorageKeys(next, previous, changedKeys) : previous;
+}
+
+function runListFacts(row: WorkflowRunRow): WorkflowRunListRow {
+    if (row.detail === undefined) return row;
+    const { detail: _detail, ...facts } = row;
+    return facts;
+}
+
+function mergeOpenedRunDetails(
+    previous: WorkflowRunDetailsById,
+    runs: readonly WorkflowRunRow[],
+    scope: ServerAccountScope | null,
+): WorkflowRunDetailsById {
+    let next: WorkflowRunDetailsById | undefined;
+    const changedKeys: string[] = [];
+    for (const { id, detail } of runs) {
+        if (detail === undefined) continue;
+        const key = workflowRunStoreKey(id, scope);
+        const stored = (next ?? previous)[key];
+        if (stored && (detail.run.revision < stored.run.revision || sameStrictJsonValue(stored, detail))) continue;
+        next ??= { ...previous };
+        next[key] = detail;
         changedKeys.push(key);
     }
     return next ? markChangedStorageKeys(next, previous, changedKeys) : previous;
@@ -881,8 +904,8 @@ export function resolveWorkflowRunRows(
     runsById: WorkflowRunsById,
     runIds: readonly string[],
     scope: ServerAccountScope | null = getActiveServerAccountScope(),
-): WorkflowRunRow[] {
-    const rows: WorkflowRunRow[] = [];
+): WorkflowRunListRow[] {
+    const rows: WorkflowRunListRow[] = [];
     for (const runId of runIds) {
         const row = runsById[workflowRunStoreKey(runId, scope)];
         if (row) rows.push(row);
@@ -907,6 +930,17 @@ export function resolveAutomationRunProjections(
         if (row?.automation) rows.push(row.automation);
     }
     return rows;
+}
+
+/** Read both observations by the same scoped Run identity. */
+export function readExactWorkflowRun(
+    state: Pick<WorkflowRunsDomain, 'workflowRunsById' | 'workflowRunDetailsById'>,
+    key: string,
+): WorkflowRunRow | null {
+    const row = state.workflowRunsById[key];
+    if (!row) return null;
+    const detail = state.workflowRunDetailsById[key];
+    return detail === undefined ? row : { ...row, detail };
 }
 
 function mergeWorkflowRunWindowMembership(
@@ -937,6 +971,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
 }): WorkflowRunsDomain {
     return {
         workflowRunsById: {},
+        workflowRunDetailsById: {},
         workflowRunReviewBuffers: new Map(),
         getWorkflowRunReviewBuffers: (runId, scope = getActiveServerAccountScope()) => {
             const owner = get().workflowRunReviewBuffers;
@@ -953,10 +988,12 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
         upsertWorkflowRuns: (runs, scope = getActiveServerAccountScope()) =>
             set((state) => {
                 const workflowRunsById = mergeWorkflowRunBodies(state.workflowRunsById, runs, scope);
+                const workflowRunDetailsById = mergeOpenedRunDetails(state.workflowRunDetailsById, runs, scope);
                 const workflowRunInvocationsByRunId = reconcileRunInvocationObservations(state.workflowRunInvocationsByRunId,
                     runs.flatMap((row) => workflowRunsById[workflowRunStoreKey(row.id, scope)] ?? []), scope);
-                if (workflowRunsById === state.workflowRunsById && workflowRunInvocationsByRunId === state.workflowRunInvocationsByRunId) return state;
-                return { ...state, workflowRunsById, workflowRunInvocationsByRunId };
+                if (workflowRunsById === state.workflowRunsById && workflowRunDetailsById === state.workflowRunDetailsById
+                    && workflowRunInvocationsByRunId === state.workflowRunInvocationsByRunId) return state;
+                return { ...state, workflowRunsById, workflowRunDetailsById, workflowRunInvocationsByRunId };
             }),
         applyWorkflowRunFailureSeenReceipt: (scope, request, receipt) =>
             set(state => {
@@ -998,8 +1035,10 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
             if (runIds.length === 0) return state;
             const removedIds = new Set<string>();
             const removedBodyKeys: string[] = [];
+            const removedDetailKeys: string[] = [];
             const removedInvocationKeys: string[] = [];
             let workflowRunsById = state.workflowRunsById;
+            let workflowRunDetailsById = state.workflowRunDetailsById;
             let workflowRunInvocationsByRunId = state.workflowRunInvocationsByRunId;
             for (const runId of runIds) {
                 const key = workflowRunStoreKey(runId, scope);
@@ -1009,6 +1048,13 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 delete workflowRunsById[key];
                 removedIds.add(runId);
                 removedBodyKeys.push(key);
+                if (key in workflowRunDetailsById) {
+                    if (workflowRunDetailsById === state.workflowRunDetailsById) {
+                        workflowRunDetailsById = { ...workflowRunDetailsById };
+                    }
+                    delete workflowRunDetailsById[key];
+                    removedDetailKeys.push(key);
+                }
                 if (key in workflowRunInvocationsByRunId) {
                     if (workflowRunInvocationsByRunId === state.workflowRunInvocationsByRunId) {
                         workflowRunInvocationsByRunId = { ...workflowRunInvocationsByRunId };
@@ -1019,6 +1065,9 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
             }
             if (removedBodyKeys.length === 0) return state;
             markChangedStorageKeys(workflowRunsById, state.workflowRunsById, removedBodyKeys);
+            if (removedDetailKeys.length > 0) {
+                markChangedStorageKeys(workflowRunDetailsById, state.workflowRunDetailsById, removedDetailKeys);
+            }
             if (removedInvocationKeys.length > 0) {
                 markChangedStorageKeys(workflowRunInvocationsByRunId, state.workflowRunInvocationsByRunId, removedInvocationKeys);
             }
@@ -1039,7 +1088,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                     ...(sourceArtifactIdsByRunId ? { sourceArtifactIdsByRunId } : {}),
                     ...(window.attentionRunIds ? { attentionRunIds: window.attentionRunIds.filter(candidate => !removedIds.has(candidate)) } : {}) };
             }
-            return { ...state, workflowRunsById, workflowRunListWindows, workflowRunInvocationsByRunId };
+            return { ...state, workflowRunsById, workflowRunDetailsById, workflowRunListWindows, workflowRunInvocationsByRunId };
         }),
         applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, triggerDispositions, lastSuccessfulReadAt }) =>
             set((state) => {

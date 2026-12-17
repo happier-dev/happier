@@ -200,7 +200,7 @@ const storeState = {
             // The real editor waits for the repository's first draft hydration.
             isSessionDraftsReady: true,
             machines: {}, machineListByServerId: {},
-            workflowRunsById: {}, workflowRunInvocationsByRunId: {}, workflowRunListWindows: {},
+            workflowRunsById: {}, workflowRunDetailsById: {}, workflowRunInvocationsByRunId: {}, workflowRunListWindows: {},
             artifacts: {},
         });
         getStorage().getState().applyMachines([machine], true, { sourceServerId: servedHomeId, sourceAccountId: 'account-a' });
@@ -4895,7 +4895,7 @@ describe('WorkflowRunScreen', () => {
             await act(async () => publishHomeAccountChange('server-a', [`workflow-run:${queued.id}`]));
             await act(async () => {});
 
-            expect(storeState.state.workflowRunsById[workflowRunStoreKey(queued.id)]?.detail?.run.revision).toBe(0);
+            expect(storeState.state.workflowRunDetailsById[workflowRunStoreKey(queued.id)]?.run.revision).toBe(0);
             expect(readContentProps()?.run.state).toBe('waiting_for_review');
             expect(readContentProps()?.run.revision).toBe(12);
             expect(readContentProps()?.invocationProgressById?.get(held.id)?.resultContract).toEqual({ kind: 'text' });
@@ -4914,8 +4914,8 @@ describe('WorkflowRunScreen', () => {
             await act(async () => {});
 
             expect(readContentProps()?.run.state).toBe('cancelled');
-            expect(storeState.state.workflowRunsById[workflowRunStoreKey(interrupted.id)]?.detail?.run.revision).toBe(19);
-            expect(storeState.state.workflowRunsById[workflowRunStoreKey(interrupted.id)]?.detail?.run.workflowCustodyState).toBe('settled');
+            expect(storeState.state.workflowRunDetailsById[workflowRunStoreKey(interrupted.id)]?.run.revision).toBe(19);
+            expect(storeState.state.workflowRunDetailsById[workflowRunStoreKey(interrupted.id)]?.run.workflowCustodyState).toBe('settled');
         });
         it('renews exact detail and its wake subscription on same-Account restore', async () => {
             const run = createWorkflowRunSummaryFixture({ state: 'claimed', revision: 1 });

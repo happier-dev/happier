@@ -273,11 +273,11 @@ export function useSessionManagedWorkflowRunFlowRead(
         [storeKey],
     );
     const runDetailSubscriptionScope = React.useMemo(
-        () => storeKey === null || openedDefinition !== undefined ? undefined : ({ workflowRunsById: [storeKey] as const }),
+        () => storeKey === null || openedDefinition !== undefined ? undefined : ({ workflowRunDetailsById: [storeKey] as const }),
         [openedDefinition, storeKey],
     );
     const cachedDetailDefinition = useStorage((state) => (
-        storeKey === null || openedDefinition !== undefined ? null : state.workflowRunsById[storeKey]?.detail?.definition ?? null
+        storeKey === null || openedDefinition !== undefined ? null : state.workflowRunDetailsById[storeKey]?.definition ?? null
     ), runDetailSubscriptionScope);
     const [definition, setDefinition] = React.useState<Readonly<{ key: string; value: WorkflowDefinitionV1 }> | null>(null);
     const [invalidationToken, setInvalidationToken] = React.useState(0);
