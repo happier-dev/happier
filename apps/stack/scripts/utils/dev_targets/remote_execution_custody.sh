@@ -69,10 +69,14 @@ fi
 unset HAPPIER_REMOTE_EXEC_SCRIPT_STDIN HAPPIER_REMOTE_EXEC_SCRIPT_FILE HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS
 
 exec_worker_payload() {
+  local own_scope=${HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE-0}
+  unset HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE
   # All Linux worker payloads share scheduling, including unclassified commands
-  # and controlled QA browsers. Nested admission inherits the existing slice.
-  case "$(uname -s)" in
-    Linux) exec_in_jobs_slice "$@" ;;
+  # and controlled QA browsers. Each multiplexed exact attempt owns its scope
+  # so its terminal cleanup can reach detached work without stopping siblings.
+  case "$(uname -s):$own_scope" in
+    Linux:1) exec_in_new_jobs_scope "$@" ;;
+    Linux:*) exec_in_jobs_slice "$@" ;;
     *) exec "$@" ;;
   esac
 }
@@ -182,23 +186,36 @@ signal_current_descendants() {
 }
 
 owned_jobs_scope() {
-  local unit
+  local unit control_group
   [ -d /proc/self ] || return 1
   case "$1:$2" in *[!0-9:]*|:*|*:) return 1 ;; esac
   unit=$(jobs_scope_unit "$1" "$2")
-  [ "$(systemctl --user show "$unit" --property=LoadState --value 2>/dev/null)" = loaded ] || return 1
-  printf '%s' "$unit"
+  control_group=$(systemctl --user show "$unit" --property=ControlGroup --value 2>/dev/null) || return 1
+  case "$control_group" in /*/"$unit") printf '%s' "$control_group" ;; *) return 1 ;; esac
+}
+
+scope_has_members() {
+  local field value
+  [ -n "$1" ] || return 1
+  # Keep the existing TERM grace when cgroup population cannot be observed.
+  [ -f /sys/fs/cgroup/cgroup.controllers ] || return 0
+  [ -d "/sys/fs/cgroup$1" ] || return 1
+  while read -r field value; do
+    if [ "$field" = populated ]; then [ "$value" != 0 ]; return $?; fi
+  done 2>/dev/null < "/sys/fs/cgroup$1/cgroup.events"
+  return 0
 }
 
 stop_owned_jobs_scope() {
-  signal_member "$1" KILL scope "$2" '' || true
+  local unit=${2##*/}
+  signal_member "$1" KILL scope "$unit" '' || true
   # Stop waits for the unit, so its admission client's lifetime socket closes
   # through the existing broker release protocol.
-  if systemctl --user stop "$2" >/dev/null 2>&1; then return 0; fi
-  case "$(systemctl --user show "$2" --property=ActiveState --value 2>/dev/null)" in
+  if systemctl --user stop "$unit" >/dev/null 2>&1; then return 0; fi
+  case "$(systemctl --user show "$unit" --property=ActiveState --value 2>/dev/null)" in
     inactive|failed) return 0 ;;
   esac
-  printf '[preferred-execution] cancellation incomplete for remote job scope %s of %s\n' "$2" "$execution_id" >&2
+  (printf '[preferred-execution] cleanup incomplete for remote job scope %s of %s (reason=%s)\n' "$unit" "$execution_id" "$1" >&2) || true
   return 1
 }
 
@@ -207,7 +224,7 @@ cancel_owned_group() {
   members=$(group_identities "$group")
   identities=$(descendant_identities "$group" "$group")
   if [ -n "$group_token" ] && ! heavyweight_process_is_current "$group" "$group_token"; then return 1; fi
-  if [ -n "$scope" ]; then signal_member "$reason" TERM scope "$scope" '' || true; fi
+  if [ -n "$scope" ]; then signal_member "$reason" TERM scope "${scope##*/}" '' || true; fi
   signal_current_descendants "$reason" TERM "$identities"
   signal_member "$reason" TERM pgid "$group" "$members"
   sleep 2
@@ -267,7 +284,7 @@ cancel_record() {
   # PGID, snapshot the same command's descendants and signal them directly.
   identities=$(descendant_identities "$pid" '')
   if ! heavyweight_process_is_current "$pid" "$root_token"; then return 1; fi
-  if [ -n "$scope" ]; then signal_member "$reason" TERM scope "$scope" '' || true; fi
+  if [ -n "$scope" ]; then signal_member "$reason" TERM scope "${scope##*/}" '' || true; fi
   signal_current_descendants "$reason" TERM "$identities"
   sleep 2
   signal_current_descendants "$reason" KILL "$identities" || result=$?
@@ -503,9 +520,11 @@ terminate_command() {
   # The scope, unlike a process group, retains admitted/detached workers.
   # Name only the scope this wrapper could have created; inherited scopes
   # belong to their containing executor and are never cancelled here.
-  if [ "$reason" != completed ] && owned_scope=$(owned_jobs_scope "$$" "$wrapper_token"); then
-    printf '[preferred-execution] stopping owned job scope %s (reason=%s)\n' "$owned_scope" "$reason" >&2
-    signal_member "$reason" TERM scope "$owned_scope" '' || true
+  if owned_scope=$(owned_jobs_scope "$$" "$wrapper_token") && scope_has_members "$owned_scope"; then
+    (printf '[preferred-execution] stopping owned job scope %s (reason=%s)\n' "${owned_scope##*/}" "$reason" >&2) || true
+    signal_member "$reason" TERM scope "${owned_scope##*/}" '' || true
+  else
+    owned_scope=
   fi
   members=$(group_identities "$remote_child_pid")
   signal_current_descendants "$reason" TERM "$detached"
@@ -516,7 +535,7 @@ terminate_command() {
     return 0
   fi
   for ((attempt=0; attempt<20; attempt++)); do
-    kill -0 -- "-$remote_child_pid" 2>/dev/null || [ -n "$owned_scope$detached" ] || return 0
+    kill -0 -- "-$remote_child_pid" 2>/dev/null || [ -n "$detached" ] || scope_has_members "$owned_scope" || break
     sleep 0.1
   done
   signal_current_descendants "$reason" KILL "$detached"

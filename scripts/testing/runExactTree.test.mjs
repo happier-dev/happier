@@ -602,7 +602,8 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
       const watcher = watch(require('node:path').dirname(release), check);
       check();
       console.log('ACTIVE=' + JSON.stringify({ scratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP,
-        pid: process.pid, slotPid: Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT), cwd: process.cwd() }));
+        pid: process.pid, slotPid: Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT), cwd: process.cwd(),
+        scope: readFileSync('/proc/self/cgroup', 'utf8').trim().split('/').at(-1) }));
     `);
   } });
   const admissionRoot = mkdtempSync('/tmp/ha-phase-');
@@ -711,6 +712,10 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
     assert.notEqual(first.active.slotPid, second.active.slotPid);
     assert.notEqual(first.grant.slotId, second.grant.slotId);
     assert.notEqual(first.active.scratch, second.active.scratch);
+    if (process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS === '1') {
+      for (const { active } of [first, second]) assert.match(active.scope, /^happier-jobs-\d+-\d+\.scope$/u);
+      assert.notEqual(first.active.scope, second.active.scope, 'each attempt must own its scope even on the same worker');
+    }
     assert.notEqual(spawnSync('git', ['--git-dir', remote, 'cat-file', '-e', request.red]).status, 0);
     first.local.abort();
     assert.equal((await first.settled).status, 130, output);

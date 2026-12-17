@@ -78,7 +78,8 @@ async function forwardAttemptOutput(readable, observe, isPayload, forward) {
 function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId,
   hostMemoryFloorKiB, hostDiskFloorBytes }, cliHomeDir, worker) {
   const execution = randomUUID();
-  const env = { ...process.env, HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' };
+  const env = { ...process.env, HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1',
+    HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1' };
   if (hostMemoryFloorKiB !== undefined) env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB = String(hostMemoryFloorKiB);
   if (hostDiskFloorBytes !== undefined) env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = String(hostDiskFloorBytes);
   if (env.TMPDIR === env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete env.TMPDIR;

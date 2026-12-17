@@ -41,7 +41,7 @@ native_execution_signal() {
         quote(ENVIRON["NATIVE_SIGNAL_EXECUTION_ID"]), \
         quote(ENVIRON["NATIVE_SIGNAL_INITIATING_ID"]), quote(ENVIRON["NATIVE_SIGNAL_REASON"]), \
         quote(ENVIRON["NATIVE_SIGNAL_SIGNAL"]), quote(ENVIRON["NATIVE_SIGNAL_KIND"]), \
-        ENVIRON["NATIVE_SIGNAL_TARGET"], ENVIRON["NATIVE_SIGNAL_MEMBERS"]
+        (ENVIRON["NATIVE_SIGNAL_KIND"] == "scope" ? quote(ENVIRON["NATIVE_SIGNAL_TARGET"]) : ENVIRON["NATIVE_SIGNAL_TARGET"]), ENVIRON["NATIVE_SIGNAL_MEMBERS"]
       exit
     }
   ' </dev/null
@@ -49,6 +49,8 @@ native_execution_signal() {
   native_signal_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
   if [ "$native_signal_kind" = pgid ]; then
     if kill -s "$native_signal_signal" -- "-$native_signal_target" 2>/dev/null; then native_signal_result=0; else native_signal_result=$?; fi
+  elif [ "$native_signal_kind" = scope ]; then
+    if systemctl --user kill "--signal=$native_signal_signal" "$native_signal_target" >/dev/null 2>&1; then native_signal_result=0; else native_signal_result=$?; fi
   else
     if kill "-$native_signal_signal" "$native_signal_target" 2>/dev/null; then native_signal_result=0; else native_signal_result=$?; fi
   fi

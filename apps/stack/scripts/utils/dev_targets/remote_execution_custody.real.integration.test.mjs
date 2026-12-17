@@ -102,3 +102,75 @@ await runAdmittedTask({ root: ${JSON.stringify(admissionRoot)}, className: 'vali
   assert.notEqual(scope.stdout.trim(), 'active', 'job scope survived cancellation');
   if (cause === 'lifeline EOF') assert.match(error, /"target_kind":"scope"/u);
 });
+
+for (const status of [0, 1]) test(`ordinary exit ${status} retires its owned scope and preserves the payload result`, {
+  skip: process.platform !== 'linux' || process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'custody-completion-' });
+  const pidFile = join(root, 'remote-exec', 'completion.pid');
+  const child = spawn('systemd-run', ['--user', '--scope', '--quiet', '--slice=happier-critical.slice',
+    'env', 'HAPPIER_REMOTE_EXEC_LIFELINE=1', '/bin/bash', custody, 'run',
+    pidFile, 'scope-completion', process.execPath, '-e', `
+      const { spawn } = require('node:child_process');
+      const { readFileSync } = require('node:fs');
+      const [owner, , token] = readFileSync(${JSON.stringify(pidFile)}, 'utf8').split('\\n');
+      console.log('SCOPE happier-jobs-' + owner + '-' + token + '.scope');
+      const child = spawn(process.execPath, ['-e', \`
+        const { readFileSync } = require('node:fs');
+        process.on('SIGTERM', () => {});
+        console.log('DETACHED ' + JSON.stringify({ pid: process.pid,
+          stat: readFileSync('/proc/self/stat', 'utf8').trim(),
+          scope: readFileSync('/proc/self/cgroup', 'utf8').trim().split('/').at(-1) }));
+        setInterval(() => {}, 1000);
+      \`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      child.stdout.once('data', chunk => process.stdout.write(chunk, () => process.exit(${status})));
+    `], { env: { ...process.env, TMPDIR: root }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const completion = once(child, 'close');
+  let output = '', error = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { error += chunk; });
+  const detached = /^DETACHED (.+)$/mu;
+  const startTime = stat => stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+  t.after(async () => {
+    child.stdin.end();
+    await completion;
+    const match = detached.exec(output);
+    if (!match) return;
+    const { pid, stat: original } = JSON.parse(match[1]);
+    const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '');
+    if (stat && startTime(stat) === startTime(original) && running(pid)) {
+      try { process.kill(pid, 'SIGKILL'); } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+    }
+  });
+  assert.deepEqual(await completion, [status, null], error);
+  const expectedScope = /^SCOPE (happier-jobs-\d+-\d+\.scope)$/mu.exec(output)?.[1];
+  assert.ok(expectedScope, output + error);
+  assert.match(output, detached, error);
+  const { pid, scope } = JSON.parse(detached.exec(output)[1]);
+  assert.equal(scope, expectedScope, 'fixture must create a scope owned by this wrapper');
+  assert.equal(Boolean(running(pid)), false,
+    'the detached scope member must be gone when custody returns the command result');
+  const active = spawnSync('systemctl', ['--user', 'show', scope, '--property=ActiveState', '--value'], { encoding: 'utf8' });
+  assert.notEqual(active.stdout.trim(), 'active', 'the owned scope must be retired');
+  const events = error.split('\n').flatMap(line => {
+    const prefix = '[preferred-execution] custody_signal ';
+    return line.startsWith(prefix) ? [JSON.parse(line.slice(prefix.length))] : [];
+  }).filter(event => event.target_kind === 'scope');
+  assert.deepEqual(events.map(event => [event.reason, event.signal, event.target_id]),
+    [['completed', 'TERM', scope], ['completed', 'KILL', scope]]);
+  assert.ok(events.every(event => Number.isInteger(event.syscall_result)), error);
+  if (status === 1) {
+    const signals = new URL('./native_execution_signals.sh', import.meta.url).pathname;
+    const retired = spawnSync('/bin/bash', ['-c', `
+      . "$1"
+      native_execution_signal scope-fixture scope-fixture completed KILL scope "$2" ''
+      exit "$native_signal_result"
+    `, 'retired-scope', signals, scope], { encoding: 'utf8' });
+    assert.ok(retired.status > 0, retired.stderr);
+    const event = JSON.parse(retired.stderr.trim().slice('[preferred-execution] custody_signal '.length));
+    assert.equal(event.target_id, scope);
+    assert.equal(event.syscall_result, retired.status);
+  }
+});

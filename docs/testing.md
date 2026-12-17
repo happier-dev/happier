@@ -2406,6 +2406,11 @@ start your own one-shot service with `systemd-run --user`, keep
 worktree, and run the launcher directly or as the shell's final `exec`.
 Before replacing a cancelled run, confirm its ticket or slot cleared on the worker.
 
+On Linux with user systemd, worker custody retires an exact command's owned job
+scope when the command exits, including detached descendants. Cleanup preserves
+the command's exit status and reports its own outcome separately. When several
+first-available attempts share a worker connection, each uses its own job scope.
+
 An exact-launch wrapper that writes scratch on the controller can check the
 filesystem where it writes before launching. Give the recipe's observed peak
 write budget in bytes. For example, a framed transfer that spools a compressed

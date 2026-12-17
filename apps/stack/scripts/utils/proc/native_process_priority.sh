@@ -20,6 +20,10 @@ exec_in_jobs_scope() {
   case "$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)" in
     *'/happier-jobs.slice/happier-jobs-'*'.scope') exec "$@" ;;
   esac
+  exec_in_new_jobs_scope "$@"
+}
+
+exec_in_new_jobs_scope() {
   jobs_slice_current_nice=$(ps -o ni= -p "$$") || return
   jobs_slice_current_nice=$((jobs_slice_current_nice))
   jobs_slice_nice=$jobs_slice_current_nice
