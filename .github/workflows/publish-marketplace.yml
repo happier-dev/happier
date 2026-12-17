@@ -60,8 +60,30 @@ jobs:
           path: apps/website/marketplace/dist
           if-no-files-found: error
 
+  release_actor_guard:
+    name: Release actor guard
+    if: github.repository == 'happier-dev/happier' && github.ref == 'refs/heads/v0.3'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted workflow control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Authorize release actor
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          trusted_actors: happier-release-bot[bot]
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+
   deploy:
-    needs: build
+    needs: [build, release_actor_guard]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: cloudflare-deploy

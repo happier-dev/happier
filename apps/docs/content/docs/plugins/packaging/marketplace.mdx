@@ -147,7 +147,10 @@ passes verification, remove the old website Worker route and placeholder DNS
 record. Then use `deploy_target=custom_domain` to attach
 `marketplace.happier.dev`. Set the repository Actions variable
 `MARKETPLACE_DEPLOY_TARGET` to `custom_domain` so later catalog changes on
-`v0.3` publish to the custom domain.
+`v0.3` publish to the custom domain. Push and manual deployments require the
+shared release actor guard to admit the triggering actor. It accepts the
+Release App or a member of `release-admins` when the App credentials are
+configured, and uses the repository admin check when they are unavailable.
 
 GitHub requires the workflow file on the default branch before it accepts a
 manual dispatch. With that file registered, run the first deploy with
