@@ -16,7 +16,6 @@ import {
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 
 import { createVoiceSurfaceActionHandlers } from './createVoiceSurfaceActionHandlers';
-import { resolveVoiceQuotaStop } from './resolveVoiceSurfaceRecovery';
 import { useVoiceSurfaceStoreState } from './useVoiceSurfaceStoreState';
 import { useVoiceSurfaceTargetState } from './useVoiceSurfaceTargetState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
@@ -89,8 +88,6 @@ export type VoiceSurfaceViewModel = Readonly<{
     /** Opens the Session doing the delegated work. */
     onOpenDelegatedSession: (work: VoiceSurfaceDelegatedWork) => void;
     onToggleExpanded: () => void;
-    /** The conversation stopped at 0 Happier Voice minutes (`resolveVoiceQuotaStop`); omitted by static previews. */
-    quotaStopped?: boolean;
     hostedLeaseWarningMinutes?: number;
     style?: unknown;
 }>;
@@ -278,7 +275,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
      * Horizon, the orb and the composer offer the same remedy for the same failure.
      */
     const attemptControl = baseAttemptControl;
-    const quotaStopped = resolveVoiceQuotaStop(snap);
 
 
     const model = React.useMemo<VoiceSurfaceViewModel>(() => ({
@@ -310,10 +306,8 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         onOpenConversation: baseAttemptControl.onOpenConversation,
         onOpenDelegatedSession: handlers.onOpenSession,
         onToggleExpanded,
-        quotaStopped,
         hostedLeaseWarningMinutes: snap.hostedLeaseWarningMinutes,
     }), [
-        quotaStopped,
         snap.hostedLeaseWarningMinutes,
         attemptControl,
         activityFeedEnabled,

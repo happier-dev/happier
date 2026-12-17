@@ -68,8 +68,7 @@ export function VoiceStatusCard(props: VoiceStatusCardProps) {
 }
 
 function hasNoVoiceMinutesOnPlan(minutes: HappierVoiceMinutes | null): boolean {
-  return minutes !== null && minutes.sessionLimitMinutes === undefined
-    && minutes.monthlyIncludedMinutes === 0 && minutes.leftMinutes === 0;
+  return minutes?.status === 'no_minutes_on_plan';
 }
 
 function VoiceStatusCardBody(
@@ -142,9 +141,7 @@ export function VoiceStatusCardView(
           ]
     : props.mode === 'local' ? (props.facts?.local ?? []) : (props.facts?.external ?? []);
   const quiet = hosted
-    ? minutes !== null && minutes.status === 'depleted'
-      ? t('settingsVoice.pages.minutes.stoppedAtZero')
-      : null
+    ? null
     : left > 0
       ? planName
         ? t('settingsVoice.pages.minutes.remainingOnPlan', {

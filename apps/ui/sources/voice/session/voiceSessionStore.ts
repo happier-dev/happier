@@ -188,6 +188,7 @@ const SNAPSHOT_FIELDS = {
   canHoldToTalk: true,
   micMuted: true,
   errorCode: true,
+  hostedQuotaRecovery: true,
   errorMessage: true,
   errorProviderMessage: true,
   errorProviderError: true,
@@ -227,6 +228,7 @@ function normalizeVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot): VoiceSes
     canHoldToTalk: snapshot.canHoldToTalk,
     micMuted: snapshot.micMuted === true ? true : undefined,
     // Ensure optional error fields clear when omitted from a later snapshot.
+    hostedQuotaRecovery: snapshot.hostedQuotaRecovery,
     errorCode: snapshot.errorCode,
     errorMessage: snapshot.errorMessage,
     errorProviderMessage: snapshot.errorProviderMessage,

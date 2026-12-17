@@ -43,19 +43,6 @@ export function resolveVoiceSnapshotRecoveryAction(
     ?? (snapshot.presentationState === 'reconnecting' && snapshot.reconnectRetryAvailable === true ? 'retry' : null);
 }
 
-/**
- * A Happier Voice conversation that stopped at 0 minutes: the runtime's typed `voice_balance_depleted` stop, passed
- * through unchanged. It has no machine remedy (its recovery action is 'none'); its two remedies are the person's,
- * Add minutes or Switch to your own stack, and the live dock offers both.
- */
-export function resolveVoiceQuotaStop(snapshot: Pick<VoiceSessionSnapshot, 'errorCode'>): boolean {
-  return snapshot.errorCode === 'voice_balance_depleted';
-}
-
-export function resolveVoiceQuotaAdmissionRefusal(snapshot: Pick<VoiceSessionSnapshot, 'errorCode'>): boolean {
-  return snapshot.errorCode === 'voice_no_allowance';
-}
-
 export function resolveVoiceSurfaceRecovery(
   action: VoiceMachineRecoveryAction | null | undefined,
 ): VoiceSurfaceRecovery | null {

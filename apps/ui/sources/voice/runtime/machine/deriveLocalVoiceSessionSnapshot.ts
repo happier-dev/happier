@@ -1,4 +1,5 @@
 import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import type { VoiceAdapterEngineKind, VoiceAdapterId, VoiceSessionMode, VoiceSessionSnapshot, VoiceSessionStatus } from '@/voice/session/types';
 import type { VoiceConversationRuntimeSnapshot } from './voiceConversationRuntimeTypes';
 
@@ -172,6 +173,16 @@ function createDisconnectedSessionSnapshot(adapterId: VoiceAdapterId): VoiceSess
     };
 }
 
+function resolveHostedQuotaRecovery(snapshot: VoiceConversationRuntimeSnapshot): VoiceSessionSnapshot['hostedQuotaRecovery'] {
+    if (snapshot.adapterId !== HAPPIER_HOSTED_VOICE_PROVIDER_ID) return undefined;
+    switch (snapshot.error?.reason) {
+        case 'voice_no_allowance': return 'admission_refused';
+        // Initial Mint declines through disconnected. The owned carrier reports its terminal cause through error.
+        case 'voice_balance_depleted': return snapshot.state === 'error' ? 'stopped' : 'admission_refused';
+        default: return undefined;
+    }
+}
+
 export function deriveLocalVoiceSessionSnapshot(
     adapterId: VoiceAdapterId,
     engineKind: VoiceAdapterEngineKind,
@@ -182,6 +193,7 @@ export function deriveLocalVoiceSessionSnapshot(
     }
 
     const projection = deriveLocalVoiceRuntimeProjection(snapshot);
+    const hostedQuotaRecovery = resolveHostedQuotaRecovery(snapshot);
 
     return {
         adapterId,
@@ -196,6 +208,7 @@ export function deriveLocalVoiceSessionSnapshot(
             ? { hostedLeaseWarningMinutes: snapshot.hostedLeaseWarningMinutes } : {}),
         ...(snapshot.preparedInstructionsFor && projection.sessionStatus === 'connected' ? { preparedInstructionsFor: snapshot.preparedInstructionsFor } : {}),
         ...(snapshot.agentRuntime ? { agentRuntime: snapshot.agentRuntime } : {}),
+        ...(hostedQuotaRecovery ? { hostedQuotaRecovery } : {}),
         ...(snapshot.error
             ? {
                 errorCode: isHostedVoiceConversationStopCause(snapshot.error.reason) ? snapshot.error.reason : snapshot.error.kind,

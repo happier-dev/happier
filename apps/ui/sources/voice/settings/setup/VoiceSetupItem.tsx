@@ -216,10 +216,11 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
                 // The step's title says why it stopped, so only the recovery and the dismissal remain.
                 ? (
                     <>
-                        {voice.quotaAdmissionRefused ? <VoiceSetupQuotaActions
+                        {voice.quotaRecovery ? <VoiceSetupQuotaActions
                             onSwitched={voice.onDismissFailedAttempt}
+                            onResume={voice.onResumeAfterTopUp}
                         /> : null}
-                        <VoiceTransport voice={voice} size={voice.quotaAdmissionRefused ? 'glance' : 'island'} />
+                        <VoiceTransport voice={voice} size={voice.quotaRecovery ? 'glance' : 'island'} />
                     </>
                 )
                 : <VoiceSetupTryReadout voice={voice} />} />
@@ -234,9 +235,9 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
     }, [closePanel, input.span, panelOpen, registerPresentation, renderPanel, renderTile, setup.facts.complete, setup.hidden, voiceEnabled]);
 }
 
-function VoiceSetupQuotaActions(props: Readonly<{ onSwitched?: () => void }>) {
+function VoiceSetupQuotaActions(props: Pick<React.ComponentProps<typeof VoiceQuotaActions>, 'onSwitched' | 'onResume'>) {
     const minutes = useHappierVoiceMinutes(true);
-    return <VoiceQuotaActions minutes={minutes} stopped testID="voice-setup-quota" onSwitched={props.onSwitched} />;
+    return <VoiceQuotaActions minutes={minutes} stopped testID="voice-setup-quota" {...props} />;
 }
 
 export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProjection(props: Readonly<{

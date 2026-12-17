@@ -76,7 +76,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   credentialSource?: 'savedSecret' | 'connectedAccount';
   voice?: unknown;
   serverFeatures?: FeaturesResponse;
-  voiceRequest?: (path: string) => Response | undefined;
+  voiceRequest?: (path: string) => Response | undefined | Promise<Response | undefined>;
 }> = {}): Promise<OpenAiVoiceRuntimeEnvironment> {
   const networkEvents = new EventTarget();
   const notifyNetwork = () => networkEvents.dispatchEvent(new Event('network'));
@@ -543,7 +543,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
         return Response.json(options.serverFeatures);
       }
       const url = String(input);
-      const voiceResponse = options.voiceRequest?.(new URL(url).pathname);
+      const voiceResponse = await options.voiceRequest?.(new URL(url).pathname);
       if (voiceResponse) return voiceResponse;
       if (new URL(url).pathname === '/v1/account/profile') return Response.json(accountProfile);
       if (new URL(url).pathname === '/v2/account/settings') {

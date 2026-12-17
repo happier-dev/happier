@@ -5,7 +5,7 @@ import { buildSettingHref } from '@/components/settings/catalog/settingDeclarati
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
 import type { VoiceConnectRecoveryTarget } from '@/components/voice/surface/resolveVoiceConnectRecoveryTarget';
-import { resolveVoiceQuotaStop, type VoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
+import type { VoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { getVoiceSessionFailedAttempt, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } from '@/voice/session/voiceSessionStore';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
@@ -43,7 +43,7 @@ export function readRetainedVoiceQuotaAttempt(scope: ServerAccountScope | null):
     const binding = getVoiceSessionPresentedBinding();
     if (!scope || !attemptId || !binding) return null;
     const failure = getVoiceSessionFailedAttempt(binding.adapterId, scope);
-    return failure && resolveVoiceQuotaStop(failure) ? { attemptId, binding } : null;
+    return failure?.hostedQuotaRecovery === 'stopped' ? { attemptId, binding } : null;
 }
 
 /**

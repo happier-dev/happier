@@ -11,7 +11,7 @@ import {
     resolveCurrentVoiceRuntimePlatform,
     resolveVoiceStartAdmission,
 } from '@/components/voice/surface/resolveVoiceStartAdmission';
-import { resolveVoiceQuotaAdmissionRefusal, resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery, type VoiceRecoveryIcon } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
+import { resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery, type VoiceRecoveryIcon } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
 import { useVoiceInputSourceActive } from '@/components/voice/light/VoiceEnergyAppProvider';
@@ -122,7 +122,7 @@ export const VOICE_ATTEMPT_IDLE_TARGET_GLOBAL: VoiceAttemptIdleTarget = Object.f
 export const VOICE_ATTEMPT_IDLE_TARGET_DEFAULT: VoiceAttemptIdleTarget = Object.freeze({ kind: 'default' });
 
 export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
-    quotaAdmissionRefused?: boolean;
+    quotaRecovery?: ReturnType<typeof getVoiceSessionSnapshot>['hostedQuotaRecovery'];
     /** Idle Start refusal and remedy, projected from the admission owner. */
     startRefusal?: Readonly<{ reason: string; actionLabel: string; onRecover: () => void }> | null;
     /** Sanitized read-only public seam, produced from this exact host model. */
@@ -692,7 +692,6 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         capturing,
     ]);
     const surfaceState = control.surfaceState;
-    const quotaAdmissionRefused = resolveVoiceQuotaAdmissionRefusal(snap);
 
     const canStop = control.canStop;
     const canStart = control.canStart;
@@ -784,6 +783,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         fireAndForget(execute('ui.voice_global.recover', { expectedAttempt: quotaAttempt }), { tag: 'VoiceAttemptControl.recoverAfterTopUp' });
     }, [currentAccountScope, quotaAttempt]);
     const onResumeAfterTopUp = quotaAttempt ? resumeAfterTopUp : undefined;
+    const quotaRecovery = snap.hostedQuotaRecovery;
     const onDismissEnded = React.useCallback(() => {
         if (expectedAttempt) return executeControl('ui.voice_global.dismiss', { expectedAttempt, kind: 'ended' }, 'VoiceAttemptControl.dismissEnded');
     }, [executeControl, expectedAttempt]);
@@ -903,7 +903,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         () => ({
             ...control,
             startRefusal,
-            quotaAdmissionRefused,
+            quotaRecovery,
             publicPresentation,
             statusWord,
             statusLabel,
@@ -947,7 +947,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         [
             control,
             startRefusal,
-            quotaAdmissionRefused,
+            quotaRecovery,
             publicPresentation,
             statusWord,
             serviceTitle,

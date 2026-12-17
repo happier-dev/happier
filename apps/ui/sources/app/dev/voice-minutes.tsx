@@ -94,7 +94,7 @@ const noop = () => {};
 const failed = resolveVoiceAttemptControl({ surfaceState: 'error', tone: 'error', status: 'error', sessionId: 'voice-1',
   canStop: false, muted: false, capturing: false, startAdmitted: true, hasRecovery: false });
 const USED_UP_ATTEMPT: VoiceAttemptControlProjection = {
-  ...failed, statusWord: 'Stopped', statusLabel: 'Stopped', elapsedStartedAt: null, canHoldToTalk: false, beginHoldToTalk: () => null,
+  ...failed, quotaRecovery: 'stopped', statusWord: 'Stopped', statusLabel: 'Stopped', elapsedStartedAt: null, canHoldToTalk: false, beginHoldToTalk: () => null,
   primaryActionLabel: null, primaryActionHint: null, recoveryLabel: null, recoveryIcon: null, micStateLabel: 'Microphone off',
   captionLabel: '', canDismissFailedAttempt: true, onDismissFailedAttempt: noop, onPrimaryAction: noop, onToggle: noop,
   onToggleMute: noop, onRecover: noop, onOpenConversation: noop, canOpenConversation: false,
@@ -106,15 +106,15 @@ const USED_UP: VoiceSurfaceViewModel = {
   micStateLabel: 'Microphone off', mode: 'idle', muteLabel: 'Mute microphone', providerLabel: 'Happier Voice',
   startStopLabel: 'Start Voice', status: 'error', subtitle: null, targetLabel: null, toggleActivityLabel: 'Toggle voice activity',
   transcriptEntries: [], variant: 'sidebar', visibleTranscriptEntries: [], onBargeIn: noop, onCancelTurn: noop,
-  onOpenConversation: noop, onOpenDelegatedSession: noop, onToggleExpanded: noop, quotaStopped: true,
+  onOpenConversation: noop, onOpenDelegatedSession: noop, onToggleExpanded: noop,
 };
 /** A live Happier Voice conversation the server warned is about to reach 0 minutes (the dock's Low state). */
 const speaking = resolveVoiceAttemptControl({ surfaceState: 'speaking', tone: 'active', status: 'connected', sessionId: 'voice-1',
   canStop: true, muted: false, capturing: true, startAdmitted: true, hasRecovery: false });
 const LOW: VoiceSurfaceViewModel = {
-  ...USED_UP, attemptControl: { ...USED_UP_ATTEMPT, ...speaking, statusWord: 'Speaking', statusLabel: 'Speaking',
+  ...USED_UP, attemptControl: { ...USED_UP_ATTEMPT, ...speaking, quotaRecovery: null, statusWord: 'Speaking', statusLabel: 'Speaking',
     micStateLabel: 'Microphone on', canDismissFailedAttempt: false },
-  status: 'connected', quotaStopped: false, isMicCaptureActive: true, hostedLeaseWarningMinutes: 4,
+  status: 'connected', isMicCaptureActive: true, hostedLeaseWarningMinutes: 4,
 };
 
 export default function VoiceMinutesSpecimenScreen() {

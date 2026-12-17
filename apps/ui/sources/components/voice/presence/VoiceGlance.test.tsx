@@ -404,9 +404,9 @@ describe('VoiceGlance', () => {
         try {
             const failed = resolveVoiceAttemptControl({ surfaceState: 'error', tone: 'error', status: 'error',
                 sessionId: 'voice-1', canStop: false, muted: false, capturing: false, startAdmitted: true, hasRecovery: false });
-            const voice = { ...attempt(), ...failed, recoveryLabel: null, recoveryIcon: null,
+            const voice = { ...attempt(), ...failed, quotaRecovery: 'stopped' as const, recoveryLabel: null, recoveryIcon: null,
                 canDismissFailedAttempt: true, onDismissFailedAttempt: vi.fn() };
-            screen = await renderScreen(<VoiceGlance model={surface(voice, { canBargeIn: false, quotaStopped: true })} presentation="popover" />);
+            screen = await renderScreen(<VoiceGlance model={surface(voice, { canBargeIn: false })} presentation="popover" />);
             expect(screen.findByTestId('voice-glance-quota-stop')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.usedUpTitle'));
             expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.usedUpBodyShort'));

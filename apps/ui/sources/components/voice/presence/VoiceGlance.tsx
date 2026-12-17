@@ -186,9 +186,8 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       <VoiceGlanceEnded model={model} sheet={sheet} reading={reading} testID={props.testID} />
     );
   }
-  // The typed stop exists only on the failed attempt it ended, so it replaces that attempt's failure body.
-  if (model.quotaStopped) {
-    return <VoiceGlanceQuotaStop model={model} presentation={props.presentation} testID={props.testID} />;
+  if (voice.quotaRecovery) {
+    return <VoiceGlanceQuotaRecovery model={model} presentation={props.presentation} testID={props.testID} />;
   }
   const showTurns =
     model.activityFeedEnabled &&
@@ -478,13 +477,14 @@ const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
   );
 });
 
-const VoiceGlanceQuotaStop = React.memo(function VoiceGlanceQuotaStop(
+const VoiceGlanceQuotaRecovery = React.memo(function VoiceGlanceQuotaRecovery(
   props: Readonly<{ model: VoiceSurfaceViewModel; presentation: VoiceGlancePresentation; testID: string }>,
 ) {
   const styles = stylesheet;
   const sheet = props.presentation === 'sheet';
   const voice = props.model.attemptControl;
   const minutes = useHappierVoiceMinutes(true);
+  const stopped = voice.quotaRecovery === 'stopped';
   const body = minutes && minutes.monthlyIncludedMinutes > 0 && Number.isFinite(minutes.resetsAtMs)
     ? t('settingsVoice.pages.minutes.usedUpBody', {
         minutes: minutes.monthlyIncludedMinutes,
@@ -496,8 +496,10 @@ const VoiceGlanceQuotaStop = React.memo(function VoiceGlanceQuotaStop(
       <View style={sheet ? styles.heroSheet : styles.hero}>
         <VoiceMark voice={voice} size={sheet ? 64 : 44} />
         <View style={styles.heroText}>
-          <Text style={styles.quotaTitle}>{t('settingsVoice.pages.minutes.usedUpTitle')}</Text>
-          <Text style={sheet ? styles.captionSheet : styles.caption}>{body}</Text>
+          <Text style={styles.quotaTitle}>
+            {stopped ? t('settingsVoice.pages.minutes.usedUpTitle') : voice.captionLabel}
+          </Text>
+          {stopped ? <Text style={sheet ? styles.captionSheet : styles.caption}>{body}</Text> : null}
         </View>
         {/* Nothing to retry at 0, so the transport is only its Dismiss: the corner's quiet ×. */}
         <View style={styles.cornerDismiss}>

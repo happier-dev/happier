@@ -265,9 +265,7 @@ describe('VoiceStatusCard', () => {
     );
     expect(action).toHaveLength(1);
     expect(action[0]!.props.display).toBe('default');
-    expect(text(out, 'voice-status-card.quiet')).toBe(
-      t('settingsVoice.pages.minutes.stoppedAtZero'),
-    );
+    expect(out.findByTestId('voice-status-card.quiet')).toBeNull();
     standardCleanup();
 
   });

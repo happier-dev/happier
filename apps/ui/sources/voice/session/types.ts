@@ -85,6 +85,7 @@ export type VoiceSessionSnapshot = Readonly<{
   canHoldToTalk?: boolean;
   micMuted?: boolean;
   errorCode?: string;
+  hostedQuotaRecovery?: 'admission_refused' | 'stopped';
   errorMessage?: string;
   /** Sanitized provider prose from the runtime error-copy owner. */
   errorProviderMessage?: string;
