@@ -745,7 +745,14 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 const ownUiPress = context?.surface === 'ui'
                     && (isPresentUserHostInvocation(context)
                         || isHomeAdmittedPresentUserHostInvocation(context, 'action.invoke'));
-                const completedReviewParent = readHostReviewedParentV1(context);
+                // An approved Artifact (live or its durable replay) admits only this Action's own
+                // host effects through `currentIntentParent`. The replay's port names this same
+                // root; it is that admission, not a reviewed parent for further contributed Actions.
+                const carriedReviewParent = readHostReviewedParentV1(context);
+                const completedReviewParent = currentIntentAdmitted && carriedReviewParent?.actionId === ACTION_INVOKE_ACTION_ID_V1
+                    && sameStrictJsonValue(carriedReviewParent.input,
+                        { action: { pluginId: registration.pluginId, localId: registration.localId }, input })
+                    ? null : carriedReviewParent;
                 // A bare press admits only the pressed Action (owner 2026-11-15, option A).
                 const reviewedParentByPress = !completedReviewParent && ownUiPress;
                 const reviewedParent = completedReviewParent

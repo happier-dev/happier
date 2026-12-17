@@ -468,7 +468,11 @@ describe('target action invocation registry', () => {
         }
     });
 
-    it('keeps another contributed Action behind its own Ask after a person approved its caller', async () => {
+    // A durable replay consumes what its approval Artifact admitted (SECURITY-REVIEW-B 12-15 17:59):
+    // the Artifact never admits another contributed Action, so neither does its replay. A mounted
+    // session confirmation still admits the confirmed Action's reviewed children.
+    it.each(['live approval', 'durable replay', 'mounted confirmation'] as const)(
+        'keeps another contributed Action behind its own Ask after a person approved its caller: %s', async mode => {
         const asks: string[] = [];
         const runs: string[] = [];
         const write = { dangerLevel: 'writesRemote', confirmation: { title: 'Write' }, resultSchema: { type: 'object' } };
@@ -508,13 +512,26 @@ describe('target action invocation registry', () => {
             createServices: services.createServices,
             resolveHostBinding: services.resolveHostBinding,
         });
+        const baseContext = { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+            serverId: 'home', runtimeAccountId: 'account' } as const;
+        const input = { value: 'approved' };
+        // Durable replay and mounted confirmation both carry the approved root's own reviewed port.
+        const reviewedContext = { ...baseContext, hostReviewedChild: createHostReviewedChildPortV1({
+            actionId: 'action.invoke', input: { action: { pluginId: 'acme.alpha', localId: 'run' }, input },
+            context: baseContext, reviewAdmitted: true,
+        }) };
         try {
             const result = await registry.invoke({
-                pluginId: 'acme.alpha', localId: 'run', surface: 'cli', invocationAuthority: 'account_automation',
-                input: { value: 'approved' }, requestCurrentIntent,
-                approvalContext: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
-                    serverId: 'home', runtimeAccountId: 'account' },
+                pluginId: 'acme.alpha', localId: 'run', surface: 'cli', invocationAuthority: 'account_automation', input,
+                ...(mode === 'mounted confirmation' ? {} : { requestCurrentIntent }),
+                ...(mode === 'durable replay' ? { requireCurrentIntent: true } : {}),
+                approvalContext: mode === 'live approval' ? baseContext : reviewedContext,
             });
+            if (mode === 'mounted confirmation') {
+                expect(asks, JSON.stringify(result)).toEqual([]);
+                expect(runs).toEqual(['run', 'child']);
+                return;
+            }
             expect(asks, JSON.stringify(result)).toEqual(['run', 'child']);
             expect(runs).toEqual(['run']);
             expect(result.status).not.toBe('executed');
