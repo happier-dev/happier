@@ -316,6 +316,7 @@ type UpdateAccountSettingsV2WithRetryCommonParams = Readonly<{
    * a retired caller's fence.
    */
   shouldSubmit?: () => boolean;
+  /** Whether this caller may publish the settled version to the local settings cache. */
   shouldCommit?: () => boolean;
 }>;
 
@@ -854,7 +855,6 @@ export async function updateAccountSettingsV2WithRetry(
   params: UpdateAccountSettingsV2WithRetryParams,
 ): Promise<AccountSettingsMutationResult> {
   if (!maySubmitAccountSettingsMutation(params)) return cancelledBeforeSubmission();
-  if (params.shouldCommit?.() === false) return cancelledBeforeSubmission();
   const application = params.prepareMutation
     ? { kind: 'prepared_immutable' as const, prepareMutation: params.prepareMutation }
     : { kind: 'immutable' as const, mutation: params.mutation };
@@ -865,7 +865,6 @@ export async function updateAccountSettingsV2WithRetry(
     fetched = await deps.fetchSettings();
   } catch (error) {
     if (!maySubmitAccountSettingsMutation(params)) return cancelledBeforeSubmission();
-    if (params.shouldCommit?.() === false) return cancelledBeforeSubmission();
     return unavailableResultForBoundaryError(error);
   }
   if (!maySubmitAccountSettingsMutation(params)) return cancelledBeforeSubmission();

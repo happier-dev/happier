@@ -505,6 +505,62 @@ describe('updateAccountSettingsV2WithRetry', () => {
     expect(fetchSettings).not.toHaveBeenCalled();
   });
 
+  it('separates invocation-scoped submission from installed settings cache publication', async () => {
+    const credentials = createLegacyCredentialsStub();
+    const initial = sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      kind: 'account_settings',
+      material: credentials.encryption,
+      payload: { favoriteProfiles: ['previous-preset'] },
+      randomBytes: () => new Uint8Array(24).fill(1),
+    });
+    let content: AccountSettingsStoredContentEnvelope | null = { t: 'encrypted', c: initial };
+    let version = 5;
+    let retireOnRead = false;
+    let requesterCurrent = true;
+    const fetchSettings = vi.fn(async () => {
+      if (retireOnRead) requesterCurrent = false;
+      return { content, version };
+    });
+    const updateSettings = vi.fn(async (request: Readonly<{ content: AccountSettingsStoredContentEnvelope | null }>): Promise<AccountSettingsV2UpdateResponse> => {
+      content = request.content;
+      version += 1;
+      return { success: true, version };
+    });
+    const writeCache = vi.fn(async () => {});
+    const writeFavorites = (value: string[]) => updateAccountSettingsV2WithRetry({
+      credentials,
+      shouldSubmit: () => requesterCurrent,
+      shouldCommit: () => false,
+      mutation: { operations: [{ op: 'set', key: 'favoriteProfiles', value }] },
+      deps: {
+        fetchSettings,
+        resolveAccountEncryptionMode: resolveE2eeAccountEncryptionMode,
+        randomBytes: () => new Uint8Array(24).fill(2),
+        updateSettings,
+        writeCache,
+      },
+    });
+
+    await expect(writeFavorites(['previous-preset', 'new-preset'])).resolves.toMatchObject({
+      status: 'applied', version: 6, settings: { favoriteProfiles: ['previous-preset', 'new-preset'] },
+    });
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 5,
+      content: { t: 'encrypted', c: expect.any(String) } }));
+    const saved = updateSettings.mock.lastCall?.[0].content;
+    expect(saved?.t === 'encrypted' && openAccountScopedBlobCiphertext({
+      kind: 'account_settings', material: credentials.encryption, ciphertext: saved.c,
+    })?.value).toMatchObject({ favoriteProfiles: ['previous-preset', 'new-preset'] });
+
+    retireOnRead = true;
+    await expect(writeFavorites(['retired-requester-preset'])).resolves.toEqual({
+      status: 'cancelled', submitted: false,
+    });
+    expect(fetchSettings).toHaveBeenCalledTimes(2);
+    expect(updateSettings).toHaveBeenCalledOnce();
+    expect(writeCache).not.toHaveBeenCalled();
+  });
+
   it('updates plain v2 content and posts plain content back', async () => {
     const calls: Array<{ expectedVersion: number; content: AccountSettingsStoredContentEnvelope | null }> = [];
 
