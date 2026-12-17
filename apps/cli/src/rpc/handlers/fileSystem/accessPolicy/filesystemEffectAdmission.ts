@@ -14,9 +14,9 @@ import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 
 /** Close after a finite effect without replacing its result or typed refusal. */
-export async function closeFilesystemEffectAfterResult(close: (() => Promise<void>) | undefined, requestId?: string): Promise<void> {
+export async function closeFilesystemEffectAfterResult(close: (() => Promise<void>) | undefined, requestId?: string | null): Promise<void> {
   try { await close?.(); }
-  catch { reportRequesterMaterialCleanupFailure(requestId); }
+  catch { reportRequesterMaterialCleanupFailure(requestId ?? undefined); }
 }
 
 /** Capability admission has already expanded and validated the effective request. */
