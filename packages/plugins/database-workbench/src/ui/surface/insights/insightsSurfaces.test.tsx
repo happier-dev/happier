@@ -6,7 +6,6 @@ import {
     DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
     DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_RESOURCE_REF_V1,
-    DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
     DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
     DATABASE_CONNECTION_RESOURCE_ID_V1,
@@ -239,9 +238,12 @@ describe('Database Insights surfaces', () => {
     });
     const control = createPluginUiActionControlTestHost(configure);
     const resources = resourceHandlers();
-    const text = JSON.stringify(DatabaseCaptureResourceSnapshotV1Schema.parse({ view: 'queries',
-      result: { ok: true, source, items: [], groups: [] } }));
-    const digest = `sha256:${computeSha256HexDigest(text)}`;
+    const content = () => {
+      if (statusUnavailable) throw new PluginError({ code: 'target_unavailable', message: 'Capture status unavailable' });
+      const text = JSON.stringify(DatabaseCaptureResourceSnapshotV1Schema.parse({ view: 'queries',
+        result: { ok: true, source, items: [], groups: [] }, worktreeSetup: { enabled } }));
+      return { digest: `sha256:${computeSha256HexDigest(text)}`, contentType: 'application/json', bytes: new TextEncoder().encode(text) };
+    };
     const isCapture = (resource: PluginUiResourceWatchReference) => typeof resource !== 'string' && 'hostRead' in resource;
     const nativeRead = daemon(statements);
     const page = await createPluginUiTestkit({
@@ -249,12 +251,11 @@ describe('Database Insights surfaces', () => {
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'insights', surfaceContext: pageContext(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: { ...resources, actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath,
-        watchResource: async ({ resource }) => isCapture(resource) ? { digest } : resources.watchResource(),
-        readResource: async ({ resource }) => isCapture(resource) ? { contentType: 'application/json', digest, bytes: new TextEncoder().encode(text) } : resources.readResource(),
+        watchResource: async ({ resource }) => isCapture(resource) ? { digest: content().digest } : resources.watchResource(),
+        readResource: async ({ resource }) => isCapture(resource) ? content() : resources.readResource(),
         async executeAction(request) {
           if (typeof request.action === 'string' || request.action.pluginId !== DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId) return nativeRead(request);
-          if (statusUnavailable) throw new PluginError({ code: 'target_unavailable', message: 'Capture status unavailable' });
-          return { ok: true, source, enabled, coverage: { lostObservations: 0 } };
+          throw new Error('Empty Queries must use the status from its Resource snapshot');
         } },
     });
     try {
@@ -352,10 +353,6 @@ describe('Database Insights surfaces', () => {
       typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'telemetry.capture';
     const capture = vi.fn(async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       const action = typeof request.action === 'string' ? request.action : request.action.localId;
-      if (action === databaseActionLocalIdV1(DATABASE_CAPTURE_STATUS_ACTION_ID_V1)) {
-        expect(request.input).toEqual({ source });
-        return { ok: true, source, enabled: true, coverage: { lostObservations: 0 } };
-      }
       expect(request.input).toMatchObject({ source, databaseTarget: target });
       switch (action) {
         case databaseActionLocalIdV1(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1): {

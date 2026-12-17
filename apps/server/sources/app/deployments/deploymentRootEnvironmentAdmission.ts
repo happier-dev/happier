@@ -402,7 +402,7 @@ export async function readCurrentDeploymentRootEnvironmentAdmissionInTx(
   const currentAccess = admitted.deploymentDatabaseAccess;
   const recordedAccess = root.deploymentDatabaseAccess;
   if (currentAccess?.policyEnvironmentId !== recordedAccess?.policyEnvironmentId || currentAccess?.agentLevel !== recordedAccess?.agentLevel
-    || !sameStrictJsonValue(currentAccess?.summary, recordedAccess?.summary)) return { ok: false, phase: 'database_access_changed', code: 'source_changed' };
+    || currentAccess?.nativeStatisticsSetup !== recordedAccess?.nativeStatisticsSetup || !sameStrictJsonValue(currentAccess?.summary, recordedAccess?.summary)) return { ok: false, phase: 'database_access_changed', code: 'source_changed' };
   if (root.deploymentTelemetryRead && !sameStrictJsonValue(admitted.deploymentTelemetryRead, root.deploymentTelemetryRead)) {
     return { ok: false, code: 'source_changed' };
   }

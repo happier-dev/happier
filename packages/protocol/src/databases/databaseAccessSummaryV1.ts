@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 export const DatabaseAccessRefusalV1Schema = lazyZodSchema(() => z.enum([
     'database_editing_off', 'database_not_an_editor', 'database_agent_access_none', 'database_agent_access_read_only',
+    'database_statistics_manage_required',
 ]));
 export type DatabaseAccessRefusalV1 = z.infer<typeof DatabaseAccessRefusalV1Schema>;
 

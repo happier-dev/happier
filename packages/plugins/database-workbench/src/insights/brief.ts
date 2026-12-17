@@ -122,7 +122,7 @@ export function buildDatabaseFindingBriefV1(
     const selectedSource = 'sourceInput' in finding;
     if (selectedSource || 'title' in finding) {
         const detail = selectedSource ? finding.finding : finding;
-        const verification = selectedSource ? undefined : finding.verification;
+        const verification = 'verification' in detail ? detail.verification : undefined;
         const before = selectedSource ? finding.baseline : undefined;
         return findingBrief([
             `Investigate the ${verification ? 'capture' : 'database'} finding “${detail.title}” and propose the smallest justified improvement.`,

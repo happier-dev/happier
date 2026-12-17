@@ -5,13 +5,11 @@ import {
   DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
   DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
   DATABASE_CAPTURE_RESOURCE_REF_V1,
-  DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
   DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
   DatabaseCaptureResourceSnapshotV1Schema,
   type DatabaseCaptureCursorV1,
   type DatabaseCaptureQueriesListResultV1,
   type DatabaseCaptureQueryGetResultV1,
-  type DatabaseCaptureStatusResultV1,
   type DatabaseCaptureSummaryV1,
   type DatabaseCaptureTraceGetResultV1,
   type DatabaseFailureV1,
@@ -81,7 +79,6 @@ type CaptureActionResult = {
   [DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: DatabaseCaptureQueriesListResultV1;
   [DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: DatabaseCaptureQueryGetResultV1;
   [DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: DatabaseCaptureTraceGetResultV1;
-  [DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: DatabaseCaptureStatusResultV1;
 };
 
 /** Mount a finite read with its demand. Changing the selected item or closing the panel ends that read. */
@@ -139,13 +136,12 @@ const configureCapture = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
   localId: databaseActionLocalIdV1(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1) } as const;
 
 /** Nothing to list: capture is off for this checkout, which the person can change here, or it has seen no query yet. */
-function NoCapturedQueries({ source }: Readonly<{ source: Selection['source'] }>) {
+function NoCapturedQueries({ source, enabled, refresh }: Readonly<{
+  source: Selection['source']; enabled: boolean | undefined; refresh: () => void;
+}>) {
   const t = usePluginTranslation();
-  const input = React.useMemo(() => ({ source }), [source]);
-  const { state, retry } = useCaptureRead(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, input);
   const [execution, setExecution] = React.useState<PluginActionExecution | null>(null);
-  if (state.kind !== 'ready') return <ContentInset><CaptureReadStatus state={state} retry={retry} /></ContentInset>;
-  if (state.value.enabled !== false) return <ContentInset><Text tone="secondary" value={t('plugins.database.capture.noQueries', 'No queries in this window')} /></ContentInset>;
+  if (enabled !== false) return <ContentInset><Text tone="secondary" value={t('plugins.database.capture.noQueries', 'No queries in this window')} /></ContentInset>;
   const { serverId, machineId, projectId } = source;
   const configure = projectNativeJsonValueForTransport({ project: { serverId, machineId, projectId }, enabled: true });
   return <ContentInset>
@@ -158,7 +154,7 @@ function NoCapturedQueries({ source }: Readonly<{ source: Selection['source'] }>
             const settled = projectPluginActionControlExecutionV1(result, t);
             if (isPluginActionConfirmationDeclined(settled)) return;
             setExecution(settled);
-            if (settled.status === 'success') retry();
+            if (settled.status === 'success') refresh();
           } }} />
       </Row>
       {execution ? <Action.Failure execution={execution} /> : null}
@@ -190,6 +186,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
   }> | null>(null);
   const resource = React.useMemo<PluginUiResourceReference>(() => ({
     hostRead: 'telemetry.capture',
+    worktreeStatus: true,
     input: {
       action: { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
         localId: databaseActionLocalIdV1(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1) },
@@ -298,7 +295,8 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
       scroll="page"
       collapsedGroups={noCollapsedGroups}
       loading={!baseline}
-      empty={baseline ? <NoCapturedQueries source={selection.source} /> : null}
+      empty={baseline ? <NoCapturedQueries source={selection.source} enabled={head.value?.worktreeSetup?.enabled}
+        refresh={refresh} /> : null}
       detail="auto"
       detailBackLabel={label}
       detailHeader={key => {

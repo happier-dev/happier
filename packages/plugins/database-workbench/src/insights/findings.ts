@@ -2,7 +2,8 @@ import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput,
     type JsonValue, type PluginInvocationContext, type TargetedContributionAdmittedEntry } from '@happier-dev/plugin-sdk';
 import type { AdmittedTargetedOperationExecutionHandle } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
+    DatabaseCaptureTraceGetResultV1Schema, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import {
     DATABASE_INSIGHT_SOURCES_POINT_REF_V1,
     type DatabaseInsightSourceOperationSchemasV1,
@@ -16,7 +17,6 @@ import {
     type DatabaseOperationResultV1,
     type DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
-import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { DatabaseActionProducers } from '../actions.js';
 import type { DatabaseOperationAdmission, ExecuteResolvedDatabaseOperation } from '../runtime.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
@@ -291,6 +291,16 @@ export function createDatabaseInsightProducers(options: Readonly<{
         },
         async buildInsightBrief(input, context) {
             if ('task' in input) return { ok: true, brief: buildDatabaseFindingBriefV1(input.task) };
+            if ('captureSelection' in input) {
+                const result = DatabaseCaptureTraceGetResultV1Schema.parse(await context.services.actions.execute({
+                    pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
+                    localId: databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1),
+                }, projectNativeJsonValueForTransport(input.captureSelection), { signal: context.signal }));
+                if (!result.ok) return result;
+                const [finding] = result.findings ?? [];
+                if (!finding) throw new PluginError({ code: 'plugin_service_unavailable' });
+                return { ok: true, brief: buildDatabaseFindingBriefV1(finding) };
+            }
             if ('indexAdvice' in input) {
                 const { target, request } = input;
                 await options.admit({ input: { operation: 'stats.read', target, request }, context, access: 'read' });

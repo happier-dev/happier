@@ -75,14 +75,18 @@ const summaryPage = z.strictObject({
 });
 const status = z.strictObject({ ...sourceInput, coverage: DatabaseCaptureCoverageV1Schema });
 
+const worktreeCaptureSetup = z.strictObject({
+    enabled: z.optional(z.boolean()),
+    /** An admitted launch is waiting for a local capture listener to bind. */
+    preparing: z.optional(z.literal(true)),
+    /** A live launch still holds a binding after its recording stopped. */
+    restartRequired: z.optional(z.literal(true)),
+});
+
 export const DatabaseCaptureStatusInputV1Schema = z.strictObject(sourceInput);
 export const DatabaseCaptureStatusResultV1Schema = z.union([DatabaseFailureV1Schema, z.extend(status, {
     ok: z.literal(true),
-    enabled: z.optional(z.boolean()),
-    /** Worktree status: an admitted launch is waiting for a local capture listener to bind. */
-    preparing: z.optional(z.literal(true)),
-    /** Worktree status: a live launch still holds a binding after its recording stopped. */
-    restartRequired: z.optional(z.literal(true)),
+    ...worktreeCaptureSetup.shape,
     /** Environment status: the newest retained observation, null until the collector stores data. */
     lastReceivedAt: z.optional(z.nullable(time)),
     /** Environment status: the latest capture write was refused for lack of storage. */
@@ -181,7 +185,8 @@ export const DatabaseCaptureResourceSnapshotV1Schema = z.discriminatedUnion('vie
     z.strictObject({ view: z.literal('metrics'), result: telemetryMetricsOverviewResult }),
     z.strictObject({ view: z.literal('costs'), result: DatabaseCaptureCostsReadResultV1Schema }),
     z.strictObject({ view: z.literal('status'), result: DatabaseCaptureStatusResultV1Schema }),
-    z.strictObject({ view: z.literal('queries'), ...captureResourcePageMetadata, result: DatabaseCaptureQueriesListResultV1Schema }),
+    z.strictObject({ view: z.literal('queries'), ...captureResourcePageMetadata,
+        worktreeSetup: z.optional(worktreeCaptureSetup), result: DatabaseCaptureQueriesListResultV1Schema }),
     z.strictObject({ view: z.literal('query'), result: DatabaseCaptureQueryGetResultV1Schema }),
     z.strictObject({ view: z.literal('traces'), ...captureResourcePageMetadata, result: DatabaseCaptureTracesListResultV1Schema }),
     z.strictObject({ view: z.literal('trace'), result: DatabaseCaptureTraceGetResultV1Schema }),

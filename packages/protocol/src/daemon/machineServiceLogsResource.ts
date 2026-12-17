@@ -43,7 +43,9 @@ export function projectDatabaseConnectionResourceReadV1(binding: z.infer<typeof 
 export const PluginUiTelemetryCaptureReadReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   hostRead: z.literal('telemetry.capture'), input: ActionInvokeInputSchema,
   windowMs: z.optional(z.number().check(z.int(), z.positive())),
+  worktreeStatus: z.optional(z.literal(true)),
 }).check(z.refine(value => {
+  if (value.worktreeStatus) return readAllRetainedWorkbenchQueriesTarget(value) !== null;
   const action = formatQualifiedPluginActionId(value.input.action);
   return value.windowMs === undefined
     ? action === DATABASE_CAPTURE_STATUS_ACTION_ID_V1 || readAllRetainedWorkbenchQueriesTarget(value) !== null

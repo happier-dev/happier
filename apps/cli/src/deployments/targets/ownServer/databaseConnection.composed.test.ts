@@ -260,12 +260,12 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                     const setupAction = parseQualifiedPluginActionId(DATABASE_STATS_ENABLE_ACTION_ID_V1)!;
                     const setup = { operation: 'stats.enable' as const, target };
                     const setupEnvelope = { ...envelope, requestId: 'native-statistics-enable', input: { action: setupAction, input: setup } };
-                    const forRole = async (role: 'use' | 'manage', editor: 'allowed' | 'not_an_editor' | 'editing_off') => {
-                        const summary = editor === 'allowed' ? { canRead: true, canWrite: true }
-                            : { canRead: true, canWrite: false, reason: editor === 'editing_off' ? 'database_editing_off' : 'database_not_an_editor' };
+                    const forRole = async (role: 'use' | 'manage') => {
+                        const summary = role === 'manage' ? { canRead: true, canWrite: true }
+                            : { canRead: true, canWrite: false, reason: 'database_statistics_manage_required' };
                         const setupRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: {
                             ...root.binding, accountId: role === 'use' ? 'machine-grantee' : accountId, admittedMachineRole: role,
-                            deploymentDatabaseAccess: { ...databaseAccess, summary }, requestId: setupEnvelope.requestId,
+                            deploymentDatabaseAccess: { ...databaseAccess, nativeStatisticsSetup: true, summary }, requestId: setupEnvelope.requestId,
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(setupEnvelope),
                             deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, setupEnvelope.input),
                         } });
@@ -281,19 +281,15 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                         try { return await opened.connection.execute(setup); }
                         finally { await opened.connection.close(); }
                     };
-                    for (const editor of ['allowed', 'not_an_editor'] as const) {
-                        const grantee = await forRole('use', editor);
-                        await expect.soft(executeSetup(grantee)).resolves.toMatchObject({
-                            ok: false, status: 'unavailable', code: 'database_statistics_manage_required',
-                        });
-                    }
+                    const grantee = await forRole('use');
+                    await expect.soft(executeSetup(grantee)).rejects.toMatchObject({ code: 'database_statistics_manage_required' });
                     const enableEffects = async () => (await pg.execute('SELECT count(*) FROM native_setup_effects')).stdout.trim();
                     await pg.execute(`CREATE TABLE native_setup_effects(tag text);
                         CREATE FUNCTION count_statistics_setup() RETURNS event_trigger LANGUAGE plpgsql AS $$
                         BEGIN INSERT INTO public.native_setup_effects VALUES (tg_tag); END $$;
                         CREATE EVENT TRIGGER count_statistics_setup ON ddl_command_end WHEN TAG IN ('CREATE EXTENSION')
                         EXECUTE FUNCTION count_statistics_setup();`);
-                    const manager = await forRole('manage', 'editing_off');
+                    const manager = await forRole('manage');
                     const expectExtension = async (count: number) => {
                         const actual = await pg.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_stat_statements'");
                         expect.soft(actual.stdout).toMatch(new RegExp(`^ +${count}$`, 'mu'));

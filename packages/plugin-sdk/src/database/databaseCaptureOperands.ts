@@ -4,7 +4,7 @@ import {
     DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { DatabaseCaptureSourceV1Schema } from './databaseCaptureSource.js';
+import { DatabaseCaptureSourceV1Schema, DatabaseCaptureWorktreeSourceV1Schema } from './databaseCaptureSource.js';
 import { DatabaseCaptureCostsReadInputV1Schema } from './databaseCaptureCosts.js';
 import { DatabaseWorktreeTargetV1Schema } from './schemas/databaseTargets.js';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
@@ -37,8 +37,15 @@ export const captureTraceReadInput = z.strictObject({
     traceId: id, page: z.strictObject({ limit: DatabaseCapturePageV1Schema.shape.limit }),
 });
 export const DatabaseCaptureTraceGetInputV1Schema = z.extend(captureTraceReadInput, {
+    /** Select one retained finding from this exact trace. */
+    findingId: z.optional(id),
     /** A person-selected finding whose exact binding is needed to author a Workflow. */
     workflowFindingId: z.optional(id),
+});
+export const DatabaseWorktreeCaptureFindingSelectionV1Schema = z.extend(z.pick(captureTraceReadInput, {
+    traceId: true, page: true,
+}), {
+    source: DatabaseCaptureWorktreeSourceV1Schema, databaseTarget: databaseCaptureWorktreeTarget, findingId: id,
 });
 export const DatabaseCaptureEndpointsListInputV1Schema = z.strictObject({
     ...databaseCaptureSourceInput,

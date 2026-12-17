@@ -81,7 +81,7 @@ describe('managed database attachment at the deployment owner', () => {
                 requestEnvelopeDigest: 'a'.repeat(43), target: machine,
                 deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, { action, input: setup }),
                 deploymentDatabaseAccess: { agentLevel: 'read', policyEnvironmentId: environmentId,
-                    policyRevision: revision, summary: { canRead: true, canWrite: false, reason: 'database_editing_off' } },
+                    policyRevision: revision, summary: { canRead: true, canWrite: true } },
             },
         });
         const scope = authorization.binding.deploymentReadAdmission;
@@ -107,11 +107,9 @@ describe('managed database attachment at the deployment owner', () => {
                 .rejects.toMatchObject({ code: 'target_mismatch' });
             expect(stored.state.reads).toBe(0);
             targetReads = 0;
-            const opened = await service.resolve(setup, 'write');
-            try {
-                await expect(opened.connection.execute(setup)).resolves.toMatchObject({ code: 'database_statistics_manage_required' });
-                expect(targetReads).toBe(1);
-            } finally { await opened.connection.close(); }
+            await expect(service.resolve(setup, 'write')).rejects.toMatchObject({ code: 'deployment_target_role_unavailable' });
+            expect(targetReads).toBe(1);
+            expect(stored.state.reads).toBe(0);
         } finally { await owners.dispose(); }
     });
 

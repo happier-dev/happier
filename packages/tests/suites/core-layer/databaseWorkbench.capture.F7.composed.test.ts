@@ -13,14 +13,14 @@ import {
   DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
   DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1,
   DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_RESOURCE_REF_V1,
-  DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+  DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
   DatabaseCaptureConfigureResultV1Schema, DatabaseCaptureQueriesListResultV1Schema,
   DatabaseCaptureEndpointsListResultV1Schema, DatabaseCaptureLogsListResultV1Schema, DatabaseCaptureQueryGetResultV1Schema,
   DatabaseCaptureStatusResultV1Schema, DatabaseCaptureTracesListResultV1Schema, DatabaseCaptureTraceGetResultV1Schema,
   databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
 import { resolvePluginStorePathLayout } from '../../../../apps/cli/src/plugins/store/pathLayout';
-import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseFindingBriefBuildResultV1Schema, DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import { sanitizeDockerEnv } from '../../scripts/extended-db-docker.plan.mjs';
 import { LocalServiceLauncherSnapshotV1Schema,
   DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -312,6 +312,28 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       const queryId = queries.items[0]!.id;
       const captureSession = await startDatabaseWorkbenchAgent(fixture, testDir);
       agent = captureSession;
+      const finding = waterfall.findings?.find(row => row.kind === 'suspected_n_plus_one');
+      if (!finding) throw new Error('F7 selected database Capture omitted its N+1 finding');
+      expect(finding.verification.readBefore).toMatchObject({ input: { source, databaseTarget, traceId } });
+      const { title: findingTitle, evidenceIdentity } = finding;
+      const readBefore = finding.verification.readBefore;
+      if (readBefore.action !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) throw new Error('Expected the selected trace operand');
+      const captureSelection = { ...readBefore.input, source, databaseTarget, findingId: evidenceIdentity };
+      const built = await captureSession.execute(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, { captureSelection });
+      if (!built.ok) throw new Error(`F7 Worktree Capture Brief Build refused (${built.errorCode})`);
+      const result = DatabaseFindingBriefBuildResultV1Schema.parse(built.result);
+      if (!result.ok) throw new Error(`F7 Worktree Capture finding unavailable (${result.code})`);
+      const brief = result.brief;
+      expect(brief).toEqual(buildDatabaseFindingBriefV1(finding));
+      const expired = await captureSession.execute(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, {
+        captureSelection: { ...captureSelection, findingId: 'expired-finding' },
+      });
+      expect(expired).toMatchObject({ ok: true, result: {
+        ok: false, code: 'capture_read_expired', reason: 'finding_expired',
+      } });
+      expect(await captureSession.execute(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, {
+        captureSelection: { ...captureSelection, traceId: randomUUID() },
+      })).toMatchObject({ ok: true, result: { ok: false, code: 'capture_read_expired', reason: 'trace_expired' } });
       {
         const page = { limit: 20 };
         const selected = { source, databaseTarget };
@@ -331,6 +353,8 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
         for (const { action, input } of reads) {
           expect(await agent.execute(action, input), action).toMatchObject({ ok: false, errorCode: 'database_agent_access_none' });
         }
+        expect(await agent.execute(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, { captureSelection }))
+          .toMatchObject({ ok: false, errorCode: 'database_agent_access_none' });
         expect(await agent.execute(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, { source, page }))
           .toMatchObject({ ok: true, result: { ok: true, source, items: expect.arrayContaining([
             expect.objectContaining({ traceId, endpointRoute: '/orders', serviceName: telemetryServiceName }),
@@ -371,11 +395,6 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       expect(appWaterfall).toMatchObject({ ok: true, traceId,
         logCorrelations: expect.arrayContaining([expect.objectContaining({ logId: ordersLog?.id, traceId })]),
       });
-      const finding = waterfall.findings?.find(row => row.kind === 'suspected_n_plus_one');
-      if (!finding) throw new Error('F7 selected database Capture omitted its N+1 finding');
-      expect(finding.verification.readBefore).toMatchObject({ input: { source, databaseTarget, traceId } });
-      const { title: findingTitle, evidenceIdentity } = finding;
-      const brief = buildDatabaseFindingBriefV1(finding);
       const hold = 'DAEMON_RUNTIME_CONTINUITY_HOLD_F7';
       const launch = await fixture.createSessionFromArgv(fixture.machine, [
         '--machine-id', fixture.machine.target.machineId, '--agent', 'claude',

@@ -6,7 +6,7 @@ import { readExternalActionBindingAuthority, type ExternalActionBindingAuthority
 import { DatabaseAgentLevelV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
 import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
-import { readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isNativeDeploymentDatabaseStatisticsSetupV1, readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { DeploymentRestartNativeAdmissionV1, DeploymentRestoreNativeAdmissionV1, DeploymentBackupNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import type { ProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
@@ -238,9 +238,14 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 ]);
                 const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
                 if (!policy || !agentLevel.success) return null;
-                const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id, policyRevision: policy.revision,
-                    summary: summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
-                        person: { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } }) };
+                const nativeStatisticsSetup = isNativeDeploymentDatabaseStatisticsSetupV1(admission);
+                const summary = nativeStatisticsSetup && binding.admittedMachineRole !== 'manage'
+                    ? { canRead: true, canWrite: false, reason: 'database_statistics_manage_required' as const }
+                    : summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
+                        person: nativeStatisticsSetup ? { mayWrite: true, editingOff: false }
+                            : { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } });
+                const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id,
+                    policyRevision: policy.revision, summary, ...(nativeStatisticsSetup ? { nativeStatisticsSetup: true as const } : {}) };
                 if (selected?.ok && !loaded.linkGrantOnly) {
                     const mayReadLink = selected.receiptTargetLinkId === target.targetLinkId
                         ? mayReadRequestedLink

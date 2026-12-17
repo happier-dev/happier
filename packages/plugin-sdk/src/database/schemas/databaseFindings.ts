@@ -18,7 +18,7 @@ import { DatabaseStatsCoverageV1Schema, DatabaseStatsGroupV1Schema, DatabaseStat
     DatabaseStatsReasonV1Schema, DatabaseIndexAdviceObservationV1Schema } from './databaseStats.js';
 import { DatabaseStatsReadV1Schema, DatabaseStatsOperationInputV1Schema, DatabaseIndexAdviceReadV1Schema } from './databaseOperands.js';
 import { DatabaseCaptureEnvironmentSourceV1Schema } from '../databaseCaptureSource.js';
-import { DatabaseCaptureFindingVerificationV1Schema } from '../databaseCaptureOperands.js';
+import { DatabaseCaptureFindingVerificationV1Schema, DatabaseWorktreeCaptureFindingSelectionV1Schema } from '../databaseCaptureOperands.js';
 
 export const DATABASE_INSIGHT_SOURCES_POINT_ID_V1 = 'insight-sources';
 export const DATABASE_INSIGHT_SOURCE_PROTOCOL_ID_V1 = 'happier.database/insight-source';
@@ -173,7 +173,9 @@ const sourceBriefBaseline = z.strictObject({
     summary: z.pick(DatabaseFindingSummaryV1Schema, { records: true, calls: true, totalTimeMs: true }),
 });
 export const DatabaseInsightBriefBuildInputV1Schema = z.union([
-    DatabaseFindingBriefBuildInputV1Schema, DatabaseTaskBriefBuildInputV1Schema, z.extend(selectedSourceDetailInput, {
+    DatabaseFindingBriefBuildInputV1Schema, DatabaseTaskBriefBuildInputV1Schema,
+    z.strictObject({ captureSelection: DatabaseWorktreeCaptureFindingSelectionV1Schema }),
+    z.extend(selectedSourceDetailInput, {
         baseline: z.optional(sourceBriefBaseline),
     }),
     z.strictObject({

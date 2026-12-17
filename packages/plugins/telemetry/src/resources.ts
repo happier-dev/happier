@@ -8,6 +8,7 @@ import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFiel
 import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground, type createCaptureBackgroundOwner } from './background.js';
 import { captureSourcePartition } from './partition.js';
+import { readWorktreeCaptureSetup } from './configuration.js';
 import { requireProductEvents } from './analytics/actions.js';
 import { createCaptureSelectedSourceReaders, type AdmittedCaptureSource } from './actions.js';
 import { telemetryPartition } from './telemetry/assignments.js';
@@ -208,6 +209,7 @@ function unavailable(): never { throw new PluginError({ code: 'plugin_resource_p
 /** The Resource host owns bytes, refresh and disposal. No database service or second source admission is needed. */
 export function createCaptureResourceRuntime(options: Readonly<{
     subscribe: ReturnType<typeof createCaptureBackgroundOwner>['subscribe'];
+    worktreeSetup?: true;
     acquireSelection?(input: Pick<database.DatabaseCaptureQueriesListInputV1, 'source' | 'databaseTarget'>,
         context: ResourceContext, actionId: database.DatabaseActionIdV1,
         readAction: (action: PluginContributionRef, input: JsonValue) => Promise<unknown>):
@@ -246,6 +248,7 @@ export function createCaptureResourceRuntime(options: Readonly<{
                 let invalidate: (() => void) | undefined;
                 let stop: (() => void) | undefined;
                 let disposed = false;
+                let hasQueries = false;
                 // Authority and the database lease are captured once for this demand. The subscription is
                 // installed after admission and before the first snapshot so a concurrent commit is visible.
                 const source = selected.view === 'metrics'
@@ -280,9 +283,25 @@ export function createCaptureResourceRuntime(options: Readonly<{
                             return JSON.stringify({ view: follow.input.view, result: await readers.captureStatus(follow.input.input) });
                         }
                         if (follow.kind === 'all-retained-queries') {
-                            const result = await readers.listCapturedQueries(follow.input.input, invocation.signal);
-                            return JSON.stringify({ view: follow.input.view, result,
-                                coverage: await admission.runtime.ingest.readCoverage(admission.partition) });
+                            const source = follow.input.input.source;
+                            const readSetup = options.worktreeSetup && source.kind === 'worktree'
+                                ? () => readWorktreeCaptureSetup(context.accountStorage, source, admission.partition,
+                                    localCaptureBackground.readWorktreeLaunchStatus)
+                                : undefined;
+                            // Empty reads overlap preference, coverage and rows on the admitted selection.
+                            // A preference failure only matters when the empty state needs the preference.
+                            const pendingSetup = !hasQueries && readSetup
+                                ? readSetup().then(value => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error }))
+                                : undefined;
+                            const [result, coverage] = await Promise.all([
+                                readers.listCapturedQueries(follow.input.input, invocation.signal),
+                                admission.runtime.ingest.readCoverage(admission.partition),
+                            ]);
+                            hasQueries = result.ok && (result.groups?.length ?? result.items.length) > 0;
+                            if (!result.ok || hasQueries || !readSetup) return JSON.stringify({ view: follow.input.view, result, coverage });
+                            const setup = await (pendingSetup ?? readSetup().then(value => ({ ok: true as const, value })));
+                            if (!setup.ok) throw setup.error;
+                            return JSON.stringify({ view: follow.input.view, result, coverage, worktreeSetup: setup.value });
                         }
                         if (follow.kind === 'finite') return JSON.stringify(await readFiniteCapture(follow.input, readers, invocation.signal));
                         const page = await readRollingCapturePage(follow.input, readers, admission, follow.windowMs, invocation.signal);

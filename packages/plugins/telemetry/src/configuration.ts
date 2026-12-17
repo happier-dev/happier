@@ -1,4 +1,5 @@
 import { requireAccountStorage, type AccountKvService, type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import type { createCaptureBackgroundOwner } from './background.js';
 
 export type CaptureProjectScope = Readonly<{ serverId: string; machineId: string; projectId: string }>;
 function key(scope: CaptureProjectScope): string { return `capture:${JSON.stringify([scope.serverId, scope.machineId, scope.projectId])}`; }
@@ -7,6 +8,16 @@ export async function readCapturePreference(readAccountKv: AccountKvService['get
  const entry = await readAccountKv(key(scope));
  return entry !== null && !('deleted' in entry) && entry.value === true;
 }
+export async function readWorktreeCaptureSetup(
+ storage: PluginAccountStorageScope | undefined,
+ project: CaptureProjectScope,
+ partition: string,
+ readLaunchStatus: ReturnType<typeof createCaptureBackgroundOwner>['readWorktreeLaunchStatus'],
+) {
+ const enabled = storage ? await readCapturePreference(storage.kv.get, project) : undefined;
+ return { ...(enabled === undefined ? {} : { enabled }), ...readLaunchStatus(partition) };
+}
+
 export async function configureCapturePreference(storage: PluginAccountStorageScope | undefined, scope: CaptureProjectScope, enabled: boolean): Promise<void> {
  const account = requireAccountStorage({ services: { storage: { account: storage } } }, { code: 'plugin_service_unavailable', message: 'Capture preferences require Account storage' });
  await account.kv.transaction(async tx => {

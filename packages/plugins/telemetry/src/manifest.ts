@@ -1,7 +1,7 @@
 import { createLocalCaptureContribution, LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES, LOCAL_CAPTURE_ENVIRONMENT_NAMES } from './contribution.js';
 import { definePlugin, isDelegatedActionRequesterV1, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
  isTelemetryCollectorDestructiveActionV1, DATABASE_CAPTURE_RESOURCE_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, DATABASE_ACCESS_READ_ACTION_ID_V1, DatabaseAccessReadResultV1Schema } from '@happier-dev/database-protocol';
@@ -99,6 +99,23 @@ const translations = translationLocales.map(locale => ({ locale, resourceId: `i1
 const EXCEPTION_DETAIL_RENDERER_ID = 'exception-detail';
 const EXCEPTION_DETAIL_FALLBACK_RENDERER_ID = 'exception-detail-fallback';
 
+const captureView = {
+ source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
+} as const;
+
+const captureSelection: Parameters<typeof createCaptureResourceRuntime>[0] = {
+   subscribe: localCaptureBackground.subscribe,
+   async acquireSelection(input, context, actionId, readAction) {
+    const scope = await admitCaptureSource(input, context, context.deploymentDatabases, actionId,
+     value => readAction(workbenchAccessAction, value));
+    const database = context.daemonStorage?.database;
+    if (!database) throw new PluginError({ code: 'plugin_service_unavailable' });
+    const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal, services: { storage: { daemon: { ...context.daemonStorage, database } } } });
+    return { ...scope, ...lease, analytics: localCaptureBackground.analyticsStore({ signal: context.signal,
+     services: { storage: { daemon: { database } } } }) };
+   },
+};
+
 export const DATABASE_CAPTURE_PLUGIN = definePlugin({
  ...TELEMETRY_ACCOUNT_DEFINITION,
  description: 'Machine-local database observations and application telemetry.',
@@ -114,21 +131,12 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
   ...Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
    kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json',
   }])),
-  'brand-icon': { kind: 'asset', path: 'src/brand.png', contentType: 'image/png' }, [DATABASE_CAPTURE_RESOURCE_ID_V1]: {
-  source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
-  runtime: createCaptureResourceRuntime({
-   subscribe: localCaptureBackground.subscribe,
-   async acquireSelection(input, context, actionId, readAction) {
-    const scope = await admitCaptureSource(input, context, context.deploymentDatabases, actionId,
-     value => readAction(workbenchAccessAction, value));
-    const database = context.daemonStorage?.database;
-    if (!database) throw new PluginError({ code: 'plugin_service_unavailable' });
-    const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal, services: { storage: { daemon: { ...context.daemonStorage, database } } } });
-    return { ...scope, ...lease, analytics: localCaptureBackground.analyticsStore({ signal: context.signal,
-     services: { storage: { daemon: { database } } } }) };
-   },
-  }),
- } },
+  'brand-icon': { kind: 'asset', path: 'src/brand.png', contentType: 'image/png' },
+  [DATABASE_CAPTURE_RESOURCE_ID_V1]: { ...captureView, runtime: createCaptureResourceRuntime(captureSelection) },
+  // Only the Worktree demand needs the requester's capture preference.
+  [DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1]: { ...captureView, hostAccess: ['account-storage'],
+   runtime: createCaptureResourceRuntime({ ...captureSelection, worktreeSetup: true }) },
+ },
  actions: { ...createCaptureActions(capture), ...createAnalyticsActions(admitActionCaptureSource), ...telemetryHealthActions, ...telemetryRegressionActions, ...telemetryExceptionManifestParts.actions, ...productionFindingEventParts.actions,
   [DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1.localId]: createDatabaseFindingCheckpointAction(localCaptureBackground.acquireRuntime),
  },

@@ -27,6 +27,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ArtifactAccessActionIdV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { prepareOwedArtifactRecipientKeysV1, runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
@@ -37,7 +38,7 @@ import {
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import {
-    DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -2111,6 +2112,63 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
             return { environmentId: environment.id, sourceId, link, linkContent, receipt };
         }
+
+        it('admits native statistics setup with editing off and refuses a read-only agent and a Link-only guest at Home', async () => {
+            const owner = await e2eeAccount();
+            const team = await db.team.create({ data: { name: 'Statistics setup' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+            const machine = await createMachine(owner.id, `inst-stats-${crypto.randomUUID()}`, team.id);
+            const sourceId = crypto.randomUUID();
+            await db.projectSource.create({ data: { id: sourceId, name: 'stats-project', owner: { kind: 'team', teamId: team.id },
+                attachments: [], audience: [], revision: 1, createdByAccountId: owner.id } });
+            const deployed = await seedDeployedEnvironment({ owner, teamId: team.id, sourceId, machine, label: 'native-stats' });
+            await db.deploymentEnvironment.update({ where: { id: deployed.environmentId }, data: { dataEditorMode: 'off' } });
+            const read = dbRead(deployed, deployed.receipt.id, deployed.link.id);
+            const input = { action: parseQualifiedPluginActionId(DATABASE_STATS_ENABLE_ACTION_ID_V1)!,
+                input: { operation: 'stats.enable', target: read.input.target } };
+            const target = { kind: 'machine' as const, machineId: machine.id };
+            async function mint(actor: Account, callerAuthority: 'present_user' | 'account_automation') {
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+                const carrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                    actorAccountId: actor.id, machineId: machine.id, actionId: 'action.invoke', envelope,
+                    authentication: { authenticationAuthority: callerAuthority },
+                }));
+                if (carrier.kind !== 'admitted') throw new Error(`Statistics test carrier refused (${carrier.code})`);
+                return auth.mintExternalActionExecutionAuthorization({
+                    accountId: actor.id, serverIdentityId: serverId,
+                    authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
+                    actionId: 'action.invoke', machineId: machine.id, admittedMachineRole: carrier.role, target, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', input),
+                } as Parameters<typeof auth.mintExternalActionExecutionAuthorization>[0], { callerAuthority });
+            }
+            const resolveApproval = createDeploymentApprovalScopeResolverV1(async () => {
+                throw new Error('Review must consume the Home decision without reading the Environment again');
+            });
+            const review = (authorization: Awaited<ReturnType<typeof mint>>, authority: 'present_user' | 'account_automation') =>
+                resolveApproval({ actionId: DATABASE_STATS_ENABLE_ACTION_ID_V1, input: input.input, phase: 'prepare',
+                    context: { surface: authority === 'present_user' ? 'cli' : 'agent', authority,
+                        externalActionExecutionAuthorization: authorization } });
+            expect(await attempt(owner, machine.id, 'action.invoke', read)).toEqual({ admitted: true, canWrite: false });
+            const manager = await mint(owner, 'present_user');
+            expect(manager.binding).toMatchObject({ admittedMachineRole: 'manage',
+                deploymentDatabaseAccess: { nativeStatisticsSetup: true, summary: { canRead: true, canWrite: true } } });
+            await expect(review(manager, 'present_user')).resolves.toMatchObject({ scope: { kind: 'environment',
+                environmentId: deployed.environmentId }, targetApproval: { databaseAgentLevel: 'read' } });
+
+            const agent = await mint(owner, 'account_automation');
+            expect(agent.binding.deploymentDatabaseAccess).toMatchObject({ nativeStatisticsSetup: true,
+                summary: { canRead: true, canWrite: false, reason: 'database_agent_access_read_only' } });
+            await expect(review(agent, 'account_automation')).resolves.toMatchObject({ ok: false, errorCode: 'database_agent_access_read_only' });
+
+            const guest = await e2eeAccount();
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: deployed.linkContent.id,
+                accountId: guest.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            const linkGuest = await mint(guest, 'present_user');
+            expect(linkGuest.binding).toMatchObject({ admittedMachineRole: 'use', deploymentDatabaseAccess: { nativeStatisticsSetup: true,
+                summary: { canRead: true, canWrite: false, reason: 'database_statistics_manage_required' } } });
+            await expect(review(linkGuest, 'present_user')).resolves.toMatchObject({ ok: false, errorCode: 'database_statistics_manage_required' });
+        });
 
         it('confines a Link grant to its Link, read-only, its lineage, and the current grant; another person never reaches it', async () => {
             const owner = await e2eeAccount();

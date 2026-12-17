@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseFindingBriefBuildResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseInsightSourceContributionProtocolV1 as sourceProtocol, DatabaseInsightSourceOperationSchemasV1 as sourceSchemas } from '@happier-dev/database-protocol/v1';
 import { PLUGIN_MANIFEST, plugin } from './manifest.js';
 import { DatabaseFindingSummaryV1Schema } from '../../../plugin-sdk/src/database/schemas/databaseFindings.js';
@@ -24,20 +24,29 @@ it('publishes the point external authors target for listing and reading findings
     }));
 });
 
-it('admits selected source reads and briefs before invoking the provider and preserves typed refusal', async () => {
+it.each([false, true])('admits selected source reads and preserves verification and typed refusal (Capture: %s)', async capture => {
     const { pluginId, pointId, protocol } = DATABASE_INSIGHT_SOURCES_POINT_REF_V1;
     const source = { pluginId: 'acme.insight-source', localId: 'observations' };
     const workspace = { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/repo' };
     const target = { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
         workspace, source: { kind: 'service', serviceId: 'web', variable: 'DATABASE_URL' } } as const;
     const recordKey = 'finding-1';
+    const captureSource = { kind: 'worktree', serverId: workspace.serverId, machineId: workspace.machineId,
+        projectId: target.projectKey, workspaceId: workspace.workspaceId } as const;
+    const verification = {
+        observationKey: 'observation-2',
+        readBefore: { action: DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+            input: { source: captureSource, traceId: 'trace-before', page: { limit: 10 } } },
+        findAfter: { action: DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
+            input: { source: captureSource, since: 50, page: { limit: 10 } } },
+    };
     const finding = {
         v: 1, sourceRef: source, sourceScope: { serverId: workspace.serverId, machineId: workspace.machineId },
         evidenceIdentity: 'observation-1', kind: 'suspected_n_plus_one', title: 'Repeated reports queries',
         observedWindow: { fromMs: 10, toMs: 20 }, coverage: { status: 'complete' }, summary: { records: 1, calls: '17', totalTimeMs: 230 },
         exercise: 'Open the project reports page once.',
     } as const;
-    const currentFinding = { ...finding, evidenceIdentity: 'observation-2',
+    const currentFinding = { ...finding, ...(capture ? { verification } : {}), evidenceIdentity: 'observation-2',
         observedWindow: { fromMs: 30, toMs: 50 },
         coverage: { status: 'partial' as const, reasons: ['partial_observation' as const] },
         summary: { records: 1, calls: '29', totalTimeMs: 420 },
@@ -144,7 +153,8 @@ it('admits selected source reads and briefs before invoking the provider and pre
         expect(reply.brief.text).toContain('17 calls');
         expect(reply.brief.text).not.toContain('29 calls');
         expect(JSON.parse(reply.brief.evidence.items[0].text)).toEqual({
-            baseline, currentDetail: currentFinding, verification: { action: DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, input },
+            baseline, currentDetail: currentFinding,
+            verification: capture ? verification : { action: DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, input },
         });
         const otherAgent = { ...agent, requesterAccount: { accountId: 'other-account' } };
         const authorizedLookups = contributorLookups;

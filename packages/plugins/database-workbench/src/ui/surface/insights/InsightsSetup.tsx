@@ -122,7 +122,8 @@ function EnableStatistics({ target }: Readonly<{ target: DatabaseTargetV1 }>) {
             } else {
               setNotice({ text: describeReason(t, 'preload_restart_required', target.kind) });
             }
-          } else if ((!execution.ok && execution.failureCause?.errorCode === 'machine_manage_required')
+          } else if ((!execution.ok && (execution.errorCode === 'database_statistics_manage_required'
+            || execution.failureCause?.errorCode === 'machine_manage_required'))
             || (settled.status === 'success' && !settled.result.ok && settled.result.code === 'database_statistics_manage_required')) {
             setNotice({ text: t('plugins.database.insights.setup.manageRequired',
               'Ask a manager of this Environment’s database Machine to enable statistics.') });

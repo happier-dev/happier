@@ -173,7 +173,10 @@ times it ran within a request when Capture can associate it with one. Open a
 see its executions, then open an execution to inspect masked parameters and
 errors when available. Choose **Inspect request** to see evidence from that
 execution's request. Choose **Send brief** on a finding to review its evidence
-in the composer for an existing Session. Queries shows a worktree-wide gap
+in the composer for an existing Session. On matching 0.3 development builds,
+the **Prepare database brief** Action can also take a retained Worktree trace
+and the exact finding selected from that trace. The brief includes how to read
+the original evidence and find a later observation to compare. Queries shows a worktree-wide gap
 count when Capture misses observations. PostgreSQL
 keeps serving queries while Capture saves a batch. New observations fill a
 bounded follow-up buffer.

@@ -17,7 +17,7 @@ import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
-import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
+import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
   isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
@@ -148,6 +148,12 @@ export function readDeploymentReadAdmissionHomeIdV1(admission: DeploymentReadAdm
   if ('telemetryCollector' in admission) return admission.telemetryCollector.serverId;
   const serverId = readRecord(input).serverId;
   return typeof serverId === 'string' ? serverId : null;
+}
+
+/** Native statistics setup has its own Home admission, independent of ordinary SQL editing. */
+export function isNativeDeploymentDatabaseStatisticsSetupV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
+  return !!admission && 'databaseTarget' in admission && admission.databaseTarget.kind === 'deployment_service'
+    && admission.access === 'write' && formatQualifiedPluginActionId(admission.action) === DATABASE_STATS_ENABLE_ACTION_ID_V1;
 }
 
 /** Setup authority is separate from the Action approval class and ordinary SQL edit authority. */

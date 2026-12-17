@@ -339,6 +339,7 @@ export {
     DATABASE_ACTION_IDS_V1,
     DATABASE_CAPTURE_RESOURCE_ID_V1,
     DATABASE_CAPTURE_RESOURCE_REF_V1,
+    DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1,
     DATABASE_CONNECTION_RESOURCE_ID_V1,
 } from './identities.js';
 export type { DatabaseActionIdV1 } from './identities.js';

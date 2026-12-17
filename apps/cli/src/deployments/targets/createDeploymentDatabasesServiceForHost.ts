@@ -15,13 +15,14 @@ import {
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
 import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { enableOwnServerPostgresqlStatisticsForHost } from './ownServer/dataRoleBootstrap';
 import { withOwnServerDataQueryNativeForHost } from './ownServer/dataQueryNative';
 import { openOwnServerDatabaseConnectionForHost } from './ownServer/databaseConnection';
 import { acquireOwnServerMountedDataServiceForHost, readOwnServerDataServiceDeploymentForHost, resolveOwnServerDataQueryDefinitionForHost } from './ownServer/dataQueryScope';
+import { isNativeDeploymentDatabaseStatisticsSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -249,6 +250,10 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         const target = request.target;
         const signedAccess = readSignedAccess(target, operation);
         if (target.kind === 'deployment_service') {
+            if (request.operation === 'stats.enable'
+                && (!isNativeDeploymentDatabaseStatisticsSetupV1(read) || signedAccess?.nativeStatisticsSetup !== true)) {
+                return refuse('deployment_target_role_unavailable');
+            }
             const admission = await readEnvironment({ kind: 'environment', environment: target.environment }, undefined, { nativeMember: true });
             return { target, admission, signedAccess, summary: signedAccess?.summary ?? access(admission, operation) };
         }
@@ -547,26 +552,17 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         async resolve(request, operation) {
             if (request.operation === 'stats.enable' && request.target.kind === 'deployment_service') {
                 if (operation !== 'write' || !DatabaseStatsEnableInputV1Schema.safeParse(request).success) return refuse('target_mismatch');
-                const { target, admission, summary, signedAccess } = await admitTarget(request, 'read');
+                const { target, admission, summary } = await admitTarget(request, 'write');
                 if (target.kind !== 'deployment_service') return refuse('target_mismatch');
                 const { host, context, detail, placement } = admission;
-                const authorization = context.externalActionExecutionAuthorization?.binding;
-                const scope = authorization?.deploymentReadAdmission;
-                if (!authorization || !signedAccess || authorization.machineId !== host.machineId || authorization.installationId !== placement.installationId
-                    || !scope || !('databaseTarget' in scope) || scope.access !== 'write'
-                    || formatQualifiedPluginActionId(scope.action) !== DATABASE_STATS_ENABLE_ACTION_ID_V1) return refuse('target_mismatch');
+                if (!binding || binding.machineId !== host.machineId || binding.installationId !== placement.installationId) {
+                    return refuse('target_mismatch');
+                }
                 const engine = 'postgresql';
                 const connection = {
                     engine,
                     async execute(operand: DatabaseOperationInputV1, signal = input.seed.signal): Promise<DatabaseOperationResultV1> {
                         if (!sameStrictJsonValue(operand, request)) return setupUnavailable('database_statistics_setup_operand_mismatch', 'Use the reviewed statistics setup for this database.');
-                        if (authorization.admittedMachineRole !== 'manage') return setupUnavailable('database_statistics_manage_required',
-                            'Ask a manager of this Environment’s database Machine to enable statistics.');
-                        const requester = resolveDatabaseRequesterKindV1({ agentCaller: isAgentCaller(context), authority: context.authority });
-                        if (!requester) return refuse('deployment_target_role_unavailable');
-                        const decision = decideDatabaseAccessV1({ requester, operation: 'write', agentAccess: signedAccess.agentLevel,
-                            person: { mayWrite: true, editingOff: false } });
-                        if (!decision.ok) return refuse(decision.refusal);
                         input.seed.signal.throwIfAborted();
                         signal.throwIfAborted();
                         const mounted = await acquireOwnServerMountedDataServiceForHost({ ...host, ensureServiceObservations: input.ensureEnvironmentServices,

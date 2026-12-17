@@ -260,6 +260,30 @@ new operand under the unpublished 0.3 direct cut. The wire epoch is V1 and
 there is no persisted advice format. The inspected `../0.2` basis
 `6367a7eeadf` has no database brief operand.
 
+## Worktree Capture briefs and Queries (unreleased 0.3)
+
+The Brief Build Action accepts a Worktree Capture selection with the exact source,
+database target, trace, page and finding identity. The Telemetry Trace Get
+Action admits the selected database and resolves the retained finding.
+It returns typed expiry for a missing trace or finding. Build uses the returned
+verification operands. Existing brief operands and unfiltered trace reads
+remain valid.
+
+The Worktree Queries view opts into setup status on its existing live resource.
+The daemon obtains the requester's Capture preference from Account storage and
+reuses coverage from the retained Queries snapshot. Earlier strict development
+daemons refuse the opt-in. The Environment collector path keeps its existing
+resource. These additions require matching 0.3 development builds for the new
+paths. Captured observations keep their existing storage format.
+
+## Own-server PostgreSQL statistics admission (unreleased 0.3)
+
+Home qualifies its signed database access as native statistics setup. This
+decision uses the requester's Machine Manage role and applicable agent access.
+The receiver requires the qualification before native setup and refuses older
+ordinary database grants. Editing policy continues to govern ordinary SQL
+writes. Existing database records keep their format.
+
 ## Capture endpoint requests (unreleased 0.3)
 
 The empty first Endpoints page can report `hasCapturedRequests: true` when its

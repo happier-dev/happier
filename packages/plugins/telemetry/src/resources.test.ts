@@ -5,7 +5,7 @@ import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { createCanonicalJsonSigningInput, definePlugin, PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
-import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1, type DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginServiceListFieldResourceResultV1Schema } from '@happier-dev/plugin-sdk/ui';
 import { readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
@@ -584,10 +584,18 @@ describe('capture demanded Resource through real public Actions', () => {
             return { ok: true, result: { setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: false } } };
         };
         const admit = vi.fn(readAction);
+        let captureEnabled = false;
+        let preferenceFailure: PluginError | undefined;
+        // Requester Account KV is the host boundary for this preference.
+        const preference = vi.fn(async () => {
+            if (preferenceFailure) throw preferenceFailure;
+            return captureEnabled ? { value: true, version: 1 } : null;
+        });
+        const accountStorage = { kv: { get: preference } } as NonNullable<PluginDynamicResourceInvocationOptionsV1['accountStorage']>;
         const options = createTestResourceInvocationContext({
             signal: lifetime.signal, requesterAccount: { accountId: 'requester' },
             chosenMachine: { machineId: source.machineId, installationId: 'installation' },
-            daemonStorage: storage.daemon, readAction: admit,
+            daemonStorage: storage.daemon, readAction: admit, accountStorage,
             context: { kind: 'surface', mountInstanceKey: 'worktree-database', launchInput: {
                 view: 'queries', ...(windowMs === undefined ? {} : { windowMs }), input: { source, databaseTarget: target, page: { limit: 1 }, ...(grouped && { queryView: { kind: 'groups' } }) },
             } },
@@ -599,19 +607,38 @@ describe('capture demanded Resource through real public Actions', () => {
         try {
             const retained = { ...row('retained'), at: Date.now() - 120_000 };
             const selected = { ...row('selected'), at: Date.now() - 100, traceId, parentSpanId: 'query-parent' };
-            await lease.runtime.store.write([selected, retained, other('other')]);
-            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            const resource = host.registration('resources', grouped
+                ? DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1 : database.DATABASE_CAPTURE_RESOURCE_ID_V1);
             if (!resource?.createProducer) throw new Error('Capture Resource is missing');
             const producer = await resource.createProducer(options);
             const notify = vi.fn();
             const watch = await producer.observe(notify, options);
             try {
                 const read = async () => database.DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(String(await producer.read(options))));
+                if (grouped) {
+                    const coverage = vi.spyOn(lease.runtime.ingest, 'readCoverage');
+                    expect(await read()).toMatchObject({ view: 'queries', result: { ok: true, groups: [] },
+                        coverage: { lostObservations: 0 }, worktreeSetup: { enabled: false } });
+                    expect(coverage).toHaveBeenCalledOnce();
+                    expect(admit).toHaveBeenCalledOnce();
+                    expect(preference).toHaveBeenCalledOnce();
+                    captureEnabled = true;
+                    expect(await read()).toMatchObject({ worktreeSetup: { enabled: true } });
+                    preferenceFailure = new PluginError({ code: 'plugin_account_storage_unavailable' });
+                    await expect(read()).rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+                    coverage.mockRestore();
+                }
+                await lease.runtime.store.write([selected, retained, other('other')]);
+                notify.mockClear();
                 const baseline = await read();
                 if (grouped) {
                     expect(baseline).toMatchObject({ view: 'queries', result: { groups: [{
                         shape: 'select ?', calls: 2, executionsPerRequest: null,
                     }] } });
+                    expect(baseline).not.toHaveProperty('worktreeSetup');
+                    const preferenceCalls = preference.mock.calls.length;
+                    expect(await read()).toMatchObject({ result: { ok: true, groups: [{ calls: 2 }] } });
+                    expect(preference).toHaveBeenCalledTimes(preferenceCalls);
                     await lease.runtime.store.write([other('unrelated-member-arrival')]);
                     console.info('unrelated member invalidations', notify.mock.calls.length);
                     expect.soft(notify).not.toHaveBeenCalled();

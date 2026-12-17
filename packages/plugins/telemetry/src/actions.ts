@@ -6,7 +6,7 @@ import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
-import { configureCapturePreference, readCapturePreference, type CaptureProjectScope } from './configuration.js';
+import { configureCapturePreference, readWorktreeCaptureSetup, type CaptureProjectScope } from './configuration.js';
 import { createCaptureReader } from './read.js';
 import type { CaptureRuntime } from './runtime.js';
 import type { CaptureListInput } from './store/capture.js';
@@ -259,7 +259,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         },
         async getCapturedTrace(input: database.DatabaseCaptureTraceGetInputV1): Promise<database.DatabaseCaptureTraceGetResultV1> {
             const { source, runtime, partition, readFindingWorkflowSubject } = selected;
-            const { workflowFindingId } = input;
+            const { findingId, workflowFindingId } = input;
             if (workflowFindingId !== undefined && (source.kind !== 'environment' || !readFindingWorkflowSubject)) {
                 return { ok: false, status: 'unavailable', code: 'capture_source_unavailable', reason: 'database_binding_unavailable' };
             }
@@ -286,6 +286,10 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                     findingIdentities?.set(repetition, finding.evidenceIdentity);
                     if (finding.kind === 'suspected_n_plus_one' && finding.evidenceIdentity === workflowFindingId) workflowEvidence = repetition;
                 })];
+            const selectedFinding = findingId === undefined ? undefined : findings?.find(finding => finding.evidenceIdentity === findingId);
+            if (findingId !== undefined && !selectedFinding) {
+                return { ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'finding_expired' };
+            }
             let workflowSubject;
             if (workflowFindingId !== undefined) {
                 if (!workflowEvidence) {
@@ -305,7 +309,8 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                         ...(findingEvidenceIdentity === undefined ? {} : { findingEvidenceIdentity }) };
                 }),
                 slowChildSpans: trace.slowChildSpans, logCorrelations: trace.logCorrelations,
-                ...(findings && { findings }), ...(workflowSubject && { workflowSubject }) };
+                ...(findings && { findings: selectedFinding ? [selectedFinding] : findings }),
+                ...(workflowSubject && { workflowSubject }) };
         },
         async listCapturedLogs(input: database.DatabaseCaptureLogsListInputV1) {
             return readSummaryPage({ ...input.page, since: input.since, until: input.until,
@@ -367,10 +372,8 @@ export function createCapturePublicActionProducers(options: Readonly<{
             return withSource(input, context, database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1, async (readers, partition) => {
                 const status = await readers.captureStatus(input);
                 if (status.source.kind !== 'worktree') return status;
-                const storage = context.services.storage.account;
-                const enabled = storage ? await readCapturePreference(storage.kv.get, status.source) : undefined;
-                return { ...status, ...(enabled === undefined ? {} : { enabled }),
-                    ...options.readWorktreeLaunchStatus(partition) };
+                return { ...status, ...await readWorktreeCaptureSetup(context.services.storage.account, status.source,
+                    partition, options.readWorktreeLaunchStatus) };
             });
         },
         async listCapturedQueries(input, context) {

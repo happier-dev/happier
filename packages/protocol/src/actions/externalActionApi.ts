@@ -1874,7 +1874,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     /** Home's database access and approval facts for the exact admitted target and requester. */
     deploymentDatabaseAccess: z.optional(z.strictObject({ summary: DatabaseAccessSummaryV1Schema,
       agentLevel: DatabaseAgentLevelV1Schema, policyEnvironmentId: DeploymentIdentifierV1Schema,
-      policyRevision: DeploymentRevisionV1Schema })),
+      policyRevision: DeploymentRevisionV1Schema,
+      nativeStatisticsSetup: z.optional(z.literal(true)) })),
     /** Home-signed receipt operand for Observe continuation. */
     deploymentObservationReceiptId: z.optional(DeploymentIdentifierV1Schema),
     deploymentStopReceipt: z.optional(DeploymentStopReceiptV1Schema),
