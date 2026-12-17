@@ -1,6 +1,8 @@
 import {
     QualifiedConnectedAccountGroupV4Schema,
+    QualifiedConnectedAccountGroupActiveAccountV4Schema,
     QualifiedConnectedAccountGroupMemberMutationV4Schema,
+    QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema,
     buildProviderAccountUsageRecordId,
     buildQualifiedPluginContributionKey,
     QualifiedConnectedAccountListResponseV4Schema,
@@ -10,6 +12,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountGroupConflictError } from '@/api/client/qualifiedConnectedAccountApi';
 import { applyConnectedAccountRequestAuthRecovery } from '../requestAuth/ConnectedAccountRequestAuthRecovery';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
@@ -454,7 +457,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         });
         const borrowedBefore = currentGroup.members.at(-1);
         if (!usable) currentGroup = { ...currentGroup, members: currentGroup.members.map(member =>
-            'connectedAccountId' in member && member.connectedAccountId === 'backup'
+            isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'backup'
             ? { ...member, state: { authInvalidUntilMs: 100_000 } } : member) };
         const effects: string[] = [];
         const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
@@ -462,26 +465,33 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             api: {
                 readGroup: async () => currentGroup, listAccounts: async () => accounts(),
                 setActiveAccount: async ({ mutation }) => {
-                    effects.push('select:' + mutation.connectedAccountId);
-                    return currentGroup = { ...currentGroup, activeConnectedAccountId: mutation.connectedAccountId, generation: currentGroup.generation + 1 };
+                    const selection = QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(mutation);
+                    if (!('connectedAccountId' in selection)) throw new Error('Expected to select an owned member');
+                    effects.push('select:' + selection.connectedAccountId);
+                    return currentGroup = { ...currentGroup, activeConnectedAccountId: selection.connectedAccountId, generation: currentGroup.generation + 1 };
                 },
                 updateRuntimeState: async ({ patch }) => {
+                    const { memberStates } = QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema.parse(patch).runtimeState;
                     currentGroup = { ...currentGroup, runtimeStateRevision: currentGroup.runtimeStateRevision + 1,
                         members: currentGroup.members.map(member => {
-                            if (!('connectedAccountId' in member)) return member;
-                            const change = patch.runtimeState.memberStates?.find(change => change.connectedAccountId === member.connectedAccountId);
+                            if (!isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return member;
+                            const change = memberStates.find(change =>
+                                'connectedAccountId' in change && change.connectedAccountId === member.connectedAccountId);
                             return change ? { ...member, state: change.state } : member;
                         }) };
                     return currentGroup;
                 },
                 updateMember: async ({ mutation }) => {
-                    effects.push('disable:' + mutation.connectedAccountId);
+                    const change = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(mutation);
+                    if (!('connectedAccountId' in change)) throw new Error('Expected to disable an owned member');
+                    const { connectedAccountId, state } = change;
+                    effects.push('disable:' + connectedAccountId);
                     // Simulate the real server fallback: disabling the active member chooses priority, so doing this first is wrong.
-                    if (currentGroup.activeConnectedAccountId === mutation.connectedAccountId) effects.push('server-fallback');
+                    if (currentGroup.activeConnectedAccountId === connectedAccountId) effects.push('server-fallback');
                     return currentGroup = { ...currentGroup, generation: currentGroup.generation + 1,
                         members: currentGroup.members.map(member =>
-                            'connectedAccountId' in member && member.connectedAccountId === mutation.connectedAccountId
-                                ? { ...member, enabled: false, state: mutation.state ?? member.state } : member) };
+                            isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === connectedAccountId
+                                ? { ...member, enabled: false, state: state ?? member.state } : member) };
                 },
             },
             applyGeneration: async () => ({ ok: true, mode: 'spawn_next_turn' }),
@@ -490,7 +500,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             limitCategory: 'plan_invalid', quotaScope: 'model', providerLimitId: 'gpt-5.6-sol', observedProfileId: 'primary', planType: 'free' });
         expect(effects).toEqual(usable ? ['select:backup', 'disable:primary'] : []);
         expect(currentGroup.activeConnectedAccountId).toBe(usable ? 'backup' : 'primary');
-        expect(currentGroup.members.find(member => 'connectedAccountId' in member && member.connectedAccountId === 'primary')).toMatchObject({
+        expect(currentGroup.members.find(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'primary')).toMatchObject({
             enabled: !usable, state: { autoDisabledReason: 'model_not_entitled',
                 modelUnavailableUntilMsByModelId: { 'gpt-5.6-sol': 1_000 + currentGroup.policy.cooldownMs } },
         });
@@ -506,11 +516,14 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 setActiveAccount: async () => { throw new Error('The replacement is already selected'); },
                 updateRuntimeState: async () => currentGroup,
                 updateMember: async ({ mutation }) => {
-                    expect(mutation.connectedAccountId).not.toBe(currentGroup.activeConnectedAccountId);
-                    disabled.push(mutation.connectedAccountId);
+                    const change = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(mutation);
+                    if (!('connectedAccountId' in change)) throw new Error('Expected to disable an owned member');
+                    const { connectedAccountId, state } = change;
+                    expect(connectedAccountId).not.toBe(currentGroup.activeConnectedAccountId);
+                    disabled.push(connectedAccountId);
                     return currentGroup = { ...currentGroup, generation: currentGroup.generation + 1,
-                        members: currentGroup.members.map(member => member.connectedAccountId === mutation.connectedAccountId
-                            ? { ...member, enabled: false, state: mutation.state ?? member.state } : member) };
+                        members: currentGroup.members.map(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === connectedAccountId
+                            ? { ...member, enabled: false, state: state ?? member.state } : member) };
                 },
             }, applyGeneration: async () => ({ ok: true }),
         });
@@ -523,7 +536,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
     it.each(['classified-model', 'live-model'])('PORT-PS-AB observes model eligibility and persists superseded plan evidence (%s)', async model => {
         let currentGroup = group({ activeConnectedAccountId: 'backup', generation: 8, runtimeStateRevision: 3 });
         currentGroup = { ...currentGroup, policy: { ...currentGroup.policy, autoDisablePlanInvalidAccounts: true },
-            members: currentGroup.members.map(member => member.connectedAccountId === 'backup'
+            members: currentGroup.members.map(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'backup'
                 ? { ...member, state: { modelUnavailableUntilMsByModelId: { [model]: 100_000 } } } : member) };
         const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ token: 'server-token', nowMs: () => 1_000,
             resolveRequiredModelIds: () => model === 'live-model' ? [model] : [],
@@ -531,10 +544,13 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 setActiveAccount: async () => { throw new Error('Observation must not select'); },
                 updateRuntimeState: async () => { throw new Error('Inactive plan failure must use the existing member owner'); },
                 updateMember: async ({ mutation }) => {
-                    expect(mutation.connectedAccountId).toBe('primary');
+                    const change = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(mutation);
+                    if (!('connectedAccountId' in change)) throw new Error('Expected to disable an owned member');
+                    const { connectedAccountId, state } = change;
+                    expect(connectedAccountId).toBe('primary');
                     return currentGroup = { ...currentGroup, generation: currentGroup.generation + 1,
-                        members: currentGroup.members.map(member => member.connectedAccountId === mutation.connectedAccountId
-                            ? { ...member, enabled: false, state: mutation.state ?? member.state } : member) };
+                        members: currentGroup.members.map(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === connectedAccountId
+                            ? { ...member, enabled: false, state: state ?? member.state } : member) };
                 },
             }, applyGeneration: async () => ({ ok: true }),
         });
@@ -543,13 +559,13 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             failure: { reason: 'plan', limitCategory: 'plan_invalid', quotaScope: 'model', providerLimitId: 'classified-model', planType: 'free' },
         })).resolves.toMatchObject({ status: 'no_eligible_member', activeProfileId: 'backup',
             excluded: expect.arrayContaining([expect.objectContaining({ profileId: 'backup', reason: 'plan_unavailable' })]) });
-        expect(currentGroup.members.find(member => member.connectedAccountId === 'primary')).toMatchObject({ enabled: false,
+        expect(currentGroup.members.find(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'primary')).toMatchObject({ enabled: false,
             state: { autoDisabledReason: 'model_not_entitled', modelUnavailableUntilMsByModelId: { 'classified-model': 1_000 + currentGroup.policy.cooldownMs } } });
     });
 
     it('PORT-PS-AB consumes live-session model requirements at the qualified owner', async () => {
         let currentGroup = group({ activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 3 });
-        currentGroup = { ...currentGroup, members: currentGroup.members.map(member => member.connectedAccountId === 'backup'
+        currentGroup = { ...currentGroup, members: currentGroup.members.map(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'backup'
             ? { ...member, state: { modelUnavailableUntilMsByModelId: { 'live-model': 100_000 } } } : member) };
         const effects: string[] = [];
         const options = { token: 'server-token', nowMs: () => 1_000, resolveRequiredModelIds: () => ['live-model'],
