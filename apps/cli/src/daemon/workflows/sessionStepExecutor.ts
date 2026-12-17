@@ -173,7 +173,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   /** Explicit empty tool list enforced for tool-free decisionMode steps. */
   tools?: readonly [];
   signal?: AbortSignal;
-}>) => Promise<WorkflowSessionConversation>;
+}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'automationCause' | 'workflowApprovalProfileSource'>) => Promise<WorkflowSessionConversation>;
 
 /** Installed original Session startup custody, never an alternate creator. */
 export type WorkflowSessionStartup = (input: Readonly<{
@@ -225,7 +225,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** The Run's canonical Action policy and approval/replay owner. */
   action?: WorkflowActionExecutor;
 }>): CreateFreshWorkflowSessionConversation {
-  return async ({ selection: authoredSelection, launch, workspace, creationKey, initialTitle, frozenRole, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, launch, workspace, creationKey, initialTitle, frozenRole, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
@@ -320,7 +320,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     }
     const buildStartupContext = async (role?: typeof frozenRole): Promise<ActionExecutorContext> => {
       const context = await deps.action!.buildContext({ runId: deps.originRunId, authorization: startupAuthorization!,
-        workDepth: deps.workDepth, workspace, ...(acceptedOrigin ? { origin: acceptedOrigin } : {}),
+        workDepth: deps.workDepth, workspace, sessionStartup: true, ...(acceptedOrigin ? { origin: acceptedOrigin } : {}),
+        ...(source ? { source } : {}), ...(automationCause ? { automationCause } : {}),
+        ...(workflowApprovalProfileSource ? { workflowApprovalProfileSource } : {}),
         ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
         ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
         ...(role ? { role } : {}), ...(signal ? { signal } : {}) });
@@ -1489,6 +1491,9 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         workspace: params.workspace,
         creationKey: `workflow:${params.runId}:${params.invocationRecordId ?? params.invocation.logicalInvocationRecordId}`,
         startupAuthorization: params.authorization,
+        ...(params.source ? { source: params.source } : {}),
+        ...(params.automationCause ? { automationCause: params.automationCause } : {}),
+        ...(params.workflowApprovalProfileSource ? { workflowApprovalProfileSource: params.workflowApprovalProfileSource } : {}),
         ...(params.origin ? { origin: params.origin } : {}),
         ...(params.invocation.execution?.kind === 'action' && params.invocation.execution.actionId === 'discussion.invite'
           ? { retainedInvitationApproval: params.invocation.execution } : {}),

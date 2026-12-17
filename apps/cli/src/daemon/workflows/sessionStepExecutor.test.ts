@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -1138,6 +1139,12 @@ describe('workflow Session step executor', () => {
     { name: 'reviewed parent covers Agent install before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'approve', readiness: 'install' },
     { name: 'same selection', approvalProfileId: 'builtin:full-trust', review: 'none' },
     { name: 'omitted selection', approvalProfileId: undefined, review: 'none' },
+    { name: 'one-shot scheduled alternate profile pauses before Session startup', approvalProfileId: 'builtin:full-trust',
+      review: 'approve', fromWebhook: true, startCause: 'schedule', freshOnly: true },
+    { name: 'one-shot scheduled matching profile starts directly', approvalProfileId: 'builtin:apply-safe',
+      review: 'none', fromWebhook: true, startCause: 'schedule', freshOnly: true },
+    { name: 'one-shot Run now starts with the profile selected by the person', approvalProfileId: 'builtin:full-trust',
+      review: 'none', fromWebhook: true, startCause: 'manual', freshOnly: true },
     { name: 'GitHub webhook delivers to its existing Session and holds a direct changing Action', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true },
     { name: 'GitHub webhook preserves the outside hold in Run Again', approvalProfileId: undefined,
@@ -1170,6 +1177,7 @@ describe('workflow Session step executor', () => {
     { name: 'skipped optional update status review does not hold Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'none', human: true, readiness: 'update-status' },
   ] as const)('admits native Workflow Session profile selection: $name', async testCase => {
     const { approvalProfileId, review } = testCase;
+    const freshOnly = 'freshOnly' in testCase;
     const explicitProfiles = 'profiles' in testCase ? testCase.profiles : undefined;
     const explicitStepProfile = explicitProfiles && 'step' in explicitProfiles ? explicitProfiles.step : undefined;
     const replaySource = 'replay' in testCase ? testCase.replay : undefined;
@@ -1422,13 +1430,16 @@ describe('workflow Session step executor', () => {
         inputs: replaySource === 'outside_start' ? [{ name: 'previousRoundContext', valueType: 'json', required: false }] : [],
         defaults: { agentTarget, ...(explicitProfiles ? { approvalProfileId: explicitProfiles.workflow } : {}) }, blocks: replaySource ? [spawn] : [
         { ...defineStep, id: 'launch', inputMode: 'none', document: { text: '', references: [], attachments: [] },
-          execution: { conversation: { kind: 'fresh' }, ...(explicitProfiles ? { approvalProfileId: 'builtin:external_restricted' } : {}) } },
-        ...(explicitProfiles || triggerProfile ? [] : [{ ...defineStep, id: 'deliver', execution: { conversation: { kind: 'origin_session' as const } } }]),
-        ...('childWorkflow' in testCase || explicitProfiles ? [] : [{
-          kind: 'action' as const, id: 'read-action', actionId: 'action.spec.get',
-          input: { id: { kind: 'literal' as const, value: SESSION_SPAWN_NEW_ACTION_ID_V1 } },
-        }]),
-        'childWorkflow' in testCase ? { kind: 'workflow', id: 'child', workflowRef: childId, input: {} } : spawn,
+          execution: { conversation: { kind: 'fresh' }, ...(freshOnly ? { approvalProfileId }
+            : explicitProfiles ? { approvalProfileId: 'builtin:external_restricted' } : {}) } },
+        ...(freshOnly ? [] : [
+          ...(explicitProfiles || triggerProfile ? [] : [{ ...defineStep, id: 'deliver', execution: { conversation: { kind: 'origin_session' as const } } }]),
+          ...('childWorkflow' in testCase || explicitProfiles ? [] : [{
+            kind: 'action' as const, id: 'read-action', actionId: 'action.spec.get',
+            input: { id: { kind: 'literal' as const, value: SESSION_SPAWN_NEW_ACTION_ID_V1 } },
+          }]),
+          'childWorkflow' in testCase ? { kind: 'workflow' as const, id: 'child', workflowRef: childId, input: {} } : spawn,
+        ]),
       ] };
       const definitions = await (async () => {
         if (!replaySource) return;
@@ -1833,7 +1844,8 @@ describe('workflow Session step executor', () => {
           },
         },
       });
-      return createCoordinator(storage, runId)({ runId, attempt: 0, expectedRevision: 0, automationId, scopeSessionId: 'origin-session', causeWorkDepth: 0,
+      return createCoordinator(storage, runId)({ runId, attempt: 0, expectedRevision: 0, automationId,
+        ...(freshOnly ? {} : { scopeSessionId: 'origin-session' }), causeWorkDepth: 0,
         accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
         automationCause,
         ...(startCause ? {} : { automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }) }),
@@ -1845,6 +1857,7 @@ describe('workflow Session step executor', () => {
         })) } : {}),
         ...(replaySource ? { workflowDefinitionId: replayDefinitionId } : {}),
         definitionEnvelope: JSON.stringify({ t: 'plain', v: { ...(replaySource ? {} : { inlineDefinition: definition }),
+          ...(freshOnly ? { approvalProfileId: 'builtin:apply-safe' } : {}),
           workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } }),
       });
     })() : create({ creationKey: `workflow:profile:${testCase.name}`,
@@ -1880,11 +1893,14 @@ describe('workflow Session step executor', () => {
     }
     if (review === 'approve' && !replaySource) {
       const first = await Promise.race([published, pending]);
-      if (typeof first !== 'string') {
-        throw new Error(`Startup escaped review: ${JSON.stringify({ result: first, progress: readWebhookProgress?.(), readinessEvents })}`);
-      }
+      assert.ok(typeof first === 'string',
+        `Startup escaped review: ${JSON.stringify({ result: first, progress: readWebhookProgress?.(), readinessEvents })}`);
       const request = await actionDeps.approvalsGet!({ artifactId: first, serverId: 'server-1' });
-      expect(request).toMatchObject({ status: 'open', approval: { flow: 'blocking' } });
+      expect(request).toMatchObject({ status: 'open', approval: { flow: 'blocking' },
+        ...(freshOnly ? { deciderRequirement: 'person', executionOriginV1: {
+          approvalProfileId, caller: { kind: 'workflowRun', runId: webhookRunId,
+            authenticatedStarterV1: { requester: { accountId: 'account-1' } } },
+        } } : {}) });
       expect(launches).toHaveLength(0);
       if ('tamper' in testCase) {
         const original = ApprovalRequestV2Schema.parse(request);
@@ -1919,6 +1935,13 @@ describe('workflow Session step executor', () => {
       expect(startup).toBeDefined();
       expect(operations.store.get({ accountId: 'account-1', machineId }, startup!.operationId)).toMatchObject({ state: 'failed',
         result: { type: 'error', code: 'agent_cli_not_ready', agentId: expect.any(String), retryable: false } });
+      return;
+    }
+    if (freshOnly) {
+      await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
+      expect(launches).toHaveLength(1);
+      expect(launches[0]?.approvalProfileId).toBe(approvalProfileId);
+      expect(artifacts.size).toBe(review === 'approve' ? 1 : 0);
       return;
     }
     if ('fromWebhook' in testCase) {

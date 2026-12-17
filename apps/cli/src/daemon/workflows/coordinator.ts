@@ -246,6 +246,8 @@ export type WorkflowStepExecutionResult = (
 export type WorkflowStepExecutor = (params: Readonly<{
   runId: string;
   source?: WorkflowAcceptedSnapshotV1['source'];
+  automationCause?: AutomationRunCause;
+  workflowApprovalProfileSource?: WorkflowMaterializedLeafV1['approvalProfileSource'];
   step: WorkflowStep;
   /** Role projected by the same source-qualified materialized leaf as execution selection. */
   role?: WorkflowMaterializedLeafV1['role'];
@@ -360,6 +362,7 @@ export type WorkflowActionExecutor = Readonly<{
     workDepth: number; originSessionId?: string; workspace: WorkflowWorkspaceDescriptorV1;
     origin?: WorkflowAcceptedOriginV1;
     automationCause?: AutomationRunCause;
+    sessionStartup?: true;
     approvalProfileId?: string | null;
     workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
     workflowDefaultApprovalProfileId?: string | null;
@@ -548,6 +551,7 @@ function effectiveLeaf(input: Readonly<{
   return { selection: { ...selection, workspace },
     participant: selected.participant,
     role: selected.role,
+    approvalProfileSource: leaf.approvalProfileSource,
     unavailableEngine: selected.unavailableEngine,
     executionTarget: selected.executionTarget, authoredDefinition,
     authoredStep: { ...authoredStep, execution: { ...authoredStep.execution, workspace } } };
@@ -4001,6 +4005,8 @@ async function executeStepBlock(
     execution = await context.deps.executeStep({
       runId: context.runId,
       source: context.source,
+      ...(context.automationCause ? { automationCause: context.automationCause } : {}),
+      ...(selectedLeaf.approvalProfileSource ? { workflowApprovalProfileSource: selectedLeaf.approvalProfileSource } : {}),
       step: effectiveStep,
       ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
       ...(stepOrdinal === null ? {} : { stepOrdinal }),

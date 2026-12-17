@@ -23,6 +23,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   authorization: WorkflowAcceptedAuthorizationV1;
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
+  sessionStartup?: true;
   approvalProfileId?: string | null;
   workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
   workflowDefaultApprovalProfileId?: string | null;
@@ -52,10 +53,15 @@ export function buildWorkflowActionContext(execution: Readonly<{
     ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
   const approvalProfileTeamOrGroupDerived = execution.approvalProfileId === undefined
     && execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true;
-  // The accepted starter is stamped only by authenticated direct person admission.
-  // Agent-authored overrides consume ordinary profile-control consent at child admission.
-  const approvalProfileChange = !starter && execution.approvalProfileId !== undefined
-    && (execution.approvalProfileId !== (execution.origin?.actionPolicy?.approvalProfileId ?? null)
+  // A schedule can carry its owner's attribution without carrying their direction to start this Session.
+  const scheduledSessionStartup = execution.sessionStartup === true
+    && execution.automationCause?.kind === 'trigger' && execution.automationCause.triggerKind === 'schedule';
+  const personStarted = starter !== undefined && !scheduledSessionStartup;
+  const admittedApprovalProfileId = admittedApprovalPolicy?.approvalProfileId;
+  const inheritedApprovalProfileId = admittedApprovalProfileId !== undefined
+    ? admittedApprovalProfileId : (scheduledSessionStartup ? newSessionApprovalProfileId : undefined) ?? null;
+  const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
+    && (execution.approvalProfileId !== inheritedApprovalProfileId
       || execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
@@ -96,7 +102,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
       authorization: execution.authorization,
       ...(starter && !execution.origin?.actionRequestAttributionV1 ? {
         authenticatedStarterV1: starter,
-        ...(starterSurface === 'cli' || starterSurface === 'ui' ? { authenticatedStarterPolicySurface: starterSurface } : {}),
+        ...(personStarted && (starterSurface === 'cli' || starterSurface === 'ui')
+          ? { authenticatedStarterPolicySurface: starterSurface } : {}),
       } : {}),
     },
     executionRunWorkflowRunId: execution.runId,
@@ -237,6 +244,7 @@ export function createWorkflowActionContextResolver(
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
+  sessionStartup?: true;
   approvalProfileId?: string | null;
   workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
   workflowDefaultApprovalProfileId?: string | null;
