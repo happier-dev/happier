@@ -9,7 +9,7 @@ import {
   admitPostgresqlWorkbenchStatement, decodePostgresqlObjectRowsV1, executePostgresqlOperation, fitDatabaseOperationResult, postgresqlParameter,
   PostgresqlInputError, PostgresqlOperationError, postgresqlFailureCause,
 } from '@happier-dev/databases/postgresql';
-import { readSupabaseDatabaseAddress } from './operations.js';
+import { readSupabaseSessionPooler } from './operations.js';
 import { openSupabaseReadOnlyTransport } from './transport.js';
 
 const unavailable = { ok: false, status: 'unavailable', code: 'database_operation_unavailable',
@@ -36,14 +36,7 @@ function descriptor(target: DatabaseManagedDeploymentTargetV1, placement: Databa
 export const supabaseDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
   readFallbackWithoutDataRole: true,
   async readRoleEndpoint({ preparation, target }, context) {
-    const { host, port } = await readSupabaseDatabaseAddress(preparation, context);
-    let url: URL;
-    try { url = new URL(`postgresql://${host}:${port}`); }
-    catch { throw new PluginError({ code: 'provider_response_invalid' }); }
-    if (url.hostname !== host.toLowerCase() || url.port !== String(port) || url.username || url.password
-      || url.pathname || url.search || url.hash) throw new PluginError({ code: 'provider_response_invalid' });
-    url.pathname = `/${encodeURIComponent(target.database)}`;
-    return { connectionString: url.href, trust: 'verified' };
+    return readSupabaseSessionPooler(preparation, target.database, context);
   },
   async listTargets({ preparation, target, placement }, context) {
     const transport = await openSupabaseReadOnlyTransport(preparation, context);

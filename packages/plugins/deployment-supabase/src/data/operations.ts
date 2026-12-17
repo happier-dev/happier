@@ -88,20 +88,6 @@ function project(value: unknown, organization: string, expectedRef?: string) {
     ...(text(value.region) ? { region: value.region } : {}),
     ...(object(value.database) && text(value.database.version) ? { version: value.database.version } : {}) };
 }
-/** The selected project's or child branch's direct PostgreSQL address, with no login material. */
-export async function readSupabaseDatabaseAddress(input: Scope, context: Context) {
-  const { projectRef, branchRef } = resource(input);
-  if (branchRef === projectRef) {
-    const selected = await request(context, `/v1/projects/${encode(projectRef)}`);
-    project(selected, account(input), projectRef);
-    if (!object(selected) || !object(selected.database) || !text(selected.database.host)) return failure('database_connection_unavailable');
-    return { host: selected.database.host, port: 5432 };
-  }
-  const config = await request(context, `/v1/branches/${encode(branchRef)}`);
-  if (!object(config) || config.ref !== branchRef || !text(config.db_host) || typeof config.db_port !== 'number'
-      || !Number.isInteger(config.db_port) || config.db_port < 1 || config.db_port > 65535) return failure('provider_response_invalid');
-  return { host: config.db_host, port: config.db_port };
-}
 function facts(value: ReturnType<typeof project>, branchRef = value.ref) {
   return { state: 'provisioned' as const, ready: value.status === 'ACTIVE_HEALTHY', engine: 'postgres', status: value.status,
     ...(value.version ? { version: value.version } : {}),
@@ -190,7 +176,8 @@ function poolerDatabases(available: readonly Pooler[]): string[] {
 }
 function sessionPooler(candidates: readonly Pooler[], branchRef: string): Pooler | undefined {
   const session = candidates.filter(value => value.mode === 'session');
-  if (session.length > 0) return session.length === 1 ? session[0] : undefined;
+  const projectLogin = `postgres.${branchRef}`;
+  if (session.length > 0) return session.length === 1 && session[0].user === projectLogin ? session[0] : undefined;
   const transaction = candidates.filter(value => value.mode === 'transaction');
   if (transaction.length !== 1) return undefined;
   const [shared] = transaction;
@@ -198,13 +185,27 @@ function sessionPooler(candidates: readonly Pooler[], branchRef: string): Pooler
   // on port 5432 for sessions and 6543 for transactions. Free project's pooler
   // config can list only the transaction row. Keep the provider's exact host.
   // https://supabase.com/docs/guides/database/connecting-to-postgres#endpoints-and-ip-versions
-  if (shared.port !== 6543 || !shared.host.endsWith('.pooler.supabase.com') || shared.user !== `postgres.${branchRef}`) return undefined;
+  if (shared.port !== 6543 || !shared.host.endsWith('.pooler.supabase.com') || shared.user !== projectLogin) return undefined;
   return { ...shared, port: 5432, mode: 'session' };
 }
-function uri(endpoint: Pooler, password: string) {
+function poolerAddress(endpoint: Pooler): URL {
   const url = new URL(`postgresql://${endpoint.host}:${endpoint.port}`);
+  url.pathname = `/${encode(endpoint.database)}`;
+  return url;
+}
+/** Native Workbench access uses the same published session route as DIRECT_URL. */
+export async function readSupabaseSessionPooler(input: Scope, database: string, context: Context) {
+  const { branchRef } = resource(input);
+  const available = await readPoolers(context, branchRef);
+  const endpoint = sessionPooler(available.filter(value => value.database === database), branchRef);
+  if (!endpoint) throw new PluginError({ code: 'database_connection_unavailable',
+    message: 'Supabase did not provide a session pooler for this database. Check the linked project and its session pooler in Supabase, then try again.' });
+  return { connectionString: poolerAddress(endpoint).href, loginUsernameSuffix: `.${branchRef}`, trust: 'verified' as const };
+}
+function uri(endpoint: Pooler, password: string) {
+  const url = poolerAddress(endpoint);
   url.username = endpoint.user; url.password = password;
-  url.pathname = `/${encode(endpoint.database)}`; url.searchParams.set('sslmode', 'require');
+  url.searchParams.set('sslmode', 'require');
   return url.href;
 }
 // Management API v1 Get branch config reports the exact branch's startup status.

@@ -69,6 +69,29 @@ describe('managed read-access setup', () => {
         expect(ports.setBinding).not.toHaveBeenCalled();
     });
 
+    it('binds pooled logins to the project selected by the provider even on a shared address', async () => {
+        const { access, ports } = fixture();
+        const pooled = { ...endpoint, loginUsernameSuffix: '.parent-ref' };
+        ports.readEndpoint.mockResolvedValue(pooled);
+        const login = (user: string) => `postgresql://${user}:fixture-password@db.example.test/app?sslmode=disable`;
+        ports.readSavedSecret.mockResolvedValueOnce(login('reader.parent-ref'));
+        await expect(access.attach(secretRef)).resolves.toMatchObject({ status: 'configured' });
+        expect(ports.open).toHaveBeenLastCalledWith('postgresql', login('reader.parent-ref').split('?')[0],
+            { ca: 'provider-ca' }, ports.signal, 'read');
+
+        for (const user of ['reader.other-ref', 'reader', 'reader.cluster.neighbor.parent-ref']) {
+            ports.prepareBinding.mockReturnValueOnce(async () => login(user));
+            await expect(access.openWrite()).rejects.toMatchObject({ code: 'target_mismatch' });
+        }
+        expect(ports.open).toHaveBeenCalledTimes(1);
+
+        ports.prepareBinding.mockReturnValueOnce(async () => login('writer.parent-ref'));
+        await expect(access.create({ mode: 'apply', role: plan.role, statements: plan.statements }))
+            .resolves.toMatchObject({ status: 'configured' });
+        expect(ports.saveSecret).toHaveBeenCalledWith(
+            'postgresql://happier_ro_example.parent-ref:fixture-generated@db.example.test/app', plan.role);
+    });
+
     it('previews, refuses changed SQL and executes the unchanged plan without projecting the generated secret', async () => {
         const { access, connection, ports } = fixture();
         await expect(access.create({ mode: 'preview' })).resolves.toEqual({ ok: true, status: 'review',

@@ -164,7 +164,11 @@ export type DeploymentDatabaseResolutionV1 = Readonly<{
  * certificate chain, optionally against `ca`, and its name. A provider declares
  * `encrypted_unverified` only for an endpoint whose server identity cannot be authenticated:
  * the channel stays encrypted, but the server's identity is not verified. */
-export type DeploymentDatabaseEndpointV1 = Readonly<{ connectionString: string }
+export type DeploymentDatabaseEndpointV1 = Readonly<{
+    connectionString: string;
+    /** A provider-selected `.project` suffix. Shared-endpoint usernames take the form `role.project`. */
+    loginUsernameSuffix?: string;
+}
     & ({ trust?: 'verified'; ca?: string } | { trust: 'encrypted_unverified' })>;
 
 /** The deployment owner supplies its admitted selection and captured invocation custody. */

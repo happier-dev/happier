@@ -62,20 +62,28 @@ export function createManagedReadAccessForHost(ports: Ports) {
         if (address.engine !== ports.engine || address.database !== ports.database || !address.hostname
             || address.username || address.password) return refuse('target_mismatch');
         const tls = declaredTls(endpoint);
-        return { tls, address, connectionString: databaseConnectionUrlWithoutOptions(endpoint.connectionString),
+        return { tls, address, loginUsernameSuffix: endpoint.loginUsernameSuffix,
+            connectionString: databaseConnectionUrlWithoutOptions(endpoint.connectionString),
             reported: tls.trust === 'encrypted_unverified' ? { endpointTrust: tls.trust } : {} };
     };
     const open = async (selected: Awaited<ReturnType<typeof readEndpoint>>, login: string, role: Role) => {
         const unavailable = role === 'write' ? 'database_connection_unavailable' : 'read_role_invalid';
         const supplied = parse(login, unavailable);
-        const { address, connectionString, tls } = selected;
+        const { address, connectionString, loginUsernameSuffix, tls } = selected;
         if (supplied.engine !== address.engine || supplied.database !== address.database
             || supplied.hostname.toLowerCase() !== address.hostname.toLowerCase() || portFor(supplied) !== portFor(address)) {
             return refuse('target_mismatch');
         }
-        if (!supplied.username || !supplied.password) return refuse(unavailable);
+        const { username, password } = supplied;
+        if (loginUsernameSuffix) {
+            const separator = username?.indexOf('.') ?? -1;
+            if (!username || separator < 1 || username.slice(separator) !== loginUsernameSuffix || username.includes('\0')) {
+                return refuse('target_mismatch');
+            }
+        }
+        if (!username || !password) return refuse(unavailable);
         try {
-            return await ports.open(ports.engine, withDatabaseConnectionLogin(connectionString, supplied.username, supplied.password),
+            return await ports.open(ports.engine, withDatabaseConnectionLogin(connectionString, username, password),
                 tls, ports.signal, role === 'readOnlyPassword' ? 'read' : 'write');
         } catch {
             ports.signal.throwIfAborted();
@@ -147,7 +155,8 @@ export function createManagedReadAccessForHost(ports: Ports) {
             }
             let saved: Secret | undefined;
             try {
-                saved = await ports.saveSecret(withDatabaseConnectionLogin(selected.connectionString, role, password), role);
+                const username = role + (selected.loginUsernameSuffix ?? '');
+                saved = await ports.saveSecret(withDatabaseConnectionLogin(selected.connectionString, username, password), role);
                 await ports.setBinding(saved);
             } catch (error) {
                 ports.signal.throwIfAborted();

@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
-import { DeploymentTargetPreparationBaseV1ProtocolSchema, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { definePlugin, DeploymentTargetPreparationBaseV1ProtocolSchema, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountPortableRuntime, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginTestkitInvokeActionOptions } from '@happier-dev/plugin-sdk/testing';
 import * as entry from './index.js';
-import { dataActions } from './data/actions.js';
+import { accountExecution, dataActions } from './data/actions.js';
 import { request as requestSupabase } from './data/operations.js';
 
 const credentialRef = { service: { pluginId: 'happier.deploy.supabase', localId: 'supabase' }, accountId: 'connected' };
@@ -334,6 +335,33 @@ describe('activated Supabase managed data target', () => {
         hostname: 'aws-1-eu.pooler.supabase.com', port: '5432', username: 'postgres.parent-ref', pathname: '/postgres',
       });
     } finally { await h.kit.dispose(); }
+  });
+
+  it('selects the same verified native route and project suffix as the Free session URL', async () => {
+    let user = 'postgres.parent-ref';
+    const h = await host(request => new URL(request.url).pathname.endsWith('/config/database/pooler')
+      ? [{ db_host: 'aws-1-eu.pooler.supabase.com', db_port: 6543, db_user: user, db_name: 'postgres', pool_mode: 'transaction' }]
+      : project);
+    const runtime = h.kit.registration('deploymentTargets', 'database');
+    const probe = definePlugin({ id: 'test.supabase-session-endpoint', version: '0.0.0', actions: { probe: {
+      title: 'Probe', execution: accountExecution, scopes: ['global'], surfaces: ['cli'], dangerLevel: 'safe', readOnly: true,
+      async run(_input: JsonValue, context: PluginAccountActionContext) {
+        if (!runtime?.readRoleEndpoint) throw new Error('Supabase endpoint is missing');
+        return runtime.readRoleEndpoint({ preparation: linked, target: {
+          kind: 'managed_deployment', environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
+          targetLinkId: 'data-link', contribution: { pluginId: credentialRef.service.pluginId, contributionId: 'database' },
+          platformProjectId: 'parent-ref', branchId: 'parent-ref', database: 'postgres',
+        } }, context);
+      },
+    } } });
+    const runner = await createPluginTestkit({ manifest: probe.manifest, module: probe, services: { http: h.http } });
+    try {
+      await expect(runner.invokeAction('probe', {})).resolves.toEqual({
+        connectionString: 'postgresql://aws-1-eu.pooler.supabase.com:5432/postgres', trust: 'verified', loginUsernameSuffix: '.parent-ref',
+      });
+      user = 'postgres.other-ref';
+      await expect(runner.invokeAction('probe', {})).rejects.toMatchObject({ code: 'database_connection_unavailable' });
+    } finally { await runner.dispose(); await h.kit.dispose(); }
   });
 
   it('creates projects with current region_selection and password custody', async () => {
@@ -664,8 +692,8 @@ describe('activated Supabase managed data target', () => {
           status: 200,
           headers: {},
           body: new TextEncoder().encode(JSON.stringify([
-            { db_host: 'pooler.supabase.com', db_port: 6543, db_user: 'postgres.ref', db_name: 'postgres', pool_mode: 'transaction' },
-            { db_host: 'direct.supabase.com', db_port: 5432, db_user: 'postgres.ref', db_name: 'postgres', pool_mode: 'session' },
+            { db_host: 'pooler.supabase.com', db_port: 6543, db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'transaction' },
+            { db_host: 'direct.supabase.com', db_port: 5432, db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'session' },
           ])),
         };
       }
