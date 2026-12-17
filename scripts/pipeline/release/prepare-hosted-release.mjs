@@ -2,12 +2,12 @@ import { appendFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { awaitHostedRun } from '../deploy/dispatch-and-await-run.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { admitHostedReleaseDispatch, RELEASE_CONTROL_BRANCHES, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs } from './validate-release-dispatch.mjs';
 import { resolveNormalReleaseProfile } from '../release-validation/resolve-profile.mjs';
 import { analyzeHotfixRelease } from './analyze-release-change.mjs';
 import { resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
+import { isCiRunPending } from './verify-existing-ci.mjs';
 
 export function hostedReleaseIdentityFromEnvironment(env) {
   const inputs = JSON.parse(env.INPUTS ?? '{}');
@@ -89,11 +89,9 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
     const { workflow_runs: runs } = gh(
       `repos/${repository}/actions/workflows/tests.yml/runs?branch=dev&event=push&head_sha=${head}&per_page=100`);
     const [active] = runs.filter((run) => run.head_sha === head && run.head_branch === 'dev' && run.event === 'push'
-      && ['queued', 'in_progress', 'pending', 'requested', 'waiting'].includes(run.status))
+      && isCiRunPending(run))
       .sort((a, b) => b.id - a.id);
     if (active) {
-      await awaitHostedRun({ id: active.id, url: `https://github.com/${repository}/actions/runs/${active.id}`,
-        sourceSha: head }, { repository, env });
       sourceSha = head;
       ciRunId = String(active.id);
     }

@@ -35,8 +35,10 @@ are uploaded under the hosted run ID.
 ## Release-only source checks
 
 The coordinator verifies the exact source's canonical `tests.yml` push run and
-lane summary before signing or publication. Ordinary dev push CI can reuse unaffected lanes from the nearest
-first-parent dev ancestor whose canonical run executed those lanes successfully.
+lane summary before signing or publication. When nightly finds pending push CI
+for dev HEAD, it binds that commit and run and starts eligible unsigned builds
+while CI finishes. Ordinary dev push CI can reuse unaffected lanes from the
+nearest first-parent dev ancestor whose canonical run executed those lanes successfully.
 `ci-lane-summary` records the baseline SHA and run ID and distinguishes executed
 lanes from direct inheritance. Dev release admission verifies the ancestor's
 evidence and the complete Git range. If evidence is unavailable, re-run **all

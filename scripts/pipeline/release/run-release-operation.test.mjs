@@ -247,7 +247,7 @@ test('the scheduled dev request with empty deploy targets still selects CLI and 
   }
 });
 
-test('nightly waits for the current dev push CI and carries its exact result', async (t) => {
+test('nightly binds the exact pending dev push CI before the source evidence gate', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'nightly-ci-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
@@ -257,7 +257,8 @@ test('nightly waits for the current dev push CI and carries its exact result', a
   git('remote', 'add', 'origin', dir);
   const sha = git('rev-parse', 'HEAD');
   const repository = 'happier-dev/happier';
-  const run = { id: 21, head_sha: sha, head_branch: 'dev', event: 'push' };
+  const run = { id: 21, head_sha: sha, head_branch: 'dev', event: 'push',
+    head_repository: { full_name: repository }, path: '.github/workflows/tests.yml', conclusion: null };
   const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_EVENT_NAME: 'schedule', GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: '42' };
   const dispatchEnv = { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_NAME: 'dev',
     GITHUB_RUN_ID: '42', INPUTS: JSON.stringify({ channel: 'dev', source_ref: '', ci_run_id: '', resume_run_id: '' }) };
@@ -282,18 +283,18 @@ else if (route.includes('/workflows/tests.yml/runs?')) {
   console.log(JSON.stringify({ workflow_runs: runs.map((run) => ({ ...run, status: process.env.CI_STATUS })) }));
 } else if (route.endsWith('/actions/runs/21')) {
   console.log(JSON.stringify(fs.existsSync(${JSON.stringify(watched)})
-    ? { status: 'completed', conclusion: process.env.CI_CONCLUSION }
-    : { status: process.env.CI_STATUS }));
+    ? { ...${JSON.stringify(run)}, status: 'completed', conclusion: process.env.CI_CONCLUSION }
+    : { ...${JSON.stringify(run)}, status: process.env.CI_STATUS }));
 } else process.exit(83);
 `, { mode: 0o755 });
   for (const testEnv of [env, dispatchEnv]) {
-    await t.test(`queued CI succeeds for ${testEnv.GITHUB_EVENT_NAME}`, async () => {
+    await t.test(`queued CI is bound without waiting for ${testEnv.GITHUB_EVENT_NAME}`, async () => {
       await rm(watched, { force: true });
       const prepared = await prepare({ ...testEnv, CI_STATUS: 'queued', CI_CONCLUSION: 'success' });
       assert.equal(prepared.sourceSha, sha);
       assert.equal(prepared.ciRunId, '21');
       assert.equal(prepared.skip, undefined);
-      assert.equal(await readFile(watched, 'utf8'), '21');
+      await assert.rejects(readFile(watched), { code: 'ENOENT' });
     });
   }
   await t.test('in-progress release pages above the default output buffer are read', async () => {
@@ -315,24 +316,6 @@ else if (route.includes('/workflows/tests.yml/runs?')) {
       assert.equal(prepared.ciRunId, '21');
       assert.equal(prepared.skip, undefined);
     }
-  });
-  await t.test('running CI fails and the coordinator records the watched run', async () => {
-    await rm(watched, { force: true });
-    const operationDir = join(dir, 'operation');
-    const result = spawnSync(process.execPath, ['scripts/pipeline/run.mjs', 'release', '--run', 'hosted', '--out', operationDir], {
-      cwd: repoRoot, encoding: 'utf8',
-      env: { ...env, INPUTS: '{}', GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1', HAPPIER_PIPELINE_REPO_ROOT: dir,
-        CI_STATUS: 'in_progress', CI_CONCLUSION: 'failure' },
-    });
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /Hosted run .*\/21 ended failure/u);
-    assert.equal(await readFile(watched, 'utf8'), '21');
-    const status = JSON.parse(await readFile(join(operationDir, 'public', 'release-status.json'), 'utf8'));
-    assert.equal(status.sourceSha, sha);
-    assert.equal(status.run.id, 42);
-    assert.equal(status.terminal, 'failed');
-    assert.deepEqual(status.surfaces.map(({ id, result, identity }) => [id, result, identity.ciRunId]),
-      [['source_ci_admission', 'failed', '21']]);
   });
 });
 
@@ -1217,12 +1200,15 @@ esac
     assert.equal(admitted.risks.mysqlContract, false);
     assert.equal(admitted.risks.platformServices, false);
 
-    await rm(ciCompleted);
-    const queued = await admitRelease(request, { deferSourceEvidence: true });
-    assert.equal(queued.sourceSha, head);
-    assert.equal(queued.ciRunId, '21');
-    await assert.rejects(readFile(ciCompleted), { code: 'ENOENT' });
-    assert.equal((await queued.verifySource()).sourceContractsResult, 'success');
+    const nightly = hostedReleaseRequestFromEnvironment({ GITHUB_EVENT_NAME: 'schedule', GITHUB_REPOSITORY: repository });
+    for (const queuedRequest of [request, { ...request, ...nightly, entry: 'hosted', sourceSha: head, ciRunId: '21' }]) {
+      await rm(ciCompleted, { force: true });
+      const queued = await admitRelease(queuedRequest, { deferSourceEvidence: true });
+      assert.equal(queued.sourceSha, head);
+      assert.equal(queued.ciRunId, '21');
+      await assert.rejects(readFile(ciCompleted), { code: 'ENOENT' });
+      assert.equal((await queued.verifySource()).sourceContractsResult, 'success');
+    }
   });
 
   await t.test('hosted CLI refuses missing hotfix analysis before reading native baselines or installing', async () => {

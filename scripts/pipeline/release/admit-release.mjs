@@ -197,7 +197,7 @@ async function admitExactRelease(input, {
     releaseKind: hotfix ? 'hotfix' : environment,
     sourceProfile, requiredLanes: requiredReleaseCiLanes(input.profile), requiredGates: input.requiredGates,
   };
-  const pinnedDev = dev && (!input.inputs || input.inputs.source_ref || input.resumeNodeIds);
+  const pinnedDev = dev && (!input.inputs || input.nightly || input.inputs.source_ref || input.resumeNodeIds);
   const allowPendingCi = (hotfix || pinnedDev) && (nodeIngress ? unsignedBuildOnly : deferSourceEvidence);
   const ciRun = !ciWaiver && allowPendingCi
     ? readPendingOrSuccessfulCanonicalCiRun(ciExpected) : undefined;

@@ -379,20 +379,7 @@ export async function runReleaseOperation(input, {
     }
   }
   if (mode === 'hosted' && input.inputs) {
-    try {
-      ({ devPlanningRefs, ...input } = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy }));
-    } catch (error) {
-      if (error instanceof HostedRunFailedError && error.run.sourceSha && operationDir && !input.dryRun) {
-        try {
-          await writePublicReleaseStatus(operationDir, hostedAdmissionStatus({
-            ...input, sourceSha: error.run.sourceSha, ciRunId: String(error.run.id),
-          }, process.env, SOURCE_CI_ADMISSION_SURFACE, 'failed'));
-        } catch (statusError) {
-          console.error('[release] Failed to record source CI admission status:', statusError);
-        }
-      }
-      throw error;
-    }
+    ({ devPlanningRefs, ...input } = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy }));
     if (input.skip) {
       console.log(input.skip);
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, input.skip + '\n');
