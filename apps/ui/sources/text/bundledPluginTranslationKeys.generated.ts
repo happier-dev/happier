@@ -4146,6 +4146,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.column.post'
     | 'plugins.social.column.reply'
     | 'plugins.social.column.when'
+    | 'plugins.social.compose.altMissing'
+    | 'plugins.social.compose.altPresent'
     | 'plugins.social.compose.altText'
     | 'plugins.social.compose.approvalRequested'
     | 'plugins.social.compose.articleTitleRequired'
@@ -4169,9 +4171,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.delivery.cloud'
     | 'plugins.social.compose.delivery.machine'
     | 'plugins.social.compose.description'
+    | 'plugins.social.compose.designChecked'
     | 'plugins.social.compose.designMissing'
     | 'plugins.social.compose.designVisual'
     | 'plugins.social.compose.designVisual.description'
+    | 'plugins.social.compose.designWarnings'
     | 'plugins.social.compose.failed'
     | 'plugins.social.compose.handoff'
     | 'plugins.social.compose.handoffRefused'
@@ -4204,6 +4208,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.preview.empty'
     | 'plugins.social.compose.preview.network'
     | 'plugins.social.compose.preview.none'
+    | 'plugins.social.compose.previewImages'
+    | 'plugins.social.compose.previewUnavailable'
     | 'plugins.social.compose.project'
     | 'plugins.social.compose.project.cloudDescription'
     | 'plugins.social.compose.project.description'
@@ -10076,6 +10082,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.column.post",
   "plugins.social.column.reply",
   "plugins.social.column.when",
+  "plugins.social.compose.altMissing",
+  "plugins.social.compose.altPresent",
   "plugins.social.compose.altText",
   "plugins.social.compose.approvalRequested",
   "plugins.social.compose.articleTitleRequired",
@@ -10099,9 +10107,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.delivery.cloud",
   "plugins.social.compose.delivery.machine",
   "plugins.social.compose.description",
+  "plugins.social.compose.designChecked",
   "plugins.social.compose.designMissing",
   "plugins.social.compose.designVisual",
   "plugins.social.compose.designVisual.description",
+  "plugins.social.compose.designWarnings",
   "plugins.social.compose.failed",
   "plugins.social.compose.handoff",
   "plugins.social.compose.handoffRefused",
@@ -10134,6 +10144,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.preview.empty",
   "plugins.social.compose.preview.network",
   "plugins.social.compose.preview.none",
+  "plugins.social.compose.previewImages",
+  "plugins.social.compose.previewUnavailable",
   "plugins.social.compose.project",
   "plugins.social.compose.project.cloudDescription",
   "plugins.social.compose.project.description",
