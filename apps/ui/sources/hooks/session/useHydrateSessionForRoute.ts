@@ -75,6 +75,13 @@ function createMissingState(
     };
 }
 
+type SessionHydrationOptions = Readonly<{
+    serverId?: string;
+    forceRefresh?: boolean;
+    hydrateMessages?: boolean;
+    includeTurnsProjection?: boolean;
+}>;
+
 /**
  * Best-effort hydration for deep links / hard refreshes.
  *
@@ -86,10 +93,11 @@ function createMissingState(
  * On failure, this hook retries with exponential backoff to handle transient errors
  * (server switch in flight, temporary RPC failure, stale encryption state, etc.).
  */
-export function useHydrateSession(
+function useSessionHydration(
     sessionId: string,
     tag: string,
-    options?: Readonly<{ serverId?: string; forceRefresh?: boolean; hydrateMessages?: boolean; includeTurnsProjection?: boolean }>,
+    options: SessionHydrationOptions | undefined,
+    requireVisibleDestination: boolean,
 ): SessionRouteHydrationState & Readonly<{ retry(): void }> {
     const normalizedSessionId = normalizeSessionId(sessionId);
     const normalizedServerId = String(options?.serverId ?? '').trim();
@@ -101,13 +109,17 @@ export function useHydrateSession(
     const forceRefresh = options?.forceRefresh === true;
     const hydrateMessages = options?.hydrateMessages;
     const includeTurnsProjection = options?.includeTurnsProjection;
-    // Turn facts are demanded while the destination is visible; that is followed by subscription, so a tab
-    // switch re-runs the demand below without rendering the route's host.
+    // The destination owns its detail demand. Embedded readers can still need the same
+    // Session for work such as approvals even when they are in a retained destination.
     const destinationVisibility = useDestinationVisibilitySignal();
-    const turnsDemand = React.useMemo(() => ({
-        get: () => includeTurnsProjection === true && destinationVisibility.get(),
+    const hydrationDemand = React.useMemo(() => ({
+        get: () => {
+            const visible = destinationVisibility.get();
+            if (requireVisibleDestination && !visible) return 'hidden';
+            return includeTurnsProjection === true && visible ? 'turns' : 'details';
+        },
         subscribe: destinationVisibility.subscribe,
-    }), [destinationVisibility, includeTurnsProjection]);
+    }), [destinationVisibility, includeTurnsProjection, requireVisibleDestination]);
     const subscribeHydration = React.useCallback((listener: () => void) => storage.subscribe(listener, {
         sessions: normalizedSessionId ? [normalizedSessionId] : [],
         sessionListRowsByServerId: routeServerId ? resolveSessionListHomeSubscriptionKeys(routeServerId) : true,
@@ -148,17 +160,18 @@ export function useHydrateSession(
     }, [routeKey]);
 
     React.useEffect(() => {
-        return followSignal(turnsDemand, (turnsDemanded) => {
+        return followSignal(hydrationDemand, (demand) => {
+            if (!normalizedSessionId) {
+                publishRouteState({ routeKey, state: createMissingState('', routeServerId, 'not_found') });
+                return;
+            }
+            if (demand === 'hidden') return;
             let canceled = false;
             let retryTimeoutId: ReturnType<typeof setTimeout> | null = null;
             let attemptCount = 0;
             let pending = false;
 
-            if (!normalizedSessionId) {
-                publishRouteState({ routeKey, state: createMissingState('', routeServerId, 'not_found') });
-                return;
-            }
-            const needsTurnsProjection = turnsDemanded && hydrationSnapshot === 'turns-needed';
+            const needsTurnsProjection = demand === 'turns' && hydrationSnapshot === 'turns-needed';
             const alreadyAvailable = !forceRefresh && hasHydratedSession && !needsTurnsProjection;
             // An update can leave an already-shown Session briefly behind its observed documents (an owner
             // view still at the previous metadata revision). Re-reading it is revalidation, not loading:
@@ -283,7 +296,7 @@ export function useHydrateSession(
                 }
             };
         });
-    }, [forceRefresh, hasHydratedSession, hydrationSnapshot, hydrateMessages, includeTurnsProjection, normalizedSessionId, publishRouteState, routeKey, routeServerId, tag, turnsDemand]);
+    }, [forceRefresh, hasHydratedSession, hydrationSnapshot, hydrateMessages, includeTurnsProjection, normalizedSessionId, publishRouteState, routeKey, routeServerId, tag, hydrationDemand]);
 
     const routeState = routeStateRecord.routeKey === routeKey
         ? routeStateRecord.state
@@ -306,6 +319,10 @@ export function useHydrateSession(
     return React.useMemo(() => ({ ...currentState, retry }), [currentState, retry]);
 }
 
+export function useHydrateSession(sessionId: string, tag: string, options?: SessionHydrationOptions) {
+    return useSessionHydration(sessionId, tag, options, false);
+}
+
 /** Route identity is published only by route consumers, never embedded or background Session reads. */
 export function useReadSessionRouteHydration(
     sessionId: string,
@@ -314,10 +331,10 @@ export function useReadSessionRouteHydration(
 ): SessionRouteHydrationState {
     // An opened transcript needs the bounded turn facts for grouping and workflow folds.
     // Detail-only/background readers keep using the same hydration owner without that demand.
-    const result = useHydrateSession(sessionId, tag, {
+    const result = useSessionHydration(sessionId, tag, {
         ...options,
         includeTurnsProjection: options?.includeTurnsProjection ?? options?.hydrateMessages !== false,
-    });
+    }, true);
     // The route read owns absence; a loaded list/cache alone cannot establish it.
     useDestinationPageTitle(result.kind === 'missing' ? t('errors.sessionDeleted') : undefined);
     return result;

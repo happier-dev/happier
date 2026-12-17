@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PropsWithChildren } from 'react';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { act, createDeferred, renderHook } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -18,7 +20,7 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { getServerProfileById, setServerProfileIdentityForUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { createSessionRouteServerScope } = await import('./sessionRouteServerScope');
-const { useHydrateSessionForRoute } = await import('./useHydrateSessionForRoute');
+const { useHydrateSessionForRoute, useReadSessionRouteHydration } = await import('./useHydrateSessionForRoute');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let serverId: string;
 let alias: string;
@@ -98,7 +100,7 @@ describe('Session route full-document readiness', () => {
             expect(turnReads()).toBe(1);
         });
 
-    it.each(['failed-state', 'stale-full', 'pending-display', 'changed-key', 'persisted-display', 'current-full'] as const)(
+    it.each(['failed-state', 'stale-full', 'pending-display', 'changed-key', 'persisted-display', 'current-full', 'retained-hidden'] as const)(
         'acquires full route documents without promoting a partial display (%s)', async mode => {
             await connection.dispose();
             const { Encryption } = await import('@/sync/encryption/encryption');
@@ -153,7 +155,8 @@ describe('Session route full-document readiness', () => {
                 applySessions, log: { log() {} } });
             expect(initial.ok).toBe(true);
             const retainedState = getExistingSession(id)!.agentState;
-            let fresh = { ...full, metadataVersion: 2, agentStateVersion: mode === 'failed-state' || mode === 'stale-full' ? 2 : 1,
+            const stateNeedsRecovery = mode === 'failed-state' || mode === 'stale-full' || mode === 'retained-hidden';
+            let fresh = { ...full, metadataVersion: 2, agentStateVersion: stateNeedsRecovery ? 2 : 1,
                 metadata: await cipher.encryptRaw({ path: '/route-documents', host: 'home', name: 'Fresh metadata' }) };
             if (mode === 'changed-key') {
                 const replacementKey = new Uint8Array(32).fill(74);
@@ -181,9 +184,34 @@ describe('Session route full-document readiness', () => {
                     applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
                     applySessions, log: { log() {} } });
             try {
-                if (mode === 'failed-state' || mode === 'stale-full') {
+                const recovered = stateNeedsRecovery
+                    ? { ...fresh, agentState: await cipher.encryptRaw({ requests: {} }) }
+                    : mode === 'current-full' || mode === 'persisted-display' ? full : fresh;
+                const exactReads = () => homes.requests.filter(value => value.method === 'GET'
+                    && new URL(value.path, value.serverUrl).pathname === `/v2/sessions/${id}`).length;
+                const useRouteHydration = mode === 'retained-hidden' ? useReadSessionRouteHydration : useHydrateSessionForRoute;
+                const readRoute = () => useRouteHydration(id, 'route-document-readiness', {
+                    serverId, hydrateMessages: false, includeTurnsProjection: false,
+                });
+                let visible = true;
+                const Destination = ({ children }: PropsWithChildren) => <DestinationInstanceContext.Provider value={{
+                    tabId: 'session-documents', ref: { kind: 'session', params: { id, serverId } }, pathname: `/session/${id}`,
+                    visible, focused: visible, isFocused: () => visible,
+                }}>{children}</DestinationInstanceContext.Provider>;
+                const before = exactReads();
+                if (mode === 'retained-hidden') {
+                    homes.answer(homeId, `/v2/sessions/${id}`, { body: { session: recovered }, respondAfter: exactGate.promise });
+                    hook = await renderHook(readRoute, { wrapper: Destination, flushOptions: { cycles: 40 } });
+                    expect(hook.getCurrent()).toMatchObject({ kind: 'available', sessionId: id });
+                    expect(exactReads()).toBe(before);
+                    visible = false;
+                    await hook.rerender();
+                }
+                if (stateNeedsRecovery) {
                     const wrongCipher = await writer.openEncryption(new Uint8Array(32).fill(73));
-                    await refresh({ ...fresh, agentState: encodeBase64((await wrongCipher.encrypt([{}]))[0]!) });
+                    const agentState = encodeBase64((await wrongCipher.encrypt([{}]))[0]!);
+                    if (mode === 'retained-hidden') await act(async () => { await refresh({ ...fresh, agentState }); });
+                    else await refresh({ ...fresh, agentState });
                     expect(getExistingSession(id)?.metadata?.name).toBe('Fresh metadata');
                     expect(getExistingSession(id)?.agentState).toBe(retainedState);
                     expect(getExistingSession(id)?.agentStateVersion).toBe(1);
@@ -201,15 +229,20 @@ describe('Session route full-document readiness', () => {
                     expect(getExistingSession(id)).toBeUndefined();
                     expect(getCurrentSessionListRenderable(id)?.metadata?.name).toBe('Original metadata');
                 }
-                const recovered = mode === 'failed-state' || mode === 'stale-full'
-                    ? { ...fresh, agentState: await cipher.encryptRaw({ requests: {} }) }
-                    : mode === 'current-full' || mode === 'persisted-display' ? full : fresh;
+                if (mode === 'retained-hidden') {
+                    await hook!.rerender();
+                    const whileHidden = exactReads();
+                    visible = true;
+                    await hook!.rerender();
+                    await act(async () => exactGate.resolve());
+                    await vi.waitFor(() => expect(getExistingSession(id)?.agentStateVersion).toBe(2));
+                    expect(hook!.getCurrent()).toMatchObject({ kind: 'available', sessionId: id });
+                    expect({ hidden: whileHidden - before, onReturn: exactReads() - whileHidden }).toEqual({ hidden: 0, onReturn: 1 });
+                    return;
+                }
                 homes.answer(homeId, `/v2/sessions/${id}`, { body: { session: mode === 'stale-full' ? full : recovered }, respondAfter: exactGate.promise });
-                const exactReads = () => homes.requests.filter(value => new URL(value.path, value.serverUrl).pathname === `/v2/sessions/${id}`).length;
                 const readsBeforeMount = exactReads();
-                hook = await renderHook(() => useHydrateSessionForRoute(id, 'route-document-readiness', {
-                    serverId, hydrateMessages: false, includeTurnsProjection: false,
-                }));
+                hook = await renderHook(readRoute);
                 if (mode === 'current-full') {
                     expect(hook.getCurrent()).toMatchObject({ kind: 'available', sessionId: id });
                     expect(exactReads()).toBe(readsBeforeMount);
