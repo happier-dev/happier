@@ -21,7 +21,8 @@ async function capacityFixture(t, availableGiB) {
   const processMemoryKiBPath = fixture.path('worker-pages.json');
   await writeFile(observedPidsPath, '[]');
   await writeFile(processMemoryKiBPath, '{}');
-  const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root: fixture.root, observedPidsPath, processMemoryKiBPath });
+  const native = await installNativeAdmissionFixture({ root: fixture.root, observedPidsPath, processMemoryKiBPath });
+  const { launcher, admissionRoot } = native;
   const memory = fixture.path('memory');
   const setAvailable = value => writeFile(memory, `${value * GiB} ${26 * GiB}\n`);
   await setAvailable(availableGiB);
@@ -51,7 +52,7 @@ esac
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  return { ...fixture, admissionRoot, observedPidsPath, processMemoryKiBPath, start, setAvailable, entries, observations };
+  return { ...fixture, ...native, start, setAvailable, entries, observations };
 }
 
 test('unfittable 20 GiB head on a 26 GiB worker with 11 GiB unmanaged usage releases followers', { skip: process.platform !== 'linux', timeout: 20_000 }, async t => {
