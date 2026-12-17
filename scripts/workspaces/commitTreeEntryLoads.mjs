@@ -1272,7 +1272,7 @@ const overlayLocale = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)*)\.json$/u;
 const standaloneProductProjections = [
   { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
   { entry: sdkActionsEntry, args: ['--write'], outputs: [sdkActionsOutput], requiresFeaturePolicies: true,
-    inputs: ['packages/protocol/src/actions'], capture: ['packages/sdk', 'scripts/workspaces'] },
+    inputs: ['packages/protocol/src/actions'], capture: ['packages/sdk', 'scripts/workspaces/workspaceBundleLock.mjs'] },
   { entry: artifactViewersEntry, args: [], outputs: artifactViewersOutputs,
     inputs: ['apps/cli/assets/bundled-plugin-manifests', 'packages/protocol/src/plugins/openableContentViewerV1.ts',
       'packages/protocol/src/plugins/contributionKey.ts', 'scripts/workspaces/collectBundledArtifactViewers.mjs'],
@@ -1335,7 +1335,7 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
       && contains(PLUGIN_TRANSLATION_KEYS) && contains(BUNDLED_MANIFEST_GRAPH.entry),
     routes: (actionCatalogChanged || paths.includes(ACTION_ROUTING_ENTRY)) && contains(ACTION_ROUTING_ENTRY),
     toolchain: (archivesDiffer || sdkToolchainPathsTouched(paths)) && contains(SDK_TOOLCHAIN_ENTRY),
-    dto: actionCatalogChanged && contains(CATALOG_METADATA_ENTRY)
+    metadata: actionCatalogChanged && contains(CATALOG_METADATA_ENTRY)
       && (canDeferSdkDeclarations(paths) || !contains(ACTION_TYPE_MAP_ENTRY)),
     api: (archivesDiffer || sdkApiPathsTouched(paths)) && contains(SDK_BROWSER_OUTPUT) && contains(SDK_API_SURFACE_ENTRY),
   };
@@ -1355,6 +1355,9 @@ const isPluginSource = path => /^packages\/plugins\/[a-z0-9-]+\/src\//u.test(pat
 
 function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(repo), conservative, inlinePaths }) {
   if (recordedGeneratedInputsChanged(inputs, paths)) return 'full';
+  // A parent's SDK declarations select their own writers, not the packet's.
+  // Any inline writer that reads the SDK already matched its recorded inputs.
+  if (inlinePaths) paths = paths.filter(path => !isSdkActionDtoOutput(path) || inlinePaths.includes(path));
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths, conservative);
   // An unrelated parent's plugin edit can trigger its own translations. Only
   // invalidate inline writers if this packet can also select translations.
@@ -1388,7 +1391,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     paths: selected.translations ? bundledProjectionCapturePaths(git, tree, archivePaths) : archivePaths,
   }, async ({ dir }) => {
     const generated = [];
-    if (selected.routes || selected.dto || selected.translations || standalone.some(({ requiresFeaturePolicies }) => requiresFeaturePolicies)) {
+    if (selected.routes || selected.metadata || selected.translations || standalone.some(({ requiresFeaturePolicies }) => requiresFeaturePolicies)) {
       await prepareGeneratedOutputInputs(dir, env);
     }
     if (selected.translations) {
@@ -1419,7 +1422,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
         generated.push([path, content]);
       }
     }
-    if (selected.dto) {
+    if (selected.metadata) {
       const { projectCatalogMetadata } = await import(pathToFileURL(join(dir, CATALOG_METADATA_ENTRY)).href);
       const { outputs } = await projectCatalogMetadata({ repoRoot: dir });
       generated.push([AUTO_APPROVAL_OUTPUT, outputs.get(join(dir, AUTO_APPROVAL_OUTPUT))]);
@@ -1452,7 +1455,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     return generated;
   });
   const verified = path => (selected.translations && isPluginTranslationOutput(path))
-    || (selected.routes && ACTION_ROUTING_OUTPUTS.includes(path)) || (selected.dto && path === AUTO_APPROVAL_OUTPUT)
+    || (selected.routes && ACTION_ROUTING_OUTPUTS.includes(path)) || (selected.metadata && path === AUTO_APPROVAL_OUTPUT)
     || (selected.api && path === SDK_BROWSER_OUTPUT) || (selected.toolchain && path === SDK_TOOLCHAIN_OUTPUT)
     || standalone.some(({ outputs }) => outputs.includes(path));
   return { files, inputs, verified, actionRoutingMs: timings.actionRoutingMs };
@@ -1846,7 +1849,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
   return { context, run };
 }
 
-function generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters, translations, workspaces = [] }) {
+function generatedOutputInputs(git, tree, { website, api, toolchain, dto, metadata, protocolExports, workflowStarters, translations, workspaces = [] }) {
   const packages = treeWorkspacePackages(git, tree);
   const roots = ['@happier-dev/cli-common', '@happier-dev/protocol', ...workspaces,
     ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
@@ -1856,6 +1859,8 @@ function generatedOutputInputs(git, tree, { website, api, toolchain, dto, protoc
     ...(protocolExports ? ['@happier-dev/plugin-ui', ...bundledPluginWorkspaceNames(packages)] : [])];
   const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
   return [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, 'package.json', 'pnpm-workspace.yaml',
+    // The inline auto-approval writer reads Protocol, not the SDK type map.
+    ...(metadata ? [CATALOG_METADATA_ENTRY, SDK_ROOT + '/package.json'] : []),
     ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
     ...(api || dto || protocolExports ? ['apps/stack/scripts/utils/proc'] : []),
     // The Protocol writer imports just the two build locks. Capturing the

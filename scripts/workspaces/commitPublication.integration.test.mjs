@@ -1143,12 +1143,14 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
 }
 
 for (const mode of ['source only', 'rolling declarations', 'stale copies', 'generated-only repair', 'workspace test', 'workspace helper',
+  'catalog and rolling DTO', 'catalog and compiler edit', 'catalog and SDK lock edit',
   'plugin parent', 'plugin and unrelated UI', 'plugin dependency', 'plugin and new SDK writer']) {
   test('an Action source packet publishes its generated DTO and type map or names stale copies (' + mode + ')', async t => {
     allowFixtureCapture(t);
     const input = 'packages/protocol/src/actions/specs/example.ts';
     const dto = 'packages/plugin-sdk/src/actions/dtos/example.generated.ts';
-    const rolling = mode === 'rolling declarations';
+    const catalogReplay = mode.startsWith('catalog and ');
+    const rolling = mode === 'rolling declarations' || catalogReplay;
     const approval = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
     const placement = 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts';
     const helper = 'scripts/workspaces/lock.mjs';
@@ -1158,7 +1160,7 @@ for (const mode of ['source only', 'rolling declarations', 'stale copies', 'gene
     const readsPlugin = mode === 'plugin dependency';
     const newWriter = mode === 'plugin and new SDK writer';
     const sdkOutput = 'packages/sdk/src/actions/generated.ts';
-    const replay = mode.startsWith('workspace ') || pluginParent;
+    const replay = mode.startsWith('workspace ') || pluginParent || catalogReplay;
     const routingLog = replay && join(mkdtempSync(join(tmpdir(), 'happier-routing-')), 'runs');
     if (replay) t.after(() => rmSync(dirname(routingLog), { recursive: true, force: true }));
     const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
@@ -1195,6 +1197,15 @@ for (const mode of ['source only', 'rolling declarations', 'stale copies', 'gene
         'apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts': 'export {};',
       }),
       ...(newWriter && { [sdkOutput]: source('before') }),
+      ...(catalogReplay && {
+        [sdkOutput]: source('before'),
+        'scripts/workspaces/workspaceBundleLock.mjs': 'export const suffix = "";',
+        'packages/sdk/scripts/generateActions.ts': `
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { suffix } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
+          writeFileSync('${sdkOutput}', readFileSync('${input}', 'utf8') + suffix);
+        `,
+      }),
       ...(replay && {
         ...Object.fromEntries(actionFamiliesOutputs.map(path => [path, source('before')])),
         [actionFamiliesWriter]: `
@@ -1247,7 +1258,11 @@ for (const mode of ['source only', 'rolling declarations', 'stale copies', 'gene
     let parent = base;
     if (replay) {
       git('read-tree', base);
-      if (pluginParent) {
+      if (catalogReplay) {
+        if (mode === 'catalog and rolling DTO') parent = commit(dto, source('rolling'));
+        if (mode === 'catalog and compiler edit') parent = commit('scripts/workspaces/commitPackageTypecheck.mjs', 'export {};');
+        if (mode === 'catalog and SDK lock edit') parent = commit('scripts/workspaces/workspaceBundleLock.mjs', 'export const suffix = " /* updated */";');
+      } else if (pluginParent) {
         parent = commit(plugin, ' /* revised */');
         if (mode === 'plugin and unrelated UI') parent = commit('apps/ui/sources/board/BoardTitle.tsx', 'export const title = "Board";');
         if (newWriter) parent = commit('packages/sdk/scripts/generateActions.ts', `
@@ -1275,6 +1290,13 @@ for (const mode of ['source only', 'rolling declarations', 'stale copies', 'gene
       assert.equal(result.head, parent);
       if (rolling) {
         assert.equal(git('show', 'HEAD:' + approval), 'export const names = ["after"];');
+        if (catalogReplay) {
+          const lockChanged = mode === 'catalog and SDK lock edit';
+          assert.equal(git('show', result.commit + ':' + dto), source(mode === 'catalog and rolling DTO' ? 'rolling' : 'before'));
+          assert.equal(git('show', result.commit + ':' + sdkOutput), source('after') + (lockChanged ? ' /* updated */' : ''));
+          assert.equal(readFileSync(routingLog, 'utf8'), 'render\n'.repeat(lockChanged ? 2 : 1));
+          return;
+        }
         for (const path of [dto, map, placement]) assert.equal(git('show', 'HEAD:' + path), source('before'));
         const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
         assert.equal(await rollingGenerated(repo), 0);
