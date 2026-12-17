@@ -15,11 +15,7 @@ import type { SessionListViewFilterController } from './useSessionListViewFilter
 import { useSessionListSpaceChrome } from './useSessionListSpaceChrome';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
-vi.mock('react-native-reanimated', async () => {
-    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    const { View, ScrollView } = await import('react-native');
-    return createReanimatedModuleMock({ hostComponents: { View, ScrollView } });
-});
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
