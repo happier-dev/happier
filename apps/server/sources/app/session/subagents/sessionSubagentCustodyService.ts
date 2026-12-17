@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { MAX_SESSION_SUBAGENT_CUSTODY_RECORDS, MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, MAX_SESSION_SUBAGENT_CUSTODY_RETIRED_GENERATIONS, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyRecordV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, createSessionSubagentCustodyKeyV1, createSessionSubagentSourceCustodyStorageIdentityV1, createSessionSubagentCustodyPlainContentFingerprintV1, isSessionSubagentStatusTransitionAllowed, type SessionSubagentCustodyContentV1, type SessionSubagentCustodyMutationRequestV1, type SessionSubagentCustodyRecordV1, type SessionSubagentCustodyListQueryV1, type SessionSubagentCustodyRetirementRequestV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, MAX_SESSION_SUBAGENT_CUSTODY_RETIRED_GENERATIONS, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyRecordV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, createSessionSubagentCustodyKeyV1, createSessionSubagentSourceCustodyStorageIdentityV1, createSessionSubagentCustodyPlainContentFingerprintV1, isSessionSubagentStatusTransitionAllowed, type SessionSubagentCustodyContentV1, type SessionSubagentCustodyMutationRequestV1, type SessionSubagentCustodyRecordV1, type SessionSubagentCustodyListQueryV1, type SessionSubagentCustodyRetirementRequestV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { isStoredContentKindAllowedForSessionByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from '@/app/session/encryptionRejectionCodes';
@@ -59,7 +59,7 @@ const RECEIPT_SELECT = {
 } as const;
 
 export type ListSessionSubagentCustodyResult =
-    | { ok: true; records: SessionSubagentCustodyRecordV1[] | SessionSubagentCustodyContentRecordV1[] }
+    | { ok: true; records: SessionSubagentCustodyRecordV1[] | SessionSubagentCustodyContentRecordV1[]; nextCursor?: string }
     | { ok: false; error: 'invalid-params' | 'session-not-found' | 'source-retired' | 'internal' };
 
 export type RetireSessionSubagentCustodySourceResult =
@@ -282,11 +282,6 @@ async function mutateInTx(params: Readonly<{
     let stored: CustodyPublicRow;
     if (!existing) {
         if (request.expectedRevision !== null) return { ok: false, error: 'cas-conflict' };
-        // The session-wide record count upper-bounds every per-custodyKey subset against the same limit.
-        const aggregateRecordCount = await tx.sessionSubagentCustody.count({
-            where: { accountId: actorUserId, sessionId },
-        });
-        if (aggregateRecordCount >= MAX_SESSION_SUBAGENT_CUSTODY_RECORDS) return { ok: false, error: 'capacity-exceeded' };
         stored = await tx.sessionSubagentCustody.create({
             data: {
                 ...recordKey,
@@ -393,9 +388,9 @@ export async function listSessionSubagentCustody(params: Readonly<{
     const parsed = SessionSubagentCustodyListQueryV1Schema.safeParse(params.query);
     if (!params.actorUserId || !params.sessionId || !parsed.success) return { ok: false, error: 'invalid-params' };
     if (!hasValidCustodyKey({ sessionId: params.sessionId, request: parsed.data })) return { ok: false, error: 'invalid-params' };
-    const { contentFor } = parsed.data;
+    const { contentFor, after } = parsed.data;
     try {
-        const rows = await captureReadSnapshot<(CustodyPublicRow & { content?: unknown })[] | null | 'retired'>(async (tx) => {
+        const snapshot = await captureReadSnapshot(async (tx) => {
             if (!(await assertSessionCapabilityInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId, capability: 'readTranscript', authentication: params.authentication })).ok) return null;
             const sourceIdentity = createSessionSubagentSourceCustodyStorageIdentityV1(parsed.data.sourceCustody);
             const retiredSource = await tx.sessionSubagentCustodyRetiredSource.findUnique({
@@ -420,23 +415,25 @@ export async function listSessionSubagentCustody(params: Readonly<{
                 sourceCustodyId: sourceIdentity.id,
             };
             if (contentFor !== undefined) {
-                return tx.sessionSubagentCustody.findMany({
+                const rows = await tx.sessionSubagentCustody.findMany({
                     where: { ...where, subagentKey: identityDigest(contentFor), subagentId: contentFor },
                     select: { ...CUSTODY_PUBLIC_SELECT, content: true },
                     take: 1,
                 });
+                return { kind: 'content', rows } as const;
             }
-            return tx.sessionSubagentCustody.findMany({
-                where,
-                select: CUSTODY_PUBLIC_SELECT,
-                orderBy: [{ subagentKey: 'asc' }],
-                take: MAX_SESSION_SUBAGENT_CUSTODY_RECORDS,
+            const rows = await tx.sessionSubagentCustody.findMany({
+                where: { ...where, ...(after === undefined ? {} : { subagentKey: { gt: after } }) },
+                select: { ...CUSTODY_PUBLIC_SELECT, subagentKey: true },
+                orderBy: { subagentKey: 'asc' },
+                take: SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE + 1,
             });
+            return { kind: 'summary', rows } as const;
         });
-        if (!rows) return { ok: false, error: 'session-not-found' };
-        if (rows === 'retired') return { ok: false, error: 'source-retired' };
-        if (contentFor !== undefined) {
-            const row = rows[0];
+        if (!snapshot) return { ok: false, error: 'session-not-found' };
+        if (snapshot === 'retired') return { ok: false, error: 'source-retired' };
+        if (snapshot.kind === 'content') {
+            const row = snapshot.rows[0];
             if (!row) return { ok: true, records: [] };
             const record = SessionSubagentCustodyContentRecordV1Schema.safeParse({
                 ...row,
@@ -444,11 +441,17 @@ export async function listSessionSubagentCustody(params: Readonly<{
             });
             return record.success ? { ok: true, records: [record.data] } : { ok: false, error: 'internal' };
         }
-        const records = rows.map(toPublicRecord);
+        const { rows } = snapshot;
+        // The scope + key index supplies a bounded summary page. The cursor
+        // selects a position inside that scope after normal Session admission.
+        const hasMore = rows.length > SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE;
+        const page = hasMore ? rows.slice(0, SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE) : rows;
+        const records = page.map(toPublicRecord);
         if (records.some((record) => record === null)) return { ok: false, error: 'internal' };
         return {
             ok: true,
             records: records as SessionSubagentCustodyRecordV1[],
+            ...(hasMore ? { nextCursor: page.at(-1)!.subagentKey } : {}),
         };
     } catch {
         return { ok: false, error: 'internal' };

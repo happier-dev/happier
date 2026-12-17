@@ -25,7 +25,7 @@ const credentials = {
 
 const capability = {
   capability: 'session.subagents.durable-custody.v1',
-  maxRecords: 256,
+  summaryPageSize: 256,
   maxReceipts: 4_096,
   receiptRetentionMs: 86_400_000,
 };
@@ -164,7 +164,7 @@ describe('plugin subagents & durable custody cost contracts', () => {
 
     // Pre-populate store at revision 1 so reconcile only needs to verify currentness.
     for (const summary of durableSummaries) {
-      await store.upsert({
+      await store.materializeCustody({
         actor: { kind: 'plugin', pluginId: identity.pluginId, agentId: identity.contributionId },
         input: {
           id: summary.id,
@@ -197,9 +197,9 @@ describe('plugin subagents & durable custody cost contracts', () => {
         getCalls += 1;
         return store.get(...args);
       },
-      list: (...args: Parameters<typeof store.list>) => {
+      listCustody: (...args: Parameters<typeof store.listCustody>) => {
         listCalls += 1;
-        return store.list(...args);
+        return store.listCustody(...args);
       },
     };
     const sourceCustodyParseSpy = vi.spyOn(PluginSourceCustodyV1Schema, 'safeParse');
@@ -219,9 +219,9 @@ describe('plugin subagents & durable custody cost contracts', () => {
 
     const page = await service.list({ limit: 100 });
     expect(page.items).toHaveLength(count);
-    // Preloading via store.list eliminates 80 serial store.get calls inside reconcile().
+    // Preloading via store.listCustody eliminates 80 serial store.get calls inside reconcile().
     expect(getCalls).toBe(0);
-    expect(listCalls).toBeLessThanOrEqual(2);
+    expect(listCalls).toBe(2);
     // Single-pass metadata projection in projectOwnedSummary + reconcile (<= 2*count total vs 3*count before).
     expect(sourceCustodyParseSpy.mock.calls.length).toBeLessThanOrEqual(count * 2);
   });

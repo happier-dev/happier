@@ -12887,7 +12887,11 @@ stored Plain or encrypted envelope under the usual Account and Session
 admission. The daemon opens that envelope in the established Session mode to
 rebuild the child and its transcript reference. Summary queries and mutation
 receipts keep their existing shapes. Recovery requests with `contentFor`
-require matching daemon and Home builds.
+require matching daemon and Home builds. Summary lists page by retained
+subagent key at the same admitted scope. The capability advertises
+`summaryPageSize` (256), and the daemon and Home must reload together for
+the paged summary contract. Retained rows no longer consume an admission
+quota; existing receipt, payload and source-retirement limits still apply.
 
 In unreleased 0.3, the Session subagent list and get Actions may return
 `nativeControlToolId` for a running child with a native Stop address. Pass that

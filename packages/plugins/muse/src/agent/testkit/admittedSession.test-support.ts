@@ -4,7 +4,7 @@ import type { LoggerService } from '@happier-dev/plugin-sdk';
 import type { AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { FeaturesResponseSchema, QualifiedProviderAccountUsageWriteV4Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
   type QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol';
-import { SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1, MAX_SESSION_SUBAGENT_CUSTODY_RECORDS, MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyMutationResponseV1Schema, SessionSubagentCustodyPageV1Schema, type SessionSubagentCustodyMutationRequestV1, type SessionSubagentCustodyMutationResponseV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1, SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyMutationResponseV1Schema, SessionSubagentCustodyPageV1Schema, type SessionSubagentCustodyMutationRequestV1, type SessionSubagentCustodyMutationResponseV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { SessionSystemRecordStoredUpsertRequestSchema, SessionSystemRecordStoredSchema, SessionSystemRecordStoredReadResponseSchema, type SessionSystemRecordStored } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createMuseMspProcessFixture, readMuseMspProcessAudit, waitForMuseMspProcessAudit, type MuseMspProcessAudit } from './mspProcess.js';
@@ -138,7 +138,7 @@ export async function createAdmittedMuseSessionFixture(options: Readonly<{
       }
       const custodyRoute = `/v2/sessions/${sessionId}/subagents/custody`;
       if (request.method === 'GET' && path === `${custodyRoute}/capability`) return send(200, {
-        capability: SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1, maxRecords: MAX_SESSION_SUBAGENT_CUSTODY_RECORDS,
+        capability: SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1, summaryPageSize: SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE,
         maxReceipts: MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, receiptRetentionMs: SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS,
       });
       if (request.method === 'GET' && path === custodyRoute) {

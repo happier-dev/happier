@@ -156,11 +156,11 @@ describe('createPluginSubagentsService', () => {
       const canonicalStore = createHostSubagentStore();
       let releaseMirror!: () => void;
       const mirrorGate = new Promise<void>((resolve) => { releaseMirror = resolve; });
-      const upsert = vi.fn(async (request: Parameters<typeof canonicalStore.upsert>[0]) => {
+      const materializeCustody = vi.fn(async (request: Parameters<typeof canonicalStore.materializeCustody>[0]) => {
         await mirrorGate;
-        return await canonicalStore.upsert(request);
+        return await canonicalStore.materializeCustody(request);
       });
-      const store = Object.freeze({ ...canonicalStore, upsert });
+      const store = Object.freeze({ ...canonicalStore, materializeCustody });
       const controller = new AbortController();
       let current = true;
       const service = createPluginSubagentsService({
@@ -173,7 +173,7 @@ describe('createPluginSubagentsService', () => {
         { observationId: 'deferred-child', status: 'running' },
         { signal: controller.signal },
       );
-      await vi.waitFor(() => expect(upsert).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(materializeCustody).toHaveBeenCalledOnce());
 
       if (settlement === 'abort') controller.abort();
       else current = false;
@@ -278,7 +278,60 @@ describe('createPluginSubagentsService', () => {
     })).rejects.toMatchObject({ code: 'plugin_generation_retired' });
   });
 
-  it('paginates opaquely across the full canonical per-parent capacity', async () => {
+  it('restores every durable child and enforces the separate cap on active local refs', async () => {
+    const custody = createDurableCustody();
+    const previous = createPluginSubagentsService({ store: createHostSubagentStore(), identity,
+      isCurrent: () => true, durableCustody: custody });
+    const retainedIds = new Set<string>();
+    for (let index = 0; index < 256; index += 1) {
+      retainedIds.add((await previous.observe({ observationId: `finished-${index}`, status: 'completed' })).id);
+    }
+
+    const store = createHostSubagentStore();
+    const host = { kind: 'host' } as const;
+    const provider = { kind: 'plugin', pluginId: 'other.plugin', agentId: 'other-agent' } as const;
+    const ownChild = (id: string, status: 'running' | 'completed') => ({
+      id, parentSessionId: identity.parentSessionId, origin: 'agent' as const, kind: 'native' as const,
+      status, agentRef: { agentId: provider.agentId },
+    });
+    await store.upsert({ actor: host, input: ownChild('previous-local', 'completed') });
+    for (let index = 0; index < 255; index += 1) {
+      await store.upsert({ actor: index % 2 === 0 ? host : provider, input: ownChild(`local-${index}`, 'running') });
+    }
+    const restored = createPluginSubagentsService({ store, identity, isCurrent: () => true, durableCustody: custody });
+    const observation = restored.observe({ observationId: 'next', status: 'running' });
+    await expect(observation).resolves.toMatchObject({ status: 'running' });
+    const accepted = await observation;
+    await store.upsert({ actor: provider, input: ownChild('local-255', 'running') });
+    retainedIds.add(accepted.id);
+    const listedIds = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await restored.list({ limit: 100, cursor });
+      for (const summary of page.items) {
+        listedIds.add(summary.id);
+        await expect(store.get({ id: summary.id, parentSessionId: identity.parentSessionId }))
+          .resolves.toMatchObject({ status: summary.status });
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(listedIds).toEqual(retainedIds);
+    expect(store.readLiveWork(identity.parentSessionId).activeCount).toBe(257);
+    await expect(store.upsert({ actor: host, input: ownChild('too-many', 'running') }))
+      .rejects.toMatchObject({ code: 'subagent_capacity_exceeded' });
+    const reopen = { actor: host, id: 'previous-local', parentSessionId: identity.parentSessionId, status: 'running' } as const;
+    await expect(store.updateStatus(reopen)).rejects.toMatchObject({ code: 'subagent_capacity_exceeded' });
+    await store.complete({ actor: host, id: 'local-0', parentSessionId: identity.parentSessionId });
+    await expect(store.updateStatus(reopen)).resolves.toMatchObject({ status: 'running' });
+    await expect(store.updateStatus({
+      actor: { kind: 'plugin', pluginId: identity.pluginId, agentId: identity.contributionId },
+      id: accepted.id, parentSessionId: identity.parentSessionId, status: 'failed',
+    })).rejects.toMatchObject({ code: 'subagent_write_forbidden' });
+    await expect(restored.observe({ observationId: 'next', status: 'completed' }))
+      .resolves.toMatchObject({ id: accepted.id, status: 'completed' });
+  });
+
+  it('paginates across the public list page size', async () => {
     const store = createHostSubagentStore();
     const service = createPluginSubagentsService({ store, identity, isCurrent: () => true, durableCustody: createDurableCustody() });
     for (let index = 0; index < 101; index += 1) {

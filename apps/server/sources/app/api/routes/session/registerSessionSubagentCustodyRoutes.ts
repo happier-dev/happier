@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 
-import { MAX_SESSION_SUBAGENT_CUSTODY_RECORDS, MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyCapabilityV1Schema, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyMutationResponseV1Schema, SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, SessionSubagentCustodyRetirementResponseV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE, MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS, SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1, SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS, SessionSubagentCustodyCapabilityV1Schema, SessionSubagentCustodyListQueryV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyMutationResponseV1Schema, SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, SessionSubagentCustodyRetirementResponseV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import {
     listSessionSubagentCustody,
     mutateSessionSubagentCustody,
@@ -41,7 +41,7 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
         }
         return reply.send({
             capability: SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1,
-            maxRecords: MAX_SESSION_SUBAGENT_CUSTODY_RECORDS,
+            summaryPageSize: SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE,
             maxReceipts: MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS,
             receiptRetentionMs: SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS,
         });
@@ -68,7 +68,7 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
             const status = result.error === 'invalid-params' ? 400 : result.error === 'session-not-found' ? 404 : result.error === 'source-retired' ? 409 : 500;
             return reply.code(status).send({ error: result.error });
         }
-        return reply.send({ records: result.records });
+        return reply.send({ records: result.records, ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}) });
     });
 
     app.post('/v2/sessions/:sessionId/subagents/custody/mutations', {

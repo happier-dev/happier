@@ -252,7 +252,7 @@ export function createPluginSubagentsService(params: Readonly<{
       ? { parentSessionId: params.identity.parentSessionId, sidechainId: nativeChild.sidechainId }
       : undefined;
     const label = nativeChild?.label;
-    const stored = await params.store.upsert({
+    const stored = await params.store.materializeCustody({
       actor: { kind: 'plugin', pluginId: params.identity.pluginId, agentId: params.identity.contributionId },
       input: {
         id: summary.id,
@@ -282,7 +282,7 @@ export function createPluginSubagentsService(params: Readonly<{
   };
   const reconcile = async (signal?: AbortSignal): Promise<void> => {
     if (!params.durableCustody) return;
-    const existingRefs = await params.store.list({ parentSessionId: params.identity.parentSessionId, limit: 256 });
+    const existingRefs = await params.store.listCustody({ parentSessionId: params.identity.parentSessionId });
     const reconstruct = new Map<string, string>();
     for (const ref of existingRefs) {
       const metadata = readMetadata(ref);
@@ -331,7 +331,7 @@ export function createPluginSubagentsService(params: Readonly<{
         snapshots.delete(query.cursor);
         if (snapshot.queryKey !== queryKey) fail('plugin_subagent_cursor_invalid');
       } else {
-        const refs = await params.store.list({ parentSessionId, ...(groupId ? { groupId } : {}), limit: 256 });
+        const refs = await params.store.listCustody({ parentSessionId, ...(groupId ? { groupId } : {}) });
         if (query.signal?.aborted) fail('plugin_operation_aborted');
         assertCurrent();
         const items = refs.map((ref) => projectOwnedSummary(ref, ownIdentityKey)).filter((summary): summary is SubagentSummary => summary !== null)

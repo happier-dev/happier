@@ -149,6 +149,56 @@ describe('durable subagent custody on SQLite', () => {
         });
     });
 
+    it('admits new work after 256 terminal observations and lists every retained row in scope', async () => {
+        const { account, session } = await seed();
+        const { account: outsider } = await seed();
+        const scope = custodyScope();
+        const next = request(session.id, { scope });
+        const foreign = request(session.id, { scope: custodyScope() });
+        await expect(mutateSessionSubagentCustody({ actorUserId: account.id, authentication,
+            sessionId: session.id, request: foreign })).resolves.toMatchObject({ ok: true });
+        const terminal = Array.from({ length: 256 }, (_, index) => {
+            const subagentId = `finished-${index}`;
+            return {
+                accountId: account.id, sessionId: session.id, ...storedScope(scope), custodyKey: next.custodyKey,
+                subagentId, subagentKey: createHash('sha256').update(subagentId).digest('hex'),
+                status: 'completed', revision: 1, terminalAt: new Date(), content: next.content,
+            };
+        });
+        await db.sessionSubagentCustody.createMany({ data: terminal });
+
+        await withAuthenticatedTestApp(
+            app => registerSessionSubagentCustodyRoutes(app as unknown as Fastify),
+            async app => {
+                const path = `/v2/sessions/${session.id}/subagents/custody`;
+                const query = new URLSearchParams({
+                    pluginId: scope.pluginId, contributionId: scope.contributionId,
+                    sourceCustody: JSON.stringify(scope.sourceCustody), custodyKey: next.custodyKey,
+                });
+                const headers = { 'x-test-user-id': account.id };
+                const admit = await app.inject({ method: 'POST', url: `${path}/mutations`, headers, payload: next });
+                expect(admit.statusCode).toBe(200);
+
+                const first = await app.inject({ method: 'GET', url: `${path}?${query}`, headers });
+                expect(first.statusCode).toBe(200);
+                const page = first.json();
+                expect(page.records).toHaveLength(256);
+                expect(page.nextCursor).toEqual(expect.any(String));
+                query.set('after', page.nextCursor);
+                const second = await app.inject({ method: 'GET', url: `${path}?${query}`, headers });
+                expect(second.statusCode).toBe(200);
+                expect(second.json().records).toHaveLength(1);
+                expect(second.json()).not.toHaveProperty('nextCursor');
+                const refused = await app.inject({ method: 'GET', url: `${path}?${query}`,
+                    headers: { 'x-test-user-id': outsider.id } });
+                expect(refused.statusCode).toBe(404);
+                expect(refused.json()).not.toHaveProperty('records');
+                const ids = [...page.records, ...second.json().records].map(row => row.subagentId).sort();
+                expect(ids).toEqual([...terminal.map(row => row.subagentId), next.subagentId].sort());
+            },
+        );
+    });
+
     it('atomically persists one record and one replay receipt, preserves group identity, and cascades both', async () => {
         const { account, session } = await seed();
         const mutation = request(session.id, { groupId: `group-${randomUUID()}` });
@@ -444,32 +494,8 @@ describe('durable subagent custody on SQLite', () => {
             .resolves.toEqual({ ...created, replayed: true });
     });
 
-    it('rejects the 257th record and 4097th active receipt before mutation', async () => {
+    it('rejects the 4097th active receipt before mutation', async () => {
         const { account, session } = await seed();
-        const recordScope = custodyScope();
-        const recordCustodyKey = createSessionSubagentCustodyKeyV1({ ...recordScope, sessionId: session.id });
-        await db.sessionSubagentCustody.createMany({
-            data: Array.from({ length: 256 }, (_, index) => ({
-                accountId: account.id,
-                sessionId: session.id,
-                ...storedScope(recordScope),
-                custodyKey: recordCustodyKey,
-                subagentId: `seeded-record-${index}`,
-                subagentKey: index.toString(16).padStart(64, '0'),
-                groupId: null,
-                status: 'running',
-                revision: 0,
-                content: { t: 'encrypted', c: `ciphertext-${index}` },
-            })),
-        });
-        const overRecordCap = request(session.id, { scope: recordScope, operationId: 'record-257' });
-        await expect(mutateSessionSubagentCustody({ actorUserId: account.id, authentication, sessionId: session.id, request: overRecordCap }))
-            .resolves.toEqual({ ok: false, error: 'capacity-exceeded' });
-        await expect(db.sessionSubagentCustody.count({ where: { accountId: account.id, sessionId: session.id, custodyKey: recordCustodyKey } }))
-            .resolves.toBe(256);
-        await expect(db.sessionSubagentCustodyReceipt.count({ where: { accountId: account.id, sessionId: session.id, custodyKey: recordCustodyKey } }))
-            .resolves.toBe(0);
-
         const receiptScope = custodyScope();
         const receiptCustodyKey = createSessionSubagentCustodyKeyV1({ ...receiptScope, sessionId: session.id });
         const resultUpdatedAt = new Date();
@@ -499,60 +525,7 @@ describe('durable subagent custody on SQLite', () => {
             .resolves.toBe(4_096);
     });
 
-    it('enforces exact actor-session record and active-receipt caps across custody scopes', async () => {
-        const { account: recordOwner, session: recordSession } = await seed();
-        const firstRecordScope = custodyScope();
-        const firstRecordCustodyKey = createSessionSubagentCustodyKeyV1({ ...firstRecordScope, sessionId: recordSession.id });
-        await db.sessionSubagentCustody.createMany({
-            data: Array.from({ length: 255 }, (_, index) => {
-                const subagentId = `aggregate-seeded-record-${index}`;
-                return {
-                    accountId: recordOwner.id,
-                    sessionId: recordSession.id,
-                    ...storedScope(firstRecordScope),
-                    custodyKey: firstRecordCustodyKey,
-                    subagentId,
-                    subagentKey: createHash('sha256').update(subagentId, 'utf8').digest('hex'),
-                    groupId: null,
-                    status: 'running',
-                    revision: 0,
-                    content: { t: 'encrypted', c: `seeded-${index}` },
-                };
-            }),
-        });
-        const exactRecordCap = request(recordSession.id, { operationId: 'aggregate-record-256' });
-        await expect(mutateSessionSubagentCustody({
-            actorUserId: recordOwner.id,
-            authentication,
-            sessionId: recordSession.id,
-            request: exactRecordCap,
-        })).resolves.toMatchObject({ ok: true, replayed: false });
-        const overRecordCap = request(recordSession.id, { operationId: 'aggregate-record-257' });
-        await expect(mutateSessionSubagentCustody({
-            actorUserId: recordOwner.id,
-            authentication,
-            sessionId: recordSession.id,
-            request: overRecordCap,
-        })).resolves.toEqual({ ok: false, error: 'capacity-exceeded' });
-        await expect(mutateSessionSubagentCustody({
-            actorUserId: recordOwner.id,
-            authentication,
-            sessionId: recordSession.id,
-            request: request(recordSession.id, {
-                scope: firstRecordScope,
-                operationId: 'aggregate-record-update-at-cap',
-                subagentId: 'aggregate-seeded-record-0',
-                expectedRevision: 0,
-                status: 'completed',
-            }),
-        })).resolves.toMatchObject({ ok: true, replayed: false, record: { revision: 1, status: 'completed' } });
-        await expect(db.sessionSubagentCustody.count({
-            where: { accountId: recordOwner.id, sessionId: recordSession.id },
-        })).resolves.toBe(256);
-        await expect(db.sessionSubagentCustodyReceipt.count({
-            where: { accountId: recordOwner.id, sessionId: recordSession.id },
-        })).resolves.toBe(2);
-
+    it('enforces the actor-session active-receipt cap across custody scopes', async () => {
         const { account: receiptOwner, session: receiptSession } = await seed();
         const receiptScopes = [custodyScope(), custodyScope()];
         const receiptCustodyKeys = receiptScopes.map((scope) => createSessionSubagentCustodyKeyV1({ ...scope, sessionId: receiptSession.id }));
@@ -867,7 +840,7 @@ describe('durable subagent custody on SQLite', () => {
                 expect(capability.statusCode).toBe(200);
                 expect(capability.json()).toEqual({
                     capability: 'session.subagents.durable-custody.v1',
-                    maxRecords: 256,
+                    summaryPageSize: 256,
                     maxReceipts: 4096,
                     receiptRetentionMs: 86_400_000,
                 });

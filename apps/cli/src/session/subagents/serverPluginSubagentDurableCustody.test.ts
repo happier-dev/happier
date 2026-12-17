@@ -22,7 +22,7 @@ const tokenOnlyCredentials = {
 } as const;
 const capability = {
   capability: 'session.subagents.durable-custody.v1',
-  maxRecords: 256,
+  summaryPageSize: 256,
   maxReceipts: 4_096,
   receiptRetentionMs: 86_400_000,
 };
@@ -115,6 +115,35 @@ describe('server-backed plugin subagent custody', () => {
     });
     await restored.service.list();
     expect(get.mock.calls.filter(([, request]) => request?.params?.contentFor)).toHaveLength(3);
+  });
+
+  it('follows scoped summary pages and refuses the complete read when a later page fails', async () => {
+    const first = { subagentId: 'earlier-child', groupId: null, status: 'completed', revision: 1, updatedAt: 200 };
+    const next = { ...first, subagentId: 'later-child' };
+    const cursor = 'a'.repeat(64);
+    let retired = false;
+    const queries: Array<Record<string, unknown>> = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = String(url);
+      if (path.endsWith('/capability')) return { status: 200, data: capability } as never;
+      if (path.endsWith('/subagents/custody')) {
+        const query = config?.params as Record<string, unknown>;
+        queries.push(query);
+        if (query.after === undefined) return { status: 200, data: { records: [first], nextCursor: cursor } } as never;
+        if (retired) return { status: 409, data: { error: 'source-retired' } } as never;
+        return { status: 200, data: { records: [next] } } as never;
+      }
+      return { status: 200, data: { session: rawSession('plain') } } as never;
+    });
+    const custody = createServerPluginSubagentDurableCustody({ credentials, identity });
+    const scope = 'ignored-local-key';
+    expect((await custody.list({ scope })).map(summary => summary.id)).toEqual([first.subagentId, next.subagentId]);
+    expect(queries).toEqual([expect.objectContaining({ pluginId: identity.pluginId }), { ...queries[0], after: cursor }]);
+
+    retired = true;
+    const fresh = service();
+    await expect(fresh.service.list()).rejects.toMatchObject({ code: 'plugin_subagent_source_retired' });
+    await expect(fresh.store.list()).resolves.toEqual([]);
   });
 
   it('does not infer native lineage from an unmarked legacy custody envelope', async () => {

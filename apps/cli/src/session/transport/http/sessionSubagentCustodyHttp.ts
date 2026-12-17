@@ -1,7 +1,7 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { SessionSubagentCustodyCapabilityV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyMutationResponseV1Schema, SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyRetirementRequestV1Schema, SessionSubagentCustodyRetirementResponseV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { SessionSubagentCustodyCapabilityV1Schema, SessionSubagentCustodyMutationRequestV1Schema, SessionSubagentCustodyMutationResponseV1Schema, SessionSubagentCustodyPageV1Schema, type SessionSubagentCustodyPageV1, SessionSubagentCustodyRetirementRequestV1Schema, SessionSubagentCustodyRetirementResponseV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import type { SessionSubagentCustodyMutationRequestV1, SessionSubagentCustodyRecordV1, SessionSubagentCustodyScopeV1, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
@@ -68,13 +68,16 @@ type SessionSubagentCustodyRead = Readonly<{
   signal?: AbortSignal;
 }>;
 
-async function readSessionSubagentCustody(params: SessionSubagentCustodyRead, contentFor?: string): Promise<unknown> {
+async function readSessionSubagentCustody(
+  params: SessionSubagentCustodyRead,
+  query: Readonly<{ after?: string; contentFor?: string }> = {},
+): Promise<unknown> {
   const path = route(params.sessionId);
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, {
     ...config(params.token, params.signal),
     params: {
       ...params.scope, sourceCustody: JSON.stringify(params.scope.sourceCustody), custodyKey: params.custodyKey,
-      ...(contentFor === undefined ? {} : { contentFor }),
+      ...query,
     },
   });
   if (response.status !== 200) throwForStatus(response.status, response.data);
@@ -82,13 +85,24 @@ async function readSessionSubagentCustody(params: SessionSubagentCustodyRead, co
 }
 
 export async function listSessionSubagentCustody(params: SessionSubagentCustodyRead): Promise<readonly SessionSubagentCustodyRecordV1[]> {
-  return parse(SessionSubagentCustodyPageV1Schema, await readSessionSubagentCustody(params)).records;
+  const records: SessionSubagentCustodyRecordV1[] = [];
+  let after: string | undefined;
+  do {
+    const page: SessionSubagentCustodyPageV1 = parse(SessionSubagentCustodyPageV1Schema,
+      await readSessionSubagentCustody(params, after === undefined ? {} : { after }));
+    if (after !== undefined && page.nextCursor !== undefined && page.nextCursor <= after) {
+      throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
+    }
+    records.push(...page.records);
+    after = page.nextCursor;
+  } while (after !== undefined);
+  return records;
 }
 
 export async function readSessionSubagentCustodyContent(
   params: SessionSubagentCustodyRead & Readonly<{ subagentId: string }>,
 ): Promise<SessionSubagentCustodyContentRecordV1 | null> {
-  const { records } = parse(SessionSubagentCustodyContentPageV1Schema, await readSessionSubagentCustody(params, params.subagentId));
+  const { records } = parse(SessionSubagentCustodyContentPageV1Schema, await readSessionSubagentCustody(params, { contentFor: params.subagentId }));
   const record = records[0];
   if (!record) return null;
   if (record.subagentId !== params.subagentId) throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');

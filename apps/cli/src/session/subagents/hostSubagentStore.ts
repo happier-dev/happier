@@ -61,17 +61,25 @@ export type HostSubagentWatchEvent = Readonly<{
     id?: string;
 }>;
 
+type SubagentWrite = Readonly<{ actor: HostSubagentActor; input: SubagentRefInputV1 }>;
+type CustodyMaterialization = Readonly<{
+    actor: Extract<HostSubagentActor, { kind: 'plugin' }>;
+    input: SubagentRefInputV1;
+}>;
+
 export type HostSubagentStore = Readonly<{
     readLiveWork(parentSessionId: string): Readonly<{ state: 'active' | 'settled'; activeCount: number }>;
     subscribeLiveWork(parentSessionId: string, listener: () => void): () => void;
     list(params?: HostSubagentListParams): Promise<readonly SubagentRefV1[]>;
+    listCustody(params: Omit<HostSubagentListParams, 'limit'> & { parentSessionId: string }): Promise<readonly SubagentRefV1[]>;
     get(params: HostSubagentGetParams): Promise<SubagentRefV1 | null>;
     watch(
         params: HostSubagentWatchParams,
         onEvent: (event: HostSubagentWatchEvent) => void,
         options?: HostSubagentWatchOptions,
     ): Readonly<{ unsubscribe(): void }>;
-    upsert(params: Readonly<{ actor: HostSubagentActor; input: SubagentRefInputV1 }>): Promise<SubagentRefV1>;
+    upsert(params: SubagentWrite): Promise<SubagentRefV1>;
+    materializeCustody(params: CustodyMaterialization): Promise<SubagentRefV1>;
     updateStatus(params: Readonly<{
         actor: HostSubagentActor;
         id: string;
@@ -99,7 +107,7 @@ type Watcher = {
 
 type SubagentOwner = Readonly<
     | { kind: 'host' }
-    | { kind: 'plugin'; pluginId: string }
+    | { kind: 'plugin' | 'custody'; pluginId: string }
 >;
 
 function normalizeOptionalString(value: string | null | undefined): string | null {
@@ -157,14 +165,8 @@ function normalizePositiveInteger(value: number | undefined, fallback: number): 
         : fallback;
 }
 
-function countRefsForParent(refsByKey: ReadonlyMap<string, SubagentRefV1>, parentSessionId: string): number {
-    let count = 0;
-    for (const ref of refsByKey.values()) {
-        if (ref.parentSessionId === parentSessionId) {
-            count += 1;
-        }
-    }
-    return count;
+function isLive(ref: SubagentRefV1): boolean {
+    return ref.status === 'pending' || ref.status === 'running';
 }
 
 function requireParentSessionId(parentSessionId: string | null): string {
@@ -255,21 +257,55 @@ export function createHostSubagentStore(options: HostSubagentStoreOptions = {}):
         return ref;
     };
 
-    const assertCanMutateExisting = (actor: HostSubagentActor, key: string): void => {
-        if (actor.kind === 'host') {
-            return;
-        }
+    const assertCanMutateExisting = (actor: HostSubagentActor, key: string, custody = false): void => {
         const owner = ownersByKey.get(key);
-        if (actor.kind !== 'plugin' || owner?.kind !== 'plugin' || owner.pluginId !== actor.pluginId) {
+        if (!custody && owner?.kind !== 'custody' && actor.kind === 'host') return;
+        if (actor.kind !== 'plugin' || owner?.kind !== (custody ? 'custody' : 'plugin') || owner.pluginId !== actor.pluginId) {
             throw new HostSubagentStoreError('subagent_write_forbidden');
         }
+    };
+
+    const assertLocalActiveCapacity = (next: SubagentRefV1, existing?: SubagentRefV1): void => {
+        if (!isLive(next) || (existing && isLive(existing))) return;
+        let activeCount = 0;
+        for (const [key, ref] of refsByKey) {
+            if (ref.parentSessionId !== next.parentSessionId || !isLive(ref) || ownersByKey.get(key)?.kind === 'custody') continue;
+            activeCount += 1;
+            if (activeCount >= maxSubagentsPerParent) throw new HostSubagentStoreError('subagent_capacity_exceeded');
+        }
+    };
+
+    const write = async (params: SubagentWrite, custody: boolean): Promise<SubagentRefV1> => {
+        const parsed = SubagentRefInputV1Schema.parse(params.input);
+        assertCanWrite(params.actor, parsed);
+        const now = Date.now();
+        const key = subagentKey(parsed);
+        const existing = refsByKey.get(key);
+        if (existing) {
+            assertCanMutateExisting(params.actor, key, custody);
+        }
+        const next = cloneRef({
+            ...existing,
+            ...parsed,
+            status: parsed.status ?? existing?.status ?? 'pending',
+            createdAt: parsed.createdAt ?? existing?.createdAt ?? now,
+        });
+        if (!custody) assertLocalActiveCapacity(next, existing);
+        refsByKey.set(key, next);
+        if (!existing) {
+            ownersByKey.set(key, params.actor.kind === 'plugin'
+                ? Object.freeze({ kind: custody ? 'custody' : 'plugin', pluginId: params.actor.pluginId })
+                : Object.freeze({ kind: 'host' }));
+        }
+        notifyChanged(next);
+        return cloneRef(next);
     };
 
     return Object.freeze({
         readLiveWork(parentSessionId) {
             let activeCount = 0;
             for (const ref of refsByKey.values()) {
-                if (ref.parentSessionId === parentSessionId && (ref.status === 'pending' || ref.status === 'running')) activeCount++;
+                if (ref.parentSessionId === parentSessionId && isLive(ref)) activeCount++;
             }
             return { state: activeCount > 0 ? 'active' : 'settled', activeCount };
         },
@@ -280,6 +316,11 @@ export function createHostSubagentStore(options: HostSubagentStoreOptions = {}):
             return () => { listeners.delete(listener); if (!listeners.size) liveWorkListeners.delete(parentSessionId); };
         },
         list,
+        async listCustody(params) {
+            return Object.freeze([...refsByKey.entries()]
+                .filter(([key, ref]) => ownersByKey.get(key)?.kind === 'custody' && matchesFilters(ref, params))
+                .map(([, ref]) => cloneRef(ref)));
+        },
         async get(params) {
             const ref = find(params);
             return ref ? cloneRef(ref) : null;
@@ -308,33 +349,8 @@ export function createHostSubagentStore(options: HostSubagentStoreOptions = {}):
                 },
             });
         },
-        async upsert(params) {
-            const parsed = SubagentRefInputV1Schema.parse(params.input);
-            assertCanWrite(params.actor, parsed);
-            const now = Date.now();
-            const key = subagentKey(parsed);
-            const existing = refsByKey.get(key);
-            if (existing) {
-                assertCanMutateExisting(params.actor, key);
-            }
-            if (!existing && countRefsForParent(refsByKey, parsed.parentSessionId) >= maxSubagentsPerParent) {
-                throw new HostSubagentStoreError('subagent_capacity_exceeded');
-            }
-            const next = cloneRef({
-                ...existing,
-                ...parsed,
-                status: parsed.status ?? existing?.status ?? 'pending',
-                createdAt: parsed.createdAt ?? existing?.createdAt ?? now,
-            });
-            refsByKey.set(key, next);
-            if (!existing) {
-                ownersByKey.set(key, params.actor.kind === 'plugin'
-                    ? Object.freeze({ kind: 'plugin', pluginId: params.actor.pluginId })
-                    : Object.freeze({ kind: 'host' }));
-            }
-            notifyChanged(next);
-            return cloneRef(next);
-        },
+        upsert: params => write(params, false),
+        materializeCustody: params => write(params, true),
         async updateStatus(params) {
             const parentSessionId = requireParentSessionId(normalizeOptionalString(params.parentSessionId));
             const existing = getExisting({ id: params.id, parentSessionId });
@@ -345,6 +361,7 @@ export function createHostSubagentStore(options: HostSubagentStoreOptions = {}):
                 ...(params.lifecycleDetail ? { lifecycleDetail: params.lifecycleDetail } : {}),
                 ...(typeof params.completedAt === 'number' ? { completedAt: params.completedAt } : {}),
             });
+            assertLocalActiveCapacity(next, existing);
             refsByKey.set(subagentKey(next), next);
             notifyChanged(next);
             return cloneRef(next);

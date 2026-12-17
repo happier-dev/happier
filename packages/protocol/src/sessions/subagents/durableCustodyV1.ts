@@ -18,13 +18,14 @@ import { SubagentStatusV1Schema } from './subagentRefV1.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 
 export const SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1 = 'session.subagents.durable-custody.v1' as const;
-export const MAX_SESSION_SUBAGENT_CUSTODY_RECORDS = 256;
+export const SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE = 256;
 export const MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS = 4_096;
 export const MAX_SESSION_SUBAGENT_CUSTODY_RETIRED_GENERATIONS = 4_096;
 export const MAX_SESSION_SUBAGENT_CUSTODY_ENCRYPTED_CONTENT_CODE_UNITS = 1_500_000;
 export const SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1_000;
 const IndexedKeySchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(191), z.refine((value) => value.trim().length > 0, 'must not be blank')));
 const CustodyKeySchema = lazyZodSchema(() => z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/u)));
+const SubagentKeySchema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{64}$/u)));
 const PublicSubagentIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(4_096), z.refine((value) => value.trim().length > 0, 'must not be blank')));
 const PublicGroupIdSchema = lazyZodSchema(() => z.string().check(z.maxLength(4_096)));
 const RevisionSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
@@ -210,11 +211,14 @@ export const SessionSubagentCustodyListQueryV1Schema = lazyZodSchema(() => z.str
   }), PluginSourceCustodyV1Schema),
   custodyKey: CustodyKeySchema,
   contentFor: z.optional(PublicSubagentIdSchema),
-}));
+  after: z.optional(SubagentKeySchema),
+}).check(z.refine(query => query.contentFor === undefined || query.after === undefined,
+  'An exact child read cannot be paged')));
 export type SessionSubagentCustodyListQueryV1 = z.infer<typeof SessionSubagentCustodyListQueryV1Schema>;
 
 export const SessionSubagentCustodyPageV1Schema = lazyZodSchema(() => z.strictObject({
-  records: z.array(SessionSubagentCustodyRecordV1Schema).check(z.maxLength(MAX_SESSION_SUBAGENT_CUSTODY_RECORDS)),
+  records: z.array(SessionSubagentCustodyRecordV1Schema).check(z.maxLength(SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE)),
+  nextCursor: z.optional(SubagentKeySchema),
 }));
 export type SessionSubagentCustodyPageV1 = z.infer<typeof SessionSubagentCustodyPageV1Schema>;
 
@@ -240,7 +244,7 @@ export type SessionSubagentCustodyRetirementResponseV1 = z.infer<typeof SessionS
 
 export const SessionSubagentCustodyCapabilityV1Schema = lazyZodSchema(() => z.strictObject({
   capability: z.literal(SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1),
-  maxRecords: z.literal(MAX_SESSION_SUBAGENT_CUSTODY_RECORDS),
+  summaryPageSize: z.literal(SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE),
   maxReceipts: z.literal(MAX_SESSION_SUBAGENT_CUSTODY_RECEIPTS),
   receiptRetentionMs: z.literal(SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS),
 }));
