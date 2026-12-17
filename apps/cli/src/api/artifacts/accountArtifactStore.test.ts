@@ -10,7 +10,7 @@ import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protoc
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent,
   encodeBase64, decodeBase64, signAccountContentKeyBindingV1, computeContentPublicKeyFingerprint,
-  sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1, createWorkflowDefinitionActions,
+  sealEncryptedDataKeyEnvelopeV1, createWorkflowDefinitionActions,
   workflowDefinitionArtifactSharingAdapterV1, readLaunchProfileArtifactV1,
   launchProfileArtifactSharingAdapterV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol';
 import { ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -33,7 +33,9 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, encodeAccountArtifactListCursor, type ArtifactRequestAuthorizationHeaders } from './accountArtifactStore';
-import { readCarrierMutation } from './accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from './accountArtifactStore.testkit';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { buildHomeHubArtifactIdV1, createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home';
 import { buildWidgetDefinitionArtifactHeaderV1, createWidgetDefinitionArtifactPortV1, createWidgetSurfaceArtifactPortV1, flattenWidgetLayoutWidgetsV1,
   readWidgetDefinitionArtifactSummaryV1, WidgetDefinitionV1Schema, type WidgetDefinitionDraftV1 } from '@happier-dev/protocol/widgets';
@@ -94,7 +96,8 @@ function fixtureArtifactDeletionGuard(store: Parameters<typeof createCliArtifact
   };
 }
 
-const { mockDelete, mockGet, mockPatch, mockPost, mockPut, mockRequest } = vi.hoisted(() => ({
+const { mockDelete, mockGet, mockPatch, mockPost, mockPut, mockRequest, sealingHome } = vi.hoisted(() => ({
+  sealingHome: { currentness: undefined as undefined | (() => Promise<unknown>) },
   mockDelete: vi.fn(),
   mockGet: vi.fn(),
   mockPatch: vi.fn(),
@@ -105,13 +108,49 @@ const { mockDelete, mockGet, mockPatch, mockPost, mockPut, mockRequest } = vi.ho
 
 vi.mock('axios', async importOriginal => {
   const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: Object.assign(actual.default.create(), actual.default, { delete: mockDelete, get: mockGet, patch: mockPatch, post: mockPost, put: mockPut, request: mockRequest }) };
+  // Once a test signs the owner in with e2ee custody (ownerCredentials), the fixture Home answers that owner's seal currentness.
+  const get = async (url: string, config?: unknown) => sealingHome.currentness && new URL(url).pathname === '/v1/account/encryption/currentness'
+    ? { status: 200, data: await sealingHome.currentness() } : await mockGet(url, config);
+  return { ...actual, default: Object.assign(actual.default.create(), actual.default, { delete: mockDelete, get, patch: mockPatch, post: mockPost, put: mockPut, request: mockRequest }) };
 });
 vi.mock('@/configuration', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/configuration')>();
   // Preserve the harness-owned temporary Account paths for real Action composition.
   return { ...actual, configuration: { ...actual.configuration, apiServerUrl: 'http://127.0.0.1:24599' } };
 });
+
+const OWNER_TOKEN = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+const SEALING_HOME_ID = 'srv_artifact_home';
+
+/** The fixture Home names itself to the credential that asks. */
+function homeNamesItself() {
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+    features: {}, capabilities: { serverIdentity: { serverIdentityId: SEALING_HOME_ID } } })));
+}
+
+/** The fixture Home names itself to these credentials and serves their own signed X-Wing recipient. */
+function sealAtHome<T extends Parameters<typeof createAccountSealCurrentnessFixture>[0]>(credentials: T): T {
+  homeNamesItself();
+  let reply: Promise<unknown> | undefined;
+  sealingHome.currentness = () => (reply ??= createAccountSealCurrentnessFixture(credentials, SEALING_HOME_ID));
+  return credentials;
+}
+
+/** e2ee custody as a signed-in device holds it: the content key pair and its X-Wing content root. */
+function deviceCustody(machineKey: Uint8Array) {
+  return { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey), contentRoot: deriveAccountContentRootV2(machineKey) };
+}
+
+/** The signed-in owner. */
+function ownerCredentials(mode: 'plain' | 'e2ee', machineKey: Uint8Array, token = OWNER_TOKEN) {
+  return mode === 'plain' ? { token, encryption: null } : sealAtHome({ token, encryption: deviceCustody(machineKey) });
+}
+
+/** Opens a key envelope as its holder's device does, whichever suite sealed it. */
+async function openEnvelopeAs(encryption: Parameters<typeof openResourceDataKeyEnvelope>[0]['credentials']['encryption'], envelope: unknown,
+  purpose: 'artifact' | 'artifact-provenance' = 'artifact') {
+  return await openResourceDataKeyEnvelope({ credentials: { encryption }, dataEncryptionKey: String(envelope), purpose });
+}
 
 describe('createAccountArtifactStore', () => {
   it('reads an opted-in Account continuation through one authorized Action request', async () => {
@@ -363,9 +402,7 @@ describe('createAccountArtifactStore', () => {
           provenanceDataEncryptionKey: stored?.provenanceDataEncryptionKey,
           callerProvenanceDataEncryptionKey: stored?.provenanceDataEncryptionKey, recipients: [],
         } : stored }));
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     const created = await store.create({ header, body, savedBy: creator });
     expect((await store.read(created.artifactId))?.provenance).toEqual({ savedBy: creator, skillCreator: creator });
     await expect(store.update({ artifactId: created.artifactId, expectedRevision: created.revision, header, body, savedBy: editor })).resolves.toMatchObject({ ok: true });
@@ -448,7 +485,7 @@ describe('createAccountArtifactStore', () => {
   it.each(['plain', 'e2ee'] as const)('preserves a health notice and recovery choices across conversion from %s', async fromMode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(randomBytes(32));
-    const encrypted = { token, encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    const encrypted = ownerCredentials('e2ee', machineKey, token);
     const credentials = (mode: 'plain' | 'e2ee') => mode === 'plain' ? { token, encryption: null } : encrypted;
     let mode = fromMode;
     const rows = new Map<string, Record<string, unknown>>();
@@ -468,7 +505,9 @@ describe('createAccountArtifactStore', () => {
       const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
       const previous = rows.get(id);
       const version = Number(previous?.bodyVersion ?? 0) + 1;
+      const kind = readArtifactMutationKind(input, mutation);
       rows.set(id, { ...previous, ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+        kind: kind.kind ?? previous?.kind ?? null, kindHint: kind.kind === null ? previous?.kindHint ?? null : kind.kindHint,
         encryptionMode: mode, headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version });
       return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
     });
@@ -628,8 +667,7 @@ describe('createAccountArtifactStore', () => {
   it.each(['plain', 'e2ee'] as const)('isolates stable non-service condition identities in %s private notices', async mode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(randomBytes(32));
-    const credentials = { token, encryption: mode === 'plain' ? null
-      : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    const credentials = ownerCredentials(mode, machineKey, token);
     const rows = new Map<string, Record<string, unknown>>();
     let noticeLists = 0;
     mockGet.mockImplementation(async (url: string) => {
@@ -657,7 +695,9 @@ describe('createAccountArtifactStore', () => {
       const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
       const previous = rows.get(id);
       const version = previous ? Number(previous.headerVersion) + 1 : 1;
+      const kind = readArtifactMutationKind(input, mutation);
       rows.set(id, { ...previous, ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+        kind: kind.kind ?? previous?.kind ?? null, kindHint: kind.kind === null ? previous?.kindHint ?? null : kind.kindHint,
         encryptionMode: mode, headerVersion: version, bodyVersion: version, seq: 1, createdAt: 1, updatedAt: version });
       return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
     });
@@ -1233,6 +1273,7 @@ describe('createAccountArtifactStore', () => {
   });
 
   beforeEach(() => {
+    sealingHome.currentness = undefined;
     mockDelete.mockReset();
     mockGet.mockReset();
     mockPatch.mockReset();
@@ -1819,9 +1860,7 @@ describe('createAccountArtifactStore', () => {
 
   it.each(['plain', 'e2ee'] as const)('lists server-selected %s approval headers without acquiring bodies', async mode => {
     const secret = randomBytes(32);
-    const credentials = { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey' as const, publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } };
+    const credentials = ownerCredentials(mode, secret);
     const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
     const request = ApprovalRequestV2Schema.parse({
       v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 2,
@@ -1886,7 +1925,8 @@ describe('createAccountArtifactStore', () => {
     const mismatch = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode === 'plain' ? 'e2ee' : 'plain' });
     await expect(mismatch.list({ kinds: ['approval_request.v1'], approvalStates: ['open'], limit: 704 }))
       .rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
-  });
+  // Opens 704 sealed header keys in each of four lists, about 4.5 ms per key.
+  }, 120_000);
 
   it.each(['plain', 'e2ee'] as const)('acquires an exact %s header without requesting an unreadable body', async mode => {
     const secret = randomBytes(32);
@@ -2042,7 +2082,7 @@ describe('createAccountArtifactStore', () => {
     const recoverySecret = new Uint8Array(randomBytes(32));
     const dataKeyPair = x25519.utils.randomSecretKey();
     const encryption = credentialType === 'legacy' ? { type: 'legacy' as const, secret: recoverySecret }
-      : { type: 'dataKey' as const, machineKey: dataKeyPair, publicKey: x25519.getPublicKey(dataKeyPair) };
+      : deviceCustody(dataKeyPair);
     const contentSecret = credentialType === 'legacy' ? deriveAccountMachineKeyFromRecoverySecret(recoverySecret) : dataKeyPair;
     const contentPublic = x25519.getPublicKey(contentSecret);
     const signingSecret = new Uint8Array(randomBytes(32));
@@ -2052,8 +2092,11 @@ describe('createAccountArtifactStore', () => {
         accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic })) };
     const dataKey = new Uint8Array(randomBytes(32)), secret = 'a'.repeat(43);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'recipient' })).toString('base64url')}.signature`;
+    // The join read carries this Account's X-Wing recipient, signed for this Home.
+    const signed = await createAccountSealCurrentnessFixture(sealAtHome({ token, encryption }), SEALING_HOME_ID);
     const store = createAccountArtifactStore({ credentials: { token, encryption }, getAccountEncryptionMode: async () => 'e2ee' });
     mockGet.mockResolvedValue({ status: 200, data: { subject: { kind: 'artifact', id: 'artifact-1' }, artifactId: 'artifact-1',
+      signedXWingRecipient: signed.signedXWingRecipient, recipientEd25519Pk: signed.recipientEd25519Pk,
       authorAccountId: 'author', recipientAccountId: 'recipient', recipientContentKey, encryptionMode: 'e2ee',
       encryptedDataKey: sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: length => new Uint8Array(randomBytes(length)) }),
       keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
@@ -2063,8 +2106,7 @@ describe('createAccountArtifactStore', () => {
     await expect(store.joinSignedInLink({ input: { lookupId: 'lookup' } }, { consumeSecret: async () => secret, onOpened: () => undefined }))
       .resolves.toEqual({ artifactId: 'artifact-1', authorAccountId: 'author', follow: true });
     const body = mockPost.mock.calls[0]![1] as { keyEnvelope: { encryptedDataKey: string } };
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.keyEnvelope.encryptedDataKey), recipientSecretKeyOrSeed: contentSecret }))
-      .toEqual(dataKey);
+    expect(await openEnvelopeAs(encryption, body.keyEnvelope.encryptedDataKey)).toEqual(dataKey);
   });
   it.each([undefined, 'off', 'open', 'view_only'] as const)(
     'sends an explicit anonymous public-link comment mode from the CLI (%s)', async commentMode => {
@@ -2381,9 +2423,7 @@ describe('createAccountArtifactStore', () => {
 
   it.each(['plain', 'e2ee'] as const)('runs widget definition Actions through the real %s Account Artifact transport and refuses mode mismatch before writing', async mode => {
     const secret = randomBytes(32);
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     const rows = new Map<string, Record<string, unknown>>();
     let unavailableRecipientsFor: string | undefined;
     mockPost.mockImplementation(async (url: string, wire: unknown) => {
@@ -2466,9 +2506,7 @@ describe('createAccountArtifactStore', () => {
 
   it.each(['plain', 'e2ee'] as const)('round-trips the Home layout and setup through the incumbent %s Account Artifact codec', async mode => {
     const secret = randomBytes(32);
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     let stored: Record<string, unknown> | null = null;
     mockPost.mockImplementation(async (_url: string, wire: unknown) => {
       const input = readCarrierMutation(wire);
@@ -2536,9 +2574,7 @@ describe('createAccountArtifactStore', () => {
 
   it.each(['plain', 'e2ee'] as const)('opens opt-in batched list bodies with the existing %s Artifact codec', async (mode) => {
     const secret = randomBytes(32);
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     const workflowBody = JSON.stringify({ kind: 'workflow-definition.v1', definition: {
       version: 1, defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
       blocks: [{ kind: 'step', id: 'review', document: { text: 'Authored workflow', references: [], attachments: [] },
@@ -2571,9 +2607,7 @@ describe('createAccountArtifactStore', () => {
 
   it.each(['plain', 'e2ee'] as const)('returns private HTML create/update acknowledgements without byte-bearing URLs in %s mode', async (mode) => {
     const secret = randomBytes(32);
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     let stored: Record<string, unknown> = {};
     let version = 0;
     mockPost.mockImplementation(async (_url: string, input: Record<string, unknown>) => {
@@ -2611,9 +2645,7 @@ describe('createAccountArtifactStore', () => {
 
   it.each(['plain', 'e2ee'] as const)('retains every HTML bundle asset in one private %s blob without a byte-bearing URL', async (mode) => {
     const secret = randomBytes(32);
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     const bundle = { v: 1, entrypoint: 'pages/index.html', files: {
       'pages/index.html': { mime: 'text/html', contentBase64: Buffer.from('<script src="../assets/main.js"></script>').toString('base64') },
       'assets/main.js': { mime: 'application/javascript', contentBase64: Buffer.from('document.title="Ready"').toString('base64') },
@@ -2707,9 +2739,7 @@ describe('createAccountArtifactStore', () => {
 
 it.each(['plain', 'e2ee'] as const)('round trips binary content under the same Artifact key in %s mode and rejects corrupted bytes', async (mode) => {
     const secret = randomBytes(32);
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     const bytes = Uint8Array.from([0, 255, 128, 10, 42]);
     let stored: Record<string, unknown> = {};
     let blob: ArtifactBlobReadResponseV1 | undefined;
@@ -2920,9 +2950,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
 
   it.each(['plain', 'e2ee'] as const)('derives bounded header excerpts on %s create/update and clears stale previews for empty content', async (mode) => {
     const secret = randomBytes(32);
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     let stored: Record<string, unknown> = {};
     let version = 0;
     mockPost.mockImplementation(async (_url: string, input: Record<string, unknown>) => {
@@ -3446,9 +3474,8 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
   it.each(['plain', 'e2ee'] as const)('keeps %s text and binary save provenance outside the public content key across create and update', async mode => {
     const secret = randomBytes(32);
     const savedBy = { kind: 'agent' as const, accountId: 'owner', sessionId: 'writer-session' };
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-    } }, getAccountEncryptionMode: async () => mode });
+    const credentials = ownerCredentials(mode, secret);
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
     let stored: Record<string, unknown> | null = null;
     mockPost.mockImplementation(async (_url: string, wire: unknown) => {
       const input = readCarrierMutation(wire);
@@ -3470,11 +3497,11 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const publication = prepareArtifactWorkspaceFileV1({ caller: source, file: { bytes: Buffer.from('public content'), name: 'workspace.txt', path: source.path, sha: source.sha }, input: { title: 'Private' } });
     const created = await store.create({ ...publication, savedBy });
     const first = readCarrierMutation(mockPost.mock.calls[0]![1]);
-    const openKey = (value: unknown) => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(String(value)), recipientSecretKeyOrSeed: secret })!;
+    const openKey = async (value: unknown, purpose?: 'artifact-provenance') => (await openEnvelopeAs(credentials.encryption, value, purpose))!;
     const open = (value: unknown, key?: Uint8Array) => mode === 'plain' ? decodePlainArtifactStoredContent(String(value))
       : decryptWithDataKey(decodeBase64(String(value)), key!);
-    const contentKey = mode === 'e2ee' ? openKey(first.dataEncryptionKey) : undefined;
-    const privateKey = mode === 'e2ee' ? openKey(first.provenanceDataEncryptionKey) : undefined;
+    const contentKey = mode === 'e2ee' ? await openKey(first.dataEncryptionKey) : undefined;
+    const privateKey = mode === 'e2ee' ? await openKey(first.provenanceDataEncryptionKey, 'artifact-provenance') : undefined;
     expect(open(first.header, contentKey)).not.toHaveProperty('source');
     expect(open(first.body, contentKey)).toEqual({ body: 'public content' });
     expect(open(first.provenance, privateKey)).toEqual({ v: 1, artifactId: created.artifactId, bodyVersion: 1, provenance: { savedBy, source } });
@@ -3504,19 +3531,21 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const editorSecret = randomBytes(32);
     const dataKey = randomBytes(32);
     const actor = { kind: 'agent' as const, accountId: 'editor', sessionId: 'editor-session' };
-    const recipient = (id: string, secret: Uint8Array) => {
+    // Each Account's current key is its Home-signed X-Wing recipient; the content wraps predate it.
+    const recipient = async (id: string, secret: Uint8Array) => {
       const signingSecret = randomBytes(32);
       const signingPublic = ed25519.getPublicKey(signingSecret);
       const contentPublic = x25519.getPublicKey(secret);
       const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: contentPublic, randomBytes }));
-      const fingerprint = computeContentPublicKeyFingerprint(contentPublic);
-      return { recipientAccountId: id, encryptedDataKey: envelope, recipientContentPublicKeyFingerprint: fingerprint,
-        contentPublicKeyFingerprint: fingerprint, encryptedProvenanceDataKey: null, contentKey: { status: 'available' as const,
+      const signed = await createArtifactOwnerRecipientFixture({ homeId: SEALING_HOME_ID, accountId: id, accountSecret: secret });
+      return { recipientAccountId: id, encryptedDataKey: envelope, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublic),
+        contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(signed.signedXWingRecipient.binding).bindingFingerprint,
+        ...signed, encryptedProvenanceDataKey: null, contentKey: { status: 'available' as const,
           accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(contentPublic),
           contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic })) } };
     };
-    const owner = recipient('owner', ownerSecret);
-    const editor = recipient('editor', editorSecret);
+    const owner = await recipient('owner', ownerSecret);
+    const editor = await recipient('editor', editorSecret);
     let privateOwnerEnvelope: string | null = null;
     mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/recipients') ? {
       artifactId: 'legacy', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'e2ee',
@@ -3530,13 +3559,13 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       privateOwnerEnvelope = String(input.provenanceDataEncryptionKey);
       return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
     });
-    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: {
-      type: 'dataKey', publicKey: x25519.getPublicKey(editorSecret), machineKey: editorSecret,
-    } }, getAccountEncryptionMode: async () => 'e2ee' });
+    homeNamesItself();
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: deviceCustody(editorSecret) },
+      getAccountEncryptionMode: async () => 'e2ee' });
     await expect(store.update({ artifactId: 'legacy', expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'New' }, body: 'new', savedBy: actor }))
       .resolves.toMatchObject({ ok: true });
     const mutation = mockPost.mock.calls.find(([url]) => !String(url).endsWith('/key-envelopes'))![1];
-    const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(mutation.provenanceDataEncryptionKey), recipientSecretKeyOrSeed: ownerSecret });
+    const key = await openEnvelopeAs(deviceCustody(ownerSecret), mutation.provenanceDataEncryptionKey, 'artifact-provenance');
     expect(key).not.toBeNull();
     expect(key).not.toEqual(dataKey);
     expect(mutation).not.toHaveProperty('dataEncryptionKey');
@@ -3544,7 +3573,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(decryptWithDataKey(decodeBase64(mutation.provenance), key!)).toEqual({ v: 1, artifactId: 'legacy', bodyVersion: 2, provenance: { savedBy: actor } });
     const commit = mockPost.mock.calls.find(([url]) => String(url).endsWith('/key-envelopes'))![1];
     expect(commit.expectedProvenanceDataEncryptionKey).toBe(privateOwnerEnvelope);
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(commit.recipientKeyEnvelopes[0].encryptedProvenanceDataKey), recipientSecretKeyOrSeed: editorSecret })).toEqual(key);
+    expect(await openEnvelopeAs(deviceCustody(editorSecret), commit.recipientKeyEnvelopes[0].encryptedProvenanceDataKey, 'artifact-provenance')).toEqual(key);
   });
 
   it.each([{ artifactId: 'other', bodyVersion: 1 }, { artifactId: 'bound', bodyVersion: 2 }])('refuses private metadata substituted from another Artifact or revision (%j)', async binding => {
@@ -3972,14 +4001,17 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const dataKey = randomBytes(32);
     const callerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: viewerPublic, randomBytes }));
     const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: recipientPublic, randomBytes }));
-    const fingerprint = computeContentPublicKeyFingerprint(recipientPublic);
+    const lateMember = await createArtifactOwnerRecipientFixture({ homeId: SEALING_HOME_ID, accountId: 'late-member', accountSecret: recipientSecret });
+    const fingerprint = projectVerifiedOtherResourceRecipientV1(lateMember.signedXWingRecipient.binding).bindingFingerprint;
     const encryption = { type: 'dataKey' as const, publicKey: viewerPublic, machineKey: viewerSecret };
+    homeNamesItself();
+    // A signed content-only invocation gets its Home from the admitted root (requesterAccountActionProjection).
     const store = createAccountArtifactStore({ ...(custody === 'credentialed' ? { credentials: { token: 'token', encryption } }
-      : { accountContent: { accountId: 'viewer', encryption } }),
+      : { serverIdentityId: SEALING_HOME_ID, accountContent: { accountId: 'viewer', encryption } }),
       getAccountEncryptionMode: async () => 'e2ee' });
     mockGet.mockImplementation(async (url: string) => url.endsWith('/recipients') ? { status: 200, data: {
       artifactId: 'shared-1', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'e2ee', dataEncryptionKey: ownerEnvelope,
-      callerDataEncryptionKey: callerEnvelope, recipients: [{ recipientAccountId: 'late-member', contentPublicKeyFingerprint: fingerprint,
+      callerDataEncryptionKey: callerEnvelope, recipients: [{ recipientAccountId: 'late-member', contentPublicKeyFingerprint: fingerprint, ...lateMember,
         encryptedDataKey: null, recipientContentPublicKeyFingerprint: null, contentKey: { status: 'available',
           accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(recipientPublic),
           contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: recipientPublic })) } }],
@@ -4000,7 +4032,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(authorizationHeaders).toHaveBeenCalledWith({ method: 'POST', path: '/v1/artifacts/shared-1/access/key-envelopes', body: request });
     expect(request.expectedDataEncryptionKey).toBe(ownerEnvelope);
     expect(request.recipientKeyEnvelopes).toHaveLength(1);
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(request.recipientKeyEnvelopes[0].encryptedDataKey), recipientSecretKeyOrSeed: recipientSecret })).toEqual(new Uint8Array(dataKey));
+    expect(await openEnvelopeAs(deviceCustody(recipientSecret), request.recipientKeyEnvelopes[0].encryptedDataKey)).toEqual(new Uint8Array(dataKey));
 
     if (custody === 'signed content-only') return; // This invocation owns current signed reads, not the separate history API.
 
@@ -4016,8 +4048,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       .resolves.toMatchObject({ revisions: [{ body: 'prior role' }] });
     const revisionRecipient = mockPost.mock.calls[0]?.[1]?.recipientKeyEnvelopes?.[0];
     expect(revisionRecipient).toMatchObject({ recipientAccountId: 'late-member' });
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(revisionRecipient.encryptedDataKey), recipientSecretKeyOrSeed: recipientSecret }))
-      .toEqual(new Uint8Array(dataKey));
+    expect(await openEnvelopeAs(deviceCustody(recipientSecret), revisionRecipient.encryptedDataKey)).toEqual(new Uint8Array(dataKey));
   });
 
   it('checks one recipient census after a successful encrypted grant Action', async () => {
