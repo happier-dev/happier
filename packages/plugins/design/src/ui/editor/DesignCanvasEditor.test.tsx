@@ -229,7 +229,7 @@ describe('DesignCanvasEditor', () => {
       chrome: 'details',
       showLevels: true,
       focusNodeId: 'hero',
-      onImplement: vi.fn(),
+      onImplement: async () => undefined,
       comments: [{ id: 'thread', frameId: 'f1', nodeId: header, where: 'Header', resolved: false, messages: [], parent: null }],
     });
     expect(

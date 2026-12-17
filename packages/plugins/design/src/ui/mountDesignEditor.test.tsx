@@ -2365,6 +2365,60 @@ describe('Studio tools on a brand-new Work', () => {
         expect(studio.host.dataset.status).toBe('Started a Design panel · 2 variants.');
     });
 
+    it.each([
+        ['a rename', 'Approve the request to finish updating the design.'],
+        ['Dark mode', 'Approve the request to finish adding the mode.'],
+    ])('Start a Design panel says when %s still waits for approval, and starts nothing', async (edit, reason) => {
+        const work = { ...createPricingWork(), themeModes: [] };
+        let answer!: () => void;
+        const answered = new Promise<void>(resolve => { answer = resolve; });
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 }, title: 'Untitled design', work, canEdit: true };
+        const studio = await mountBlank({ sessionId: 'session-1', opened, reopen: async () => opened });
+        studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            studio.calls.push([id, input]);
+            if (id === 'action.options.resolve') return { actionId: null, fieldPath: null, optionsSourceId: 'execution.backends.enabled', options: [
+                { value: 'agent:happier.agent.claude/claude', label: 'Claude' }] };
+            if (id === DESIGN_ACTION_IDS.update || id === DESIGN_ACTION_IDS.modes) {
+                await answered;
+                return { kind: 'approval_request_created', artifactId: 'edit-approval', actionId: id };
+            }
+            return { runId: 'run' };
+        });
+        const openWorkMenu = async () => {
+            const trigger = studio.host.querySelector<HTMLButtonElement>('button[aria-label$=": rename or link to a Project"]');
+            expect(trigger, 'Work menu trigger').not.toBeNull();
+            await act(async () => trigger!.click());
+        };
+        const press = async (label: string) => {
+            const button = studio.button(label);
+            expect(button, label).toBeDefined();
+            await act(async () => button.click());
+        };
+        await openWorkMenu();
+        if (edit === 'a rename') {
+            const name = studio.host.querySelector<HTMLInputElement>('input[name=title]');
+            expect(name, 'Work name field').not.toBeNull();
+            await act(async () => {
+                type(name, 'Pricing 2');
+                name!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            });
+        } else {
+            await press('Add Dark mode');
+        }
+        expect(studio.calls.map(([id]) => id)).toContain(edit === 'a rename' ? DESIGN_ACTION_IDS.update : DESIGN_ACTION_IDS.modes);
+        await openWorkMenu();
+        await press('Start a Design panel…');
+        await studio.settle();
+        const sheet = studio.host.querySelector('[role=dialog][aria-modal=true]')!;
+        await act(async () => type(sheet.querySelector('textarea'), 'A bolder hero'));
+        await act(async () => sheet.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+        await act(async () => answer());
+        await studio.settle();
+        expect(studio.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.panelStart);
+        expect(sheet.querySelector('[role=alert]')?.textContent).toContain(reason);
+    });
+
     it('the Typography font field adds a Google Fonts family through fonts/add and sets it on the layer', async () => {
         const pricing = createPricingWork();
         const layerId = layerIdByName(pricing, 'pricing-page', 'Start a Team');

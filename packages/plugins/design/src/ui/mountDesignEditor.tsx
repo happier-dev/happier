@@ -207,7 +207,9 @@ export type DesignEditorMountInput = Readonly<{
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
-  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialTool' | 'initialMix' | 'onImplement' | 'onRegenerate' | 'onBack' | 'onDuplicate'>;
+  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialTool' | 'initialMix' | 'onRegenerate' | 'onBack' | 'onDuplicate'>;
+  /** Implement a frame from the Work and revision this editor has saved. */
+  onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string): Promise<void>;
   applyMix?(work: DesignWorkV1, pinned: Parameters<typeof designMixApplyInput>[1], parts: readonly DesignMixPart[], prompt: string): Promise<void>;
   onProposalThread?(thread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | null): void;
   onMixDraft?(parts: readonly DesignMixPart[], prompt: string): void;
@@ -294,6 +296,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
   let writes = 0;
+  /** Why an edit of the current write run was not saved; the run starts over once every write has settled. */
+  let unsaved: string | undefined;
   let bgRemovalState: NonNullable<Parameters<typeof DesignCanvasEditor>[0]['removeBackground']>['state'] = null;
   let bgRemovalAbort: AbortController | null = null;
   type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous: DesignWorkV1 } }>;
@@ -1026,7 +1030,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     enqueue(async () => {
       const result = await input.executeAction(DESIGN_ACTION_IDS.mixApply, applied as unknown as JsonValue, options);
-      if (!root || input.signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
+      if (!root || input.signal.aborted || awaitingApproval(result, 'mix', 'applying')) return;
       if (isRecord(result) && result.kind === 'proposed') {
         applyPostedMessage(result.result);
         input.onStatus('The mix was proposed in the Design discussion.');
@@ -1039,7 +1043,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const action = CanvasEditDecisionInputV1Schema.parse(decision === 'accept' ? { decision, proposalRef, expectedRevision: revision } : { decision, proposalRef });
     async function applyDecision() {
       const result = await input.executeAction(DESIGN_ACTION_IDS.proposalsDecide, action, options);
-      if (!root || input.signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
+      if (!root || input.signal.aborted || awaitingApproval(result, 'proposal', 'deciding')) return;
       const { proposalRef, docEditProposalDispositionV1 } = DocEditDecisionResultV1Schema.parse(result);
       const discussion = discussions.get(proposalRef.discussion.discussionId);
       const message = discussion?.messages.get(proposalRef.messageId);
@@ -1142,11 +1146,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       description: 'Create a separate Work in this checkout.', onSelect: () => { copyingToRepo = 'editing'; render(); } }] : []),
   ];
 
-  /** A scene write that waits for approval is not a failure: say so, and the reopened Work shows what landed. */
-  function awaitingApproval(result: unknown, what: string) {
+  /**
+   * A write that waits for approval is not a failure: say so, and the reopened Work shows what landed.
+   * Inside the write queue it is also an edit this Work does not have yet.
+   */
+  function awaitingApproval(result: unknown, what: string, doing = 'adding') {
     if (!isPluginActionApprovalRequestCreated(result)) return false;
-    input.onStatus(`Approve the request to finish adding the ${what}.`);
+    const message = `Approve the request to finish ${doing} the ${what}.`;
+    if (writes > 0) unsaved = message;
+    input.onStatus(message);
     return true;
+  }
+
+  /** Take one scene write's result: the saved Work of a checkout, or an Artifact Work reopened with what landed. */
+  async function adoptMutation(result: unknown, what: string) {
+    const waiting = awaitingApproval(result, what);
+    if (!repo) await reopen();
+    else if (!waiting) acceptMutation(result);
   }
 
   function mutationBasis(): Record<string, JsonValue> {
@@ -1202,12 +1218,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...mutationBasis(), frame: { frameId, layerTree: layerTree ?? { roots: [], nodes: {} }, stylesheet: '', styles: {} },
         title: `Frame ${Object.keys(snapshot.frames).length + 1}`, parentId,
       } as unknown as JsonValue, options);
-      if (repo) {
-        if (!awaitingApproval(result, 'frame')) acceptMutation(result);
-      } else {
-        awaitingApproval(result, 'frame');
-        await reopen();
-      }
+      await adoptMutation(result, 'frame');
     }).then(() => (work.frames[frameId] ? frameId : undefined));
   }
 
@@ -1216,9 +1227,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       // The same next-width decision the editor's Add viewport label reads; the personal overlay is never persisted.
       const viewports = designNextViewports(snapshot, breakpointProjection && { ...breakpointProjection, personalBreakpoints: [] });
       const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
-      if (repo) {
-        if (!awaitingApproval(result, 'viewport')) acceptMutation(result);
-      } else await reopen();
+      await adoptMutation(result, 'viewport');
     });
   }
 
@@ -1940,6 +1949,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             useLinkedPhotoHotlinks={!input.frozenPreview}
             repoTokenModes={repoTokenModes}
             {...input.editorOptions}
+            {...(input.onImplement ? { onImplement: implementFrame } : {})}
             {...(input.appearance ? { appearance: input.appearance } : {})}
             title={title}
             {...(artifact && canEdit && !input.readOnly ? { place: {
@@ -2053,9 +2063,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 onAddViewport: addViewport,
                 onSetTokens: (modeId: string, tokens: Readonly<Record<string, string>>) => enqueue(async () => {
                   const result = await input.executeAction(DESIGN_ACTION_IDS.setTokens, { ...mutationBasis(), modeId, tokens: { ...tokens } }, options);
-                  if (repo) {
-                    if (!awaitingApproval(result, 'token')) acceptMutation(result);
-                  } else await reopen();
+                  await adoptMutation(result, 'token');
                 }),
               } : {}),
               ...(artifact ? { onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
@@ -2187,9 +2195,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const viewports = change(snapshot);
       if (!viewports) return;
       const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
-      if (repo) {
-        if (!awaitingApproval(result, 'viewport')) acceptMutation(result);
-      } else await reopen();
+      await adoptMutation(result, 'viewport');
     });
   }
 
@@ -2199,9 +2205,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const themeModes = designThemeModesWithDark(snapshot);
       if (!themeModes) return;
       const result = await input.executeAction(DESIGN_ACTION_IDS.modes, { ...mutationBasis(), themeModes }, options);
-      if (repo) {
-        if (!awaitingApproval(result, 'mode')) acceptMutation(result);
-      } else await reopen();
+      await adoptMutation(result, 'mode');
     });
   }
 
@@ -2254,11 +2258,30 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return designPanelEngines(await input.executeAction(request.actionId, request.input, { signal }));
   }
 
+  /**
+   * The Work to hand on once the edits made so far have settled; nothing from a closed editor. One that was refused or
+   * waits for approval stops this handoff and says why. The editor then shows the saved design, and a new press sends it.
+   */
+  async function savedWork() {
+    const saving = writes > 0;
+    await pending;
+    if (!root || input.signal.aborted) return undefined;
+    if (saving && unsaved) throw new Error(unsaved);
+    if (!committed) throw new Error('This design could not be reloaded. Open it again, then try once more.');
+    return { ...artifactBasis(), work: committed };
+  }
+
+  async function implementFrame(frameId: string) {
+    const saved = await savedWork();
+    if (saved) await input.onImplement!({ artifactId: saved.ref.artifactId, revision: saved.revision, work: saved.work }, frameId);
+  }
+
   /** Start a Design panel: one `panel/start` for the frame at the revision this Work has once its edits are saved. */
   async function startPanel(request: Readonly<{ brief: string; frameId: string; engines: readonly string[]; judge?: string }>) {
-    await pending;
-    const { ref, revision } = artifactBasis();
-    const frame = (committed ?? work).frames[request.frameId];
+    const saved = await savedWork();
+    if (!saved) return;
+    const { ref, revision } = saved;
+    const frame = saved.work.frames[request.frameId];
     if (!frame || !input.sessionId) throw new Error('This frame is no longer in the Work.');
     const result = await input.executeAction(DESIGN_ACTION_IDS.panelStart, designPanelStartInput({
       sessionId: input.sessionId, brief: request.brief, ref, revision,
@@ -2290,10 +2313,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     render();
     enqueue(async () => {
       const result = await input.executeAction(DESIGN_ACTION_IDS.update, { ...mutationBasis(), ...patch }, options);
-      if (isPluginActionApprovalRequestCreated(result)) {
-        input.onStatus('Approve the request to finish updating this design.');
-        return reopen();
-      }
+      if (awaitingApproval(result, 'design', 'updating')) return reopen();
       artifactBasis().revision = readRevision(result);
     });
   }
@@ -2321,6 +2341,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function enqueue(write?: (snapshot: DesignWorkV1) => Promise<void>, savesRestoredDraft = false) {
     const draft = work;
     input.mountedRender?.retire();
+    if (writes === 0) unsaved = undefined;
     writes++;
     pending = pending.then(async () => {
       if (!root || input.signal.aborted || repo?.failure) return;
@@ -2328,6 +2349,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!savesRestoredDraft && restoredCheckoutDraft() && !await saveRestoredCheckoutDraft(draft)) return;
       if (write && committed) await write(committed);
     }).catch(error => {
+      unsaved = errorMessage(error, 'The edit was not saved.');
       if (!repo) return reopen(error);
       if (!root || input.signal.aborted) return;
       const code = isPluginError(error) ? error.code : undefined;
@@ -2385,6 +2407,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return await adoptLayerWrite(frameId, result, allowLocked, { snapshot, operations, expectedFrameRevision, ...write });
     } catch (error) {
       if (isPluginError(error) && error.code === PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
+        unsaved = error.message;
         input.onStatus(error.message);
         return false;
       }
@@ -2514,8 +2537,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         const previous = snapshot.frames[frameId];
         if (!previous) {
-          if (repo) throw new Error('The selected frame is missing from the checkout.');
-          return reopen();
+          throw new Error(repo ? 'The selected frame is missing from the checkout.' : 'This frame is no longer in the design.');
         }
         const optimistic = snapshot === draftBasis && (artifact?.revision.bodyVersion ?? previous.frameRevision) + 1 === draftVersion ? local?.work : undefined;
         await writeLayers(snapshot, frameId, repo ? previous.frameRevision : frame.frameRevision, operations, { optimistic, allowLocked });
@@ -2574,8 +2596,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const step = steps[0]!;
         const frame = snapshot.frames[step.frameId];
         if (!frame) {
-          if (repo) throw new Error('The selected frame is missing from the checkout.');
-          return reopen();
+          throw new Error(repo ? 'The selected frame is missing from the checkout.' : 'This frame is no longer in the design.');
         }
         await writeLayers(snapshot, step.frameId, frame.frameRevision, step.inverse, {
           allowLocked: step.allowLocked, replaying: { direction, entry },
@@ -2654,15 +2675,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         nodeId,
       }, { signal: runSignal, requestId });
       if (!root || input.signal.aborted) return;
-      if (awaitingApproval(result, 'background removal')) {
-        bgRemovalState = null;
-        render();
-        return;
-      }
       // A settled write is published through the same Work and Undo owner as other layer edits.
       let entry: DesignLayerHistoryEntry | undefined;
       await enqueue(async () => {
-        if (await adoptLayerWrite(frameId, result, false, undefined, { cutoutNodeId: nodeId })) {
+        if (!awaitingApproval(result, 'background removal') && await adoptLayerWrite(frameId, result, false, undefined, { cutoutNodeId: nodeId })) {
           const recorded = layerHistory.peek('undo');
           if (recorded && 'frameId' in recorded) entry = recorded;
         }

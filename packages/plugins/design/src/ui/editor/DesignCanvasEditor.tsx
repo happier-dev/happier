@@ -215,7 +215,7 @@ export type DesignCanvasEditorProps = Readonly<{
   initialTool?: DesignCanvasTool;
   initialMix?: Readonly<{ parts: readonly DesignMixPart[]; prompt: string }> | null;
   /** The result's Implement for the variant in view (Details footer); absent outside a Session result. */
-  onImplement?: (frameId: string) => void;
+  onImplement?: (frameId: string) => Promise<void>;
   onRegenerate?: () => void;
   /** Targeted Mix: picked parts (or none, for whole variants) and the optional prompt. */
   onMix?: (parts: readonly DesignMixPart[], prompt: string) => void;
@@ -594,6 +594,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const importInput = useRef<HTMLInputElement>(null);
   const studioMenu = useRef<HTMLDivElement>(null);
   const [duplicating, setDuplicating] = useState(false);
+  const [implementing, setImplementing] = useState(false);
   const studioMenuId = useId();
   const [tokenView, setTokenView] = useState<'list' | 'grid'>('list');
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
@@ -1487,7 +1488,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       <button type="button" className="dce-btn ghost" onClick={() => { setMix({ parts: [], prompt: '' }); store.setTool('mix'); }}><DesignIcon name="mix" />Select to Mix</button>
       {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={props.onRegenerate}><DesignIcon name="regenerate" />Regenerate</button> : null}
       <span className="sp" />
-      <button type="button" className="dce-btn primary" onClick={() => props.onImplement?.(navFrameId)}><DesignIcon name="implement" />Implement{variantInView ? ` #${variantInView.index}` : ''}</button>
+      <button type="button" className="dce-btn primary" disabled={implementing} aria-busy={implementing} onClick={() => {
+        setImplementing(true);
+        void props.onImplement!(navFrameId)
+          .catch(error => props.onEditError?.(errorMessage(error, 'This Design frame could not be sent to the Session.')))
+          .finally(() => setImplementing(false));
+      }}><DesignIcon name="implement" />Implement{variantInView ? ` #${variantInView.index}` : ''}</button>
     </div>
   ) : null;
 

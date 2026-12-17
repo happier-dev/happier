@@ -522,6 +522,95 @@ it('sends a media-bearing Studio edit through the same revision-bound Action as 
     expect(request.mock.calls.map(([operation]) => operation.operation)).toEqual(['artifact.blob.read', 'artifact.blob.read']);
 });
 
+it.each(['saved', 'refused', 'needs approval', 'changed by someone else', 'closed'] as const)(
+    'Implement waits for an edit that ends %s, and sends only a saved revision, once', async outcome => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = document.createElement('main');
+    root.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+    document.body.append(root);
+    const lifetime = new AbortController();
+    onTestFinished(async () => {
+        await act(async () => lifetime.abort());
+        root.remove();
+        vi.unstubAllGlobals();
+    });
+    const work = createPricingWork();
+    const frame = work.frames['pricing-page']!;
+    frame.layerTree = importDesignHtml('<div>Original</div>');
+    const textId = frame.layerTree.nodes[frame.layerTree.roots[0]!]!.children[0]!;
+    const ref = { serverId: 'home', artifactId: 'work' };
+    const opened = { headerVersion: 1, bodyVersion: 2 };
+    let body = JSON.stringify(work);
+    let revision = opened;
+    const artifact = () => ({ artifactId: 'work', header: { kind: work.kind, title: 'Pricing' },
+        ownerAccountId: 'owner', access: 'owner', body, revision, seq: 1, createdAt: 1, updatedAt: 1 });
+    const accountScope = { serverId: 'home', accountId: 'owner' };
+    const runEdit = (input: unknown) => designActions[DESIGN_ACTION_IDS.edit].run(input, {
+        accountScope, signal: new AbortController().signal, services: { actions: { async execute(action: string, value: unknown) {
+            if (action === 'artifact.get') return { artifact: artifact() };
+            const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+            if (!('body' in update) || typeof update.body !== 'string') throw new Error(action);
+            body = update.body;
+            revision = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+            return { artifactId: 'work', revision };
+        } } },
+    } as unknown as PluginAccountActionContext);
+    const handoffs: unknown[] = [];
+    let release!: () => void;
+    const saving = new Promise<void>(resolve => { release = resolve; });
+    const executeAction = async (id: string, input: unknown) => {
+        if (id === 'artifact.get') return { artifact: artifact() };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+        if (id === DESIGN_ACTION_IDS.mixHandoff) { handoffs.push(input); return {}; }
+        if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+        await saving;
+        if (outcome === 'refused') throw new PluginError({ code: 'unavailable', message: 'The Home could not be reached.' });
+        if (outcome === 'needs approval') return { kind: 'approval_request_created', artifactId: 'edit-approval', actionId: id };
+        return runEdit(input);
+    };
+    await act(() => mountDesignPageFixture({
+        surface: { mount: { kind: 'page' }, target: { kind: 'session', sessionId: 'session' }, accountScope },
+        launchInput: { artifactId: 'work', frameId: frame.frameId }, signal: lifetime.signal, hostApi: { executeAction },
+    }));
+    const layer = root.querySelector(`[data-dce-placement^="${frame.frameId}:"]`)!.shadowRoot!.querySelector<HTMLElement>('[data-sc-layer]')!;
+    await act(async () => {
+        layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        layer.textContent = 'Edited';
+        layer.dispatchEvent(new FocusEvent('blur'));
+    });
+    const implement = () => [...root.querySelectorAll('button')].find(button => button.textContent?.startsWith('Implement'))!;
+    const status = root.querySelector('#status')!;
+    const reason = { saved: '', closed: '', refused: 'The Home could not be reached.', 'changed by someone else': 'The Design work changed.',
+        'needs approval': 'Approve the request to finish adding the layer edit.' }[outcome];
+    await act(async () => implement().click());
+    await act(async () => implement().click());
+    expect(handoffs).toEqual([]);
+    if (outcome === 'changed by someone else') await runEdit({ ref, expectedRevision: opened, frameId: frame.frameId,
+        expectedFrameRevision: frame.frameRevision, mutationId: 'other', operations: [{ op: 'set_text', nodeId: textId, text: 'Theirs' }] });
+    if (outcome === 'closed') await act(async () => lifetime.abort());
+    await act(async () => release());
+    await vi.waitFor(() => expect(outcome === 'closed' || implement().disabled === false).toBe(true));
+    if (outcome !== 'saved') {
+        expect(handoffs).toEqual([]);
+        expect(status.textContent).toContain(reason);
+        if (outcome === 'closed') return;
+        // The editor shows the saved design again; a new press sends that.
+        await act(async () => implement().click());
+        await vi.waitFor(() => expect(handoffs).toHaveLength(1));
+        const shown = DesignWorkV1Schema.parse(JSON.parse(body)).frames[frame.frameId]!;
+        expect(handoffs).toEqual([expect.objectContaining({ destination: {
+            ref, revision, frameId: frame.frameId, frameRevision: shown.frameRevision,
+        } })]);
+        return;
+    }
+    const saved = DesignWorkV1Schema.parse(JSON.parse(body)).frames[frame.frameId]!;
+    expect(saved.frameRevision).toBeGreaterThan(frame.frameRevision);
+    expect(handoffs).toEqual([expect.objectContaining({ sessionId: 'session', destination: {
+        ref, revision: { headerVersion: 1, bodyVersion: 3 }, frameId: frame.frameId, frameRevision: saved.frameRevision,
+    } })]);
+});
+
 it('cancels the superseded Work open and starts follow-up reads only for the selected Work', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const root = document.createElement('main');

@@ -255,11 +255,13 @@ export function DesignPanelStartSheet({
   const [failed, setFailed] = useState<string>();
   const [starting, setStarting] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // The editor draws again whenever a save settles; that must not read the models again or clear why a start failed.
+  const { listEngines } = panel;
   useEffect(() => {
     const request = new AbortController();
     setEngines(null);
     setFailed(undefined);
-    panel.listEngines(request.signal).then(
+    listEngines(request.signal).then(
       (rows) => {
         if (request.signal.aborted) return;
         setEngines(rows);
@@ -284,7 +286,7 @@ export function DesignPanelStartSheet({
       },
     );
     return () => request.abort();
-  }, [panel, attempt]);
+  }, [listEngines, attempt]);
   const frame = panel.frames.find((candidate) => candidate.frameId === frameId);
   const judgeLabel =
     engines?.find((row) => row.value === judge)?.label ?? 'No judge';

@@ -273,7 +273,7 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    async function sendToAgent(opened: DesignArtifactEditorOpened, frameId: string) {
+    async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string) {
         const frame = opened.work.frames[frameId];
         if (!sessionId || !frame) throw new Error('This Design frame could not be sent to the Session.');
         await executeAction(DESIGN_ACTION_IDS.mixHandoff, {
@@ -289,7 +289,6 @@ export async function mountDesignPage(context: RenderContext) {
         return {
             focusNodeId: frameId, showLevels: true,
             ...(layerId ? { initialSelection: { frameId, layerId } } : {}),
-            onImplement: id => { void sendToAgent(opened, id).catch(unavailable); },
         };
     }
 
@@ -477,6 +476,7 @@ export async function mountDesignPage(context: RenderContext) {
             detachEditor = mountWorkEditor({
                 element: selected,
                 opened: opened(),
+                ...(frameId ? { onImplement: sendToAgent } : {}),
                 ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),
                 ...(basis.breakpointProjection ? {
                     initialBreakpointProjection: basis.breakpointProjection,
@@ -595,7 +595,7 @@ export async function mountDesignPage(context: RenderContext) {
             });
             const { opened } = candidate;
             detachMix = mountWorkEditor({
-                element: canvas, opened, readOnly: true,
+                element: canvas, opened, readOnly: true, onImplement: sendToAgent,
                 editorOptions: { ...focusFrame(opened, candidate.frameId), initialTool: 'mix',
                     initialMix: { parts: initialParts, prompt: draft.prompt }, onBack: closeMix },
                 onMixDraft: (parts, prompt) => {
