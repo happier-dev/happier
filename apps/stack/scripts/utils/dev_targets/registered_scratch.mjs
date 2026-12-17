@@ -163,7 +163,8 @@ export function removeRegisteredScratch(directory) {
 
 // tsx indexes every filename at startup. On the controller 16,384 entries
 // added about 90 ms, while 314,000 entries added about 1.8 s. The byte limit
-// leaves headroom for larger transforms without keeping more entries.
+// leaves headroom for larger transforms. Both targets yield to the controller's
+// two-hour working set, including older transforms that have just been read.
 export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 256 * 1024 ** 2 } = {}) {
   const result = { entries: 0, bytes: 0, removed: 0 };
   if (process.platform !== 'linux') return result;
@@ -173,6 +174,10 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
   if (!info?.isDirectory() || info.uid !== uid || (info.mode & 0o002)) return result;
 
   const transformName = /^\d+-[a-f0-9]{40}$/u;
+  // Compare one eviction batch against a full retained working set. The
+  // existing idle-priority timer continues with the remaining files next time.
+  const batch = Math.max(1, maxEntries);
+  const cutoff = Date.now() - 2 * 60 * 60 * 1000;
   const records = [];
   const handle = opendirSync(directory);
   try {
@@ -185,14 +190,19 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
       records.push({ path, stat, bytes, usedAt: Math.max(stat.mtimeMs, stat.atimeMs) });
       result.entries++;
       result.bytes += bytes;
+      if (records.length >= maxEntries + batch) {
+        result.partial = true;
+        break;
+      }
     }
   } finally {
     handle.closeSync();
   }
   if (result.entries <= maxEntries && result.bytes <= maxBytes) return result;
   records.sort((a, b) => a.usedAt - b.usedAt);
-  for (const { path, stat, bytes } of records) {
+  for (const { path, stat, bytes, usedAt } of records) {
     if (result.entries <= maxEntries && result.bytes <= maxBytes) break;
+    if (result.removed >= batch || usedAt >= cutoff) break;
     const current = lstatSync(path, { throwIfNoEntry: false });
     if (current) {
       if (current.dev !== stat.dev || current.ino !== stat.ino || current.ctimeMs !== stat.ctimeMs

@@ -46,6 +46,44 @@ test('the controller cache cap evicts older transforms and preserves IPC and for
   for (const file of [newest, alias, foreign, socket]) assert.equal(existsSync(file), true, file);
 });
 
+test('cache trim bounds each pass and converges on the newest transforms', { skip: process.platform !== 'linux' }, t => {
+  const root = fixtureRoot(t);
+  const cache = join(root, `tsx-${process.geteuid()}`);
+  mkdirSync(cache);
+  const names = Array.from({ length: 9 }, (_, i) => `20000-${String(i).repeat(40)}`);
+  for (const [i, name] of names.entries()) {
+    const file = join(cache, name);
+    writeFileSync(file, 'fixture');
+    utimesSync(file, i + 1, i + 1);
+  }
+  const trim = () => scratch.trimTsxTransformCache(root, { maxEntries: 2 });
+  const first = trim();
+  assert.equal(first.partial, true);
+  assert.equal(first.removed, 2);
+  assert.equal(readdirSync(cache).length, 7);
+  for (let i = 0; i < 3; i++) trim();
+  assert.deepEqual(readdirSync(cache).sort(), names.slice(-2));
+  assert.equal(trim().removed, 0);
+});
+
+test('a trim protects transforms written or read in the last two hours even above both caps', { skip: process.platform !== 'linux' }, t => {
+  const root = fixtureRoot(t);
+  const cache = join(root, `tsx-${process.geteuid()}`);
+  mkdirSync(cache);
+  const now = Date.now() / 1000;
+  const recent = now - 119 * 60;
+  const old = now - 121 * 60;
+  for (const [id, atime, mtime] of [['a', old, old], ['b', recent, old], ['c', old, recent]]) {
+    const file = join(cache, `20000-${id.repeat(40)}`);
+    writeFileSync(file, 'fixture');
+    utimesSync(file, atime, mtime);
+  }
+  const trim = () => scratch.trimTsxTransformCache(root, { maxEntries: 2, maxBytes: 0 });
+  assert.equal(trim().removed, 1);
+  assert.equal(trim().removed, 0);
+  assert.deepEqual(readdirSync(cache).sort(), ['b', 'c'].map(id => `20000-${id.repeat(40)}`));
+});
+
 test('disposable publication CLI transforms do not index or populate the host cache', { skip: process.platform !== 'linux' }, t => {
   const root = fixtureRoot(t);
   const tsxRoot = join(root, `tsx-${process.geteuid()}`);
