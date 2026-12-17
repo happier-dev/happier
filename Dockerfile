@@ -169,6 +169,9 @@ RUN pnpm --recursive --workspace-concurrency=1 \
     --filter @happier-dev/transfers... \
     run postinstall:real
 RUN pnpm --filter @happier-dev/app run postinstall:real
+# Artifact viewer discovery reads CLI declaration assets through their source codec.
+COPY apps/cli/src ./apps/cli/src
+COPY apps/cli/assets/bundled-plugin-manifests ./apps/cli/assets/bundled-plugin-manifests
 RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs
 RUN rm -rf apps/ui/dist
 RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 1

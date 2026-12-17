@@ -159,6 +159,17 @@ test("the webapp image selects the workspace declaration producers required by t
   }
 });
 
+test("the webapp builder supplies the artifact viewer compiler and its bundled declarations", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const preparationIndex = builder.indexOf("RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs");
+  assert.ok(preparationIndex >= 0, "the webapp builder must prepare its browser bundles before Expo export");
+  const copiedSources = collectCopiedSources(builder.slice(0, preparationIndex));
+  assertStaticSourceClosure("webapp builder", copiedSources, "apps/ui/scripts/prepareUiBrowserBundles.mjs");
+  assert.ok(includesSource(copiedSources, "apps/cli/assets/bundled-plugin-manifests"),
+    "artifact viewer discovery requires the CLI's bundled plugin declarations");
+});
+
 test("server images share the production dependency closure and retain their declared runtime workspaces", async () => {
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const deps = extractStageSection(raw, "FROM ${NODE_DEBIAN_IMAGE} AS deps-debian");
