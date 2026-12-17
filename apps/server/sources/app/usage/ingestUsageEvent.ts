@@ -1,4 +1,10 @@
-import { USAGE_EVENT_INGEST_REFUSALS, UsageEventIngestRequestSchema, type UsageEventIngestRefusal, type UsageEventIngestRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import {
+    USAGE_EVENT_INGEST_REFUSALS,
+    UsageEventIngestRequestSchema,
+    type UsageEventIngestRefusal,
+    type UsageEventIngestRefusalCode,
+    type UsageEventIngestRequest,
+} from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { log } from '@/utils/logging/log';
 import { recordNativeUsageEventBatch, recordUsageEvent } from './usageWriteService';
 
@@ -7,8 +13,21 @@ export type UsageEventIngestOutcome =
     | UsageEventIngestRefusal
     | Readonly<{ status: 500; body: Readonly<{ error: 'Failed to save usage event' }> }>;
 
+// Every provider exposes these UsageEvent columns as Prisma Int, even where SQLite can store wider values.
+const MAX_STORED_USAGE_TOKENS = 2 ** 31 - 1;
+
+function exceedsStoredTokenRange(count: number | null | undefined): boolean {
+    return count != null && count > MAX_STORED_USAGE_TOKENS;
+}
+
+function cannotStoreUsageEventCounters(request: UsageEventIngestRequest): boolean {
+    return Object.values(request.tokens).some(exceedsStoredTokenRange)
+        || (request.context !== undefined && Object.values(request.context).some(exceedsStoredTokenRange));
+}
+
 /** The one v2 usage-event ingest owner behind the HTTP route and the Session-socket event. */
 export async function ingestUsageEvent(accountId: string, request: UsageEventIngestRequest): Promise<UsageEventIngestOutcome> {
+    if (cannotStoreUsageEventCounters(request)) return USAGE_EVENT_INGEST_REFUSALS['event-storage-rejected'];
     try {
         const result = await recordUsageEvent(accountId, request);
         if (result.ok) {
@@ -24,9 +43,17 @@ export async function ingestUsageEvent(accountId: string, request: UsageEventIng
 /** Admit each native event once. A typed refusal stops and acknowledges the committed prefix. */
 export async function ingestNativeUsageEvents(accountId: string, rows: readonly unknown[], isReaderClosed: () => boolean) {
     const events: Array<Parameters<typeof recordNativeUsageEventBatch>[1][number]> = [];
+    let inputRefusal: UsageEventIngestRefusalCode | undefined;
     for (const row of rows) {
         const parsed = UsageEventIngestRequestSchema.safeParse(row);
-        if (!parsed.success || !parsed.data.subject) break;
+        if (!parsed.success || !parsed.data.subject) {
+            inputRefusal = 'invalid-params';
+            break;
+        }
+        if (cannotStoreUsageEventCounters(parsed.data)) {
+            inputRefusal = 'event-storage-rejected';
+            break;
+        }
         events.push({ ...parsed.data, subject: parsed.data.subject });
     }
     try {
@@ -35,8 +62,8 @@ export async function ingestNativeUsageEvents(accountId: string, rows: readonly 
             log({ module: 'api', level: 'error' }, `Failed to save usage event: ${writeError.cause}`);
             return { acknowledgedCount, failure: { status: 500 as const, error: 'Failed to save usage event' } };
         }
-        const failure = refusal ? USAGE_EVENT_INGEST_REFUSALS[refusal]
-            : events.length < rows.length ? USAGE_EVENT_INGEST_REFUSALS['invalid-params'] : undefined;
+        const code = refusal ?? inputRefusal;
+        const failure = code ? USAGE_EVENT_INGEST_REFUSALS[code] : undefined;
         return { acknowledgedCount, ...(failure && { failure: { status: failure.status, error: failure.body.error } }) };
     } catch (error) {
         log({ module: 'api', level: 'error' }, `Failed to save usage event: ${error}`);

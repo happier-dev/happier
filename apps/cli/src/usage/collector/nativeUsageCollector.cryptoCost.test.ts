@@ -75,9 +75,12 @@ describe('nativeUsageCollector crypto derivation cost contract', () => {
             subscribeSource: async () => ({ dispose() {} }),
             nativeSessionLinks: {
                 waitForBackfill: async () => true,
-                resolve: async (_source, threads) => new Map(
-                    [...threads].map(([key, { nativeSessionId }]) => [key, { sessionId: `linked-${nativeSessionId}`, externalIdentityTag: `direct:v1:${'a'.repeat(64)}` }]),
-                ),
+                resolve: async (_source, threads) => ({
+                    claims: new Map([...threads].map(([key, { nativeSessionId }]) => [key, {
+                        sessionId: `linked-${nativeSessionId}`, externalIdentityTag: `direct:v1:${'a'.repeat(64)}`,
+                    }])),
+                    failed: false,
+                }),
             },
             publishNativeBatch: async (batch) => {
                 publishedBatches.push(batch.map(row => ({ ...row })));

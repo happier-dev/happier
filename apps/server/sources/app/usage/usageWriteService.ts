@@ -16,6 +16,7 @@ import { usageReportWritesCounter } from "@/app/monitoring/metrics/index";
 import { afterTx, inTx, isRetryableTransactionError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
+import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
@@ -1013,8 +1014,26 @@ function prepareBulkNativeInsertRow(
     return { data, request, linkedSessionId: subject.linkedSessionId };
 }
 
+class UsageEventStorageRejectedError extends Error {}
+
+/** Classify a rejected UsageEvent mutation while still inside its rollback scope. */
+function rethrowUsageEventMutationError(error: unknown): never {
+    const code = readPrismaDriverErrorCause(error)?.code;
+    if (isPrismaErrorCode(error, 'P2000') || isPrismaErrorCode(error, 'P2020')
+        // CHECK constraints on PostgreSQL, MySQL/MariaDB and SQLite, plus SQLite's trigger abort.
+        || code === '23514' || code === '3819' || code === '4025' || code === '275' || code === '1811') {
+        throw new UsageEventStorageRejectedError('UsageEvent mutation rejected', { cause: error });
+    }
+    throw error;
+}
+
 export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest): Promise<RecordUsageEventResult> {
-    return await inTx(tx => recordUsageEventInTx(tx, accountId, incoming));
+    try {
+        return await inTx(tx => recordUsageEventInTx(tx, accountId, incoming));
+    } catch (error) {
+        if (error instanceof UsageEventStorageRejectedError) return { ok: false, error: 'event-storage-rejected' };
+        throw error;
+    }
 }
 
 /** Read the batch's authority and replay rows in the same transaction that settles its prefix. */
@@ -1111,7 +1130,9 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             } catch (cause) {
                 if (cause instanceof TransactionReplayRequiredError
                     || isRetryableTransactionError({ provider, err: cause })) throw cause;
-                outcome = { acknowledgedCount, writeError: { cause } };
+                outcome = cause instanceof UsageEventStorageRejectedError
+                    ? { acknowledgedCount, refusal: 'event-storage-rejected' }
+                    : { acknowledgedCount, writeError: { cause } };
                 break;
             }
             if (!result.ok) {
@@ -1294,7 +1315,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                             data: next,
                         }).catch(error => {
                             if (isPrismaErrorCode(error, 'P2025')) throw new TransactionReplayRequiredError('usage-native-order-changed');
-                            throw error;
+                            return rethrowUsageEventMutationError(error);
                         });
                         if (batch) batch.settled = updated;
                         await refreshCounters(writeTx, existing);
@@ -1344,7 +1365,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                         request.subject ? 'usage-native-order-changed' : 'usage-event-order-changed',
                     );
                 }
-                throw error;
+                return rethrowUsageEventMutationError(error);
             });
             if (batch) batch.settled = created;
             if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(writeTx, {
@@ -1364,7 +1385,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             executionRunId: attribution.executionRunId,
         },
         select: { id: true, createdAt: true },
-    });
+    }).catch(rethrowUsageEventMutationError);
     if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(tx, {
         admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
     });

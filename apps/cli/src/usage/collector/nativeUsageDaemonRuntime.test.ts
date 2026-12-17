@@ -10,7 +10,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { FeaturesResponseSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
 import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol/sessions/external/sourceCatalog';
-import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { configuration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -39,6 +39,74 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 describe('native usage daemon lifetime', () => {
+    it('checkpoints an acknowledged fallback window before sending more from the daemon runtime', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-fallback-'));
+        const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const custodyKey = storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+            value: JSON.stringify(['capture', authority.serverId, authority.accountId, authority.machineId]) });
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'usage', `${custodyKey}.sealed`), authority, storage });
+        const descriptor = { agent: { pluginId: 'fixture.unavailable', localId: 'agent' },
+            source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: false };
+        const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
+        const window = 2_048;
+        await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true,
+            pending: Array.from({ length: window + 2 }, (_, index) => ({
+                nativeSessionId: 'native', observedAt: index + 10,
+                observation: { provider: 'agent', source: 'native', scope: 'turn_delta', key: `paid-${index}`, modelId: 'model',
+                    tokens: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                    cost: null, contextUsedTokens: null, contextWindowTokens: null },
+            })),
+        }] });
+        const { promise: held, resolve: release } = Promise.withResolvers<void>();
+        const { promise: finalRequest, resolve: lastStarted } = Promise.withResolvers<void>();
+        let singles = 0;
+        let refusals = 0;
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (new URL(url).pathname === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                const firstEvent = UsageEventIngestRequestSchema.parse(events[0]);
+                if (firstEvent.observedAt === 10) {
+                    refusals++;
+                    return { status: 200, data: { acknowledgedCount: 0, failure: { status: 400, error: 'Invalid parameters' } } };
+                }
+                throw Object.assign(new Error('Batch ingest unavailable'), { response: { status: 404 } });
+            }
+            if (new URL(url).pathname !== '/v2/usage-events') throw new Error('Unexpected Usage request');
+            if (++singles === window + 1) {
+                lastStarted();
+                await held;
+            }
+            return { status: 200, data: { ok: true } };
+        });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' },
+                query: { path: '/v2/usage/query' }, legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+        const registration = registerMachineExternalSessionsRpcHandlers({
+            rpcHandlerManager: { registerHandler: vi.fn() } as never,
+            nativeUsage: { authority, installationId: 'installation', activeServerDir: directory,
+                serverHttpBaseUrl: 'https://native-fallback.test', token, storage,
+                readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() },
+        });
+        try {
+            await finalRequest;
+            const [source] = (await store.load()).sources;
+            expect(source.pending.map(row => row.observation.key)).toEqual(['paid-0', `paid-${window + 1}`]);
+            release();
+            await vi.waitFor(async () => {
+                const [settled] = (await store.load()).sources;
+                expect(settled.pending.map(row => row.observation.key)).toEqual(['paid-0']);
+                expect(settled.error).toBe('invalid-params');
+            });
+            expect(refusals).toBe(1);
+        } finally {
+            release();
+            await registration.dispose();
+            post.mockRestore(); features.mockRestore();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('resumes independent connectivity consumers while a consented usage publication is held', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-reconnect-'));
         const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };

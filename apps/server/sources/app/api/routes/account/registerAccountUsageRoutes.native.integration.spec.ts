@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -11,7 +12,7 @@ import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
 import { eventRouter } from '@/app/events/eventRouter';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
-import { UsageNativeEventIngestBatchResponseSchema, UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageEventIngestRequestSchema, UsageNativeEventIngestBatchResponseSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 // Event delivery is the process-external boundary; admission and SQLite storage stay real.
 vi.mock('@/utils/logging/log', () => ({ log: vi.fn() }));
@@ -99,13 +100,29 @@ describe('native usage HTTP admission', () => {
             await db.$executeRaw`CREATE TRIGGER "reject_usage_fixture" BEFORE INSERT ON "UsageEvent"
                 WHEN NEW."externalKey" = 'db-rejected' BEGIN SELECT RAISE(ABORT, 'fixture row refused'); END`;
             try {
-                const rejected = await post([event('sql-prefix'), event('db-rejected'), event('tail')]);
+                const rejected = await post([event('sql-prefix'), event('db-rejected'), event('sql-tail')]);
                 expect(rejected.statusCode).toBe(200);
                 expect(UsageNativeEventIngestBatchResponseSchema.parse(rejected.json()))
-                    .toEqual({ acknowledgedCount: 1, failure: { status: 500, error: 'Failed to save usage event' } });
+                    .toEqual({ acknowledgedCount: 1, failure: { status: 400, error: 'Usage event could not be stored' } });
                 expect(await keys()).toEqual(['accepted', 'durable', 'sql-prefix']);
+                const single = await app.inject({ method: 'POST', url: '/v2/usage-events',
+                    headers: { 'x-test-user-id': account.id }, payload: event('db-rejected') });
+                expect(single.statusCode).toBe(400);
+                expect(single.json()).toEqual({ error: 'Usage event could not be stored' });
+                expect((await post([event('sql-tail')])).json()).toEqual({ acknowledgedCount: 1 });
             } finally {
                 await db.$executeRaw`DROP TRIGGER "reject_usage_fixture"`;
+            }
+            // Fail terminal Account Change cursor allocation after UsageEvent insertion.
+            await db.$executeRaw`CREATE TRIGGER "reject_usage_publication" BEFORE UPDATE OF "seq" ON "Account"
+                BEGIN SELECT RAISE(ABORT, 'fixture transaction refused'); END`;
+            try {
+                expect((await post([event('rolled-back')])).json()).toEqual({
+                    acknowledgedCount: 0, failure: { status: 500, error: 'Failed to save usage event' },
+                });
+                expect(await keys()).toEqual(['accepted', 'durable', 'sql-prefix', 'sql-tail']);
+            } finally {
+                await db.$executeRaw`DROP TRIGGER "reject_usage_publication"`;
             }
             const events = [event('accepted'), ...Array.from({ length: 64 }, (_, index) => event(`batch-${index}`))];
             const newer = { ...events[1], tokens: { ...events[1].tokens, input: 8, total: 8 }, accounting: { status: 'available', asOfMs: 20 } };
@@ -141,9 +158,66 @@ describe('native usage HTTP admission', () => {
             expect(await countBatchReads([...events, newer, old, {}, event('tail')])).toEqual({
                 acknowledgedCount: events.length + 2, failure: { status: 400, error: 'Invalid parameters' },
             });
-            expect(await keys()).toEqual([...events.map(row => row.externalKey), 'durable', 'sql-prefix'].sort());
+            expect(await keys()).toEqual([...events.map(row => row.externalKey), 'durable', 'sql-prefix', 'sql-tail'].sort());
             expect(await db.usageEvent.findFirst({ where: { accountId: account.id, externalKey: newer.externalKey } }))
                 .toMatchObject({ totalTokens: 8 });
+        });
+    });
+
+    it('refuses a Codex running total beyond the current SQLite Int32 storage boundary and preserves requests by day and model', async () => {
+        const account = await db.account.create({ data: { publicKey: 'codex-mixed-accounting' } });
+        const machine = await db.machine.create({ data: { id: 'codex-mixed-machine', accountId: account.id, metadata: 'ciphertext' } });
+        const firstDay = Date.UTC(2026, 0, 1);
+        const secondDay = Date.UTC(2026, 0, 2);
+        // Codex's old token_count records report totals for the whole Session;
+        // token_usage_record reports each inference, including its cached input.
+        const event = (externalKey: string, observedAt: number, modelId: string, total: number, cumulative = false) => ({
+            subject: { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: 'root', nativeSessionKey: 'mixed-rollout' },
+            observedAt, agentId: 'codex', source: 'codex-native-accounting', modelId,
+            scope: cumulative ? 'session_cumulative' : 'turn_delta', externalKey, isCumulative: cumulative,
+            tokens: { input: total, output: 0, reasoning: 0, cacheRead: total, cacheWrite: 0, total },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+            accounting: { status: 'available', inputIncludesCache: true, outputIncludesReasoning: true, asOfMs: observedAt,
+                ...(cumulative ? {} : { responseKey: createHash('sha256').update(externalKey).digest('hex'), inferenceKey: externalKey }) },
+        });
+        const first = event('first-inference', firstDay + 100, 'gpt-5.3-codex', 150_000);
+        const overflow = event('running-total', firstDay + 200, first.modelId, 2 ** 31, true);
+        const next = event('second-inference', secondDay + 100, 'gpt-5.4', 190_000);
+        [first, overflow, next].forEach(row => UsageEventIngestRequestSchema.parse(row));
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const post = (events: unknown[]) => app.inject({ method: 'POST', url: '/v2/usage-events/batch',
+                headers, payload: { events } });
+            const readKeys = () => db.usageEvent.findMany({
+                where: { accountId: account.id }, orderBy: { externalKey: 'asc' }, select: { externalKey: true },
+            });
+            const prefix = await post([first, overflow, next]);
+            expect(prefix.statusCode).toBe(200);
+            expect(UsageNativeEventIngestBatchResponseSchema.parse(prefix.json())).toEqual({
+                acknowledgedCount: 1, failure: { status: 400, error: 'Usage event could not be stored' },
+            });
+            expect(await readKeys()).toEqual([{ externalKey: first.externalKey }]);
+            const single = await app.inject({ method: 'POST', url: '/v2/usage-events', headers, payload: overflow });
+            expect(single.statusCode).toBe(400);
+            expect(single.json()).toEqual({ error: 'Usage event could not be stored' });
+            expect((await post([next])).json()).toEqual({ acknowledgedCount: 1 });
+            expect((await post([first, next])).json()).toEqual({ acknowledgedCount: 2 });
+            expect(await readKeys()).toEqual([{ externalKey: first.externalKey }, { externalKey: next.externalKey }]);
+
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/query', headers, payload: {
+                dateRange: { startMs: firstDay, endMs: Date.UTC(2026, 0, 3) }, granularity: 'day',
+                includeSeries: true, breakdowns: ['model'],
+            } });
+            expect(response.statusCode).toBe(200);
+            const usage = UsageAnalyticsQueryResponseSchema.parse(response.json());
+            expect(usage.totals.tokens).toMatchObject({ total: 340_000, cacheRead: 340_000 });
+            expect(usage.series?.map(bucket => [bucket.bucketStartMs, bucket.tokens.total])).toEqual([
+                [firstDay, 150_000], [secondDay, 190_000],
+            ]);
+            expect(usage.breakdowns?.model?.map(model => [model.key, model.tokens.total]).sort()).toEqual([
+                ['gpt-5.3-codex', 150_000], ['gpt-5.4', 190_000],
+            ]);
         });
     });
 

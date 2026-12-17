@@ -214,6 +214,7 @@ export const UsageNativeEventIngestBatchResponseSchema = lazyZodSchema(() => z.s
 /** Established replies shared by the Home HTTP and Session socket ingest transports. */
 export const USAGE_EVENT_INGEST_REFUSALS = {
   'invalid-params': { status: 400, body: { error: 'Invalid parameters' } },
+  'event-storage-rejected': { status: 400, body: { error: 'Usage event could not be stored' } },
   'native-link-not-found': { status: 400, body: { error: 'Native Session link not found' } },
   'session-not-found': { status: 404, body: { error: 'Session not found' } },
   'machine-not-found': { status: 404, body: { error: 'Machine not found' } },
