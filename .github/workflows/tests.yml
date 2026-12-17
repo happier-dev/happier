@@ -2515,7 +2515,8 @@ jobs:
   installers-smoke-macos:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_installers_smoke) }}
     name: Installer Smoke (macOS)
-    runs-on: macos-26
+    # Match the ARM64 image that runs packaged CLI validation. Installer smoke does not compile iOS.
+    runs-on: macos-15
     timeout-minutes: 25
     env:
       INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'preview' }}
@@ -4338,7 +4339,7 @@ jobs:
           writeFileSync('ci-summary.json', `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
           if (failures.length > 0) {
             console.error('Non-success CI lanes:');
-            for (const lane of failures) console.error(`- ${lane.id} => ${lane.result ?? 'unknown'}`);
+            for (const lane of failures) console.error(`- ${lane.id} => ${lane.result ?? 'unknown'}${lane.reason ? ` (${lane.reason})` : ''}`);
             process.exitCode = 1;
           }
           NODE

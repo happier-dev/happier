@@ -99,9 +99,12 @@ test('every setup-node step reads .node-version instead of repeating a version',
 });
 
 test('CI and release container images use the .node-version major', async () => {
-  const { major } = await readNodeVersionPin();
+  const { version, major } = await readNodeVersionPin();
   const root = await readFile(join(repoRoot, 'Dockerfile'), 'utf8');
-  assert.ok(new RegExp(`^ARG NODE_VERSION=${major}$`, 'm').test(root), `Dockerfile must default NODE_VERSION to ${major}`);
+  for (const [imageArg, variant] of [['NODE_ALPINE_IMAGE', 'alpine'], ['NODE_DEBIAN_IMAGE', 'bookworm']]) {
+    const image = new RegExp(`^ARG ${imageArg}=node:([0-9.]+)-${variant}@sha256:[a-f0-9]{64}$`, 'm').exec(root);
+    assert.equal(image?.[1], version, `Dockerfile must pin its ${variant} base image to Node ${version} by digest`);
+  }
   for (const file of nodeImageFiles) {
     const raw = await readFile(join(repoRoot, file), 'utf8');
     for (const [, imageMajor] of raw.matchAll(/\bnode:(\d+)\b/g)) {

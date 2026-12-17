@@ -20,7 +20,7 @@ test('root release archive helper owns its exact tar dependency', async () => {
 
   const workspaceConfig = parseYaml(await readFile(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8'));
 
-  assert.match(helperSource, /from ['"]tar['"]/u);
+  assert.match(helperSource, /(?:from ['"]tar['"]|await import\(['"]tar['"]\))/u);
   assert.equal(rootManifest.devDependencies?.tar, '8.1.5');
   // pnpm owns the workspace-wide pin (the Yarn `resolutions` field moved here in 674b903c96).
   assert.equal(workspaceConfig.overrides?.tar, '8.1.5');

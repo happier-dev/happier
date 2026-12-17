@@ -85,5 +85,17 @@ export function collectCiSummary({ needs, requiredJobs }) {
       ? result !== 'success' || outputs.command_executed === 'false'
       : result !== 'success' && result !== 'skipped'
   ));
-  return { lanes, failures };
+  return {
+    lanes,
+    failures: failures.map(lane => {
+      switch (lane.conclusion ?? lane.result) {
+        case 'abandoned':
+          return { ...lane, reason: 'GitHub abandoned this job. Check its annotations and rerun failed jobs for this commit.' };
+        case 'cancelled':
+          return { ...lane, reason: 'Check the job annotations. If GitHub could not assign a runner, rerun failed jobs for this commit.' };
+        default:
+          return lane;
+      }
+    }),
+  };
 }

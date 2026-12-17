@@ -127,6 +127,22 @@ test('selected jobs fail closed for missing and non-success conclusions', () => 
   }
 });
 
+test('installer smoke reports an abandoned job and withholds its release evidence', () => {
+  const requiredJobs = jobsForSelectedInputs({ inputs: {
+    select_jobs_explicitly: true, run_installers_smoke: true,
+  } });
+  const mac = 'installers-smoke-macos';
+  const needs = Object.fromEntries([...requiredJobs].map(id => [id, { result: 'success' }]));
+  assert.deepEqual(collectCiSummary({ needs, requiredJobs }).failures, []);
+
+  for (const result of ['abandoned', 'cancelled', 'failure']) {
+    const { failures } = collectCiSummary({ needs: { ...needs, [mac]: { result } }, requiredJobs });
+    assert.deepEqual(failures.map(lane => [lane.id, lane.result]), [[mac, result]]);
+    if (result === 'failure') assert.equal(failures[0].reason, undefined);
+    else assert.match(failures[0].reason, /rerun failed jobs/iu);
+  }
+});
+
 test('a selected path-filtered job cannot report success without executing its command', () => {
   const summary = collectCiSummary({
     needs: {

@@ -17,7 +17,7 @@ const { pathToFileURL } = require('node:url');
  * The key covers every input that changes the compiled AAR: RN version, the exact patch
  * bytes, and the NDK/CMake/Hermes versions RN builds it with. Hermes itself is not
  * patched: `hermes-android` keeps coming from Maven Central at the version RN pins
- * (the same `sdks/.hermesversion` tag the source build compiles).
+ * (the same `sdks/.hermesv1version` tag the source build compiles).
  *
  * No artifact for the current key (fresh machine, EAS cloud, a patch edit) means the
  * build compiles RN from source, exactly as before. The artifact repository is declared
@@ -74,7 +74,7 @@ function readReactNativeAndroidArtifactInputs({ uiDir, env = process.env }) {
     ndkVersion: readMatch(path.join(reactNativeDir, 'gradle/libs.versions.toml'), /^ndkVersion\s*=\s*"([^"]+)"/m),
     cmakeVersion: env.CMAKE_VERSION
       || readMatch(path.join(reactNativeDir, 'ReactAndroid/build.gradle.kts'), /System\.getenv\("CMAKE_VERSION"\)\s*\?:\s*"([^"]+)"/),
-    hermesVersion: fs.readFileSync(path.join(reactNativeDir, 'sdks/.hermesversion'), 'utf8').trim(),
+    hermesVersion: fs.readFileSync(path.join(reactNativeDir, 'sdks/.hermesv1version'), 'utf8').trim(),
   };
 }
 

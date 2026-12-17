@@ -1,25 +1,18 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const srcTauriDir = path.join(repoRoot, 'apps', 'ui', 'src-tauri');
+// Tauri's app-icon artwork generator uses this raster for the default catalog entry.
+const defaultDockIcon = path.join(repoRoot, 'apps/ui/src-tauri/icons/dock/dock-icon.png');
 const sharp = createRequire(path.join(repoRoot, 'package.json'))('sharp');
 
 // macOS draws a bundled app icon as an 824-point tile centered in a 1024-point cell. The running
 // app's Dock image (`NSApplication.applicationIconImage`) is drawn into the whole cell as-is, so
 // its artwork has to carry that padding itself or it reads larger than every other Dock icon.
 const MACOS_ICON_TILE_FRACTION = 824 / 1024;
-
-async function readEmbeddedDockIconPath() {
-  const source = await readFile(path.join(srcTauriDir, 'src', 'dock_icon.rs'), 'utf8');
-  const match = source.match(/const DOCK_ICON_PNG: &\[u8\] = include_bytes!\("([^"]+)"\);/u);
-  assert.ok(match, 'dock_icon.rs should embed its PNG with include_bytes!');
-  return path.join(srcTauriDir, 'src', match[1]);
-}
 
 /** Bounds of the pixels that are part of the tile itself, not its soft shadow. */
 function solidBounds({ data, info }) {
@@ -41,7 +34,7 @@ function solidBounds({ data, info }) {
 }
 
 test('the running-app Dock icon sits in the macOS icon grid, not full bleed', async () => {
-  const raster = await sharp(await readEmbeddedDockIconPath()).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const raster = await sharp(defaultDockIcon).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   assert.equal(raster.info.width, raster.info.height, 'the Dock image should be square');
 
   const cell = raster.info.width;

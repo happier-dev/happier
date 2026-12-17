@@ -30,13 +30,8 @@ test('cli-common owns tar as a runtime dependency for its exported Personal Home
   );
   assert.match(
     archiveSource,
-    /import \* as tar from 'tar';/u,
-    'the Personal Home archive owner must continue to use its package-owned archive library',
-  );
-  assert.match(
-    archiveSource,
-    /await tar\.create\(/u,
-    'Personal Home backups must be created through the imported archive library',
+    /const (\w+) = await import\('tar'\);\s*await \1\.create\(/u,
+    'Personal Home backups must be created through the package-owned archive library',
   );
   assert.equal(
     packageJson.dependencies?.tar,

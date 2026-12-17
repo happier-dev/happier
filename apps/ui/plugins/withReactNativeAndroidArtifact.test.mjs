@@ -47,7 +47,7 @@ function createWorkspace({ patch = INPUTS.patchContents } = {}) {
   mkdirSync(join(root, 'patches'), { recursive: true });
   writeFileSync(join(rnDir, 'package.json'), JSON.stringify({ name: 'react-native', version: '0.83.5' }));
   writeFileSync(join(rnDir, 'gradle/libs.versions.toml'), '[versions]\nminSdk = "24"\nndkVersion = "27.1.12297006"\n');
-  writeFileSync(join(rnDir, 'sdks/.hermesversion'), 'hermes-v0.14.1');
+  writeFileSync(join(rnDir, 'sdks/.hermesv1version'), 'hermes-v0.14.1');
   writeFileSync(join(rnDir, 'ReactAndroid/build.gradle.kts'), 'val cmakeVersion = System.getenv("CMAKE_VERSION") ?: "3.30.5"\n');
   writeFileSync(join(root, 'patches/react-native@0.83.5.patch'), patch);
   writeFileSync(join(root, 'pnpm-workspace.yaml'), 'patchedDependencies:\n  react-native@0.83.5: patches/react-native@0.83.5.patch\n');

@@ -435,13 +435,14 @@ test('the Gate reuses package outputs only inside one build epoch and saves them
 
   // The epoch partitions cached trees by install policy and the build owner's
   // global source inputs. Individual builds fingerprint their resolved dependencies.
-  const owner = fs.readFileSync(path.join(repoRoot, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'), 'utf8');
+  const ownerPath = 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
+  const owner = fs.readFileSync(path.join(repoRoot, ownerPath), 'utf8');
   const fingerprint = owner.slice(owner.indexOf('export function readWorkspacePackageInputFingerprint'));
   const ownerFiles = [...fingerprint.match(/const buildOwnerPaths = \[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)]
     .map((match) => `scripts/workspaces/${match[1]}`);
   const policyFiles = ['pnpm-lock.yaml', 'pnpm-workspace.yaml'];
   const epochFiles = [...steps[keyIndex].run.matchAll(/HEAD:([^\s)"]+)/g)].map((match) => match[1]).filter((file) => file !== 'packages');
-  assert.deepEqual([...epochFiles].sort(), [...policyFiles, ...ownerFiles].sort());
+  assert.deepEqual([...epochFiles].sort(), [...policyFiles, ownerPath, ...ownerFiles].sort());
 
   // Execute the real key step: package edits change only the entry, epoch
   // edits change the restore prefix, and unrelated edits change neither.

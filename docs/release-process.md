@@ -24,6 +24,10 @@ attestations retain the full suite. This shortcut neither waives child CI nor
 reuses Binary Smoke.
 
 
+An abandoned or cancelled selected installer smoke leaves the CI attestation
+incomplete. Check the job annotations. If GitHub could not assign a runner,
+rerun failed jobs for the same commit once capacity returns.
+
 ## Desktop setup validation (0.3 development)
 
 The production desktop build runs the `desktop-setup` release-validation suite

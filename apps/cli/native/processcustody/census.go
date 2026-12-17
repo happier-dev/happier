@@ -26,6 +26,7 @@ type censusMemory struct {
 	Kind  string `json:"kind"`
 }
 type censusRow struct {
+	windowsCreationTicks uint64
 	Pid                  int               `json:"pid"`
 	Ppid                 *int              `json:"ppid"`
 	Pgid                 *int              `json:"pgid,omitempty"`
@@ -362,4 +363,20 @@ func processCensusCommand(args []string) error {
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(snapshot)
+}
+
+// Only a newer occupant proves reuse. Keep unreadable parent links so callers
+// can distinguish an incomplete observation from an exited parent.
+func rejectReusedWindowsParents(rows []censusRow) {
+	creationByPID := make(map[int]uint64, len(rows))
+	for _, row := range rows {
+		creationByPID[row.Pid] = row.windowsCreationTicks
+	}
+	noParent := 0
+	for i := range rows {
+		row := &rows[i]
+		if row.Ppid != nil && row.windowsCreationTicks != 0 && creationByPID[*row.Ppid] > row.windowsCreationTicks {
+			row.Ppid = &noParent
+		}
+	}
 }

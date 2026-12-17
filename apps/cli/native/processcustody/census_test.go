@@ -42,6 +42,23 @@ func TestNativeIdentityOnlyIncludesReaderAncestors(t *testing.T) {
 	}
 }
 
+func TestWindowsCensusUnlinksReusedParentPID(t *testing.T) {
+	const sameMillisecond = 133_754_041_400_980_000
+	root, child, shell, replaced, absent := 0, 40, 41, 42, 99
+	rows := []censusRow{
+		{Pid: child, Ppid: &shell, windowsCreationTicks: sameMillisecond + 3},
+		{Pid: shell, Ppid: &replaced, windowsCreationTicks: sameMillisecond + 1},
+		{Pid: replaced, Ppid: &shell, windowsCreationTicks: sameMillisecond + 2},
+		{Pid: 43, Ppid: &absent, windowsCreationTicks: sameMillisecond},
+	}
+	rejectReusedWindowsParents(rows)
+	for i, expected := range []int{shell, root, shell, absent} {
+		if rows[i].Ppid == nil || *rows[i].Ppid != expected {
+			t.Fatalf("PID %d did not retain verified parent %d: %+v", rows[i].Pid, expected, rows[i])
+		}
+	}
+}
+
 func TestNativeCensusMetricsProjection(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("native census platform")

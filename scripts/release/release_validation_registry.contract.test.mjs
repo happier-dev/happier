@@ -14,6 +14,7 @@ import {
 
 test('release-validation registry exposes the canonical suite and source ids', () => {
   assert.deepEqual(RELEASE_VALIDATION_SUITE_IDS, [
+    'desktop-setup',
     'installers-smoke',
     'binary-smoke',
     'artifact-verify',

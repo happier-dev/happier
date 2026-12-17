@@ -246,6 +246,7 @@ func (calls windowsCensusOS) readProcess(row *censusRow, opts censusOptions, own
 	if censusWindowsFiletime(exit) != 0 {
 		return false, nil
 	}
+	row.windowsCreationTicks = censusWindowsFiletime(creation)
 	row.Principal, _ = calls.principal(handle)
 	isOwn := row.Principal != nil && row.Principal.Value == own.Value
 	if opts.Scope == "own_principal" && row.Principal != nil && !isOwn {
@@ -332,6 +333,7 @@ func readWindowsProcessCensus(opts censusOptions, calls windowsCensusOS) (census
 				snapshot.Partial = append(snapshot.Partial, censusPartial{Pid: pid, Missing: missing})
 			}
 		}
+		rejectReusedWindowsParents(snapshot.Rows)
 		return snapshot, nil
 	}
 	// A verified incumbent name need not have a resident helper or an owner
@@ -391,6 +393,7 @@ func readWindowsProcessCensus(opts censusOptions, calls windowsCensusOS) (census
 			}
 		}
 	}
+	rejectReusedWindowsParents(snapshot.Rows)
 	if opts.IdentityOnly {
 		return snapshot, nil
 	}
