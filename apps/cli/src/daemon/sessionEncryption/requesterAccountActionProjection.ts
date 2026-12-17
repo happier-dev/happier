@@ -18,7 +18,7 @@ import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol
 import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
-import { PERSONAL_SAVED_SECRET_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
+import { personalSavedSecretMutationRequiresAccountContentV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -237,9 +237,8 @@ export function requireAccountKeysForClientActions({ encryptionUnavailable }: St
 /** Approval can authorize an effect. It cannot change the requester's Account key custody. */
 export function readRequesterActionCredentialRefusal({ encryptionUnavailable }: StoredCredentials, actionId: string, input: unknown) {
   if (!encryptionUnavailable) return undefined;
-  // Secret creation seals new Account content. External links need the same client
-  // custody enforced at reverse dispatch. Refuse both before creating an approval.
-  if (actionId === PERSONAL_SAVED_SECRET_CREATE_ACTION_ID_V1 || EXTERNAL_LINK_ACTION_IDS.some(id => id === actionId)) {
+  // Saved Secret content effects and external link delivery need requester keys.
+  if (personalSavedSecretMutationRequiresAccountContentV1(actionId) || EXTERNAL_LINK_ACTION_IDS.some(id => id === actionId)) {
     return encryptionUnavailable;
   }
   // Plugin code can read Account content itself. Finding an Action stays available.

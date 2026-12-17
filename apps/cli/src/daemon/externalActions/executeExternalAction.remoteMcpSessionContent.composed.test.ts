@@ -6,6 +6,7 @@ import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
+import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { API_TOKEN_FULL_GRANT_V1, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -32,6 +33,9 @@ import { getOrCreateServerIdentityId } from '../../../../server/sources/app/serv
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { artifactsRoutes } from '../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
+import { registerSavedSecretResourceRoutes } from '../../../../server/sources/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { registerPrivateLabelRecipientCensusRoute } from '../../../../server/sources/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
+import { homeDomainActionPathForMethod } from '../../../../server/sources/app/api/routes/actions/homeDomainActionRoute';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '../../../../server/sources/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
@@ -45,6 +49,7 @@ import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD
 import { buildRpcMethodRoom } from '../../../../server/sources/app/api/socket/rpc/rpcMethodRoom';
 import { qualifyCurrentAccountStoredContentSocket } from '../../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
 import { encrypt } from '@/api/encryption';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandler } from '@/api/rpc/types';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -62,6 +67,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
 import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
 import { createDaemonExternalActionExecution } from './execution';
+import { createSignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
@@ -112,6 +118,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   connect: (token: string) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
   own: (actionId: string, input: object) => Promise<ActionExecuteResult>;
   requireApproval: (actionId: string, surfaces?: readonly ('mcp' | 'api')[]) => Promise<void>;
+  seedSavedSecret: () => Promise<{ resourceId: string; revision: number }>;
   pluginRuns: () => number;
   /** Opens the person's app, which answers Actions with its own keys. Returns the Actions that reach it. */
   openApp: (answers: Readonly<Record<string, object>>) => string[];
@@ -131,6 +138,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   enableAuthentication(typed);
   const io = new Server({ transports: ['websocket'] });
   io.attach(app.server);
+  const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
   let daemon: ReturnType<typeof connectSocket> | undefined;
   let restoreHttp: (() => void) | undefined;
   try {
@@ -178,7 +186,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     }) } });
     registerExternalActionRoutes(typed, { dispatch });
     for (const register of [sessionRoutes, artifactsRoutes, registerAccountEncryptionRoutes, registerAccountProfileRoute,
-      registerAccountSettingsRoutes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes, machinesRoutes]) register(typed);
+      registerAccountSettingsRoutes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes, machinesRoutes,
+      registerSavedSecretResourceRoutes, registerPrivateLabelRecipientCensusRoute]) register(typed);
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
     const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
@@ -236,6 +245,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       resolveEncryption: async () => ({ serverIdentityId, material: { type: 'dataKey', machineKey: account.encryption.machineKey },
         resolveAuthenticatedOwnAccountId: async () => account.id }),
       resolveTarget: async () => ({ kind: 'machine', machineId }),
+      approvalAcknowledgement,
       executor: { execute: (...args) => { executed.push(args[0]); return createExecutor(installed).execute(...args); } },
     });
     const joined = new Promise<void>(resolve => io.once('connection', socket => {
@@ -310,9 +320,22 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         });
         return reached;
       },
+      seedSavedSecret: async () => {
+        const { prepareSavedSecretResourceCreateForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+        const payload = await prepareSavedSecretResourceCreateForOperation({
+          credentials: { token: account.token, encryption: account.encryption },
+          accountId: account.id, accountMode: 'e2ee', resourceId: randomUUID(),
+          displayName: 'Admission fixture', kind: 'apiKey', value: 'fixture-only', serverHttpBaseUrl: address,
+        });
+        const response = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: 'Bearer ' + account.token }, payload });
+        expect(response.statusCode, response.body).toBe(200);
+        return SharedSavedSecretMutationOutputV1Schema.parse(response.json());
+      },
       pluginRuns: () => pluginRuns,
       requireApproval });
   } finally {
+    await approvalAcknowledgement.close();
     daemon?.disconnect(); await io.close(); await app.close();
     resetActiveAccountSettingsSnapshotForTests();
     restoreHttp?.(); vi.unstubAllGlobals(); vi.restoreAllMocks(); await sqlite.close();
@@ -534,6 +557,39 @@ it('refuses Saved Secret creation and external links before asking a person for 
       for (const code of refusalCodes) expect.soft(body, actionId).toContain(code);
     }
     expect(reached).toEqual([]);
+  });
+}, 90_000);
+
+it('refuses Saved Secret content mutations before asking a person without requester keys', async () => {
+  await withRemoteAssistantHome(async ({ accountId, own, callHome, requireApproval, seedSavedSecret }) => {
+    const { resourceId: secretId, revision: expectedUpdatedAt } = await seedSavedSecret();
+    const selected = { secretId, expectedUpdatedAt };
+    const vault = { contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'fixture-account', vaultId: 'fixture-vault' };
+    const tokenId = randomUUID();
+    const pat = await auth.createApiToken({ accountId, tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+      label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Keyless Saved Secret fixture') });
+
+    for (const [actionId, input] of [
+      ['secrets.update', { ...selected, name: 'Renamed' }],
+      ['secrets.link', { source: vault, itemIds: ['fixture-item'] }],
+      ['secrets.export', { target: vault, secrets: [selected] }],
+    ] as const) {
+      await requireApproval(actionId, ['api']);
+      const before = await readApprovals(accountId);
+      const body = await callHome(pat.token, actionId, input);
+      const asks = (await readApprovals(accountId)).filter(id => !before.includes(id));
+      expect.soft(asks, actionId).toEqual([]);
+      expect.soft(JSON.parse(body), actionId).toMatchObject({
+        execution: { ok: false, errorCode: 'client_required', details: { requiredFact: 'api_token_encryption_access' } },
+      });
+      // If the regression returns, close the fixture Ask so the next case can run.
+      for (const artifactId of asks) await own('approval.request.decide', { artifactId, decision: 'reject' });
+    }
+
+    await requireApproval('secrets.delete', ['api']);
+    const deletion = await hold(accountId, (id, input) => callHome(pat.token, id, input), 'secrets.delete', selected);
+    await own('approval.request.decide', { artifactId: deletion.ask, decision: 'reject' });
+    expect(await deletion.result).not.toContain('api_token_encryption_access');
   });
 }, 90_000);
 
