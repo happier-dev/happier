@@ -24,6 +24,9 @@ function fixture() {
   let pending = true;
   let awaitingInput = true;
   let status: 'idle' | 'running' = 'idle';
+  let messagesGate: Promise<void> | undefined;
+  const messagesStarted = Promise.withResolvers<void>();
+  const started = { status: 0, messages: 0, elicitations: 0 };
   const request = vi.fn<HttpService['request']>(async request => {
     const url = new URL(request.url);
     expect(url.origin).toBe(FACTORY_CLOUD_ORIGIN);
@@ -35,20 +38,27 @@ function fixture() {
       return reply(202, { sessionId: 'factory-session', computerId: 'factory-computer', messageId: 'message-one' });
     }
     if (url.pathname.endsWith('/elicitations')) {
+      started.elicitations += 1;
       return reply(200, { elicitations: awaitingInput ? [{ kind: 'permission', requestId: 'request-one' }] : [] });
     }
     if (url.pathname.endsWith('/messages')) {
+      started.messages += 1;
+      messagesStarted.resolve();
+      await messagesGate;
       const message = (id: string, role: string, text: string, createdAt: number) => ({ id, role, createdAt, content: [{ type: 'text', text }] });
       return reply(200, { messages: [message('message-one', 'user', input.input.text, 2), message('older', 'assistant', 'A previous response', 1),
         ...(pending ? [] : [message('reply-one', 'assistant', 'Review ready', 3)])], pagination: { hasMore: false, nextCursor: null } });
     }
     expect(url.pathname).toBe('/api/v0/sessions/factory-session');
+    started.status += 1;
     return reply(200, { sessionId: 'factory-session', computerId: 'factory-computer', status,
       artifacts: pending ? [] : [{ kind: 'pull_request', id: 'review-one', url: 'https://github.com/example/project/pull/42' }] });
   });
   const runtime = createDroidAgentRuntime({ plugin: { id: 'happier.agent.droid', version: '0.0.0' }, agent: { id: 'droid' }, signal });
   const context = { signal, services: { http: { request }, connectedAccounts: { materialize } } } as unknown as AgentSessionRuntimeContext;
-  return { runtime, context, request, finishVendorQuestion() { awaitingInput = false; }, setRunning() { status = 'running'; },
+  return { runtime, context, request, started, messagesStarted: messagesStarted.promise,
+    holdMessages(until: Promise<void>) { messagesGate = until; },
+    finishVendorQuestion() { awaitingInput = false; }, setRunning() { status = 'running'; },
     recordReply() { pending = false; status = 'idle'; } };
 }
 
@@ -146,6 +156,40 @@ describe('Factory hosted Droid Session', () => {
         { target: { kind: 'session', sessionId: 'factory-session' }, prompt: 'Continue the review' },
       ]);
     } finally {
+      await session.dispose();
+    }
+  });
+
+  it('reads pending elicitations while loading history after reading session status', async () => {
+    const factory = fixture();
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({
+      kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' },
+    });
+    const session = await factory.runtime.sessions.open({
+      kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+      runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }],
+    }, factory.context);
+    const messages = Promise.withResolvers<void>();
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      factory.finishVendorQuestion();
+      factory.recordReply();
+      factory.holdMessages(messages.promise);
+      const replay = session.readCloudTranscript!({ after: null, signal });
+      await factory.messagesStarted;
+      const requestsBeforeHistoryResponds = { ...factory.started };
+      messages.resolve();
+      expect(await replay).toMatchObject({
+        status: 'replay', terminalTurn: { kind: 'turn-complete', turnId: 'turn-one' },
+        events: expect.arrayContaining([expect.objectContaining({ messageId: 'reply-one' })]),
+      });
+      expect(requestsBeforeHistoryResponds).toEqual({ status: 1, messages: 1, elicitations: 1 });
+      expect(factory.started).toEqual({ status: 1, messages: 1, elicitations: 1 });
+      for (const [call] of factory.request.mock.calls.filter(([call]) => call.url.includes('?'))) {
+        expect(new URL(call.url).searchParams.get('computerId')).toBe('factory-computer');
+      }
+    } finally {
+      messages.resolve();
       await session.dispose();
     }
   });

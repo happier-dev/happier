@@ -179,7 +179,17 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         // The API documents 100 as the maximum page size. A later demand resumes the vendor cursor.
         query.set('limit', '100');
         if (after) query.set('cursor', after);
-        const { messages, nextCursor } = readMessages(await call(`${path}/messages?${query}`, signal));
+        const pendingMessages = call(`${path}/messages?${query}`, signal);
+        // Elicitations exist only for eligible Factory organizations. The Factory page owns answers.
+        const pendingElicitations = status.status !== 'idle' || (turn && !turn.terminalTurn)
+          ? call(`${path}/elicitations`, signal).catch(error => {
+            if (!isPluginError(error) || !/^factory_cloud_http_(403|404)$/u.test(error.code)) throw error;
+            return null;
+          })
+          : null;
+        // History errors take precedence when both reads fail.
+        void pendingElicitations?.catch(() => {});
+        const { messages, nextCursor } = readMessages(await pendingMessages);
         const events: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' }>[] = [];
         const append = (messageId: string, text: string) => {
           events.push(stamp({ kind: 'transcript-message-committed', messageId, role: 'assistant', text } as const));
@@ -190,11 +200,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         const unfinishedTurn = turn && !turn.terminalTurn ? turn : null;
         let held = false;
         if (status.status !== 'idle' || unfinishedTurn) {
-          // Elicitations exist only for eligible Factory organizations. The Factory page owns answers.
-          const observation = await call(`${path}/elicitations`, signal).catch(error => {
-            if (!isPluginError(error) || !/^factory_cloud_http_(403|404)$/u.test(error.code)) throw error;
-            return null;
-          });
+          const observation = await pendingElicitations;
           if (observation !== null) {
             if (!isRecord(observation) || !Array.isArray(observation.elicitations)) return invalidResponse();
             held = observation.elicitations.length > 0;
