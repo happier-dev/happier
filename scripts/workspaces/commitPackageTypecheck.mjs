@@ -4720,21 +4720,12 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             baseline: diagnosticBase, log, remoteForScope, activeWorkers });
           const comparison = comparisonAt(revision);
           const required = [...comparison.scopes].filter(([, dirs]) => dirs.length);
-          // Admit an exact cut together. Starting more lookahead while waiting
-          // for a required worker can starve every cut under steady landings.
+          // Keep the original blockers separate from any work started while
+          // they run. Steady landings must not keep extending the wait.
           const busy = [];
           for (const [scope, dirs] of required) {
             const turn = scopeTurns.get(scope);
-            if (turn?.active && !sameTurn(turn, comparison, dirs)) busy.push(turn.current);
-          }
-          if (busy.length) {
-            await Promise.allSettled(busy);
-            if (head() !== revision) continue;
-          }
-          // A revert to verified inputs needs no turn. Detach the old history
-          // without changing what an in-flight turn sees when it finishes.
-          for (const [scope, turn] of scopeTurns) {
-            if (!comparison.scopes.get(scope)?.length) turn.reported = undefined;
+            if (turn?.active && !sameTurn(turn, comparison, dirs)) busy.push(turn);
           }
           const stopLookahead = new AbortController();
           let nextRevision;
@@ -4743,20 +4734,21 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           const changedScopes = new Map();
           const advanceFreeScopes = () => {
             if (stopLookahead.signal.aborted || ROLLING_VERDICT_SCOPES.every(scope => scopeTurns.get(scope)?.active)) return;
+            if (busy.length && !busy.some(turn => turn.active)) return;
             const newest = head();
-            if (newest === revision) return;
+            if (newest === revision && !busy.length) return;
             if (nextRevision !== newest) {
               if (spawnSync('git', ['merge-base', '--is-ancestor', revision, newest],
                 { cwd: repo, env: gitEnv() }).status !== 0) return;
               nextRevision = newest;
               nextTree = git(['rev-parse', `${newest}^{tree}`]).trim();
-              nextComparison = undefined;
+              nextComparison = newest === revision ? comparison : undefined;
               changedScopes.clear();
             }
             for (const scope of ROLLING_VERDICT_SCOPES) {
               const turn = scopeTurns.get(scope);
               if (turn?.active || turn?.revision === newest) continue;
-              const checked = turn?.revision ?? revision;
+              const checked = turn?.revision ?? (busy.length ? verified : revision);
               if (!changedScopes.has(checked)) changedScopes.set(checked, rollingCompilerScopes(repo, git, checked, nextTree));
               if (!changedScopes.get(checked).get(scope)?.length) continue;
               nextComparison ??= comparisonAt(newest);
@@ -4782,10 +4774,24 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             }
           };
           let verdicts;
-          const exact = Promise.all(required.map(([scope, dirs]) =>
-            runScope(comparison, scope, dirs, reportCurrent)));
-          const watcher = watchLookahead().catch(logLookaheadError);
+          let watcher;
           try {
+            if (busy.length) {
+              watcher = watchLookahead().catch(logLookaheadError);
+              await Promise.all(busy.map(turn => turn.current.then(reportCurrent)));
+              // Lookahead is now paused. Drain only current checks, never history.
+              await Promise.all(required.map(([scope]) => scopeTurns.get(scope)?.current));
+              if (head() !== revision) continue;
+              busy.length = 0;
+            }
+            // A revert to verified inputs needs no turn. Detach the old history
+            // without changing what an in-flight turn sees when it finishes.
+            for (const [scope, turn] of scopeTurns) {
+              if (!comparison.scopes.get(scope)?.length) turn.reported = undefined;
+            }
+            const exact = Promise.all(required.map(([scope, dirs]) =>
+              runScope(comparison, scope, dirs, reportCurrent)));
+            watcher ??= watchLookahead().catch(logLookaheadError);
             verdicts = await exact;
           } finally {
             stopLookahead.abort();

@@ -4598,6 +4598,79 @@ for (const reverted of [true, false]) {
   });
 }
 
+test('rolling HEAD publishes the newest CLI result while packages still block the next exact cut', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, write, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const tree = revision => git('rev-parse', revision + '^{tree}');
+  const clean = dirs => new Map(dirs.map(dir => [dir, []]));
+  const options = { repo, env, post: () => {}, log: () => {} };
+  await write('apps/ui/package.json', JSON.stringify({ name: '@x/ui' }));
+  await write('apps/ui/tsconfig.json', '{}');
+  await commit('apps/ui/src/index.ts', 'export const value = 1;');
+  assert.equal(await runRollingHeadBatches({ ...options, remoteForScope: () => async (_tree, dirs) => clean(dirs) }), 0);
+
+  const cli = 'apps/cli/src/index.ts';
+  const leaf = 'packages/leaf/src/index.ts';
+  const older = await commit('apps/ui/src/index.ts', 'export const value = 2;');
+  const ui = Promise.withResolvers();
+  const firstCli = Promise.withResolvers();
+  const packages = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const published = Promise.withResolvers();
+  const starts = new Map(['apps/ui', 'apps/cli', 'packages'].map(scope => [scope, Promise.withResolvers()]));
+  const checked = [];
+  let pending;
+  let latest;
+  const running = runRollingHeadBatches({
+    ...options,
+    log: line => {
+      if (pending && line.includes('batch starting') && line.includes(pending)) waiting.resolve();
+    },
+    post: entry => {
+      if (latest && entry.includes('Rolling apps/cli CLEAN') && entry.includes(latest)) published.resolve();
+    },
+    remoteForScope: scope => async (requested, dirs) => {
+      starts.get(scope).resolve();
+      if (scope === 'apps/ui') await ui.promise;
+      if (scope === 'packages') await packages.promise;
+      if (scope === 'apps/cli') {
+        checked.push(requested);
+        await firstCli.promise;
+      }
+      return clean(dirs);
+    },
+  });
+  let timeout;
+  try {
+    await starts.get('apps/ui').promise;
+    await write(leaf, 'export const value = 2;');
+    const speculative = await commit(cli, 'export const value = 2;');
+    await Promise.all([starts.get('apps/cli').promise, starts.get('packages').promise]);
+    await write(leaf, 'export const value = 3;');
+    pending = await commit(cli, 'export const value = 3;');
+    ui.resolve();
+    await waiting.promise;
+    latest = await commit(cli, 'export const value = 4;');
+    firstCli.resolve();
+    await Promise.race([
+      published.promise,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('CLI blocked by packages between exact cuts')), 3000); }),
+    ]);
+    assert.deepEqual(checked, [tree(speculative), tree(latest)]);
+    assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), older);
+  } finally {
+    clearTimeout(timeout);
+    ui.resolve();
+    firstCli.resolve();
+    packages.resolve();
+    await running;
+  }
+  assert.equal(await running, 0);
+  assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), latest);
+});
+
 test('rolling HEAD completes exact cuts while commits keep arriving between package turns', async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
