@@ -238,6 +238,8 @@ export type SelectionListSectionRenderContext = Readonly<{
     a11yPattern: SelectionListA11yPattern;
     /** Lane G — resolved column count for the `columns` variant. `1` = classic rows. */
     columnCount?: number;
+    /** The list draws tiles (`optionPresentation: 'tile'`); see `resolveSelectionListSectionColumnCount`. */
+    tiles?: boolean;
     /** Gutter between adjacent columns. Defaults to the shared list gutter. */
     columnGapPx?: number;
     /**
@@ -381,6 +383,7 @@ function renderSelectionListSectionElement(
                         optionSetSize={ctx.optionSetSize}
                         measureMode={measureMode}
                         columnCount={ctx.columnCount}
+                        tiles={ctx.tiles}
                         columnGapPx={ctx.columnGapPx}
                         rowOffset={ctx.optionRowOffsetBySectionId?.get(sectionPlan.id)}
                     />
@@ -419,6 +422,7 @@ function renderSelectionListSectionElement(
                             optionSetSize={ctx.optionSetSize}
                             measureMode={measureMode}
                             columnCount={ctx.columnCount}
+                        tiles={ctx.tiles}
                             columnGapPx={ctx.columnGapPx}
                             rowOffset={ctx.optionRowOffsetBySectionId?.get(sectionPlan.id)}
                         />
@@ -600,6 +604,7 @@ function renderSelectionListSectionElement(
                     optionPositionById={ctx.optionPositionById}
                     optionSetSize={ctx.optionSetSize}
                     columnCount={ctx.columnCount}
+                        tiles={ctx.tiles}
                     columnGapPx={ctx.columnGapPx}
                     rowOffset={ctx.optionRowOffsetBySectionId?.get(sectionPlan.id)}
                     transitionKey={sectionPlan.transitionKey as string}
@@ -618,6 +623,7 @@ function renderSelectionListSectionElement(
                     optionSetSize={ctx.optionSetSize}
                     measureMode={measureMode}
                     columnCount={ctx.columnCount}
+                        tiles={ctx.tiles}
                     columnGapPx={ctx.columnGapPx}
                     rowOffset={ctx.optionRowOffsetBySectionId?.get(sectionPlan.id)}
                 />

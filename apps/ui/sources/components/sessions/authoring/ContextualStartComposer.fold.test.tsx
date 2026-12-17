@@ -204,11 +204,14 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
       />,
     );
     await screen.pressByTestIdAsync('contextual-start-change-who');
+    // Two rows of three tiles: what is chosen, then the mixed picks; Show all stays a row under them.
     expect(shownIds(screen)).toEqual([
       'session:4',
       'model:0',
       'model:1',
       'bot:0',
+      'model:2',
+      'session:0',
       'who:show-all',
     ]);
     await screen.pressByTestIdAsync('second-opinion.reviewers-more');
@@ -233,6 +236,8 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
       'session:0',
       'session:1',
       'session:2',
+      'session:3',
+      'session:4',
       'who:show-all',
     ]);
     await long.unmount();
@@ -259,6 +264,46 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     expect(shownIds(screen)).toEqual(options('session', 6).map((option) => option.id));
     await screen.pressByTestIdAsync('contextual-start-who-filter:all');
     expect(shownIds(screen)).toContain('who:show-all');
+    await screen.unmount();
+  });
+
+  it('names each tile\'s kind under All and drops it under that kind\'s own filter (lab qa-1216)', async () => {
+    const base = source({ models: 0, sessions: 1, bots: 1 });
+    const described: ContextualStartSource = { ...base, search: { value: '', onChange: () => undefined },
+      sections: base.sections.map((entry) => entry.section.kind === 'static' && entry.category !== 'person'
+        ? { ...entry, section: { ...entry.section, options: entry.section.options.map((option) => ({ ...option, subtitle: '41 min ago' })) } }
+        : entry) };
+    const screen = await renderScreen(<Composer source={described} />);
+    const facts = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!
+      .props.rootStep.sections.flatMap((section: { options?: SelectionListOption[] }) => (section.options ?? []).map((option) => option.subtitle));
+    expect(facts()).toEqual(['Session · 41 min ago', 'Bot · 41 min ago']);
+    await screen.pressByTestIdAsync('contextual-start-who-filter:session');
+    expect(facts()).toEqual(['41 min ago']);
+    await screen.unmount();
+  });
+
+  it('opens a tile\'s setup from its fact line, and a choice that cannot run yet from its line too', async () => {
+    const base = source({ models: 1, sessions: 0, bots: 0 });
+    const current: ContextualStartSource = { ...base, sections: base.sections.map((entry) =>
+      entry.category === 'newAgent' ? { ...entry, section: { kind: 'static', id: 'agents-models', options: [
+        { ...options('model', 1)[0]!, subtitle: 'Opus 5.5' }, { id: 'not-ready', label: 'Not ready agent', subtitle: 'Sign in to Codex' },
+      ] } } : entry) };
+    function SetupWho() {
+      const model = useContextualStartComposer(current, ADMISSIBLE);
+      return <ContextualStartComposerBody model={model} details={new Map([
+        ['model:0', () => <View testID="model-setup" />],
+        ['not-ready', () => <View testID="agent-fix" />],
+      ])} />;
+    }
+    const screen = await renderScreen(<SetupWho />);
+    expect(screen.findByTestId('model-setup')).toBeNull();
+    await screen.pressByTestIdAsync('contextual-start-change:model:0');
+    expect(screen.findByTestId('model-setup')).not.toBeNull();
+    // The choice that cannot run yet carries the same line, which opens its fix.
+    expect(screen.findByTestId('contextual-start-change:not-ready')).not.toBeNull();
+    await screen.pressByTestIdAsync('contextual-start-change:not-ready');
+    expect(screen.findByTestId('agent-fix')).not.toBeNull();
+    expect(screen.findByTestId('model-setup')).toBeNull();
     await screen.unmount();
   });
 

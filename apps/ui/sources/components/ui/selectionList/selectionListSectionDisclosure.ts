@@ -25,11 +25,16 @@ export function readSelectionListSectionDisclosureSectionId(
     : null;
 }
 
-/** A section whose first row is its disclosure stands in one column, whatever the list's grid. */
+/**
+ * A section whose first row is its disclosure stands in one column, whatever the list's grid. So does a tile list's
+ * section of commands alone (Show all, Add an agent): they stay rows under the tiles (lab qa-1216 agent picker).
+ */
 export function isSelectionListSingleColumnSection(
-  options: ReadonlyArray<Readonly<{ id: string }>>,
+  options: ReadonlyArray<Readonly<{ id: string; command?: boolean }>>,
+  tiles = false,
 ): boolean {
-  return readSelectionListSectionDisclosureSectionId(options[0]?.id) !== null;
+  if (readSelectionListSectionDisclosureSectionId(options[0]?.id) !== null) return true;
+  return tiles && options.length > 0 && options.every(option => option.command === true);
 }
 
 export function buildSelectionListSectionDisclosureOption(

@@ -109,6 +109,24 @@ describe('buildSelectionListGridGeometry', () => {
         expect(geometry.rowCount).toBe(3);
     });
 
+    it('keeps a short section of tiles at their column width, and stands a tile list\'s commands in one column', () => {
+        const geometry = buildSelectionListGridGeometry({
+            groups: [
+                allFocusable('found', ['reviewer', 'security']),
+                { id: 'commands', options: [{ id: 'show-all', focusable: true, command: true }, { id: 'add', focusable: true, command: true }] },
+            ],
+            columnCount: 3,
+            tiles: true,
+        });
+        expect(geometry.cells.map((cell) => [cell.optionId, cell.row, cell.column])).toEqual([
+            ['reviewer', 0, 0],
+            ['security', 0, 1],
+            ['show-all', 1, 0],
+            ['add', 2, 0],
+        ]);
+        expect(resolveSelectionListSectionColumnSpan(2, 3, false, true)).toBe(1);
+    });
+
     it('leaves a section that exactly fills a row at full column width', () => {
         expect(resolveSelectionListSectionColumnCount(2, 2)).toBe(2);
         expect(resolveSelectionListSectionColumnSpan(2, 2)).toBe(1);

@@ -68,6 +68,7 @@ import {
 } from './buildSelectionListOptionA11yProps';
 import type { SelectionListGridRowPlacement } from './selectionListGridRowModel';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
+import { SelectionListTile } from './SelectionListTile';
 import { resolveSelectionListOptionDomId } from './resolveSelectionListOptionDomId';
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
@@ -180,6 +181,11 @@ const cardStyles = StyleSheet.create((theme) => ({
   },
 }));
 
+/** A tile's press target fills the tile above its fact control (`SelectionListTile`). */
+const tileStyles = StyleSheet.create(() => ({
+  pressable: { flexGrow: 1 },
+}));
+
 /**
  * Menu geometry (`optionPresentation: 'menu'`, the ⌘K palette and command menus): each option runs edge
  * to edge (owner 2026-11-08), the shared menu row metrics, as `SelectableRow presentation="menu"`.
@@ -213,6 +219,8 @@ export type RenderPlanRowsProps = Readonly<{
   columnCount?: number;
   /** Gutter between adjacent columns. Defaults to the shared list gutter. */
   columnGapPx?: number;
+  /** The list draws tiles (`optionPresentation: 'tile'`); see `resolveSelectionListSectionColumnCount`. */
+  tiles?: boolean;
   /**
    * Rows preceding this section's first option row, in BOTH numberings: the
    * `aria-rowindex` sequence (which counts this section's own header row) and
@@ -459,6 +467,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     SelectionListOptionPresentationContext,
   );
   const isCard = optionPresentation === 'card';
+  // A tile list draws each choice as a tile; its commands (Show all, Add an agent) and custom bodies stay rows.
+  // A command among the tiles (a choice that only opens its fix) is a tile without a box.
+  const isTile = optionPresentation === 'tile' && props.option.content === undefined
+    && (props.option.command !== true || props.cellPlacement?.columnSpan === 1);
   const menuTitleOneLine = React.useContext(SelectionListMenuTitleOneLineContext);
   const explicitRowFocus = React.useContext(SelectionListExplicitRowFocusContext);
   // The keyboard cursor paints only once the keyboard (or a moving pointer) has put it on a row: the row the list
@@ -498,7 +510,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // card. Feeding the row index here would open an 8px gap above the first
   // card of every section the moment header rows started taking indices.
   const cardRowGapPx = resolveSelectionListCardRowGapPx({
-    isCard,
+    isCard: isCard || isTile,
     rowIndex:
       props.cellPlacement === undefined || props.cellPlacement === null
         ? props.positionInSet
@@ -518,10 +530,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           cardFillStyle,
           cardRowGapPx === undefined ? null : { marginTop: cardRowGapPx },
         ]
-      : []),
+      : isTile && cardRowGapPx !== undefined ? [{ marginTop: cardRowGapPx }] : []),
   ];
   const cardWrapperProps =
-    isCard || isMenu || isSection || (treeIndentPx > 0 && props.option.content !== undefined)
+    isCard || isMenu || isSection || (isTile && cardRowGapPx !== undefined) || (treeIndentPx > 0 && props.option.content !== undefined)
       ? { style: wrapperStyle }
       : {};
   // In card mode the trailing accessory leaves the row's flow entirely and
@@ -704,6 +716,17 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const titleHighlightQuery = props.option.labelHighlightQuery !== undefined
     ? (props.option.labelHighlightQuery || undefined)
     : stepLabelHighlightQuery;
+  if (props.measureMode === true && isTile) {
+    // The mirror draws the same tile, without its identity, so the measured height is the one the person sees.
+    return (
+      <View {...cardWrapperProps}>
+        <SelectionListTile selected={isSelected} disabled={props.option.disabled === true} reached={false}
+          checkbox={isCheckbox} icon={icon} title={labelContent ?? optionLabel} fact={displayedSubtitle}
+          factControl={rightAccessory} renderPressable={body => <View style={tileStyles.pressable}>{body}</View>} />
+        {expandedContent}
+      </View>
+    );
+  }
   if (props.measureMode === true) {
     // Identity-free mirror. Skip the role="option" ARIA spread and option
     // testID / wrapper testID. The Item — and the selected row's expanded
@@ -767,8 +790,48 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     props.option.disabled === true &&
     props.option.onSelect === undefined &&
     props.option.openStep === undefined;
-  const row =
-    props.option.content !== undefined ? (
+  const tileOutsideAccessory = isTile && rightAccessory !== undefined;
+  const renderTilePressable = (body: React.ReactElement) => (
+    <ListOptionPressable
+      {...{ dataSet: rowSurfaceDataSet }}
+      readsListOptionSetSize={listPublishesSetSize}
+      readsListOptionPosition={listPublishesPosition}
+      testID={optionTestId}
+      onPressIn={props.option.onPressIn}
+      onHoverIn={props.option.disabled === true ? undefined : () => { setHovered(true); handlePointerHighlight(); }}
+      onHoverOut={() => { setHovered(false); handlePointerLeave(); }}
+      onPress={handlePress}
+      disabled={props.option.disabled === true}
+      accessibilityRole={isCheckbox ? 'checkbox' : 'button'}
+      accessibilityLabel={optionAria.accessibilityLabel ?? (typeof optionLabel === 'string' ? optionLabel : undefined)}
+      accessibilityState={{ checked: isCheckbox ? isSelected : undefined, selected: isSelected, disabled: props.option.disabled === true }}
+      {...(Platform.OS === 'web'
+        ? (isGridCell
+          ? { role: isCheckbox ? 'checkbox' : 'button', id: rowButtonId, tabIndex: optionAria.tabIndex,
+            'aria-checked': isCheckbox ? isSelected : undefined, 'aria-disabled': props.option.disabled === true || undefined }
+          : webOptionAria) as unknown as Record<string, never>
+        : {})}
+      style={state => [tileStyles.pressable, state.pressed ? { backgroundColor: paintColor(theme.colors.surface.pressed) } : null,
+        themeSurfaceStyles.surface(themeSurfaceEnabled ? rowSurface : undefined)]}
+    >
+      {body}
+    </ListOptionPressable>
+  );
+  const row = isTile ? (
+    <SelectionListTile
+      selected={isSelected}
+      disabled={props.option.disabled === true}
+      reached={hovered || paintsFocus}
+      checkbox={isCheckbox}
+      icon={icon}
+      title={labelContent ?? optionLabel}
+      highlightQuery={titleHighlightQuery}
+      fact={displayedSubtitle}
+      factControl={tileOutsideAccessory ? rightAccessory : undefined}
+      renderPressable={renderTilePressable}
+      checkTestID={selectionListTestId(props.rootTestID, props.stepId, 'option-checkbox', props.option.id)}
+    />
+  ) : props.option.content !== undefined ? (
       <ListOptionPressable
         {...{ dataSet: rowSurfaceDataSet }}
         readsListOptionSetSize={listPublishesSetSize}
@@ -946,6 +1009,7 @@ export function PlanSuccessRows(
 ): React.ReactElement {
   const options = props.plan.options;
   const reservesLeadingSlot = sectionReservesLeadingSlot(options);
+  const tiles = props.tiles === true;
   const renderOption = (
     option: SelectionListOption,
     index: number,
@@ -999,16 +1063,18 @@ export function PlanSuccessRows(
   // A section too short to fill a row spans the pane instead of leaving a
   // hole beside its only card. Decided by the geometry module so the ARIA
   // column indices and the arrow keys agree with what is painted.
-  const singleColumn = isSelectionListSingleColumnSection(options);
+  const singleColumn = isSelectionListSingleColumnSection(options, tiles);
   const sectionColumnCount = resolveSelectionListSectionColumnCount(
     options.length,
     columnCount,
     singleColumn,
+    tiles,
   );
   const columnSpan = resolveSelectionListSectionColumnSpan(
     options.length,
     columnCount,
     singleColumn,
+    tiles,
   );
   const rowOffset = props.rowOffset;
   return (
@@ -1087,6 +1153,7 @@ export function PlanAnimatedSuccessRows(
         optionSetSize={props.optionSetSize}
         measureMode={props.measureMode}
         columnCount={props.columnCount}
+        tiles={props.tiles}
         columnGapPx={props.columnGapPx}
         rowOffset={props.rowOffset}
       />

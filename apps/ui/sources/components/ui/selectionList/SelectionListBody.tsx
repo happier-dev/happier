@@ -261,6 +261,7 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
     const isMeasure = props.mode === 'measure';
     const emptyLine = resolveEmptyLine(props);
     const a11yPattern = props.a11yPattern;
+    const tiles = props.optionPresentation === 'tile';
     const optionPositions = React.useMemo(() => {
         const byId = new Map<string, number>();
         let position = 0;
@@ -289,8 +290,9 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
         return buildSelectionListGridRowModel(groupVirtualizedItemsIntoColumnRows(
             flattenRenderPlanForVirtualizedList(plan),
             columnCount,
+            tiles,
         ));
-    }, [a11yPattern, plan, columnCount]);
+    }, [a11yPattern, plan, columnCount, tiles]);
     // FR3-1 / FR3-8 — in measure mode every identity / accessibility prop on
     // host elements the body owns is suppressed so the hidden measure mirror
     // never duplicates listbox / option ids in the live DOM. We still render
@@ -450,6 +452,7 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
         measureMode: isMeasure,
         a11yPattern,
         columnCount,
+        tiles,
         columnGapPx: props.columnGapPx,
         optionRowOffsetBySectionId: gridRowModel?.optionRowOffsetBySectionId,
         headerRowIndexBySectionId: gridRowModel?.headerRowIndexBySectionId,

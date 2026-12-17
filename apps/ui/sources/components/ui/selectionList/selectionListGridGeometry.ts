@@ -46,6 +46,8 @@ export type SelectionListGridGeometryOption = Readonly<{
      * non-focusable sections) render but are `false`.
      */
     focusable: boolean;
+    /** A command row (Show all): in a tile list a section of commands alone stays one column. */
+    command?: boolean;
 }>;
 
 /** One rendered section. Groups never share a visual row. */
@@ -99,10 +101,16 @@ export function resolveSelectionListSectionColumnCount(
     columnCount: number,
     /** An open collapsible section (`isSelectionListSingleColumnSection`) stands in one column. */
     singleColumn = false,
+    /**
+     * Tiles (`optionPresentation: 'tile'`) keep their column in a short section: a tile is one of a set of
+     * look-alike choices, so two found by a search sit at their usual width rather than stretching across the pane.
+     */
+    tiles = false,
 ): number {
     const normalized = normalizeColumnCount(columnCount);
     if (normalized <= 1 || optionCount <= 0) return normalized;
     if (singleColumn) return 1;
+    if (tiles) return normalized;
     return optionCount < normalized ? 1 : normalized;
 }
 
@@ -115,9 +123,10 @@ export function resolveSelectionListSectionColumnSpan(
     optionCount: number,
     columnCount: number,
     singleColumn = false,
+    tiles = false,
 ): number {
     const normalized = normalizeColumnCount(columnCount);
-    return resolveSelectionListSectionColumnCount(optionCount, normalized, singleColumn) === 1
+    return resolveSelectionListSectionColumnCount(optionCount, normalized, singleColumn, tiles) === 1
         ? normalized
         : 1;
 }
@@ -125,6 +134,8 @@ export function resolveSelectionListSectionColumnSpan(
 export function buildSelectionListGridGeometry(params: Readonly<{
     groups: ReadonlyArray<SelectionListGridGeometryGroup>;
     columnCount: number;
+    /** The list draws tiles (`optionPresentation: 'tile'`). */
+    tiles?: boolean;
 }>): SelectionListGridGeometry {
     const columnCount = normalizeColumnCount(params.columnCount);
     const cells: SelectionListGridCell[] = [];
@@ -135,7 +146,8 @@ export function buildSelectionListGridGeometry(params: Readonly<{
         const groupColumnCount = resolveSelectionListSectionColumnCount(
             group.options.length,
             columnCount,
-            isSelectionListSingleColumnSection(group.options),
+            isSelectionListSingleColumnSection(group.options, params.tiles),
+            params.tiles,
         );
         // A fresh group always starts a fresh visual row.
         let column = groupColumnCount;

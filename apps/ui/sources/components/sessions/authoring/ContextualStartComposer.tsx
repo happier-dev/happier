@@ -10,6 +10,8 @@ import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscus
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { SelectionList, type SelectionListFilter, type SelectionListOption, type SelectionListSectionDescriptor, type SelectionListStep } from '@/components/ui/selectionList';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { SelectionListTileFactButton } from '@/components/ui/selectionList/SelectionListTile';
+import { SELECTION_LIST_TILE_COLUMNS } from '@/components/ui/selectionList/_constants';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -67,17 +69,11 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
     }, [input.enabled, input.showWhere, onProject, where.project]);
     const sections = React.useMemo(() => [...(who.peopleSection ? [who.peopleSection] : []), ...[...who.sections]
             .sort((a, b) => Number(a.id !== 'agents-models') - Number(b.id !== 'agents-models')).map(section => ({ ...section,
-            options: section.options.filter(option => option.id !== `session:${input.excludeSessionId}`).map(option => {
-                // Who answers mixes Sessions, new agents, Bots and people, so each row names its kind, as its subtitle's
-                // first word (lab dpRev `two`: "Session · Pi on NLDW4 · 2 m ago") rather than a pill on every row.
-                const kind = option.titleAccessory || option.id.startsWith('sessions:') ? null : t(section.id === 'agents-models'
-                    ? 'session.collaboration.discussion.participants.model'
-                    : section.id === 'agents-bots' ? 'sessionsList.conditionBot' : 'session.collaboration.discussion.participants.session');
-                return { ...option,
-                    ...(kind ? { subtitle: [kind, option.subtitle].filter(Boolean).join(' · ') } : {}),
-                    ...(option.id.startsWith('session:') ? { testID: `second-opinion.reviewer:${option.id.slice('session:'.length)}` } : {}),
-                };
-            }),
+            // A tile names its kind in its fact line, under All only (`ContextualStartComposerBody`); a Bot's pill goes.
+            options: section.options.filter(option => option.id !== `session:${input.excludeSessionId}`).map(option => ({
+                ...option, titleAccessory: undefined,
+                ...(option.id.startsWith('session:') ? { testID: `second-opinion.reviewer:${option.id.slice('session:'.length)}` } : {}),
+            })),
         }))].map(section => ({ category: section.id === 'people' ? 'person' as const
             : section.id === 'agents-models' ? 'newAgent' as const
                 : section.id === 'agents-bots' ? 'bot' as const : 'session' as const, section })),
@@ -176,7 +172,31 @@ export function ContextualStartWhere({ model, presentation = 'inline', part }: R
  * The folded Who list (lab flows `ask`): about four mixed top picks, so the question and what they can
  * read stay in reach without scrolling. Presentation only; the owner's ranking decides which ones.
  */
-const WHO_PREVIEW = { total: 4, newAgent: 2, session: 1, bot: 1, engine: 1 } as const;
+const WHO_PREVIEW = { total: 6, newAgent: 2, session: 1, bot: 1, engine: 1 } as const;
+
+/** The kind a tile names first in its fact line under All (lab qa-1216: "Session · 41 min ago", "Bot"). */
+const WHO_KIND_LABEL_KEYS = {
+    newAgent: 'session.collaboration.discussion.participants.model',
+    session: 'session.collaboration.discussion.participants.session',
+    bot: 'sessionsList.conditionBot',
+} as const;
+
+/**
+ * The list's own rows: Show all, Add an agent, and a Session list's state line ("Loading sessions…", More). They stay
+ * rows under the tiles, in one section of their own; a choice that only opens its fix stays a tile.
+ */
+const isWhoListRow = (option: SelectionListOption) => option.id.startsWith('who:') || option.id.startsWith('sessions:');
+
+function splitWhoCommands(sections: readonly SelectionListSectionDescriptor[]): SelectionListSectionDescriptor[] {
+    const commands: SelectionListOption[] = [];
+    const tiles = sections.flatMap((section): SelectionListSectionDescriptor[] => {
+        if (section.kind !== 'static') return [section];
+        const own = section.options.filter(option => !isWhoListRow(option));
+        commands.push(...section.options.filter(isWhoListRow));
+        return own.length > 0 || section.options.length === 0 ? [{ ...section, options: own }] : [];
+    });
+    return commands.length > 0 ? [...tiles, { kind: 'static', id: 'who:commands', options: commands }] : tiles;
+}
 
 /**
  * The Who list's filter chips (lab dpRev: All · Sessions · Bots · People, plus Engines where a Reviews start
@@ -272,9 +292,12 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                 label: addedLabels[index] ?? t('session.collaboration.discussion.heldParticipant'),
                 subtitle: formatRecipeSummary(launch, addedMachines ?? []),
                 disabled: busy, onSelect: () => onChoose?.(selection),
+                // The tile's fact line is its recipe, and opens it (lab qa-1216: the line opens the setup).
                 rightAccessoryOutsidePressable: true,
-                rightAccessory: <TextLinkButton testID="second-opinion.change-model" tone="strong" size="meta"
-                    label={t('common.change')} disabled={busy || openRecipe !== null}
+                rightAccessory: <SelectionListTileFactButton testID="second-opinion.change-model"
+                    label={formatRecipeSummary(launch, addedMachines ?? []) || t('common.change')}
+                    accessibilityLabel={t('common.change')} expanded={openRecipe === 'change'}
+                    disabled={busy || openRecipe !== null}
                     onPress={() => { setRecipe('change'); editModel?.(selection, next => onReplace?.(selection, next)); }} />,
             };
         });
@@ -288,60 +311,70 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             disabled: busy || openRecipe !== null, onSelect: startAdd,
         } : null;
         const addSection: SelectionListSectionDescriptor[] = addRow ? [{ kind: 'static', id: 'who:add', options: [addRow] }] : [];
-        const decorate = (option: SelectionListOption): SelectionListOption => {
+        const decorate = (option: SelectionListOption, sectionId: string): SelectionListOption => {
+            const category = categoryOf.get(sectionId);
+            const kindKey = whoFilter === 'all' && category && category in WHO_KIND_LABEL_KEYS
+                ? WHO_KIND_LABEL_KEYS[category as keyof typeof WHO_KIND_LABEL_KEYS] : null;
+            // Under All a tile names its kind first; under its own filter the kind goes without saying.
+            const fact = option.command ? option.subtitle
+                : [kindKey ? t(kindKey) : null, option.subtitle].filter(Boolean).join(' · ') || undefined;
+            const shown = { ...option, subtitle: fact };
             const detail = details?.get(option.id);
-            // A row that chooses nothing (an Agent not ready on the Machine) opens its detail itself: its setup.
-            if (detail && !option.onSelect && !option.openStep) return { ...option, command: true,
-                onSelect: () => setDetailId(current => current === option.id ? null : option.id) };
-            if (detail) return { ...option, rightAccessoryOutsidePressable: true,
-                rightAccessory: <TextLinkButton testID={`contextual-start-change:${option.id}`} tone="strong" size="meta"
-                    label={t('common.change')} disabled={busy || option.disabled}
-                    onPress={() => setDetailId(current => current === option.id ? null : option.id)} /> };
-            return option;
+            if (!detail) return shown;
+            const toggle = () => setDetailId(current => current === option.id ? null : option.id);
+            // A choice that cannot run yet (an Agent not ready on the Machine) is fixed from its line, in amber; the
+            // tile itself opens the same fix. Otherwise the line opens its setup (lab qa-1216).
+            const fixes = !option.onSelect && !option.openStep;
+            return { ...shown, ...(fixes ? { command: true, onSelect: toggle } : {}), rightAccessoryOutsidePressable: true,
+                rightAccessory: <SelectionListTileFactButton testID={`contextual-start-change:${option.id}`}
+                    label={fact ?? t('common.change')} accessibilityLabel={t('common.change')}
+                    expanded={detailId === option.id} tone={fixes ? 'attention' : undefined}
+                    disabled={busy || (option.disabled && !fixes)} onPress={toggle} /> };
         };
+        const decorateSection = (section: SelectionListSectionDescriptor): SelectionListSectionDescriptor => section.kind === 'static'
+            ? { ...section, title: undefined, rightAccessory: undefined, count: undefined,
+                options: section.options.map(option => decorate(option, section.id)) }
+            : section;
         const selectedIds = new Set([...model.selectedIds, ...addedOptions.map(option => option.id)]);
         // Search and kind filters narrow choices, never the summary of what is already chosen.
-        const allSections = [...addedSection, ...agentSections.map(section => section.kind === 'static'
-            ? { ...section, title: undefined, rightAccessory: undefined, count: undefined, options: section.options.map(decorate) }
-            : section), ...peopleSections];
+        const allSections = [...addedSection, ...agentSections.map(decorateSection), ...peopleSections];
         const isState = (option: SelectionListOption) => option.id.startsWith('sessions:');
         const candidates = agentSections.flatMap(section => section.kind === 'static'
-            ? section.options.filter(option => !isState(option)).map(option => ({ option, category: categoryOf.get(section.id) ?? 'session' }))
+            ? section.options.filter(option => !isState(option)).map(option => ({ option, sectionId: section.id,
+                category: categoryOf.get(section.id) ?? 'session' }))
             : []);
         const peopleChosen = (participants?.input.people?.chosen.length ?? 0) > 0;
         // A kind's chip narrows the list to that kind, whole: people, or one kind of agent row.
         if (whoFilter !== 'all') {
             const sections = whoFilter === 'person' ? peopleSections : agentSections
                 .filter(section => categoryOf.get(section.id) === whoFilter)
-                .map(section => section.kind === 'static'
-                    ? { ...section, title: undefined, rightAccessory: undefined, count: undefined, options: section.options.map(decorate) }
-                    : section);
-            return { step: { ...model.rootStep, sections }, allSections, selectedIds, added };
+                .map(decorateSection);
+            return { step: { ...model.rootStep, sections: splitWhoCommands(sections) }, allSections, selectedIds, added };
         }
         // A short list shows whole, people after it; only a longer one folds (people then wait inside Show all).
         // A search reaches every row, so it never searches only the folded picks.
         const foldable = candidates.length > WHO_PREVIEW.total && whoQuery.trim() === '';
         if (expanded || !foldable) {
             // Each row names its kind in its line, so the agent groups read as one list.
-            return { step: { ...model.rootStep, sections: [...allSections, ...addSection] }, allSections, selectedIds, added };
+            return { step: { ...model.rootStep, sections: splitWhoCommands([...allSections, ...addSection]) }, allSections, selectedIds, added };
         }
         // Lab flows `ask`: a short mixed list of top picks. Whatever is chosen (or open) leads, then the
         // owner's first new agents, Session and Bot, in the order the owner already ranks them.
         const shown = new Set<string>();
-        const top: SelectionListOption[] = [];
+        const top: Array<Readonly<{ option: SelectionListOption; sectionId: string }>> = [];
         const pinnedOf = new Map<string, number>();
-        for (const { option, category } of candidates) {
+        for (const { option, category, sectionId } of candidates) {
             if (!selectedIds.has(option.id) && option.id !== detailId) continue;
-            shown.add(option.id); top.push(option);
+            shown.add(option.id); top.push({ option, sectionId });
             pinnedOf.set(category, (pinnedOf.get(category) ?? 0) + 1);
         }
         // A chosen row counts toward its kind, so the picks stay mixed (lab: chosen model, model, Session, Bot).
         const take = (category: string, quota: number) => {
             let count = quota - (pinnedOf.get(category) ?? 0);
-            for (const { option, category: kind } of candidates) {
+            for (const { option, category: kind, sectionId } of candidates) {
                 if (count <= 0 || top.length >= Math.max(WHO_PREVIEW.total, shown.size)) return;
                 if (kind !== category || shown.has(option.id)) continue;
-                shown.add(option.id); top.push(option); count -= 1;
+                shown.add(option.id); top.push({ option, sectionId }); count -= 1;
             }
         };
         take('newAgent', WHO_PREVIEW.newAgent);
@@ -349,24 +382,25 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         take('bot', WHO_PREVIEW.bot);
         take('engine', WHO_PREVIEW.engine);
         // A kind with nothing to offer leaves its place to the next candidates in the owner's order.
-        for (const { option } of candidates) {
+        for (const { option, sectionId } of candidates) {
             if (top.length >= WHO_PREVIEW.total) break;
-            if (!shown.has(option.id)) { shown.add(option.id); top.push(option); }
+            if (!shown.has(option.id)) { shown.add(option.id); top.push({ option, sectionId }); }
         }
         const stateRows = agentSections.flatMap(section => section.kind === 'static'
             ? section.options.filter(option => isState(option) && option.id !== 'sessions:more') : []);
         const showAll: SelectionListOption = {
             id: 'who:show-all', testID: 'second-opinion.reviewers-more', command: true,
-            // An empty mark slot, so the label shares the rows' title edge.
-            icon: <View style={styles.markSlot} />,
+            icon: <Icon name="caret-down" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
             label: t('session.collaboration.discussion.secondOpinion.showAllReviewers', { count: candidates.length }),
             disabled: busy, onSelect: () => setExpanded(true),
         };
         const topSection: SelectionListSectionDescriptor = { kind: 'static', id: 'who:top',
-            options: [...addedOptions, ...top.map(decorate), ...stateRows, showAll, ...(addRow ? [addRow] : [])] };
-        // People live inside Show all; ones already chosen stay in sight.
+            options: [...addedOptions, ...top.map(entry => decorate(entry.option, entry.sectionId))] };
+        const commandSection: SelectionListSectionDescriptor = { kind: 'static', id: 'who:commands',
+            options: [...stateRows, showAll, ...(addRow ? [addRow] : [])] };
+        // People live inside Show all; ones already chosen stay in sight, as tiles under the picks.
         return { step: { ...model.rootStep, inputPlaceholder: peopleChosen ? model.rootStep.inputPlaceholder : undefined,
-            sections: [topSection, ...(peopleChosen ? peopleSections : [])] }, allSections, selectedIds, added };
+            sections: [topSection, ...(peopleChosen ? peopleSections : []), commandSection] }, allSections, selectedIds, added };
     }, [addAgent, addedLabels, addedMachines, addedSelections, busy, details, detailId, editModel, expanded, onChoose, onReplace, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const chosenStep = React.useMemo<SelectionListStep>(() => {
         const staticIds = new Set(display.allSections.flatMap(section => section.kind === 'static'
@@ -435,7 +469,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                             disabled={busy || openRecipe !== null} onPress={startAdd} /></View> : null}
                     </View> : undefined} />
             </View>
-            <View style={styles.hang}>
+            {/* Tiles stand on the form's edge, with the search over them (lab qa-1216); only the label hangs. */}
+            <View>
                 <SelectionList testID="contextual-start-who" rootStep={choosingWho ? choosingStep : chosenStep}
                     currentUiContextCommandScope={busy ? undefined : whoCommandScope}
                     inputValue={choosingWho ? source.search?.value : undefined}
@@ -446,6 +481,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     onSelect={() => undefined} onRequestClose={() => { if (whoCommandScope) setWhoEditing(false); }}
                     listAccessibilityLabel={whoLabel ?? t('agentStart.chips.engineTitle')}
                     optionsHostInlineControls selectionMark="trailingCheckbox" surface="none" disableTransitions
+                    optionPresentation="tile" columns={SELECTION_LIST_TILE_COLUMNS}
                 />
             </View>
             {/* Add and Change open the recipe here, under the list; it never covers the form. */}
@@ -493,7 +529,6 @@ function formatRecipeSummary(launch: ModelSelection['launch'], machines: readonl
 
 const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s12 },
-    markSlot: { width: ICON_SIZE.md, height: ICON_SIZE.md },
     groupActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, flexShrink: 1, minWidth: 0 },
     // Headings, the question and the row marks share the form's one edge, so menu rows and their
     // group labels hang their own inset into the gutter and a chosen row's tint reaches past it.

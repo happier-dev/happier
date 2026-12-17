@@ -43,6 +43,7 @@ import { buildSelectionListRowA11yProps } from './buildSelectionListOptionA11yPr
 import {
     SELECTION_LIST_CARD_COLUMN_GAP_PX,
     SELECTION_LIST_CARD_ROW_GAP_PX,
+    SELECTION_LIST_TILE_GAP_PX,
     SELECTION_LIST_VIRTUALIZATION_THRESHOLD,
 } from './_constants';
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
@@ -131,9 +132,12 @@ export function SelectionListColumnRow(props: Readonly<{
     // `ItemGroup` divider that a gap would tear open. So the tighter gutter and
     // the vertical gap below are card-only, and the `row` presentation keeps
     // exactly the geometry it has always painted.
-    const isCard = React.useContext(SelectionListOptionPresentationContext) === 'card';
+    const presentation = React.useContext(SelectionListOptionPresentationContext);
+    const isTile = presentation === 'tile';
+    // Tiles are separated like cards, by one even gap both ways (lab qa-1216 agent picker).
+    const isCard = presentation === 'card' || isTile;
     const gapPx = props.columnGapPx
-        ?? (isCard ? SELECTION_LIST_CARD_COLUMN_GAP_PX : ITEM_GROUP_COLUMN_GAP_PX);
+        ?? (isTile ? SELECTION_LIST_TILE_GAP_PX : isCard ? SELECTION_LIST_CARD_COLUMN_GAP_PX : ITEM_GROUP_COLUMN_GAP_PX);
     const rowGapPx = resolveSelectionListCardRowGapPx({
         isCard,
         rowIndex: props.optionRowIndex ?? props.rowIndex,

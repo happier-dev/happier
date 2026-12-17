@@ -41,6 +41,7 @@ export { SelectionList } from './SelectionList';
 export { SelectionListDetailPaneContext } from './SelectionListDetailPaneContext';
 export { SelectionListFilterChip } from './SelectionListFilterChips';
 export { SelectionListScreen, type SelectionListScreenProps } from './SelectionListScreen';
+export { SelectionListTileFactButton } from './SelectionListTile';
 export {
     createDefaultDynamicSectionCache,
     type SelectionListDynamicSectionCache,

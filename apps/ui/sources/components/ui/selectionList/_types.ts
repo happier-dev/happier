@@ -168,7 +168,11 @@ export type SelectionListColumnsLayout = Readonly<{
  * Unselected cards paint `surface.base` and are therefore invisible on a base
  * pane BY DESIGN — only the selected card is meant to read as an envelope.
  */
-export type SelectionListOptionPresentation = 'row' | 'menu' | 'card' | 'section';
+export type SelectionListOptionPresentation = 'row' | 'menu' | 'card' | 'section' | 'tile';
+// `'tile'`: each choice is a tile in the list's `columns` grid (lab qa-1216 agent picker, owner 2026-12-17): its mark, its
+// name on two lines at most and one line of fact; chosen, an ink outline and its check. Its trailing accessory is the
+// fact line's control (`SelectionListTileFactButton`), outside the press target. Commands and custom bodies stay rows, a
+// section of commands alone spans the pane, and a short section of tiles keeps their width.
 // `'section'`: a settings body whose own `ItemGroup` slots share the list (Board settings) — section
 // titles and rows sit on the grouped section's insets, so the panel has one left edge.
 

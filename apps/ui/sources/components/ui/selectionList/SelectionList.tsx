@@ -961,7 +961,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const gridGeometry = React.useMemo(() => {
         if (virtualizedOptionSource) return null;
         if (columnCount <= 1) return null;
-        const groups: Array<{ id: string; options: Array<{ id: string; focusable: boolean }> }> = [];
+        const groups: Array<{ id: string; options: Array<{ id: string; focusable: boolean; command: boolean }> }> = [];
         for (const sectionPlan of renderPlan) {
             if (!sectionPlanRendersOptions(sectionPlan)) continue;
             if (sectionPlan.options.length === 0) continue;
@@ -971,11 +971,12 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 options: sectionPlan.options.map((option) => ({
                     id: option.id,
                     focusable: sectionFocusable && option.disabled !== true,
+                    command: option.command === true,
                 })),
             });
         }
-        return buildSelectionListGridGeometry({ groups, columnCount });
-    }, [renderPlan, columnCount, virtualizedOptionSource]);
+        return buildSelectionListGridGeometry({ groups, columnCount, tiles: props.optionPresentation === 'tile' });
+    }, [renderPlan, columnCount, virtualizedOptionSource, props.optionPresentation]);
 
     // Desired-column memory. A grid remembers the column the user is aiming at
     // so passing DOWN through a row whose matching cell is disabled does not

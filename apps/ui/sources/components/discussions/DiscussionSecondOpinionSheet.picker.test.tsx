@@ -9,7 +9,7 @@ import { createSessionListQuerySourceHarness, type SessionListQuerySourceHarness
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { answerDiscussionThreadForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { Item } from '@/components/ui/lists/Item';
+import { ListOptionPressable } from '@/components/ui/lists/listOptionSetPosition';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -76,7 +76,7 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
   const serverId = boundary.serverIds[1]!;
   const sourceText = options.sourceText ?? 'The source answer.';
   setSharing(serverId, options.sharingEnabled ?? true);
-  const sessionIds = ['source-session', 'reviewer-session', 'unopened-session', ...(options.longList ? ['extra-reviewer-1', 'extra-reviewer-2', 'extra-reviewer-3'] : [])];
+  const sessionIds = ['source-session', 'reviewer-session', 'unopened-session', ...(options.longList ? ['extra-reviewer-1', 'extra-reviewer-2', 'extra-reviewer-3', 'extra-reviewer-4', 'extra-reviewer-5'] : [])];
   boundary.setRows(serverId, sessionIds);
   boundary.http.answer(serverId, '/v1/teams/list', { body: { items: [], nextCursor: null } });
   for (const id of sessionIds) {
@@ -158,6 +158,21 @@ it('mounts the real Start form inside a wide transcript host without a Details r
   expect(screen.findByTestId('contextual-start-composer')).toBeNull();
   await screen.unmount();
 });
+
+type WhoScreen = Awaited<ReturnType<typeof renderScreen>>;
+type WhoOption = Readonly<{ id: string; subtitle?: string }>;
+/** The Who list's choices in reading order (tiles, then the list's own rows), from the shared picker's one list. */
+function whoOptions(screen: WhoScreen): WhoOption[] {
+  const list = screen.findAll(node => node.props?.testID === 'contextual-start-who' && Array.isArray(node.props?.rootStep?.sections))[0];
+  return ((list?.props.rootStep.sections ?? []) as Array<{ options?: WhoOption[] }>).flatMap(section => section.options ?? []);
+}
+const whoOptionIds = (screen: WhoScreen) => whoOptions(screen).map(option => option.id);
+const whoOption = (screen: WhoScreen, id: string) => whoOptions(screen).find(option => option.id === id);
+/** Chosen reviewer tiles: the tile's own checkbox control reports it is checked. */
+function chosenReviewerTiles(screen: WhoScreen) {
+  return screen.findAllByType(ListOptionPressable)
+    .filter(tile => String(tile.props.testID ?? '').startsWith('second-opinion.reviewer:') && tile.props.accessibilityState?.checked === true);
+}
 
 it.each([false, true])('offers selectable Account people with folded=%s and makes each Who and Where decision once', async (longList) => {
   const { screen, serverId, previewPath } = await mount({ pane: true, longList });
@@ -489,9 +504,9 @@ it('retains the edited question, reviewers and explicit placement across withdra
     expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
     expect(screen.findByTestId('second-opinion.question')?.props.value).toBe(question);
     expect(screen.findByType(WorkflowProjectTargetControl).props.target).toEqual(placement);
-    const selectedDuringRenewal = screen.findAllByType(Item).filter(item => item.props.testID?.startsWith('second-opinion.reviewer:') && item.props.selected);
+    const selectedDuringRenewal = chosenReviewerTiles(screen);
     expect(selectedDuringRenewal).toHaveLength(2);
-    expect(selectedDuringRenewal.every(item => item.props.disabled)).toBe(true);
+    expect(selectedDuringRenewal.every(tile => tile.props.disabled)).toBe(true);
     const requests = boundary.http.requestsFor('/v1/discussions').length;
     await screen.pressByTestIdAsync('second-opinion.ask');
     expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(requests);
@@ -499,7 +514,7 @@ it('retains the edited question, reviewers and explicit placement across withdra
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
     expect(screen.findByTestId('second-opinion.question')?.props.value).toBe(question);
     expect(screen.findByType(WorkflowProjectTargetControl).props.target).toEqual(placement);
-    expect(screen.findAllByType(Item).filter(item => item.props.testID?.startsWith('second-opinion.reviewer:') && item.props.selected)).toHaveLength(2);
+    expect(chosenReviewerTiles(screen)).toHaveLength(2);
     await act(async () => setSharing(serverId, false));
     const previews = boundary.http.requestsFor(previewPath).length;
     await screen.pressByTestIdAsync('second-opinion.ask');
@@ -624,7 +639,7 @@ it('adds an agent in place on this Session\'s Machine and folder, keeps its row 
   const { screen, serverId, previewPath } = await mount({ sheet: true });
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
   // Only what exists is listed: no default "new session on a Machine" rows (owner R2.1).
-  expect(screen.findAllByType(Item).some(item => String(item.props.testID ?? '').startsWith('discussion-invite-model-'))).toBe(false);
+  expect(whoOptionIds(screen).some(id => id.startsWith('discussion-invite-model-') || id.startsWith('model:'))).toBe(false);
   expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
   await screen.pressByTestIdAsync('contextual-start-add-agent');
   await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftRecipeEditor)).toHaveLength(1));
@@ -662,11 +677,10 @@ it('lists existing Sessions, each naming its type, with Add an agent as the last
   const { screen } = await mount();
   const { t } = await import('@/text');
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
-  const rows = screen.findAllByType(Item).filter(item => /^(second-opinion\.reviewer:|contextual-start-add-agent$)/.test(item.props.testID ?? ''));
-  // The type is a chip after the name, not a group heading the rows sit under.
-  expect(rows.find(row => row.props.testID === 'second-opinion.reviewer:reviewer-session')?.props.titleAccessory?.props.label)
-    .toBe(t('session.collaboration.discussion.participants.session'));
-  expect(rows.at(-1)?.props.testID).toBe('contextual-start-add-agent');
+  // Each tile names its type first in its fact line (lab qa-1216), not a group heading the tiles sit under.
+  expect(whoOption(screen, 'session:reviewer-session')?.subtitle?.startsWith(t('session.collaboration.discussion.participants.session')))
+    .toBe(true);
+  expect(whoOptionIds(screen).at(-1)).toBe('who:add-agent');
   await screen.unmount();
 });
 
@@ -677,12 +691,12 @@ it('lists a Bot after Sessions with the Bot chip and previews its ordinary Sessi
     encryptionMode: 'plain', seq: 2, metadataVersion: 2, access: createSessionAccessFixture('owner'),
     metadata: { bot: { kind: 'bot' }, name: 'Release bot', machineId: 'review-machine', host: 'laptop', path: '/work', flavor: 'codex' },
   })]));
-  const rows = () => screen.findAllByType(Item).filter(item => item.props.testID?.startsWith('second-opinion.reviewer:'));
+  const rows = () => whoOptionIds(screen).filter(id => id.startsWith('session:'));
   // The real listing owner may already have hydrated its next page. Every Session still precedes this Bot.
-  expect(rows().map(row => row.props.testID)).toContain('second-opinion.reviewer:reviewer-session');
-  expect(rows().at(-1)?.props.testID).toBe('second-opinion.reviewer:unopened-session');
-  const bot = rows().find(row => row.props.testID === 'second-opinion.reviewer:unopened-session')!;
-  expect(bot.props.titleAccessory?.props.label).toBe((await import('@/text')).t('sessionsList.conditionBot'));
+  expect(rows()).toContain('session:reviewer-session');
+  await vi.waitFor(() => expect(rows().at(-1)).toBe('session:unopened-session'));
+  expect(whoOption(screen, 'session:unopened-session')?.subtitle?.startsWith((await import('@/text')).t('sessionsList.conditionBot')))
+    .toBe(true);
   await screen.pressByTestIdAsync('second-opinion.reviewer:unopened-session');
   await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(1));
   const { SelectionList } = await import('@/components/ui/selectionList');
@@ -791,12 +805,12 @@ it('uses newly available sharing on the same mounted sheet without losing questi
   await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
   await expectDiagnostic(screen, 'failed', 'unsupported_action');
   expect(boundary.http.requestsFor(previewPath)).toHaveLength(0);
-  const selected = () => screen.findAllByType(Item).find(item => item.props.testID === 'second-opinion.reviewer:reviewer-session');
-  expect(selected()?.props.selected).toBe(true);
+  const selected = () => screen.findAllByType(ListOptionPressable).find(tile => tile.props.testID === 'second-opinion.reviewer:reviewer-session');
+  expect(selected()?.props.accessibilityState?.checked).toBe(true);
   // A new canonical feature snapshot, without closing/reopening the Home or draft.
   await act(async () => setSharing(serverId, true));
   expect(screen.findByTestId('second-opinion.question')?.props.value).toBe(question);
-  expect(selected()?.props.selected).toBe(true);
+  expect(selected()?.props.accessibilityState?.checked).toBe(true);
   await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(1));
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('second-opinion.ask');
