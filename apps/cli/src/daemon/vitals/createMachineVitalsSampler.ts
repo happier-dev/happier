@@ -46,7 +46,7 @@ export interface MachineVitalsSampler {
     subscribeSampling(listener: () => void): () => void;
     /** Observe the published live point as soon as it enters the ring. */
     subscribeLive(listener: (sample: MachineVitalsSampleV1) => void): () => void;
-    /** Observe a sample after minute accounting, with a minute only when committed. */
+    /** Observe a sample after minute accounting, with a minute when accepted into history. */
     subscribe(listener: (event: SampleEvent) => void): () => void;
     demand(view: 'summary' | 'live'): () => void;
     demandOverview(): () => void;
@@ -257,7 +257,12 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                         catch (error) { onError(error); }
                     }
                     if (!samplingAllowed()) return;
-                    if (await input.historyStore.append(record)) minute = record;
+                    try {
+                        if (await input.historyStore.append(record)) minute = record;
+                    } catch (error) {
+                        onError(error);
+                        minute = record;
+                    }
                     bucket = [];
                 }
             }

@@ -4,7 +4,9 @@ import { MachineVitalsMinuteRecordV1StoredReadSchema,
 import { createDayPartitionedJsonl } from '../../persistence/dayPartitionedJsonl';
 
 export type MinuteHistoryStore = Readonly<{
+  /** Retains each accepted minute in memory. A rejected promise reports a failed disk save. */
   append: (record: MachineVitalsMinuteRecordV1) => Promise<boolean>;
+  /** Retains the episode in memory before any day-rollover pruning. */
   appendAlert: (episode: MachineVitalsAlertEpisodeV1, since: number) => Promise<void>;
   minutes: (sinceMs: number) => readonly MachineVitalsMinuteRecordV1[];
   alerts: () => readonly MachineVitalsAlertEpisodeV1[];
@@ -51,8 +53,8 @@ export async function createMinuteHistoryStore(input: Readonly<{
       || latest.get(episodeKey(episode)) === episode && episode.state === 'fired');
   }
   async function prune() {
-    await journal.pruneOlderThan(7);
     trimCache();
+    await journal.pruneOlderThan(7);
     lastDay = Math.floor(nowMs() / 86_400_000);
   }
   async function pruneAtRollover() {
@@ -74,15 +76,15 @@ export async function createMinuteHistoryStore(input: Readonly<{
   return {
     append: (record) => serialize(async () => {
       if (record.t <= lastMinute) return false;
-      await pruneAtRollover();
-      await journal.append(record);
       lastMinute = record.t;
       records.push(record);
+      await pruneAtRollover();
+      await journal.append(record);
       return true;
     }),
     appendAlert: (episode, since) => serialize(async () => {
-      await pruneAtRollover();
       transitions.push({ episode, since });
+      await pruneAtRollover();
     }),
     minutes,
     alerts: () => transitions.map(({ episode }) => episode),

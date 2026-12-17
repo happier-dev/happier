@@ -11709,10 +11709,12 @@ and exhausted commit feed the shared effective rule level; a negative binary
 low-memory signal permits rule recovery without inventing a native pressure
 metric for the UI.
 
-The alert runtime retains each transition in memory before delivery. Pruning
-display history does not close an active condition within that daemon lifetime;
-restarting the daemon begins a fresh alert episode rather than restoring
-suppression. Its notification
+The daemon keeps observed minutes in memory and evaluates them even if a disk
+save fails. Unsaved minutes can be missing from history after restart. The alert
+runtime retains each transition in memory before delivery, so a failed history
+prune is reported without blocking delivery or repeating an open episode.
+Pruning display history keeps active episodes for that daemon lifetime.
+Restarting the daemon begins a fresh alert episode. Its notification
 builder calls the existing activity-notification dispatcher using `resource_limit`.
 That event and Guard's distinct events share the `machines` channel topic.
 Recovery delivery is quiet; machine/rule/volume notification identity is stable,
