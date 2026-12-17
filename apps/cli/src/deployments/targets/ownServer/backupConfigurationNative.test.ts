@@ -15,7 +15,7 @@ import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launc
 import { executeFilesystemMutationAction } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
-it('runs a repository operation with native custody before any Compose render or deployment exists', async () => {
+it('runs native repository configuration while read-only inventory is held, before any Compose deployment exists', async () => {
     await withFiniteComposeFixture(async ({ docker, source, root, exec, io, project }) => {
         await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
         const boundary = await installRestoreBoundary(root, 'repositoryOnly');
@@ -29,28 +29,52 @@ it('runs a repository operation with native custody before any Compose render or
             resourceId: 'password', resourceRevision: 1 }, installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
             content: { kind: 'secret', value: 'private-repository-password' } })];
         const signal = new AbortController().signal;
-        const destination = createDeploymentBackupEnvironmentForHost({ repository: 's3:https://fixture.invalid/backup',
-            signal, isCurrent: () => true, preparation: { environmentId: source.environmentId,
-                machineId: source.machineId, installationId: source.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
-                bindings: [binding], backupDestinationUses: [binding], grants, backupConfigBaseDir: root,
-                async assertCurrent() {} } });
-        let passwordPath = '';
-        const result = await withNativeBackupRepositoryForHost({ cwd: source.rootPath, directory: root,
+        const repository = {
+            cwd: source.rootPath, directory: root,
             environmentInstanceId: source.environmentInstanceId, projectName: 'configuration-only',
-            operation: { operationId: 'configure-test', kind: 'deployments.backups.configure', signal },
             runtime: { exec, nativeIo: io, settleNative: project.settleNative },
-            async prepareDestination() { return destination; } },
-        async native => {
-            passwordPath = native.access.credentialFiles[0]!.hostPath;
+            async prepareDestination() {
+                return createDeploymentBackupEnvironmentForHost({ repository: 's3:https://fixture.invalid/backup',
+                    signal, isCurrent: () => true, preparation: { environmentId: source.environmentId,
+                        machineId: source.machineId, installationId: source.installationId,
+                        installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
+                        bindings: [binding], backupDestinationUses: [binding], grants, backupConfigBaseDir: root,
+                        async assertCurrent() {} } });
+            },
+        };
+        const inventoryStarted = Promise.withResolvers<void>();
+        const releaseInventory = Promise.withResolvers<void>();
+        const inventory = withNativeBackupRepositoryForHost({
+            ...repository,
+            operation: { operationId: 'inventory-test', kind: 'deployments.backups.inventory', signal },
+        }, async native => {
+            inventoryStarted.resolve();
+            await releaseInventory.promise;
             return native.execute(buildResticRequestV1({ access: native.access,
-                environmentId: source.environmentId, command: { kind: 'config' } }));
+                environmentId: source.environmentId, command: { kind: 'snapshots' } }));
         });
-        expect(result).toMatchObject({ kind: 'completed', exitCode: 0 });
-        if (result.kind !== 'completed') throw new Error('Expected the native repository command to complete');
-        expect(JSON.parse(result.stdout)).toMatchObject({ version: 2, id: 'c'.repeat(64) });
-        await expect(access(passwordPath)).rejects.toThrow();
+        try {
+            await Promise.race([inventoryStarted.promise, inventory]);
+            let passwordPath = '';
+            const configuration = withNativeBackupRepositoryForHost({
+                ...repository,
+                operation: { operationId: 'configure-test', kind: 'deployments.backups.configure', signal },
+            }, async native => {
+                passwordPath = native.access.credentialFiles[0]!.hostPath;
+                return native.execute(buildResticRequestV1({ access: native.access,
+                    environmentId: source.environmentId, command: { kind: 'config' } }));
+            });
+            await expect(configuration).resolves.toMatchObject({ kind: 'completed', exitCode: 0 });
+            const result = await configuration;
+            if (result.kind !== 'completed') throw new Error('Expected the native repository command to complete');
+            expect(JSON.parse(result.stdout)).toMatchObject({ version: 2, id: 'c'.repeat(64) });
+            await expect(access(passwordPath)).rejects.toThrow();
+        } finally {
+            releaseInventory.resolve();
+            await expect(inventory).resolves.toMatchObject({ kind: 'completed', exitCode: 0 });
+        }
         const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-        expect(events.filter(event => event.kind === 'restic')).toHaveLength(1);
+        expect(events.filter(event => event.kind === 'restic')).toHaveLength(2);
         expect(events.some(event => event.kind === 'service')).toBe(false);
     });
 });

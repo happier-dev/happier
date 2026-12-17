@@ -31,7 +31,7 @@ import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_
     DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
-import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
+import { resolveNativeBackupProjectKeys, withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
 import {
     nativeComposeActivationPhases,
     planNativeComposeActivationSteps,
@@ -683,10 +683,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             if (input.context) return await run(input.context);
             const operationId = input.operationId ?? input.request.context.operationAcceptance?.operationId;
             if (!operationId) refuse('operation_unavailable');
-            // Read-only repository inventory never mutates the Compose project; leaving
-            // project keys empty lets a user-triggered backup/deploy run concurrently
-            // while allNative machine setup/reboot still serializes against inventory.
-            const keys = input.operationKind === 'deployments.backups.inventory' ? [] : render.keys;
+            const keys = resolveNativeBackupProjectKeys(input.operationKind, render.keys);
             return await machineNativeEffectAdmission.run({ operation: { operationId, kind: input.operationKind ?? 'deployments.backups.restore',
                 signal: input.snapshot.signal }, keys, settleNative: project.settleNative }, run);
         } finally {
@@ -803,7 +800,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     directory: repoDir,
                     environmentInstanceId: runtime.source.environmentInstanceId,
                     projectName,
-                    ...(request.actionId === 'deployments.backups.inventory' ? { keys: [] } : {}),
                     operation: { operationId, kind: request.actionId, signal: snapshot.signal },
                     runtime: { exec: runtime.exec, nativeIo: runtime.nativeIo, settleNative: runtime.settleNative },
                     prepareDestination: async nativeSignal => {

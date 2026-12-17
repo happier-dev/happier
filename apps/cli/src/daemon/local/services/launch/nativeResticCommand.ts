@@ -9,6 +9,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentExecEnvAttachmentV1, DeploymentExecEnvPortV1, ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
 import { RESTIC_RUNTIME_V1, RESTIC_VOLUME_SOURCE_PATH_V1, RESTIC_VOLUME_STAGE_PATH_V1, type ResticRequestV1, type ResticAccessV1, type DeploymentBackupNativeResultV1 } from '@happier-dev/deployments';
 import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -255,8 +256,6 @@ export type NativeBackupRepositoryForHostInput = Readonly<{
     directory: string;
     environmentInstanceId: string;
     projectName: string;
-    /** Optional override (e.g. `[]` for read-only inventory so backup/deploy can run concurrently while allNative still serializes). */
-    keys?: readonly MachineNativeEffectKey[];
     operation: MachineNativeEffectOperation & Readonly<{ signal: AbortSignal }>;
     runtime: Readonly<{ exec: ExecService; nativeIo: ProjectNativeToolchainIo; settleNative(): Promise<void> }>;
     prepareSuccessorDestination?: NativeBackupRepositoryForHostInput['prepareDestination'];
@@ -267,6 +266,15 @@ export type NativeBackupRepositoryForHostInput = Readonly<{
         capacity?: StoragePathCapacityV1;
     }>>;
 }>;
+
+/** Admitted inventory only reads repository data and can overlap project effects.
+ * Machine-wide admission and native Restic locking still apply. */
+export function resolveNativeBackupProjectKeys(
+    operationKind: string | undefined,
+    projectKeys: readonly MachineNativeEffectKey[],
+): readonly MachineNativeEffectKey[] {
+    return operationKind === DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 ? [] : projectKeys;
+}
 
 /** Repository setup needs its admitted Environment/Engine, not a deployed Compose
  * generation. The pinned image, process supervision and P42 loans remain owned
@@ -295,7 +303,9 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
     const platform = normalizeNativeComposePlatform(versionResult.stdout.trim());
     const identity = createNativeComposeImageIdentity({ run, directory: async () => input.directory });
     return machineNativeEffectAdmission.run({ operation: input.operation,
-        keys: input.keys ?? [{ kind: 'composeProject', dockerEndpoint: engine.id, projectName: input.projectName }],
+        keys: resolveNativeBackupProjectKeys(input.operation.kind, [
+            { kind: 'composeProject', dockerEndpoint: engine.id, projectName: input.projectName },
+        ]),
         settleNative: input.runtime.settleNative }, async context => {
         const signal = context.operation.signal!;
         const [runtimeImageOutcome, destinationOutcome] = await Promise.allSettled([
