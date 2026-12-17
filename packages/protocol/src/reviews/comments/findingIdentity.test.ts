@@ -41,6 +41,19 @@ describe('semantic finding identity', () => {
     expect(projectReviewFindingRoundStatusV1({ ...finding, reviewId: 'other-review' }, round)).toBeNull();
     expect(projectReviewFindingRoundStatusV1({ ...finding, parentCommentId: 'root' }, round)).toBeNull();
   });
+  it('keeps an omitted reviewer’s finding not rechecked after a different reviewer finishes a retry', () => {
+    const earlier = { reviewId: 'review', roundOrdinal: 1, state: 'completed' as const, reviewerIds: ['reviewer-a', 'reviewer-b'] };
+    const finding = { reviewId: 'review', findingIdentity: 'a'.repeat(64),
+      appearances: [{ roundOrdinal: 1, runId: 'run-a-first', reviewerId: 'reviewer-a' }] };
+    const retry = { ...earlier, roundOrdinal: 2, reviewerIds: ['reviewer-b'] };
+    expect(projectReviewFindingRoundStatusV1(finding, retry)).toBe('not_rechecked');
+
+    const covering = { ...retry, reviewerIds: [...earlier.reviewerIds] };
+    expect(projectReviewFindingRoundStatusV1(finding, covering)).toBe('looks_addressed');
+    const findingSeenAgain = { ...finding, appearances: [...finding.appearances,
+      { roundOrdinal: 2, runId: 'run-b-retry', reviewerId: 'reviewer-b' }] };
+    expect(projectReviewFindingRoundStatusV1(findingSeenAgain, retry)).toBe('still_there');
+  });
   it('finds the canonical decision through a qualified later run appearance', () => {
     const root = { id: 'finding', reviewId: 'review-1', workspace: { machineId: 'machine-1', path: '/repo' },
       sessionId: 'session-1', runId: 'run-1', engineId: 'codex', state: 'dismissed' as const,

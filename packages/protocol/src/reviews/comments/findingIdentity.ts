@@ -16,10 +16,12 @@ export function projectReviewFindingRoundStatusV1(
 ): ReviewFindingRoundStatusV1 | null {
   if (comment.reviewId !== round.reviewId || !comment.findingIdentity || comment.parentCommentId) return null;
   const appearances = comment.appearances ?? [];
-  const earlier = appearances.some(appearance => appearance.roundOrdinal < round.roundOrdinal);
-  if (appearances.some(appearance => appearance.roundOrdinal === round.roundOrdinal)) return earlier ? 'still_there' : 'new';
-  if (earlier && readReviewRoundRangeV1(round)) return 'not_rechecked';
-  return earlier && round.state === 'completed' && round.reviewerIds.length > 0 ? 'looks_addressed' : 'unknown';
+  const earlier = appearances.filter(appearance => appearance.roundOrdinal < round.roundOrdinal);
+  if (appearances.some(appearance => appearance.roundOrdinal === round.roundOrdinal)) return earlier.length ? 'still_there' : 'new';
+  if (earlier.length === 0) return 'unknown';
+  if (readReviewRoundRangeV1(round)) return 'not_rechecked';
+  if (round.state !== 'completed' || round.reviewerIds.length === 0) return 'unknown';
+  return earlier.some(appearance => round.reviewerIds.includes(appearance.reviewerId)) ? 'looks_addressed' : 'not_rechecked';
 }
 
 export type ReviewCommentFindingScopeV1 = readonly ['review', string, string] | readonly [
