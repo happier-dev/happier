@@ -53,6 +53,7 @@ export function createNewSessionTriggersActionChip(props: InitialTriggersProps):
         collapsedAction: ({ openCollapsedPopover, tint }) => ({
             id: CHIP_KEY, label,
             icon: <Icon name="lightning" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint} />,
+            opensPicker: true,
             onPress: () => openCollapsedPopover(CHIP_KEY),
         }),
         renderCollapsedPopover: ({ anchorRef, onRequestClose }) => (

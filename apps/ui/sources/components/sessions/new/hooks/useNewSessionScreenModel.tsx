@@ -3741,12 +3741,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         pluginProjectionV2: currentProjectionInputs?.pluginProjectionV2 ?? null,
     });
     const composerResumePopover = cloudSelected && !cloudResumeById ? undefined : resumePopover;
+    const buildAutomationAuthoringDraft = React.useCallback((automation: NewSessionAutomationDraft) => ({
+        ...buildCurrentAuthoringDraft(automation),
+        agentTarget: canonicalAgentTarget,
+    }), [buildCurrentAuthoringDraft, canonicalAgentTarget]);
     const newSessionAutomation = useNewSessionAutomationCreation({
         availability: automationAvailability,
         draft: automationDraft,
         setDraft: setAutomationDraft,
         accountLifetime: temporaryComputerTargetBinding,
-        buildAuthoringDraft: buildCurrentAuthoringDraft,
+        buildAuthoringDraft: buildAutomationAuthoringDraft,
         readComposer: newSessionComposerDocument.readCurrentDocumentSnapshot,
         composerDocument: newSessionComposerDocument,
         router,

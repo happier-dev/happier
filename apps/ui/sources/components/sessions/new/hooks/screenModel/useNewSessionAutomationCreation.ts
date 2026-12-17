@@ -66,6 +66,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     router: Pick<ReturnType<typeof useRouter>, 'push'>;
 }>) {
     const { availability, draft, setDraft, accountLifetime, buildAuthoringDraft, readComposer, composerDocument, router } = params;
+    const { isCurrent: isComposerCurrent, captureSubmissionSnapshot, clearAcceptedSnapshot, scopeSignal } = composerDocument;
     const buildSeed = React.useCallback((automation: NewSessionAutomationDraft, snapshot: NewSessionAutomationComposerCapture | null) => (
         buildNewSessionAutomationHandoffSeed({
             draftId: automation.pendingAutomationId ?? randomUUID(),
@@ -120,10 +121,10 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const submit = React.useCallback<NewSessionAutomationSubmit['submit']>(async (input) => {
         const definitionId = draft.pendingAutomationId;
         if (inFlight.current || !definitionId || lastAcceptedId.current === definitionId || missing !== null
-            || availability !== 'available' || !accountLifetime?.isCurrent() || !composerDocument.isCurrent()) return;
+            || availability !== 'available' || !accountLifetime?.isCurrent() || !isComposerCurrent()) return;
         setCreated(null);
         setFailure(null);
-        const snapshot = composerDocument.captureSubmissionSnapshot(input?.textOverride);
+        const snapshot = captureSubmissionSnapshot(input?.textOverride);
         if (!snapshot) {
             setFailure(t('workflows.triggers.composerSentence.editorCannotOpen'));
             return;
@@ -162,16 +163,16 @@ export function useNewSessionAutomationCreation(params: Readonly<{
                     ...(seed.description === null ? {} : { description: seed.description }) },
                 schedule: { project: seed.project, triggers },
                 accountLifetime,
-                signal: composerDocument.scopeSignal,
+                signal: scopeSignal,
             });
             lastAcceptedId.current = receipt.definitionId;
-            if (!accountLifetime.isCurrent() || !composerDocument.isCurrent()) return;
-            composerDocument.clearAcceptedSnapshot(snapshot);
+            if (!accountLifetime.isCurrent() || !isComposerCurrent()) return;
+            clearAcceptedSnapshot(snapshot);
             setDraft((current) => current.pendingAutomationId === definitionId ? DEFAULT_NEW_SESSION_AUTOMATION_DRAFT : current);
             setSavedWithoutSchedule(null);
             setCreated({ receipt, lifetime: accountLifetime, project: seed.project, triggers: seed.triggers });
         } catch (error) {
-            if (accountLifetime.isCurrent() && composerDocument.isCurrent()) {
+            if (accountLifetime.isCurrent() && isComposerCurrent()) {
                 const recovery = error instanceof WorkflowActionError ? error.actionFailure?.workflowScheduleRecovery : undefined;
                 if (recovery?.definitionId === definitionId) {
                     setSavedWithoutSchedule({ definitionId: recovery.definitionId, lifetime: accountLifetime });
@@ -182,39 +183,42 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             inFlight.current = false;
             setPending(false);
         }
-    }, [accountLifetime, availability, buildSeed, composerDocument, draft, missing, setDraft]);
-    const automationSubmit: NewSessionAutomationSubmit | undefined = composerAutomation
-        ? { label: t('workflows.triggers.composerSentence.createAutomation'), disabled: missing !== null || availability !== 'available'
-            || !accountLifetime?.isCurrent(), pending, submit }
-        : undefined;
+    }, [accountLifetime, availability, buildSeed, captureSubmissionSnapshot, clearAcceptedSnapshot, draft, isComposerCurrent, missing, scopeSignal, setDraft]);
+    const submitLabel = composerAutomation ? t('workflows.triggers.composerSentence.createAutomation') : '';
+    const submitDisabled = missing !== null || availability !== 'available' || !accountLifetime?.isCurrent();
+    const automationSubmit = React.useMemo<NewSessionAutomationSubmit | undefined>(() => composerAutomation
+        ? { label: submitLabel, disabled: submitDisabled, pending, submit } : undefined,
+    [composerAutomation, submitLabel, submitDisabled, pending, submit]);
     const confirmation = created?.lifetime === accountLifetime && accountLifetime?.isCurrent() ? created : null;
     const recovery = savedWithoutSchedule?.lifetime === accountLifetime
         && savedWithoutSchedule.definitionId === draft.pendingAutomationId && accountLifetime?.isCurrent()
         ? savedWithoutSchedule : null;
-    const runNow = useWorkflowRunNowController(accountLifetime, confirmation?.receipt.definitionId);
-    const openCreated = () => {
+    const { runNow, pendingRunId, isPending, retainedRequest } = useWorkflowRunNowController(accountLifetime, confirmation?.receipt.definitionId);
+    const openCreated = React.useCallback(() => {
         const definitionId = confirmation?.receipt.definitionId ?? recovery?.definitionId;
         if (!definitionId || !accountLifetime?.isCurrent()) return;
         navigateWithBlurOnWeb(() => router.push(createWorkflowDefinitionRoute(
             definitionId, accountLifetime.scope.serverId,
         )));
-    };
-    const runCreated = async () => {
+    }, [accountLifetime, confirmation, recovery, router]);
+    const runCreated = React.useCallback(async () => {
         if (!confirmation?.lifetime.isCurrent()) return;
         const { receipt, lifetime, project } = confirmation;
-        const result = await runNow.runNow({
+        const result = await runNow({
             source: { kind: 'saved', definitionId: receipt.definitionId, revision: receipt.revision },
             reviewedDefinition: receipt.definition, project, metadata: { title: receipt.metadata.title },
             isInvocationCurrent: lifetime.isCurrent,
         });
         if (result && lifetime.isCurrent()) navigateWithBlurOnWeb(() => router.push(createWorkflowRunRoute(result.run.id, lifetime.scope.serverId)));
-    };
-    const status = confirmation
+    }, [confirmation, router, runNow]);
+    const status = React.useMemo(() => confirmation
         ? { kind: 'created' as const, when: formatTriggerSetSummary(confirmation.triggers.map(({ definition }) => definition), { form: 'clause' }) }
         : recovery && failure ? { kind: 'failed' as const, message: failure, savedDefinition: true }
-            : automationSubmit && missing ? { kind: 'needs' as const, missing }
-                : automationSubmit && failure ? { kind: 'failed' as const, message: failure } : null;
-    return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: runNow.pendingRunId !== null && runNow.isPending(runNow.pendingRunId),
-        runRejoin: runNow.retainedRequest?.unresolved === true,
-        dismissStatus: () => { setCreated(null); setSavedWithoutSchedule(null); setFailure(null); } };
+            : composerAutomation && missing ? { kind: 'needs' as const, missing }
+                : composerAutomation && failure ? { kind: 'failed' as const, message: failure } : null,
+    [composerAutomation, confirmation, failure, missing, recovery]);
+    const dismissStatus = React.useCallback(() => { setCreated(null); setSavedWithoutSchedule(null); setFailure(null); }, []);
+    return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: pendingRunId !== null && isPending(pendingRunId),
+        runRejoin: retainedRequest?.unresolved === true,
+        dismissStatus };
 }

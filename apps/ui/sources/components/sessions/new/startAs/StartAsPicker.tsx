@@ -35,6 +35,12 @@ const START_AS_DETAIL_PANE = Object.freeze({
 });
 const HIDDEN_UNDER_STEP = Object.freeze({ display: 'none' as const });
 const RECENT_SECTION_ID = 'recent';
+const ComposerFactsContext = React.createContext<ReadonlyArray<StartAsFact>>([]);
+
+function StartAsPaneDetails({ row }: Readonly<{ row: StartAsRow }>) {
+  const composerFacts = React.useContext(ComposerFactsContext);
+  return <StartAsDetailsBody row={row} composerFacts={composerFacts} />;
+}
 
 export type StartAsPickerProps = Readonly<{
   /** In order: a Project's own section first when there is one, then Presets, Roles and Crews. */
@@ -136,9 +142,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
       icon: row.mark,
       disabled: row.unavailable !== undefined,
       ...(row.searchText ? { searchText: row.searchText } : {}),
-      detailContent: () => (
-        <StartAsDetailsBody row={row} composerFacts={props.composerFacts} />
-      ),
+      detailContent: () => <StartAsPaneDetails row={row} />,
       ...(sheet
         ? {
             rightAccessory: (
@@ -165,7 +169,6 @@ export function StartAsPicker(props: StartAsPickerProps) {
     }),
     [
       choose,
-      props.composerFacts,
       sheet,
       styles,
       theme.colors.text.secondary,
@@ -304,21 +307,23 @@ export function StartAsPicker(props: StartAsPickerProps) {
       <View
         style={detailRow && pushStack === null ? HIDDEN_UNDER_STEP : undefined}
       >
-        <SelectionList
-          rootStep={rootStep}
-          testID="start-as-list"
-          maxHeight={props.maxHeight}
-          heightBehavior="fixedToMaxHeight"
-          autoFocusInputOnWeb
-          selectedOptionId={
-            props.selected ? startAsChoiceKey(props.selected) : null
-          }
-          {...(sheet ? {} : { detailPane: START_AS_DETAIL_PANE })}
-          pinnedRow={props.pinnedRow}
-          footerAction={editAll}
-          onSelect={() => {}}
-          onRequestClose={onRequestClose}
-        />
+        <ComposerFactsContext.Provider value={props.composerFacts}>
+          <SelectionList
+            rootStep={rootStep}
+            testID="start-as-list"
+            maxHeight={props.maxHeight}
+            heightBehavior="fixedToMaxHeight"
+            autoFocusInputOnWeb
+            selectedOptionId={
+              props.selected ? startAsChoiceKey(props.selected) : null
+            }
+            {...(sheet ? {} : { detailPane: START_AS_DETAIL_PANE })}
+            pinnedRow={props.pinnedRow}
+            footerAction={editAll}
+            onSelect={() => {}}
+            onRequestClose={onRequestClose}
+          />
+        </ComposerFactsContext.Provider>
       </View>
       {detailRow && pushStack === null ? (
         <View style={[styles.localStep, { height: props.maxHeight }]}>

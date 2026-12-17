@@ -203,6 +203,25 @@ describe('StartAsPicker', () => {
     expect([loadingMount - readyMount, commits]).toEqual([0, 1]);
   });
 
+  it('updates the visible detail facts without rebuilding the picker rows', async () => {
+    const p = props();
+    const screen = await renderScreen(<StartAsPicker {...p} />);
+    const list = () => screen.findByTestId('start-as-list');
+    const root = () => screen.tree.findAll(node => node.props?.testID === 'start-as-list' && node.props.rootStep)[0]?.props.rootStep;
+    await act(async () => {
+      list()?.props.onLayout?.({ nativeEvent: { layout: { width: 900, height: 600, x: 0, y: 0 } } });
+    });
+    const first = root();
+    expect(first).toBeDefined();
+    expect(screen.getTextContent()).toContain('leeroy-mbp');
+
+    await screen.update(<StartAsPicker {...p} composerFacts={[{ id: 'machine', label: 'Machine', value: 'linux-builder' }]} />);
+    expect(screen.getTextContent()).toContain('linux-builder');
+    expect(screen.getTextContent()).not.toContain('leeroy-mbp');
+    expect(root()).toBe(first);
+    await screen.unmount();
+  });
+
   it('on a phone sheet opens a row’s details as a step and uses it from there', async () => {
     const p = props({ presentation: 'sheet' });
     const screen = await renderScreen(<StartAsPicker {...p} />);

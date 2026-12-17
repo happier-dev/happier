@@ -1520,6 +1520,38 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }
     });
 
+    it('asks for a Machine when scheduling with the displayed default Agent', async () => {
+        useRealDraftRepository.value = true;
+        featureFlags.automationsEnabled = true;
+        activeMachinesState.value = [];
+        machineListByServerIdState.value = {};
+        let model!: ReturnType<typeof useNewSessionScreenModel>;
+        const screen = await renderNewSessionScreenModel((next) => {
+            model = next as typeof model;
+        }, { draftId: 'schedule-default-agent' });
+
+        const composer = () => {
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            return model.simpleProps;
+        };
+        expect(composer().agentType).toBe('claude');
+        const chip = composer().agentInputExtraActionChips?.find((candidate) => candidate.controlId === 'automation');
+        const popover = chip?.renderCollapsedPopover?.({ anchorRef: { current: null }, onRequestClose: () => {} });
+        const controls = React.isValidElement<{ newSessionAutomation?: NewSessionAutomationControls }>(popover)
+            ? popover.props.newSessionAutomation : null;
+        if (!controls?.replaceTriggers) throw new Error('Expected the active Automations controls');
+        await act(async () => controls.replaceTriggers?.([{
+            clientId: 'weekdays-1042',
+            definition: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '42 10 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } },
+        }]));
+        expect(composer().automationSubmit?.disabled).toBe(true);
+        expect(composer().automationStatus?.status).toEqual({ kind: 'needs', missing: 'placement_required' });
+        await act(async () => composer().automationStatus?.onChoosePlacement?.('machine'));
+        expect(composer().composerPickerRequest?.kind).toBe('machine');
+        await screen.unmount();
+    });
+
     it('keeps real repository keystrokes in the composer leaf and reads live launch text', async () => {
         useRealDraftRepository.value = true;
         const adapter = await vi.importActual<typeof import('@/components/sessions/composer/newSessionDraftRepositoryAdapter')>(

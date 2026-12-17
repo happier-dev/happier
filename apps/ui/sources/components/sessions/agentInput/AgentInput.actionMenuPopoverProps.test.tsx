@@ -916,6 +916,39 @@ describe('AgentInput (action menu popover props)', () => {
         expect(menuExpanded()).toBe(false);
     });
 
+    it('switches from another picker to Automations on the first press', async () => {
+        vi.useFakeTimers();
+        try {
+            const { AgentInput } = await import('./AgentInput');
+            const { createNewSessionTriggersActionChip } = await import('../new/components/NewSessionTriggersActionChip');
+            const automation = createNewSessionTriggersActionChip({
+                initialTriggers: [], onInitialTriggersChange: () => {}, machineId: null, serverId: null,
+            });
+            setComposerPlacements({ machine: 'overflow' });
+            const screen = await renderScreen(<AgentInput value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
+                autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+                extraActionChips={[automation]}
+                machineName="Builder" onMachineClick={() => {}}
+                machinePopover={{ renderContent: () => React.createElement('View', { testID: 'machine-content' }) }} />);
+            await screen.pressByTestIdAsync('agent-input-action-menu-button');
+            act(() => getCapturedActionMenuActions().find(row => row.id === 'machine')?.onPress?.());
+            expect(screen.findByTestId('machine-content')).toBeTruthy();
+
+            const row = getCapturedActionMenuActions().find(row => row.id === automation.key) as
+                { onHover?: () => void; onPress?: () => void } | undefined;
+            expect(row).toBeDefined();
+            act(() => row?.onHover?.());
+            act(() => row?.onPress?.());
+            act(() => vi.advanceTimersByTime(310));
+            expect(screen.findByTestId('machine-content')).toBeNull();
+            expect(screen.findByTestId('new-session-automation')).toBeTruthy();
+            expect(screen.findByTestId('agent-input-action-menu-button')?.props.accessibilityState?.expanded).toBe(true);
+            await screen.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('sizes the + menu from the room above its anchor rather than a fixed height cap (fPlus at 1440x900 and 390)', async () => {
         captured.last = null;
         capturedActionMenuContent.last = null;
