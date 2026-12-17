@@ -307,7 +307,8 @@ function SideQuestionBody(
   const source = useSessionTranscriptSource();
   const writeClipboard = useClipboardWrite(serverId ?? source.serverId);
   const interaction = source.useInteraction();
-  const machineId = source.useMetadata()?.machineId ?? null;
+  const parentMetadata = source.useMetadata();
+  const machineId = parentMetadata?.machineId ?? null;
   const sidechainIds = React.useMemo(
     () => [run.sidechainId],
     [run.sidechainId],
@@ -487,7 +488,7 @@ function SideQuestionBody(
             serverId={serverId}
             datasetKey={JSON.stringify([serverId, sessionId, run.sidechainId])}
             messages={messages}
-            metadata={null}
+            metadata={parentMetadata}
             interaction={interaction}
             isInitialLoadInFlight={hydrating}
             loadOlder={loadOlder}

@@ -17,6 +17,7 @@ const platform = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
 const clipboard = vi.hoisted(() => ({ write: vi.fn(async () => true) }));
 // The Expo clipboard module owns the native write boundary.
 vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard.write }));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 installPopoverCommonModuleMocks({
   reactNative: async () => {
     const native = await vi.importActual<typeof import('react-native')>('react-native-web');
@@ -124,6 +125,13 @@ it('paints visible Side Question deltas and reopens once while the Run header is
 
   try {
     await act(async () => {
+      storage.setState(state => ({ settings: {
+        ...state.settings,
+        transcriptToolCalls: 'shown',
+        transcriptGroupingMode: 'linear',
+        transcriptGroupToolCalls: false,
+        toolViewTimelineChromeMode: 'activity_feed',
+      } }));
       storage.getState().applySessions([session]);
       storage.getState().applyMessagesLoaded(session.id);
       applyText(1, 'The draft is in the', run.sidechainId);
@@ -159,6 +167,27 @@ it('paints visible Side Question deltas and reopens once while the Run header is
     expect(collapse).toEqual({ surface: 0, strip: 1, surfaceMounts: 0 });
     expect(reopen.surfaceMounts).toBe(1);
     expect(reopen.strip).toBe(reopen.surface);
+
+    const toolMessage: NormalizedMessage = {
+      id: 'side-question-read', seq: 4, createdAt: 4, role: 'agent', localId: null,
+      isSidechain: true, sidechainId: run.sidechainId,
+      content: [{ type: 'tool-call', id: 'side-question-read', name: 'Read', input: { file_path: '/repo/draft.md' },
+        description: null, uuid: 'side-question-read', parentUUID: null }],
+    };
+    await act(async () => storage.getState().applyMessages(session.id, [toolMessage]));
+    const toolRow = () => body()?.querySelector('[data-testid="tool-timeline-row"]');
+    expect(toolRow()).toBeTruthy();
+
+    await act(async () => storage.getState().applySessions([{
+      ...session, metadataVersion: 3,
+      metadata: { ...session.metadata!, work: { viewPreferences: { toolCalls: 'hidden' } } },
+    }]));
+    expect(body()?.textContent).toContain('shared checkout.');
+    expect(toolRow()).toBeNull();
+    await act(async () => chip().click());
+    await act(async () => chip().click());
+    expect(body()?.textContent).toContain('shared checkout.');
+    expect(toolRow()).toBeNull();
   } finally {
     await act(async () => root.unmount());
     root = createRoot(container);
