@@ -343,7 +343,6 @@ export const en = {
                 askTrigger: ({ profile }: { profile: string }) => `Asking because this trigger uses “${profile}”.`,
                 changeThis: "Change this",
                 yourSettings: "Your approval settings",
-                yourSettingsInline: "your approval settings",
                 asksFirstInline: "asks before making changes or reading sensitive data",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, from the workflow`,
                 dependsOnStart: "Depends on how it starts",

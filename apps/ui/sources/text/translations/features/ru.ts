@@ -22829,7 +22829,6 @@ const ru: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Спрашивает, потому что этот триггер использует «${profile}».`,
                 changeThis: "Изменить",
                 yourSettings: "Ваши настройки одобрения",
-                yourSettingsInline: "ваши настройки одобрения",
                 asksFirstInline: "спрашивает перед внесением изменений или чтением конфиденциальных данных",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, из рабочего процесса`,
                 dependsOnStart: "Зависит от способа запуска",

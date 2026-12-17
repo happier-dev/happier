@@ -22726,7 +22726,6 @@ const ja: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `このトリガーが「${profile}」を使うため、確認しています。`,
                 changeThis: "これを変更",
                 yourSettings: "あなたの承認設定",
-                yourSettingsInline: "あなたの承認設定",
                 asksFirstInline: "変更を加える前や機密データを読み取る前に確認",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}（ワークフローから）`,
                 dependsOnStart: "開始方法によって変わります",

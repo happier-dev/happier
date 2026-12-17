@@ -22730,7 +22730,6 @@ const es: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Pregunta porque este disparador usa «${profile}».`,
                 changeThis: "Cambiar esto",
                 yourSettings: "Tus ajustes de aprobación",
-                yourSettingsInline: "tus ajustes de aprobación",
                 asksFirstInline: "pregunta antes de hacer cambios o leer datos sensibles",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, del flujo de trabajo`,
                 dependsOnStart: "Depende de cómo se inicie",

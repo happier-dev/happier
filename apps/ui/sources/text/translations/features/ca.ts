@@ -22808,7 +22808,6 @@ const ca: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Pregunta perquè aquest activador fa servir «${profile}».`,
                 changeThis: "Canvia-ho",
                 yourSettings: "La teva configuració d’aprovació",
-                yourSettingsInline: "la teva configuració d’aprovació",
                 asksFirstInline: "pregunta abans de fer canvis o llegir dades sensibles",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, del flux de treball`,
                 dependsOnStart: "Depèn de com s’inicia",

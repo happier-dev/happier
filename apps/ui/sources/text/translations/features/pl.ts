@@ -22818,7 +22818,6 @@ const pl: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Pyta, bo ten wyzwalacz używa profilu „${profile}”.`,
                 changeThis: "Zmień to",
                 yourSettings: "Twoje ustawienia zatwierdzania",
-                yourSettingsInline: "twoje ustawienia zatwierdzania",
                 asksFirstInline: "pyta przed wprowadzeniem zmian lub odczytem wrażliwych danych",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, z przepływu pracy`,
                 dependsOnStart: "Zależy od sposobu uruchomienia",

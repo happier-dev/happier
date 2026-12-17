@@ -17,7 +17,7 @@ const format = (input: Parameters<typeof readWorkflowApprovalReading>[0], machin
 describe('what a step without its own approval profile says', () => {
     it('says both answers when a start from outside asks and the others follow your settings', () => {
         expect(format({ starts: [runNow, github] })).toEqual({ label: words('dependsOnStart'),
-            note: words('whenOutside', { outside: words('asksFirstInline'), otherwise: words('yourSettingsInline') }) });
+            note: words('whenOutside', { outside: words('asksFirstInline'), otherwise: words('yourSettings') }) });
     });
 
     it('names the Machine default only when the step really gets one', () => {

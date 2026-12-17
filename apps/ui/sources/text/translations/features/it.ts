@@ -22790,7 +22790,6 @@ const it: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Chiede perché questo trigger usa «${profile}».`,
                 changeThis: "Modifica",
                 yourSettings: "Le tue impostazioni di approvazione",
-                yourSettingsInline: "le tue impostazioni di approvazione",
                 asksFirstInline: "chiede prima di fare modifiche o leggere dati sensibili",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, dal flusso di lavoro`,
                 dependsOnStart: "Dipende da come parte",

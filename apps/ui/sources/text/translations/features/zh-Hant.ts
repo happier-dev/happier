@@ -22686,7 +22686,6 @@ const zhHant: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `正在詢問，因為此觸發器使用「${profile}」。`,
                 changeThis: "變更此項",
                 yourSettings: "你的審批設定",
-                yourSettingsInline: "你的審批設定",
                 asksFirstInline: "變更或讀取敏感資料前詢問",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}，來自工作流程`,
                 dependsOnStart: "取決於啟動方式",

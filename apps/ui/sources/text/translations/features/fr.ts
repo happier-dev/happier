@@ -22870,7 +22870,6 @@ const fr: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Demande parce que ce déclencheur utilise « ${profile} ».`,
                 changeThis: "Modifier ce réglage",
                 yourSettings: "Vos réglages d’approbation",
-                yourSettingsInline: "vos réglages d’approbation",
                 asksFirstInline: "demande avant toute modification ou lecture de données sensibles",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, défini par le workflow`,
                 dependsOnStart: "Dépend du mode de lancement",

@@ -27,8 +27,8 @@ export function formatInheritedWorkflowApproval(input: Readonly<{
 
     if (reading.kind === 'byStart') {
         const inline = (outcome: Outcome) => outcome.profileId === undefined
-            ? machineDefaultName ?? t('workflows.triggers.guided.profile.applies.yourSettingsInline')
-            : outcome.profileId === null ? t('workflows.triggers.guided.profile.applies.yourSettingsInline')
+            ? machineDefaultName ?? t('workflows.triggers.guided.profile.applies.yourSettings')
+            : outcome.profileId === null ? t('workflows.triggers.guided.profile.applies.yourSettings')
                 : isExternalRestrictedApprovalProfileIdV1(outcome.profileId)
                     ? t('workflows.triggers.guided.profile.applies.asksFirstInline') : nameOf(outcome.profileId);
         const outside = inline(reading.outside);
