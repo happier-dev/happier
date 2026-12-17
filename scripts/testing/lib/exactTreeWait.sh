@@ -46,9 +46,9 @@ while (( !cancelled )) && IFS= read -r request < "$frame"; do
     echo "[exact-tree] could not retire isolated turn on $worker" >&2
     break
   fi
-  [[ $phase == RED || $phase == GREEN ]] || break
+  [[ $phase == RED || $phase == GREEN || $phase =~ ^GREEN:[0-9]+$ ]] || break
   retire=1
-  echo "[exact-tree] resuming waiting $phase on $worker at original arrival" >&2
+  echo "[exact-tree] resuming waiting ${phase%%:*} on $worker at original arrival" >&2
 done
 if (( retire && (cancelled || status >= 126) )); then
   ssh "$@" </dev/null >/dev/null 2>&1 || echo "[exact-tree] could not retire isolated turn on $worker" >&2

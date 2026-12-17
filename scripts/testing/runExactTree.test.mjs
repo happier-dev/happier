@@ -207,7 +207,7 @@ test('named CLI tests collect both unit and source integration files and judge R
     const integration = args.includes('vitest.source.integration.config.ts');
     const files = args.filter(file => file.endsWith('.test.ts') && integration === file.endsWith('.integration.test.ts'));
     const fail = files.includes(process.env.FAIL_FILE);
-    const testResults = files.map(name => ({ name, passed: Number(!fail), failed: Number(fail), assertionFailures: Number(fail) }));
+    const testResults = files.map(name => ({ name, passed: Number(!fail), failed: Number(fail), assertionFailures: Number(fail), executed: 1 }));
     require('node:fs').writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT,
       JSON.stringify({ testResults, setupFailure: false, otherFailure: false, interrupted: false }));
     process.exitCode = fail || !files.length ? 1 : 0;
@@ -274,28 +274,32 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
   const { fileURLToPath } = await import('node:url');
   const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url);
   const command = [process.execPath, fileURLToPath(vitest), 'run', file];
-  const check = ({ named, fails, filter = file, args = ['-t', '^assertion RED$'] }) => runTest({
-    component, cwd, phase: fails === 'green' ? 'GREEN' : 'RED', expected: fails === 'green' ? 0 : 1,
-    tests: named ? [filter] : [],
-    command: ['env', ...command.slice(0, -1), ...args, filter], env: { ...process.env, BUILD_FAILS: fails ?? '0' },
-  });
+  const check = ({ named, fails, filter = file, args = ['-t', '^assertion RED$'], bodyCount = 1 }) => {
+    const counts = [];
+    return runTest({
+      component, cwd, phase: fails === 'green' ? 'GREEN' : 'RED', expected: fails === 'green' ? 0 : 1,
+      tests: named ? [filter] : [],
+      command: ['env', ...command.slice(0, -1), ...args, filter], env: { ...process.env, BUILD_FAILS: fails ?? '0' },
+      onCount: count => counts.push(count),
+    }).finally(() => assert.deepEqual(counts, [bodyCount]));
+  };
   for (const [mode, named] of [['explicit command', false], ['named tests', true]]) {
     await t.test(mode, async () => {
-      await assert.rejects(check({ named, fails: '1' }), {
+      await assert.rejects(check({ named, fails: '1', bodyCount: 0 }), {
         code: 'exact-tree-test-setup-failed',
       });
     });
     await t.test(`assertion in beforeEach (${mode})`, async () => {
-      await assert.rejects(check({ named, fails: 'before-each' }), { code: 'exact-tree-test-setup-failed' });
+      await assert.rejects(check({ named, fails: 'before-each', bodyCount: 0 }), { code: 'exact-tree-test-setup-failed' });
     });
     await t.test(`assertion before aroundEach enters the test (${mode})`, async () => {
-      await assert.rejects(check({ named, fails: 'around-setup' }), { code: 'exact-tree-test-setup-failed' });
+      await assert.rejects(check({ named, fails: 'around-setup', bodyCount: 0 }), { code: 'exact-tree-test-setup-failed' });
     });
     await t.test(`assertion in beforeEach cleanup after a passing test body (${mode})`, async () => {
       await assert.rejects(check({ named, fails: 'cleanup' }), { code: 'exact-tree-test-unrelated-failure' });
     });
     await t.test(`assertion before a test.extend fixture provides its value (${mode})`, async () => {
-      await assert.rejects(check({ named, args: ['-t', '^fixture setup failure$'] }), { code: 'exact-tree-test-setup-failed' });
+      await assert.rejects(check({ named, args: ['-t', '^fixture setup failure$'], bodyCount: 0 }), { code: 'exact-tree-test-setup-failed' });
       await check({ named, fails: 'resource-ready', args: ['-t', '^fixture setup failure$'] });
     });
     await t.test(`body assertion and teardown exception (${mode})`, async () => {
@@ -308,8 +312,8 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
   await assert.rejects(check({ fails: 'resource-ready-unawaited', args: ['-t', '^fixture setup failure$'] }),
     { code: 'exact-tree-test-unrelated-failure' });
   await assert.rejects(check({ fails: 'unrelated' }), { code: 'exact-tree-test-unrelated-failure' });
-  await assert.rejects(check({ filter: 'missing.test.mjs' }), { code: 'exact-tree-test-not-run' });
-  await assert.rejects(check({ args: ['-t', 'zero executed cases'] }), { code: 'exact-tree-test-not-run' });
+  await assert.rejects(check({ filter: 'missing.test.mjs', bodyCount: 0 }), { code: 'exact-tree-test-not-run' });
+  await assert.rejects(check({ args: ['-t', 'zero executed cases'], bodyCount: 0 }), { code: 'exact-tree-test-not-run' });
 });
 
 test('reads only the named commit or tree and the supplied RED and GREEN patches', t => {
@@ -606,6 +610,62 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
 
+workerTest('exact runner help prints usage without submitting a systemd unit', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'happier-exact-help-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const marker = join(directory, 'submitted');
+  writeFileSync(join(directory, 'systemd-run'), '#!/bin/sh\n: > "$EXACT_HELP_TEST_MARKER"\n', { mode: 0o700 });
+  const env = { ...process.env, CODEX_TOOL_CALL_ID: 'exact-help-test', EXACT_HELP_TEST_MARKER: marker,
+    PATH: `${directory}:${process.env.PATH}` };
+  delete env.HAPPIER_EXACT_TREE_SERVICE;
+  delete env.HAPPIER_DEV_TARGET_EXECUTION;
+  const entry = new URL('./runExactTree.mjs', import.meta.url).pathname;
+  const result = spawnSync(process.execPath, [entry, '--help'], { cwd: directory, env, encoding: 'utf8' });
+  assert.equal(existsSync(marker), false, result.stdout);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Usage:.*runExactTree[.]mjs/u);
+});
+
+workerTest('exact worker reports executed counts and fails an invalid Vitest pair', async t => {
+  for (const [redFailure, verdict, redCount, greenCount] of [
+    ['assertion', 'valid', 5, 5],
+    ['execution', 'invalid', 5, 0],
+    ['execution with unwritable count', 'invalid', 'unknown', 0],
+  ]) {
+    await t.test(redFailure, async t => {
+      const payload = [process.execPath, 'vitest.mjs', 'run', 'pending.test.mjs'];
+      const { start } = await workerFixture(t, {
+        inputCommand: ['--', ...payload],
+        setupSource(repo) {
+          writeFileSync(join(repo, 'component', 'vitest.mjs'), `
+            import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+            const red = readFileSync('value', 'utf8') === 'red\\n';
+            const failed = red ? 2 : 0;
+            if (red && ${JSON.stringify(redFailure === 'execution with unwritable count')}) {
+              mkdirSync(process.env.HAPPIER_GIT_WORKER_REQUEST + '.RED-count');
+            }
+            writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
+              testResults: [{ name: 'pending.test.mjs', passed: 5 - failed, failed, executed: 5,
+                assertionFailures: red && ${JSON.stringify(redFailure)} === 'assertion' ? failed : 0 }],
+              setupFailure: false, otherFailure: false, interrupted: false,
+            }));
+            process.exitCode = Number(red);
+          `);
+        },
+      });
+      let output = '';
+      const result = await start(payload, t.signal, data => { output += data; });
+      assert.equal(result.status, verdict === 'valid' ? 0 : 1, output);
+      if (redFailure === 'execution with unwritable count') {
+        assert.match(output, /RED verdict=unrelated-failure: Vitest exited 1 with a failure outside the expected assertions/u);
+        assert.match(output, /RED could not publish the executed test count: EISDIR/u);
+      }
+      const summary = output.split('\n').filter(line => line.startsWith('[exact-tree] pair '));
+      assert.deepEqual(summary, [`[exact-tree] pair verdict=${verdict} RED=${redCount} GREEN=${greenCount}`], output);
+    });
+  }
+});
+
 workerTest('exact custody exposes declared Cargo from the worker Cargo home', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'happier-exact-cargo-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -860,9 +920,26 @@ workerTest('reconnects a waiting exact phase and never replays running or cancel
     ['running RED', 1, 'RED\n', 0],
     ['cancelled waiting RED', 130, '', 0],
   ]) await t.test(mode, { timeout: 60_000 }, async t => {
-    const { workerOptions, green, ref, repo, remote, git } = await workerFixture(t);
     const keepLifeline = queuedDisconnects > 0;
+    const counted = mode === 'waiting GREEN';
     const losses = queuedDisconnects || 1;
+    const { workerOptions, green, ref, repo, remote, git } = await workerFixture(t, {
+      setupSource(repo) {
+        writeFileSync(join(repo, 'component', 'vitest.mjs'), `
+          import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+          const red = readFileSync('value', 'utf8') === 'red\\n';
+          appendFileSync(${JSON.stringify(join(repo, 'phases'))}, red ? 'RED\\n' : 'GREEN\\n');
+          if (red && !existsSync(${JSON.stringify(join(repo, 'dropped'))})) {
+            writeFileSync(${JSON.stringify(join(repo, 'held'))}, '');
+          }
+          writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
+            testResults: [{ name: 'pending.test.mjs', passed: red ? 3 : 6, failed: Number(red), assertionFailures: Number(red),
+              executed: red ? 4 : 6 }],
+          }));
+          process.exitCode = Number(red);
+        `);
+      },
+    });
     // Keep the private Linux socket names within sun_path even if TMPDIR is long.
     const admissionRoot = mkdtempSync('/tmp/ha-exact-');
     const held = join(repo, 'held');
@@ -960,7 +1037,7 @@ require('node:readline').createInterface({ input: socket }).on('line', line => {
 });
 `, { mode: 0o700 });
     writeFileSync(join(repo, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o700 });
-    const options = workerOptions([process.execPath, '-e', `
+    const options = workerOptions(counted ? [process.execPath, 'vitest.mjs', 'run'] : [process.execPath, '-e', `
       const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
       const red = readFileSync('value', 'utf8') === 'red\\n';
       appendFileSync(${JSON.stringify(phases)}, red ? 'RED\\n' : 'GREEN\\n');
@@ -1001,7 +1078,8 @@ require('node:readline').createInterface({ input: socket }).on('line', line => {
     assert.equal(interruptions, losses, output);
     assert.equal(transfers.length, keepLifeline ? 2 : 1, output);
     if (keepLifeline) {
-      assert.equal(transfers[1], 'GREEN ' + transfers[0], output);
+      assert.equal(transfers[1], `${counted ? 'GREEN:4' : 'GREEN'} ${transfers[0]}`, output);
+      if (counted) assert.match(output, /\[exact-tree\] pair verdict=valid RED=4 GREEN=6/u);
       assert.equal(disconnected.length, losses, output);
       for (const { worker, closed } of disconnected) {
         assert.equal(await closed, 130, output);
@@ -1219,7 +1297,7 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
       process.exitCode = fs.readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
       fs.writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
         testResults: args.filter(arg => ${JSON.stringify(tests)}.includes(arg)).map(name => ({
-          name, passed: 1 - process.exitCode, failed: process.exitCode, assertionFailures: process.exitCode,
+          name, passed: 1 - process.exitCode, failed: process.exitCode, assertionFailures: process.exitCode, executed: 1,
         })),
       }));
     `, '--', ...tests], undefined, data => { output += data; });
@@ -1245,7 +1323,7 @@ workerTest('prepares packages/tests before running an exact raw core-slow comman
         process.exitCode = readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
         writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
           testResults: [{ name: 'probe.test.ts', passed: 1 - process.exitCode,
-            failed: process.exitCode, assertionFailures: process.exitCode }],
+            failed: process.exitCode, assertionFailures: process.exitCode, executed: 1 }],
         }));
       `);
       mkdirSync(join(repo, 'apps/ui'), { recursive: true });

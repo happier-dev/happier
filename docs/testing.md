@@ -2505,7 +2505,11 @@ as separate verdicts. Browser projects and custom Vitest runners keep their
 configured runner, so a failed run without test-body evidence is classified
 as unrelated. For a custom command that wraps several steps, its exit status
 supplies the verdict. Use a direct Vitest command when you need the runner to
-verify assertion evidence.
+verify assertion evidence. For a pair, the runner prints a single `pair verdict`
+with executed RED and GREEN case counts. A skipped phase has count zero. A phase
+without a recoverable count reports `unknown`. A custom command keeps its
+exit-status contract. An invalid pair exits nonzero. `runExactTree.mjs --help`
+prints usage before any service submission.
 
 In 0.3 development, named `--test` files with `--component apps/server` are
 checked against the judged trees' static Server unit exclusions before worker

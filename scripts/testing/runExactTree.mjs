@@ -17,6 +17,7 @@ import {
   exactTestFilesAreRegular, exactTreePhases, prepareExactTreeInput, readExactTreeCommand,
 } from './lib/exactTreeInput.mjs';
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
+import { executedCount, reportPairVerdict } from './lib/exactTreeVerdict.mjs';
 import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -51,10 +52,11 @@ function vitestCommands(component, tests, command, explicitCliUnitConfig) {
   });
 }
 
-async function runVitest({ phase, cwd, scratch, groups, env, signal }) {
+async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount }) {
   const reporter = fileURLToPath(new URL('./lib/exactVitestReporter.mjs', import.meta.url));
   const directory = await mkdtemp(join(scratch ?? tmpdir(), 'exact-vitest-'));
   let status = 0;
+  let count = 0;
   try {
     for (const group of groups) {
       const { integration, files, args } = group;
@@ -72,6 +74,8 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal }) {
         if (error.code === 'ENOENT') return undefined;
         throw Object.assign(testVerdictError(phase, 'unrelated-failure', 'could not read the Vitest result'), { cause: error });
       });
+      for (const file of result?.testResults ?? []) count += file.executed;
+      onCount(count);
       if (result?.setupFailure) throw testVerdictError(phase, 'setup-failure', 'Vitest failed during setup or collection');
       const executed = result?.testResults.filter(file => file.passed || file.failed) ?? [];
       const executedPaths = new Set(executed.map(file => resolve(cwd, file.name)));
@@ -93,11 +97,12 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal }) {
 }
 
 export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal,
-  groups = vitestCommands(component, tests, command) }) {
+  groups = vitestCommands(component, tests, command), onCount = () => {} }) {
   const started = Date.now();
   const vitest = tests.length || isDirectVitestCommand(readExactTreeCommand(command).argv, cwd);
+  if (!vitest) onCount(null);
   const status = vitest
-    ? await runVitest({ phase, cwd, scratch, groups, env, signal })
+    ? await runVitest({ phase, cwd, scratch, groups, env, signal, onCount })
     : await run(command[0], command.slice(1), { cwd, env, signal });
   if (status !== expected) {
     const detail = `expected exit ${expected}, received ${status}`;
@@ -161,10 +166,33 @@ async function reportCoreSlowPreparationFailure(source, cwd, phase, env) {
 
 const waitingPhase = process.env.HAPPIER_EXACT_WAIT === '1' ? process.env.HAPPIER_GIT_WORKER_REQUEST + '.waiting' : undefined;
 
-async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, isolatedPhaseRequest) {
+function countFile(phase) {
+  return `${process.env.HAPPIER_GIT_WORKER_REQUEST}.${phase}-count`;
+}
+
+async function runAdmittedPhase(args, signal, isolatedPhaseRequest) {
   if (waitingPhase) await unlink(waitingPhase);
   delete process.env.HAPPIER_EXACT_WAIT;
+  const scoped = isolatedPhaseRequest !== undefined;
   const request = isolatedPhaseRequest ?? await readWorkerRequest();
+  const name = args[0];
+  let count = 0;
+  let validated = false;
+  try {
+    await executeAdmittedPhase(args, signal, request, { scoped, onCount: executed => { count = executed; } });
+    validated = true;
+  } finally {
+    if (request.red) {
+      if (scoped) console.log(`[exact-tree] phase-result ${name}=${count ?? 'opaque'}`);
+      else await writeFile(countFile(name), `${count ?? 'opaque'}\n`).catch(error => {
+        if (validated) throw error;
+        console.error(`[exact-tree] ${name} could not publish the executed test count: ${error.message}`);
+      });
+    }
+  }
+}
+
+async function executeAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, request, { scoped, onCount }) {
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, validationKind,
     prepareUiCompilerBundles, serverSource, command, tests, cliTestPreparations } = request;
   const admittedPreparationScope = cliTestPreparations?.[tree]?.scope;
@@ -181,7 +209,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
       + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s`);
     await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
-      serverSource, retainGeneratedClients: name === 'RED' && !isolatedPhaseRequest, signal }, async ({ borrowed, env, installIdentity }) => {
+      serverSource, retainGeneratedClients: name === 'RED' && !scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
       const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native');
@@ -233,7 +261,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
       }
       try {
         await runTest({ phase: name, expected: Number(expected), cwd, scratch, tests, command, component, groups,
-          env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
+          env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount });
       } catch (error) {
         if (preparationComponent === 'packages/tests') {
           const { environment } = readExactTreeCommand(command);
@@ -258,7 +286,23 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
   }
 }
 
-async function runWorker(request, { ref, phase, repository, scratch }, signal) {
+async function runWorker(request, options, signal) {
+  if (!request.red || options.phase !== undefined) return await executeWorker(request, options, signal, {});
+  const counts = { RED: 0, GREEN: 0 };
+  let valid = false;
+  try {
+    await executeWorker(request, options, signal, counts);
+    valid = true;
+  } catch (error) {
+    console.error(`[exact-tree] ${error.message}`);
+    process.exitCode = signal.aborted ? 130 : 1;
+  } finally {
+    // While an unconsumed wait survives, the existing SSH recovery owns the final verdict.
+    if (!signal.aborted || !waitingPhase || !existsSync(waitingPhase)) reportPairVerdict(valid, counts);
+  }
+}
+
+async function executeWorker(request, { ref, phase, repository, scratch }, signal, counts) {
   if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
   }
@@ -267,7 +311,8 @@ async function runWorker(request, { ref, phase, repository, scratch }, signal) {
   const phases = exactTreePhases(request);
   const selectedPhases = phase === undefined ? phases : phases.filter(({ name }) => name === phase);
   if (!selectedPhases.length) throw new Error(`Unknown exact phase ${phase}`);
-  const resumePhase = process.env.HAPPIER_EXACT_RESUME;
+  const [resumePhase, resumeCount] = (process.env.HAPPIER_EXACT_RESUME ?? '').split(':');
+  if (resumePhase === 'GREEN') counts.RED = resumeCount === undefined ? null : executedCount(resumeCount);
   delete process.env.HAPPIER_EXACT_RESUME;
   if (phase === undefined) await assertWorkerDisk(scratch);
   const commits = new Map(git(repository, ['log', '-3', '--format=%T %H', `refs/heads/${ref}`, '--'])
@@ -302,7 +347,10 @@ async function runWorker(request, { ref, phase, repository, scratch }, signal) {
       await runAdmittedPhase([name, tree, commits.get(tree), expected, undefined, ...flags], signal, request);
       return;
     }
-    if (waitingPhase) await writeFile(waitingPhase, name + '\n');
+    if (waitingPhase) {
+      const marker = name === 'GREEN' && red && counts.RED !== null ? `${name}:${counts.RED}` : name;
+      await writeFile(waitingPhase, marker + '\n');
+    }
     const preparationScope = cliTestPreparations?.[tree]?.scope;
     const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [
       '--heavyweight-admission', `--class=${resourceClass}`, '--machine=worker', '--exec-admitted',
@@ -316,6 +364,14 @@ async function runWorker(request, { ref, phase, repository, scratch }, signal) {
       ...flags,
       ...(layout === 0 ? ['--paired-ui-assets'] : []),
     ], { cwd: toolingRoot, signal });
+    if (red) {
+      try {
+        counts[name] = executedCount((await readFile(countFile(name), 'utf8')).trim());
+      } catch (error) {
+        counts[name] = null;
+        if (status === 0) throw error;
+      }
+    }
     if (status !== 0) throw new Error(`${name} validation ended with status ${status}`);
   }
 }
@@ -380,10 +436,16 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
     const argv = process.argv.slice(2);
     const foreground = argv[0] === '--foreground';
     const agentService = argv[0] === '--agent-service';
-    if (agentService) console.log(`[exact-tree] invocation=${process.env.INVOCATION_ID}`);
-    if (!foreground && !agentService && shouldSubmitExactTreeService(argv[0])) {
+    const separator = argv.indexOf('--');
+    const launcherArgs = separator === -1 ? argv : argv.slice(0, separator);
+    if (!['--worker', '--admitted'].includes(argv[0]) && launcherArgs.includes('--help')) {
+      console.log('Usage: node scripts/testing/runExactTree.mjs --base <revision> --component <path> '
+        + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] '
+        + '(--test <file>... | -- <command> [args...])');
+    } else if (!foreground && !agentService && shouldSubmitExactTreeService(argv[0])) {
       await submitExactTreeService(entry, argv, stop.signal);
     } else {
+      if (agentService) console.log(`[exact-tree] invocation=${process.env.INVOCATION_ID}`);
       await main(foreground || agentService ? argv.slice(1) : argv, stop.signal);
     }
   } catch (error) {

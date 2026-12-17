@@ -22,22 +22,28 @@ export default class ExactVitestReporter {
     const testResults = modules.map(file => {
       suiteFailure ||= file.errors().length > 0
         || Array.from(file.children.allSuites()).some(suite => suite.errors().length > 0);
-      let passed = 0, failed = 0, assertionFailures = 0;
+      let passed = 0, failed = 0, assertionFailures = 0, executed = 0;
       for (const test of file.children.allTests()) {
         const result = test.result();
-        if (result.state === 'passed') passed++;
+        if (result.state === 'passed') {
+          passed++;
+          executed++;
+        }
         if (result.state === 'failed') {
           failed++;
           const execution = test.meta().happierExactExecution;
           if (execution && !execution.entered) suiteFailure = true;
-          else if (result.errors.length > 0
-            && execution?.callbackErrors === result.errors.length
-            && result.errors.every(error => error.name === 'AssertionError' || error.code === 'ERR_ASSERTION')) {
-            assertionFailures++;
+          else {
+            executed++;
+            if (result.errors.length > 0
+              && execution?.callbackErrors === result.errors.length
+              && result.errors.every(error => error.name === 'AssertionError' || error.code === 'ERR_ASSERTION')) {
+              assertionFailures++;
+            }
           }
         }
       }
-      return { name: file.moduleId, passed, failed, assertionFailures };
+      return { name: file.moduleId, passed, failed, assertionFailures, executed };
     });
     const executed = testResults.some(file => file.passed || file.failed);
     await writeFile(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({

@@ -4,10 +4,32 @@ import { readFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
+import { executedCount, reportPairVerdict } from './exactTreeVerdict.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 
-export async function runExactSubmission(submission, { signal }) {
+// Scoped phases already stream stdout through their controller attempt. Observe
+// only the runner's count record; payload logs keep their existing delivery.
+function observePhaseCount(phase, onCount) {
+  const prefix = `[exact-tree] phase-result ${phase}=`;
+  const recordLength = prefix.length + String(Number.MAX_SAFE_INTEGER).length;
+  let tail = '';
+  return async ({ stream, data }) => {
+    if (stream === 'stdout') {
+      const lines = (tail + data.toString('latin1')).split('\n');
+      const partial = lines.pop();
+      // Once a line outgrows a count record, keep a nonmatching marker until its newline.
+      tail = partial.length <= recordLength ? partial : ' ';
+      for (const line of lines) {
+        const value = line.startsWith(prefix) ? line.slice(prefix.length) : '';
+        if (value === 'opaque' || /^\d+$/u.test(value) && Number.isSafeInteger(Number(value))) onCount(executedCount(value));
+      }
+    }
+    await new Promise((resolve, reject) => process[stream].write(data, error => error ? reject(error) : resolve()));
+  };
+}
+
+export async function runExactSubmission(submission, { signal, counts }) {
   const { request, id, submittedAt, arrivedAt, selection, phaseRequests } = submission;
   let result;
   for (const phase of request.red ? ['RED', 'GREEN'] : ['GREEN']) {
@@ -19,12 +41,16 @@ export async function runExactSubmission(submission, { signal }) {
       onGrant: ({ worker, slotId, admittedAt }) => {
         console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt}`);
       },
+      onOutput: counts && observePhaseCount(phase, count => { counts[phase] = count; }),
       onCleanupError: error => console.error(`[exact-tree] request=${id} phase=${phase} failed to release staging: ${error.message}`),
       preparePayload: ({ worker, signal: lifetime }) => runActiveStage(submission, {
         phase, worker, connection: selection.workers.find(candidate => candidate.name === worker)?.connection, signal: lifetime,
       }),
     });
     if (result.status !== 0) break;
+    if (counts && counts[phase] === undefined) {
+      return { ...result, status: 1, code: 'exact-tree-phase-result-missing' };
+    }
   }
   return result;
 }
@@ -109,7 +135,18 @@ async function main(mode, frame, signal) {
   let submission;
   try { submission = JSON.parse(readFileSync(frame, 'utf8')); }
   finally { unlinkSync(frame); }
-  await reportExactResult(submission, () => runExactSubmission(submission, { signal }), signal);
+  const counts = submission.request.red ? {} : undefined;
+  let valid = false;
+  try {
+    await reportExactResult(submission, () => runExactSubmission(submission, { signal, counts }), signal);
+    valid = true;
+  } catch (error) {
+    if (!counts) throw error;
+    console.error(`[exact-tree] ${error.message}`);
+    process.exitCode = signal.aborted ? 130 : 1;
+  } finally {
+    if (counts) reportPairVerdict(valid, { RED: 0, GREEN: 0, ...counts });
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === entry) {
