@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
@@ -107,9 +107,12 @@ describe('W59-D Design performance cost contracts', () => {
     it('previewList reads preview-source rows through one Collection query without a per-row get, newest first', async () => {
         let getCalls = 0;
         let queryCalls = 0;
+        const selectedHeaderRequests: string[][] = [];
         const items = Array.from({ length: 12 }, (_, index) => ({
             artifactId: `preview-${index}`,
-            updatedAt: 1000 + index * 10,
+            ownerAccountId: 'acct-1', access: 'owner', publicAudience: 'none',
+            headerVersion: 1, seq: index + 1, createdAt: 1000 + index * 10, updatedAt: 1000 + index * 10,
+            header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
         }));
         const associations = new Map<string, { id: string; workArtifactId: string }>(
             items.map((item, index) => [
@@ -125,9 +128,13 @@ describe('W59-D Design performance cost contracts', () => {
             accountCollections: { [designPreviewSources.id]: designPreviewSources },
         });
         const actions = {
-            async execute(id: string) {
-                if (id === 'artifact.list') return { items } as unknown as JsonValue;
-                throw new Error(`Unexpected action ${id}`);
+            async execute(id: string, value: JsonValue) {
+                if (id !== 'artifact.list') throw new Error(`Unexpected action ${id}`);
+                const { artifactIds } = ArtifactActionInputSchemasV1['artifact.list'].parse(value);
+                if (!artifactIds) return ArtifactActionOutputSchemasV1[id].parse({ items });
+                selectedHeaderRequests.push([...artifactIds]);
+                const selectedIds = new Set(artifactIds);
+                return ArtifactActionOutputSchemasV1[id].parse({ items: items.filter((item) => selectedIds.has(item.artifactId)) });
             },
         } as unknown as ActionsService;
         const storage = {
@@ -159,6 +166,9 @@ describe('W59-D Design performance cost contracts', () => {
             expect(result.previews.map((p) => p.artifactId)).toEqual([
                 'preview-10', 'preview-8', 'preview-6', 'preview-4', 'preview-2', 'preview-0',
             ]);
+            expect(selectedHeaderRequests).toHaveLength(1);
+            expect(selectedHeaderRequests[0]).toHaveLength(6);
+            expect(new Set(selectedHeaderRequests[0])).toEqual(new Set(result.previews.map((preview) => preview.artifactId)));
             // One query reads every association; the per-row get (the old N+1) is never issued.
             expect(queryCalls).toBe(1);
             expect(getCalls).toBe(0);

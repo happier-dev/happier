@@ -7,7 +7,7 @@ import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, type ActionsService, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -65,6 +65,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     let currentFrameRevision = 1;
     let offline = false;
     let artifactListCalls = 0;
+    let artifactHeadersRead = 0;
     let collectionGetCalls = 0;
     let collectionQueryCalls = 0;
     const actions = {
@@ -88,11 +89,21 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { designBreakpoints: [1200, 360] } };
             if (id === 'artifact.list') {
                 artifactListCalls += 1;
-                expect(value).toMatchObject({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 });
-                const items = [...created.entries()].filter(([, item]) => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1)
-                    .map(([artifactId], index) => ({ artifactId, updatedAt: index + 1 }));
-                const page = (value as { cursor?: string }).cursor === 'next' ? items.slice(1) : items.slice(0, 1);
-                return { items: page, ...((value as { cursor?: string }).cursor ? {} : { nextCursor: 'next' }) } as unknown as JsonValue;
+                const request = ArtifactActionInputSchemasV1['artifact.list'].parse(value);
+                const items = [...created.entries()].map(([artifactId, item], index) => ({
+                    artifactId, header: item.header, headerVersion: item.revision.headerVersion,
+                    ownerAccountId: accountScope.accountId, access: 'owner', publicAudience: 'none',
+                    seq: index + 1, createdAt: index + 1, updatedAt: index + 1,
+                }));
+                const selectedIds = request.artifactIds && new Set(request.artifactIds);
+                const visible = selectedIds
+                    ? items.filter(item => selectedIds.has(item.artifactId))
+                    : items.filter(item => item.header.kind === request.kind);
+                const page = request.artifactIds ? visible : request.cursor ? visible.slice(1) : visible.slice(0, 1);
+                artifactHeadersRead += page.length;
+                return ArtifactActionOutputSchemasV1['artifact.list'].parse({
+                    items: page, ...(!request.artifactIds && !request.cursor ? { nextCursor: 'next' } : {}),
+                });
             }
             if (id === 'registries.items.read') {
                 const { version } = value as { version: string };
@@ -162,8 +173,8 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     }) } } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService;
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, storage } });
     return { kit, actions, created, associations, snapshot,
-        counts: () => ({ artifactListCalls, collectionGetCalls, collectionQueryCalls }),
-        resetCounts() { artifactListCalls = 0; collectionGetCalls = 0; collectionQueryCalls = 0; },
+        counts: () => ({ artifactListCalls, artifactHeadersRead, collectionGetCalls, collectionQueryCalls }),
+        resetCounts() { artifactListCalls = 0; artifactHeadersRead = 0; collectionGetCalls = 0; collectionQueryCalls = 0; },
         goOffline() { offline = true; }, allowRepoSave() {
         remoteState = { manifestHash: 'b'.repeat(64), files: {} };
     }, nextVersion() {
@@ -520,32 +531,53 @@ it('lists the frozen previews published from this Work, newest first', async () 
     } finally { await kit.dispose(); }
 });
 
-it('lists previews via bounded collection query without N+1 per-item sources.get calls and skips artifact.list when zero match', async () => {
+it('reads only the selected Work’s Preview headers even when the Account inventory grows', async () => {
     const { kit, created, associations, counts, resetCounts } = await setup();
     const caller = { accountScope, surface: 'ui' } as const;
     try {
-        for (let i = 0; i < 10; i += 1) {
+        const first = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
+            previews: [{ artifactId: first.ref.artifactId }],
+        });
+        expect(counts().artifactHeadersRead).toBe(1);
+
+        for (let i = 0; i < 2048; i += 1) {
             const id = `other-preview-${i}`;
-            created.set(id, { header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: `Other ${i}` }, body: '{}', revision: previewRevision });
+            created.set(id, { header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Unrelated' }, body: '{}', revision: previewRevision });
             associations.set(id, { id, workArtifactId: `other-work-${i}` });
         }
-        const first = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
+        associations.set('missing-preview', { id: 'missing-preview', workArtifactId: ref.artifactId });
+        created.set('wrong-kind', { header: sourceHeader, body: '{}', revision: previewRevision });
+        associations.set('wrong-kind', { id: 'wrong-kind', workArtifactId: ref.artifactId });
         const second = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: { artifactId: string } };
-
         resetCounts();
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
             previews: [{ artifactId: second.ref.artifactId }, { artifactId: first.ref.artifactId }],
         });
+        expect(counts().artifactHeadersRead).toBe(3);
+        expect(counts().artifactListCalls).toBe(1);
         expect(counts().collectionGetCalls).toBe(0);
-        expect(counts().collectionQueryCalls).toBe(1);
 
         resetCounts();
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, {
             ref: { serverId: ref.serverId, artifactId: 'work-with-no-previews' },
         }, caller)).resolves.toEqual({ previews: [] });
         expect(counts().collectionGetCalls).toBe(0);
-        expect(counts().collectionQueryCalls).toBe(1);
         expect(counts().artifactListCalls).toBe(0);
+    } finally { await kit.dispose(); }
+});
+
+it('keeps readable Previews when another selected Artifact header has no kind', async () => {
+    const { kit, created, associations } = await setup();
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        const preview = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
+        created.set('legacy-artifact', { header: { title: 'Legacy Artifact' }, body: '{}', revision: previewRevision });
+        associations.set('legacy-artifact', { id: 'legacy-artifact', workArtifactId: ref.artifactId });
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
+            previews: [{ artifactId: preview.ref.artifactId }],
+        });
     } finally { await kit.dispose(); }
 });
 

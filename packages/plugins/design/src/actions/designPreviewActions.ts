@@ -60,11 +60,6 @@ function associatedWork({ repo, workArtifactId }: Readonly<{ repo?: unknown; wor
     if (workArtifactId) return { serverId, artifactId: workArtifactId };
 }
 
-const previewPage = z.object({
-    items: z.array(z.object({ artifactId: z.string().min(1), updatedAt: z.number() })),
-    nextCursor: z.string().min(1).optional(),
-});
-
 export const designPreviewActions = {
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
     [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
@@ -91,20 +86,13 @@ export const designPreviewActions = {
                 sourceCursor = page.nextCursor;
             } while (sourceCursor);
             if (matching.size === 0) return { previews: [] };
-            const previews: { artifactId: string; updatedAt: number }[] = [];
-            let cursor: string | undefined;
-            do {
-                const page = previewPage.parse(completed(await context.services.actions.execute('artifact.list', {
-                    kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
-                }, { signal })));
-                for (const item of page.items) {
-                    if (matching.has(item.artifactId)) previews.push(item);
-                }
-                cursor = previews.length < matching.size ? page.nextCursor : undefined;
-            } while (cursor);
+            const { items } = completed(await context.services.actions.execute('artifact.list', {
+                artifactIds: [...matching.keys()],
+            }, { signal }));
             const homePreviews: { artifactId: string }[] = [];
             const cloudPreviews: { artifactId: string; cloudDestination: CloudDesignPreviewDestinationV1 }[] = [];
-            for (const { artifactId } of previews.sort((left, right) => right.updatedAt - left.updatedAt)) {
+            for (const { artifactId, header } of [...items].sort((left, right) => right.updatedAt - left.updatedAt)) {
+                if (header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
                 const destination = matching.get(artifactId);
                 if (destination) cloudPreviews.push({ artifactId, cloudDestination: destination });
                 else homePreviews.push({ artifactId });
