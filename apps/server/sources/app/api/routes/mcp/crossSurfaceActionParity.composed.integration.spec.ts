@@ -82,7 +82,7 @@ function createComposedParityApp(dispatch?: ExternalActionDaemonDispatcher): App
 }
 
 describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)", () => {
-    let harness: LightSqliteHarness;
+    let harness: LightSqliteHarness | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -100,11 +100,11 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
     afterEach(async () => {
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
-        harness.resetEnv();
+        harness?.resetEnv();
     });
 
     afterAll(async () => {
-        await harness.close();
+        await harness?.close();
     });
 
     it("uses the issued Read-only bearer for a safe read and refuses file content", async () => {

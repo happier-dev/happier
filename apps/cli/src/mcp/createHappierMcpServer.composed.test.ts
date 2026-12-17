@@ -10,7 +10,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import { accountSettingsParse, deriveSessionCreationTagV1, FeaturesResponseSchema, normalizeActionsSettingsV1, projectSessionAccessCapabilitiesV1, SessionCreationCorrespondenceV1Schema, SessionInputRequestSchema, V2SessionByIdResponseSchema, type AccountSettings } from '@happier-dev/protocol';
+import { accountSettingsParse, deriveSessionCreationTagV1, FeaturesResponseSchema, normalizeActionsSettingsV1, projectSessionAccessCapabilitiesV1, SessionCreationCorrespondenceV1Schema, SessionInputRequestSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, type AccountSettings } from '@happier-dev/protocol';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encrypt, decrypt, encodeBase64 } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -48,6 +48,7 @@ import { restartSessionRunnerOnCurrentRuntime } from '@/daemon/plannedRunnerRest
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
 import type { TrackedSession } from '@/daemon/types';
 import { ActionDiscoveryDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import type { HappyMcpSessionClient } from './startHappyServer';
 import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
@@ -269,6 +270,7 @@ async function withTitleHost(
   app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
   app.get('/v1/artifacts', async request => artifactListResponse(`http://localhost${request.url}`, []));
   app.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => ({ status: 'absent' }));
+  app.get('/v2/sessions', async () => V2SessionListResponseSchema.parse({ sessions: [], nextCursor: null, hasNext: false }));
   app.post('/v2/sessions/query', async () => SessionListQueryResponseV1Schema.parse({ sessions: [],
     nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
   app.get('/v2/sessions/:sessionId', async () => V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({ id: sessionId,
@@ -299,7 +301,9 @@ async function withTitleHost(
   const control = installActionCatalogDaemonControlTransport(executor);
   const execute = createProductionSessionDaemonExecutor(credentials, () => executor);
   const daemonOperations: Parameters<Parameters<typeof createSessionDaemonAuthorityFixture>[0]['execute']>[0][] = [];
+  const { projectRequesterAgentStartPolicyV1 } = await import('@/daemon/sessionEncryption/requesterAgentStartPolicy');
   const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+    agentStartPolicy: projectRequesterAgentStartPolicyV1(getAccountSettings()),
     execute: operation => { daemonOperations.push(operation); return execute(operation, { sessionId, isCurrent: async () => true }); },
   });
   const runtime = createHappierMcpServer(hostClient(sessionId, {
@@ -358,9 +362,14 @@ describe('createHappierMcpServer real host admission', () => {
       });
       const unsubscribe = native.subscribeRuntimeEvents(() => {});
       try {
+        const { serverId } = getTestServerBinding();
+        const attribution = ActionRequestAttributionV1Schema.parse({
+          requestRef: 'context-input', requester: { serverId, accountId: 'account-1' }, persona: { serverId, sessionId }, origin: null,
+        });
         await native.sendTurnPrompt('Read the current UI context.', { localId: 'context-input', turnId: 'context-turn',
           userMessageSeq: 1, userMessageSeqs: [1], agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
-          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+          actionRequestAttributionV1: attribution });
         let witness = native.readActiveTurnAdmissionWitness?.() ?? null;
         expect(witness?.agentStartCaller).toMatchObject({ sessionId, starterDepth: 0, turnDepth: 0 });
         const { createClientActionReverseDispatcher } = await import('@/session/actions/clientActionReverseDispatch');
@@ -375,6 +384,7 @@ describe('createHappierMcpServer real host admission', () => {
           hasConnectedClientRpcHandler: method => method === currentUiContextReadClientRpcMethod(),
           callConnectedClientRpc: async (method, raw, options) => {
             expect(method).toBe(currentUiContextReadClientRpcMethod());
+            expect(options.principalAccountId).toBe(attribution.requester?.accountId);
             const request = UiActionDispatchRequestV1Schema.parse(raw);
             expect(request.context.actionCaller).toMatchObject({ kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 });
             deliveries++;
