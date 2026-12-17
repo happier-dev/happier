@@ -5,6 +5,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { executeHomeAuthentication } from './executeHomeAuthentication';
 
 const boundary = vi.hoisted(() => {
@@ -89,6 +90,42 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
+    it('signs in after the browser certificate chooser is open for more than 15 seconds', async () => {
+        const originalOs = Platform.OS;
+        Platform.OS = 'web';
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const caller = new AbortController();
+        const loginWithCredentials = vi.fn().mockResolvedValue({ kind: 'completed' });
+        const onAuthenticated = vi.fn();
+        boundary.request.mockImplementationOnce((_url, init) => new Promise((resolve, reject) => {
+            const reply = setTimeout(() => resolve(Response.json({ token: 'certificate-token' })), 16_000);
+            init?.signal?.addEventListener('abort', () => {
+                clearTimeout(reply);
+                reject(init.signal?.reason);
+            }, { once: true });
+        }));
+        try {
+            const signingIn = executeHomeAuthentication({
+                request, loginWithCredentials, returnTo: '/', signal: caller.signal, onAuthenticated,
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(boundary.request).toHaveBeenCalledWith(
+                'https://edge.example.test/v1/auth/mtls', expect.objectContaining({ method: 'POST' }), expect.any(Function),
+            );
+            await vi.advanceTimersByTimeAsync(16_000);
+
+            expect(await signingIn).toEqual({ kind: 'handled' });
+            expect(loginWithCredentials).toHaveBeenCalledOnce();
+            expect(onAuthenticated).toHaveBeenCalledWith({
+                homeServerIdentityId: 'home-team', credentials: { token: 'certificate-token' },
+            });
+        } finally {
+            caller.abort();
+            vi.useRealTimers();
+            Platform.OS = originalOs;
+        }
+    });
+
     it('prepares Team mTLS, stores only opaque Team custody, and opens the safe server URL', async () => {
         const onExternalAuthStarted = vi.fn();
         const onAuthenticated = vi.fn();
@@ -169,11 +206,11 @@ describe('executeHomeAuthentication native mTLS', () => {
 
     it('hands Home certificate sign-in to the system browser in the installed Tauri app', async () => {
         const os = Object.getOwnPropertyDescriptor(Platform, 'OS');
-        const openBrowser = vi.fn().mockResolvedValue(undefined);
+        const invoke = vi.fn(createDesktopSecureStorageBoundary().invoke);
         const onExternalAuthStarted = vi.fn();
         const onBrowserHandoff = vi.fn<(handoff: { cancel: () => Promise<void> }) => void>();
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
-        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: openBrowser });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
         const storage = installLocalStorageMock();
         const locks = installWebLockManagerMock();
         try {
@@ -193,8 +230,8 @@ describe('executeHomeAuthentication native mTLS', () => {
                 value: { provider: 'mtls', ...credentialTarget, returnTo: '/setup/wizard', desktopAttemptId: expect.any(String) },
                 serverMismatch: false,
             });
-            const openCall = openBrowser.mock.calls.find(([command]) => command === 'plugin:opener|open_url');
-            const start = new URL(openCall?.[1]?.url);
+            const openCall = invoke.mock.calls.find(([command]) => command === 'plugin:opener|open_url');
+            const start = new URL(String(openCall?.[1]?.url));
             expect(start.origin + start.pathname).toBe('https://edge.example.test/v1/auth/mtls/start');
             const callback = new URL(start.searchParams.get('returnTo') ?? '');
             expect(callback.protocol + callback.pathname).toBe('happier:/mtls');

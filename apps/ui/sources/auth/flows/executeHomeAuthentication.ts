@@ -602,42 +602,35 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
             }
             return;
         }
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15_000);
-        try {
-            const requestAtTarget = createServerFetchAtEndpoint({
-                endpointUrl: callbackTarget.serverUrl,
-                serverId: callbackTarget.serverId,
-                ...transportFields(options.transport),
-                signal: options.signal,
-            });
-            const response = await requestAtTarget('/v1/auth/mtls', {
-                method: 'POST',
-                signal: controller.signal,
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(options.teamAdmission?.invitationToken
-                    ? { admission: { kind: 'team_invitation', token: options.teamAdmission.invitationToken } }
-                    : {}),
-            }, { includeAuth: false });
-            const payload = await response.json().catch(() => null);
-            if (options.signal?.aborted) return;
-            if (response.status === 401 && payload?.error === 'mtls-required') {
-                return { kind: 'certificate_failed', reason: 'certificate_required' };
-            }
-            if (response.status === 403 && payload?.error === 'not-eligible') {
-                return { kind: 'certificate_failed', reason: 'certificate_rejected' };
-            }
-            if (!response.ok) throw createAuthenticationFailure(response.status, payload);
-            if (!payload || typeof payload.token !== 'string') throw new Error('Invalid mTLS response');
-            if (options.signal?.aborted) return;
-            const credentials = { token: String(payload.token) };
-            await presentFirstKeyCredentialLifecycle({
-                run: () => options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
-                onCompleted: () => authenticated(credentials, options.teamAdmission?.teamId),
-            });
-        } finally {
-            clearTimeout(timer);
+        const requestAtTarget = createServerFetchAtEndpoint({
+            endpointUrl: callbackTarget.serverUrl,
+            serverId: callbackTarget.serverId,
+            ...transportFields(options.transport),
+            signal: options.signal,
+        });
+        const response = await requestAtTarget('/v1/auth/mtls', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(options.teamAdmission?.invitationToken
+                ? { admission: { kind: 'team_invitation', token: options.teamAdmission.invitationToken } }
+                : {}),
+        }, { includeAuth: false });
+        const payload = await response.json().catch(() => null);
+        if (options.signal?.aborted) return;
+        if (response.status === 401 && payload?.error === 'mtls-required') {
+            return { kind: 'certificate_failed', reason: 'certificate_required' };
         }
+        if (response.status === 403 && payload?.error === 'not-eligible') {
+            return { kind: 'certificate_failed', reason: 'certificate_rejected' };
+        }
+        if (!response.ok) throw createAuthenticationFailure(response.status, payload);
+        if (!payload || typeof payload.token !== 'string') throw new Error('Invalid mTLS response');
+        if (options.signal?.aborted) return;
+        const credentials = { token: String(payload.token) };
+        await presentFirstKeyCredentialLifecycle({
+            run: () => options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
+            onCompleted: () => authenticated(credentials, options.teamAdmission?.teamId),
+        });
     } catch (error) {
         if (options.signal?.aborted) return;
         const message = authenticationErrorMessage(error, resolvedTarget.canonicalServerUrl, { isPersonalHome });
