@@ -7,6 +7,7 @@ import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, S
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HappierChoiceField, HappierTextField } from '@happier-dev/plugin-ui/presentation';
 import { AIBackendProfileSchema} from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -34,6 +35,7 @@ import { getActionSpec, SessionSendMessageInputSchema, type SessionMessageSendAu
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
 import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
@@ -265,7 +267,7 @@ function teamResource(application?: unknown) {
         sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } } });
 }
 const secretRef = 'happier:shared-secret:v1:personal-secret';
-function reviewAgentIds() { return ['claude', 'codex', ...(['coderabbit', 'deepsec'] as const).filter(id => id in backends)] as const; }
+function reviewAgentIds() { return ['claude', 'codex', ...(['coderabbit', 'deepsec', 'clawpatch', 'roborev'] as const).filter(id => id in backends)] as const; }
 function reviewAgentProjection() { return PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
     agentsById: Object.fromEntries(reviewAgentIds().filter(agentId => agentId !== omittedMachineAgentId).map(agentId => [agentId, { id: agentId,
         title: t(BUNDLED_CANONICAL_AGENTS_CORE[agentId]!.displayNameKey),
@@ -1066,6 +1068,66 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 { ...reviewers[0], options: { ...reviewers[0]!.options, thinkingLevel: 'high' } }, reviewers[1],
             ] } }));
         expect(relayedReviewStarts).toEqual([]);
+    });
+
+    it.each([
+        { engineId: 'coderabbit', load: () => import('../../../../../../../packages/plugins/review-coderabbit/src/manifest'),
+            scope: 'changes', text: { label: 'Instruction files', before: 'old/a.yml', value: 'new/a.yml\nnew/b.yml' },
+            choice: { label: 'Severity gate', value: 'major' }, before: { configFiles: ['old/a.yml'], gate: 'minor' },
+            after: { configFiles: ['new/a.yml', 'new/b.yml'], gate: 'major' } },
+        { engineId: 'clawpatch', load: () => import('../../../../../../../packages/plugins/review-slices/src/manifest'),
+            scope: 'repository', text: { label: 'Selected slice IDs', before: 'old-slice', value: 'auth\nstorage' },
+            choice: undefined, before: { featureIds: ['old-slice'] }, after: { featureIds: ['auth', 'storage'] } },
+        { engineId: 'roborev', load: () => import('../../../../../../../packages/plugins/review-panels/src/manifest'),
+            scope: 'changes', text: { label: 'Panel', before: 'old-panel', value: 'maintainers' },
+            choice: { label: 'Review type', value: 'security' }, before: { panel: 'old-panel', reviewType: 'design' },
+            after: { panel: 'maintainers', reviewType: 'security' } },
+    ] as const)('reopens and starts with authored vendor profile options ($engineId)', async scenario => {
+        const { engineId, text, choice, before, after } = scenario;
+        const { PLUGIN_MANIFEST: manifest } = await scenario.load();
+        const profile = manifest.contributes.executionRunProfiles?.find(item => item.id === 'review');
+        if (!profile) throw new Error('Expected the vendor’s Review profile');
+        const profileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
+        backends[engineId] = { available: true, intents: ['review'] };
+        reviewProfileIds = { [engineId]: profileId };
+        executionRunProfiles = [{ ...profile, id: profileId, compatibleAgents: [engineId],
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' }, available: true }];
+
+        const launch = { intent: 'review' as const,
+            initialActionInput: { scope: scenario.scope, reviewers: [{ kind: 'engine', engineId, options: before }] } };
+        const textField = () => screen.findAllByType(HappierTextField).find(node => node.props.label === text.label);
+        const choiceField = (label: string) => screen.findAllByType(HappierChoiceField).find(node => node.props.label === label);
+        async function openReviewer() {
+            const row = agentRows().find(option => option.testID === `contextual-start-agent:${engineId}`);
+            if (!row) throw new Error('Expected the selected vendor reviewer');
+            await screen.pressByTestIdAsync(`contextual-start-change:${row.id}`);
+        }
+
+        await mount(launch);
+        await openReviewer();
+        expect(textField()?.props.value, `${engineId} should render the declared ${text.label} field`).toBe(text.before);
+        await act(async () => textField()!.props.onChangeText(text.value));
+        if (choice) {
+            const field = choiceField(choice.label);
+            expect(field?.props.options).toContainEqual(expect.objectContaining({ value: choice.value }));
+            await act(async () => field!.props.onChange(choice.value));
+        }
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected the retained Review draft');
+        await waitFor(() => expect(getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toMatchObject({
+            actionInput: { reviewers: [{ engineId, options: after }] },
+        }));
+        await screen.unmount();
+        await mount(launch);
+        await openReviewer();
+        expect(textField()?.props.value, `${engineId} should restore ${text.label} from the draft`).toBe(text.value);
+        if (choice) expect(choiceField(choice.label)?.props.value).toBe(choice.value);
+
+        expect(relayedReviewStarts).toEqual([]);
+        await send('Review with the chosen options');
+        expect(relayedReviewStarts).toMatchObject([{ reviewers: [{ engineId, options: after }] }]);
     });
 
     it('retains sequential option patches from the same opened profile detail', async () => {

@@ -36,6 +36,9 @@ export const CLAWPATCH_PLUGIN = definePlugin({
       model: { type: 'string', title: 'Model' },
       featureIds: { type: 'array', title: 'Selected slice IDs', items: { type: 'string' } },
     } },
+    optionsInputHints: { fields: [
+      { path: 'featureIds', title: 'Selected slice IDs', widget: 'text_list', listSeparator: 'newline' },
+    ] },
     metadata: { reviewScopes: ['repository'] },
   } },
   ui: {

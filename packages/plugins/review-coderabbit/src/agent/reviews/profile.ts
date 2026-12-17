@@ -1,5 +1,7 @@
 export const CODERABBIT_REVIEW_SCOPES: readonly ('worktree' | 'paths')[] = ['worktree'];
 
+const CODE_RABBIT_SEVERITY_GATE = ['critical', 'major', 'minor', 'trivial', 'info'] as const;
+
 export function createCodeRabbitReviewExecutionProfile() {
   return {
     id: 'review',
@@ -14,9 +16,14 @@ export function createCodeRabbitReviewExecutionProfile() {
       additionalProperties: false as const,
       properties: {
         configFiles: { type: 'array' as const, title: 'Instruction files', items: { type: 'string' as const } },
-        gate: { type: 'string' as const, title: 'Severity gate', description: 'Request a fresh review and report findings at or above this severity as a blocked gate.', enum: ['critical', 'major', 'minor', 'trivial', 'info'] },
+        gate: { type: 'string' as const, title: 'Severity gate', description: 'Request a fresh review and report findings at or above this severity as a blocked gate.', enum: [...CODE_RABBIT_SEVERITY_GATE] },
       },
     },
+    optionsInputHints: { fields: [
+      { path: 'configFiles', title: 'Instruction files', widget: 'text_list' as const, listSeparator: 'newline' as const },
+      { path: 'gate', title: 'Severity gate', widget: 'select' as const,
+        options: CODE_RABBIT_SEVERITY_GATE.map(value => ({ value, label: value })) },
+    ] },
     metadata: { reviewScopes: CODERABBIT_REVIEW_SCOPES, reviewInstructionsInput: 'unsupported' },
   };
 }

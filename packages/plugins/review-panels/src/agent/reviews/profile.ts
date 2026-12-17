@@ -1,3 +1,5 @@
+const ROBOREV_REVIEW_TYPES = ['exhaustive', 'security', 'design', 'lookahead', 'test-value'] as const;
+
 export function createRoborevReviewExecutionProfile() {
   return {
     id: 'review', intent: 'review' as const, title: 'roborev',
@@ -8,11 +10,16 @@ export function createRoborevReviewExecutionProfile() {
       type: 'object' as const, additionalProperties: false as const,
       properties: {
         panel: { type: 'string' as const, title: 'Panel', description: 'Panel name from repository configuration. Use none for one reviewer.' },
-        reviewType: { type: 'string' as const, title: 'Review type', enum: ['exhaustive', 'security', 'design', 'lookahead', 'test-value'] },
+        reviewType: { type: 'string' as const, title: 'Review type', enum: [...ROBOREV_REVIEW_TYPES] },
         agent: { type: 'string' as const, title: 'Native agent', description: 'Executable Agent configured on this Machine, such as codex or claude-code.' },
         reasoning: { type: 'string' as const, title: 'Reasoning effort', enum: ['fast', 'standard', 'thorough', 'maximum', 'low', 'medium', 'high', 'xhigh', 'max'] },
       },
     },
+    optionsInputHints: { fields: [
+      { path: 'panel', title: 'Panel', widget: 'text' as const },
+      { path: 'reviewType', title: 'Review type', widget: 'select' as const,
+        options: ROBOREV_REVIEW_TYPES.map(value => ({ value, label: value })) },
+    ] },
     metadata: { reviewScopes: ['worktree'], savedReviewImport: true },
   };
 }
