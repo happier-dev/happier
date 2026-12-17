@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { hostname, tmpdir } from 'node:os';
+import os, { hostname, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import test from 'node:test';
@@ -27,6 +27,10 @@ import { runCaptureResult } from '../proc/proc.mjs';
 const envFor = root => ({ HAPPIER_STACK_STORAGE_DIR: root });
 const runtimeFor = (root, sourceDir = DEV_TARGET_SYNC_EXECUTOR_REPO) => resolveDevTargetMutagenRuntime({ stackBaseDir: root, sourceDir, env: envFor(root) });
 const projectFor = root => runtimeFor(root).projectFile;
+
+// A distinct Linux replica emits the platform marker for Darwin's identity
+// probe and no path witness for a different Linux boot.
+const remoteReplica = () => ({ code: 0, out: process.platform === 'darwin' ? 'HSTACK_OTHER_PLATFORM\n' : '' });
 
 const target = {
   name: 'mac',
@@ -75,7 +79,10 @@ test('pin admission renders the requested endpoint when configuration changes be
     stackBaseDir, sourceDir, targets: [selected], preserveExistingTargets: true,
     ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER, env,
   }, { runProcess: async ({ command, args }) => {
-    if (command === 'ssh') checkedHosts.push(args.at(-2));
+    if (command === 'ssh') {
+      checkedHosts.push(args.at(-2));
+      return remoteReplica();
+    }
     return { code: 0, out: args[0] === 'sync' && args[1] === 'list' ? '[]' : '' };
   } });
   assert.ok(checkedHosts.includes(selected.ssh));
@@ -98,7 +105,7 @@ test('concurrent pin extensions merge under the existing project lock and retain
   await writeFile(runtime.projectFile, renderMutagenProject({ sourceDir, targets: [targets[0]], config, ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER }));
   const resumed = [];
   const runProcess = async ({ command, args }) => {
-    if (command === 'ssh') return { code: 0, out: '' };
+    if (command === 'ssh') return remoteReplica();
     if (args[0] === 'sync' && args[1] === 'resume') resumed.push(args[2]);
     if (args[0] === 'sync' && args[1] === 'list' && args[2] === '--template') {
       const project = await readFile(runtime.projectFile, 'utf8');
@@ -123,6 +130,8 @@ for (const platform of ['darwin', 'win32']) {
     const { root } = await createTempFixture(t, { prefix: 'hstack-replica-host-' });
     const sourceDir = join(root, 'source');
     await mkdir(sourceDir);
+    // The remote shell prints the physical path (cd -P), including on macOS.
+    const physicalSource = await realpath(sourceDir);
     const uuid = '01234567-89ab-cdef-0123-456789abcdef';
     const nativeOutput = value => platform === 'darwin'
       ? `"IOPlatformUUID" = "${value}"` : `MachineGuid    REG_SZ    ${value}`;
@@ -147,7 +156,7 @@ for (const platform of ['darwin', 'win32']) {
                 ? uuid : '11111111-2222-3333-4444-555555555555');
               return { code: 0, out: output + (platform === 'win32' ? `\n${hostname()}\n` : '') };
             }
-            return { code: 0, out: `HSTACK_CONTROLLER_SOURCE\n${sourceDir}\n` };
+            return { code: 0, out: `HSTACK_CONTROLLER_SOURCE\n${physicalSource}\n` };
           }
           mutation = true;
           return { code: 0, out: args[1] === 'list' ? '[]' : '' };
@@ -195,7 +204,8 @@ test('sync owner rejects self-target replicas overlapping its source before any 
     await ensureDevTargetSyncProject({ stackBaseDir: join(root, 'stack'), sourceDir,
       targets: [{ ...target, repoDir }], ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER, env: envFor(root),
     }, { runProcess: async ({ command, args }) => {
-      if (command === 'ssh' && self) {
+      if (command === 'ssh') {
+        if (!self) return remoteReplica();
         const result = await runCaptureResult('/bin/sh', ['-c', args.at(-1)]);
         return { ...result, code: result.exitCode };
       }
@@ -241,7 +251,8 @@ test('candidate producer creates and pauses only its own project in the shared r
     paused: false, status: 'watching', successfulCycles: 1 });
   const sessions = [session(target, 'ordinary-project')];
   const calls = [];
-  const runProcess = async ({ args, env: controlEnv }) => {
+  const runProcess = async ({ command, args, env: controlEnv }) => {
+    if (command === 'ssh') return remoteReplica();
     assert.equal(controlEnv.MUTAGEN_DATA_DIRECTORY, ordinary.dataDir);
     calls.push(args);
     if (args[0] === 'sync' && args[1] === 'list') return { code: 0, out: JSON.stringify(sessions) };
@@ -288,6 +299,7 @@ test('replica admission refuses a destination already written by another alpha',
     alpha: { protocol: 'local', path: join(root, 'primary') },
     beta: { protocol: 'ssh', host: target.ssh, path: target.repoDir } }];
   const runProcess = async ({ command, args }) => {
+    if (command === 'ssh') return remoteReplica();
     if (command === 'mutagen' && args[0] === 'sync' && args[1] === 'list') return { code: 0, out: JSON.stringify(sessions) };
     if (command === 'mutagen' && (args[0] === 'project' || args[1] === 'terminate')) mutations.push(args);
     return { code: 0, out: '' };
@@ -328,7 +340,8 @@ test('project reconciliation removes orphan writers by identifier before resumin
     { ...session('sync_other_repository', 'proj_other', join(root, 'other')),
       beta: { protocol: 'ssh', host: target.ssh, path: `${target.repoDir}-other` } }];
   const input = { stackBaseDir: root, sourceDir, targets: [target], ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER, env: envFor(root) };
-  const runProcess = async ({ args }) => {
+  const runProcess = async ({ command, args }) => {
+    if (command === 'ssh') return remoteReplica();
     if (args[0] === 'sync' && args[1] === 'list') return { code: 0, out: JSON.stringify(sessions) };
     if (args[0] === 'sync' && args[1] === 'terminate') {
       const i = sessions.findIndex(s => s.identifier === args[2]);
@@ -377,6 +390,10 @@ test('control transport retries a refused multiplex session once without replayi
 
 test('shared SSH configuration reuses one target transport for controller commands', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-shared-ssh-' });
+  // A developer's own Host * policy legitimately overrides generated defaults.
+  t.mock.method(os, 'homedir', () => root);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const config = join(root, 'worker.config');
   const guestConfig = join(root, 'guest.config');
   const guestControlPath = join(root, 'guest-master');
@@ -413,7 +430,7 @@ test('sync project waits for its live lifecycle owner beyond the former acquisit
   const calls = [];
   const waiting = ensureDevTargetSyncProject({ stackBaseDir: root, sourceDir: DEV_TARGET_SYNC_EXECUTOR_REPO,
     targets: [target], ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER, env: envFor(root) }, {
-    runProcess: async input => { calls.push(input); return { code: 0, out: '' }; },
+    runProcess: async input => { calls.push(input); return input.command === 'ssh' ? remoteReplica() : { code: 0, out: '' }; },
   }).then(value => ({ value }), error => ({ error }));
   try {
     await new Promise(resolve => setImmediate(resolve));
@@ -442,7 +459,7 @@ test('Git-backed project generation syncs all source using only the existing art
   await ensureDevTargetSyncProject({ stackBaseDir, sourceDir, targets: [target],
     ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER, env: envFor(stackBaseDir) }, {
     // Mutagen is the process boundary; source membership and rendering remain real.
-    runProcess: async () => ({ code: 0, out: '' }),
+    runProcess: async ({ command }) => command === 'ssh' ? remoteReplica() : { code: 0, out: '' },
   });
   const rendered = await readFile(runtimeFor(stackBaseDir, sourceDir).projectFile, 'utf8');
   const ignores = rendered.split('\n').filter(line => line.startsWith('        - ')).map(line => JSON.parse(line.slice(10)));
@@ -648,6 +665,7 @@ test('independent sync start owns and resumes the canonical Mutagen project', as
     env: envFor(root),
   }, {
     runProcess: async ({ command, args }) => {
+      if (command === 'ssh') return remoteReplica();
       calls.push({ command, args });
       return { code: 0 };
     },
@@ -678,6 +696,7 @@ test('source policy replacement does not require a paused replica to become reac
     sourceDir: DEV_TARGET_SYNC_EXECUTOR_REPO, targets: [target],
     ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER, allowIndependentBorrow: false, env: envFor(root),
   }, { runProcess: async ({ command, args }) => {
+    if (command === 'ssh') return remoteReplica();
     // Mutagen/SSH are process boundaries. The paused replica cannot complete
     // network synchronization, but its project can still be retired locally.
     if (command === 'mutagen' && args[0] === 'sync') {
@@ -715,6 +734,7 @@ test('equivalent project keeps reconnecting sessions when project resume reports
     env: envFor(root),
   }, {
     runProcess: async ({ command, args }) => {
+      if (command === 'ssh') return remoteReplica();
       calls.push({ command, args });
       if (args[0] === 'project' && args[1] === 'resume') return { code: 1 };
       if (args[0] === 'sync' && args[1] === 'list') {
@@ -754,6 +774,7 @@ test('a project resume failure never restarts the shared daemon hosting other re
     env: envFor(root),
   }, {
     runProcess: async ({ command, args }) => {
+      if (command === 'ssh') return remoteReplica();
       calls.push({ command, args });
       if (args[0] === 'project' && args[1] === 'resume') {
         resumeAttempts += 1;
@@ -911,6 +932,7 @@ test('sync-service release waits for stale independent reconciliation before cha
       env: envFor(root),
     }, {
       runProcess: async ({ command, args }) => {
+        if (command === 'ssh') return remoteReplica();
         reconciliationCalls.push({ command, args });
         if (args[0] === 'project' && args[1] === 'terminate') {
           terminationStartedResolve();
@@ -924,7 +946,10 @@ test('sync-service release waits for stale independent reconciliation before cha
         };
       },
     });
-    await terminationStarted;
+    await Promise.race([
+      terminationStarted,
+      reconciliation.then(() => assert.fail('Reconciliation completed without terminating the stale project')),
+    ]);
 
     release = releaseIndependentDevTargetSyncProject({ stackBaseDir: root,
       env: { ...envFor(root), HAPPIER_STACK_SYNC_SOURCE_DIR: DEV_TARGET_SYNC_EXECUTOR_REPO } }, {
@@ -946,6 +971,7 @@ test('sync-service release waits for stale independent reconciliation before cha
     assert.equal(await Promise.race([
       releaseWait.then(() => 'waited'),
       pauseStarted.then(() => 'paused'),
+      release.then(() => 'released'),
     ]), 'waited');
     assert.deepEqual(releaseCalls, []);
     assert.equal(await readFile(projectFile, 'utf8'), staleProject);
