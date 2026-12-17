@@ -115,6 +115,7 @@ export function createReleaseNodeExecutor({
     return cliBuildTail;
   };
   let desktopTail = Promise.resolve();
+  let androidBuildTail = Promise.resolve();
   const execute = async (node, { admitted, env: nodeEnv = env, out = () => undefined, candidate = sharedCandidate }) => {
     if (node.target) return buildCliTargets([node], { admitted, env: nodeEnv, candidate });
     const { sourceSha, repository, environment } = admitted;
@@ -140,8 +141,15 @@ export function createReleaseNodeExecutor({
     const { id } = node;
     let result = { ...(version && { version }), sourceSha };
     if (id.startsWith('mobile:')) {
-      result = await executeMobileNode(node, { admitted, out, dir, artifactDir, controlRoot,
+      const executeMobile = () => executeMobileNode(node, { admitted, out, dir, artifactDir, controlRoot,
         candidate, trusted, buildEnv, readAppKeys, run });
+      if (node.placement === 'mobile-android') {
+        // Gradle may install a missing NDK into the same SDK during both APK and AAB builds.
+        androidBuildTail = androidBuildTail.then(executeMobile, executeMobile);
+        result = await androidBuildTail;
+      } else {
+        result = await executeMobile();
+      }
     } else if (id.startsWith('desktop:')) {
       const build = () => executeDesktopNode(node, { admitted, out, dir, artifactDir, controlRoot,
         candidate,

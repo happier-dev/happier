@@ -316,6 +316,38 @@ test('local production APK builds with Expo credentials and publishes with the a
   assert.equal(apk, 'the built APK');
 });
 
+test('production Android APK and AAB builds acquire the shared SDK one at a time', async (t) => {
+  const root = await directory(t);
+  const sharedSdk = join(root, 'sdk-installing');
+  const nativeBuild = join(root, 'scripts/pipeline/expo/native-build.mjs');
+  await mkdir(join(nativeBuild, '..'), { recursive: true });
+  await writeFile(nativeBuild, `
+    import { mkdirSync, rmdirSync, writeFileSync } from 'node:fs';
+    import { setTimeout } from 'node:timers/promises';
+    const args = process.argv.slice(2);
+    const sdk = ${JSON.stringify(sharedSdk)};
+    // Model sdkmanager's shared staging path while installing a missing package.
+    mkdirSync(sdk);
+    await setTimeout(300);
+    rmdirSync(sdk);
+    writeFileSync(args[args.indexOf('--out') + 1], '{}');
+    writeFileSync(args[args.indexOf('--artifact-out') + 1], args[args.indexOf('--profile') + 1]);
+  `);
+  const admitted = { ...request, environment: 'production' };
+  const artifactDir = (id) => join(root, id.replace(':', '-'));
+  const { execute } = createReleaseNodeExecutor({
+    controlRoot: root, candidateRoot: async () => root, trustedRoot: async () => root,
+    env: {}, secrets: async () => ({ env: productionAppKeys, secretValues: [] }), artifactDir,
+  });
+  const ids = ['mobile:build-apk', 'mobile:build-android'];
+  const outputs = await Promise.allSettled(ids.map((id) =>
+    execute(RELEASE_NODES.find((node) => node.id === id), { admitted })));
+  assert.deepEqual(outputs.map((result) => result.status), ['fulfilled', 'fulfilled']);
+  const profiles = await Promise.all(outputs.map(({ value }, index) =>
+    readFile(join(artifactDir(ids[index]), value.artifact), 'utf8')));
+  assert.deepEqual(profiles, ['production-apk', 'production']);
+});
+
 test('production refuses an invalid Google Play credential before spending a native build', async (t) => {
   const operationDir = await directory(t);
   const admitted = { ...request, environment: 'production', uiExpoAction: 'native_submit', releaseNotesId: 'v1-2-3' };
