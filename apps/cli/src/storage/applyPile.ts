@@ -87,7 +87,7 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
                 movedEntries.push({ entryId: entry.entryId, itemId: checked.ref.itemId, payloadPath: prepared.payloadPath,
                     bytes: entry.size.allocatedBytes, item: facts.item });
                 result.inTrashBytes += entry.size.allocatedBytes;
-                result.outcomes.push({ itemId: checked.ref.itemId, status: 'moved' });
+                result.outcomes.push({ itemId: checked.ref.itemId, status: 'moved', ...(entry.reason ? { reason: entry.reason } : {}) });
             } else {
                 await adapter.discard({ beforeEffect, removalContext: input.removalContext });
                 try { await readStoragePathIdentity(facts.ref.path); throw new Error('Storage owner left the removed path behind'); }
@@ -150,7 +150,7 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             for (const outcome of empty.outcomes) {
                 const moved = movedByEntryId.get(outcome.entryId)!;
                 if (outcome.status === 'deleted') { emptiedEntries.add(moved.entryId); result.inTrashBytes -= moved.bytes; }
-                else {
+                if (outcome.status !== 'deleted' || outcome.reason) {
                     if (movedOutcomeByItemId === null) {
                         movedOutcomeByItemId = new Map();
                         for (const candidate of result.outcomes) {

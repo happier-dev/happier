@@ -8,6 +8,7 @@ import type { SessionGuardMemoryObservationV1 } from '@happier-dev/protocol/mach
 import type { HappierProcessRoot } from '../../processes/ownership/types';
 import type { SessionEligibility } from '../../guard/sessionEligibility';
 import type { ActivityLog } from '../../guard/activityLog';
+import type { GuardPolicyWorkPlan } from '../../guard/guardRuntime';
 import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
@@ -23,11 +24,17 @@ export type SessionMemoryCeilingTarget = Readonly<{
   attribution: MachineGuardActivityEntryV1['attribution'];
   metadata: Readonly<Record<string, unknown>>;
 }>;
+export type SessionMemoryCeilingReadTarget = SessionMemoryCeilingTarget | Readonly<{
+  tracked: TrackedSession;
+  root: HappierProcessRoot;
+  failure: Readonly<{ code: 'guard_ceiling_session_metadata_unavailable'; cause?: unknown }>;
+}>;
+type SessionMemoryCeilingIdentity = Pick<SessionMemoryCeilingTarget, 'tracked' | 'root'>;
 export type SessionMemoryCeilingInput = Readonly<{
   activeServerDir: string;
   capability: MachineGuardStateV1['capabilities']['ceiling'];
   readPolicy(): MachineGuardPolicyV1;
-  readSessions(signal?: AbortSignal): Promise<readonly SessionMemoryCeilingTarget[]>;
+  readSessions(signal?: AbortSignal): Promise<readonly SessionMemoryCeilingReadTarget[]>;
   /** Cheap activation hint from the incumbent tracked runner/metadata owner, not metadata authority. */
   hasSessionOverrides?: () => boolean;
   readEligibility(tracked: TrackedSession, signal: AbortSignal): Promise<SessionEligibility>;
@@ -102,7 +109,7 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
   let stopped = false;
   let tick = false;
   const changed = () => { if (!stopped) for (const listener of [...listeners]) listener(); };
-  const key = (target: SessionMemoryCeilingTarget) => `${target.tracked.happySessionId}:${target.root.pid}:${target.root.start.startTimeMs}:${target.root.start.native ?? ''}:${target.root.containment?.kind === 'linux_unit' ? target.root.containment.prefix : ''}`;
+  const key = (target: SessionMemoryCeilingIdentity) => `${target.tracked.happySessionId}:${target.root.pid}:${target.root.start.startTimeMs}:${target.root.start.native ?? ''}:${target.root.containment?.kind === 'linux_unit' ? target.root.containment.prefix : ''}`;
   const enabled = (policy: MachineGuardPolicyV1) => !stopped && input.capability.status === 'available'
     && (policy.sessionMemoryCeiling.bytes !== null || input.hasSessionOverrides?.() === true || runners.size > 0);
   const joinExitCapture = async (tracked: TrackedSession, path: string, initial: string): Promise<string> => {
@@ -133,7 +140,7 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
       void read();
     });
   };
-  const scopeFor = (target: SessionMemoryCeilingTarget): Scope | null => {
+  const scopeFor = (target: SessionMemoryCeilingIdentity): Scope | null => {
     const root = target.root;
     const prefix = root.containment?.kind === 'linux_unit' ? root.containment.prefix : undefined;
     const id = target.tracked.happySessionId;
@@ -149,7 +156,7 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
     if (posix.basename(posix.dirname(prefix)) !== HAPPIER_JOBS_SLICE_NAME) return null;
     return { path: posix.join(native.cgroupRoot ?? '/sys/fs/cgroup', prefix), unit: posix.basename(prefix) };
   };
-  const same = (a: SessionMemoryCeilingTarget, b: SessionMemoryCeilingTarget) => a.tracked === b.tracked
+  const same = (a: SessionMemoryCeilingIdentity, b: SessionMemoryCeilingIdentity) => a.tracked === b.tracked
     && a.root.pid === b.root.pid && equalProcessStart(a.root.start, b.root.start)
     && scopeFor(a)?.path === scopeFor(b)?.path;
   const applyNative = async (scope: Scope, bytes: number | null, signal?: AbortSignal) => {
@@ -159,7 +166,9 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
   const current = async (target: SessionMemoryCeilingTarget, signal: AbortSignal) => {
     signal.throwIfAborted();
     const found = (await input.readSessions(signal)).find(item => same(item, target));
-    signal.throwIfAborted(); return !stopped && found && scopeFor(found) ? found : undefined;
+    signal.throwIfAborted();
+    if (found && 'failure' in found) throw found.failure;
+    return !stopped && found && scopeFor(found) ? found : undefined;
   };
   const attachRunner = async (target: SessionMemoryCeilingTarget, scope: Scope, bytes: number, signal?: AbortSignal) => {
     const counters = readCounters(await native.readFile(posix.join(scope.path, 'memory.events'), 'utf8'));
@@ -234,7 +243,12 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
             || resolveSessionMemoryCeilingBytes(admitted.metadata, input.readPolicy()) !== pending.bytes)) reason = 'ceiling_changed';
           if (!reason) didStop = await input.stopSession(sessionId, target.tracked);
         }
-        catch (error) { if (signal.aborted && error === signal.reason) throw error; didStop = false; }
+        catch (error) {
+          if (signal.aborted && error === signal.reason) throw error;
+          if (error && typeof error === 'object' && 'code' in error
+            && error.code === 'guard_ceiling_session_metadata_unavailable') throw error;
+          didStop = false;
+        }
         if (didStop) pending.clearTracked = undefined;
         else if (!reason) await target.tracked.guardStopReceipt?.settle('failed');
         pending.entry = reason ? record(runner, 'ceiling_reached', 'ceiling', 'done', reason)
@@ -257,10 +271,9 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
         && root.pid === item.target.root.pid && equalProcessStart(root.start, item.target.root.start)
         && root.containment?.kind === 'linux_unit' && item.target.root.containment?.kind === 'linux_unit'
         && root.containment.prefix === item.target.root.containment.prefix);
-      if (!runner || runner.error || runner.ceilingBytes === null || runner.appliedBytes !== runner.ceilingBytes
-        || resolveSessionMemoryCeilingBytes(runner.target.metadata, input.readPolicy()) !== runner.ceilingBytes) return undefined;
+      if (!runner || runner.error || runner.appliedBytes == null) return undefined;
       const cutoff = now() - THROTTLE_WINDOW_MS;
-      return { limitBytes: runner.ceilingBytes, ...runner.usage,
+      return { limitBytes: runner.appliedBytes, ...runner.usage,
         ...(runner.observedSince <= cutoff ? { throttleCount5m: runner.throttles.filter(edge => edge.at > cutoff)
           .reduce((sum, edge) => sum + edge.count, 0) } : {}) };
     },
@@ -302,7 +315,7 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     refreshOnTick() { if (!stopped) { tick = true; for (const runner of runners.values()) runner.dirty = true; changed(); } },
-    async readPlan(request: Readonly<{ policy: MachineGuardPolicyV1; now: number; signal: AbortSignal; readSignal?: AbortSignal }>): Promise<Readonly<{ nextAt?: number; run?: () => Promise<void> }>> {
+    async readPlan(request: Readonly<{ policy: MachineGuardPolicyV1; now: number; signal: AbortSignal; readSignal?: AbortSignal }>): Promise<GuardPolicyWorkPlan> {
       if (!enabled(request.policy)) return {};
       const { signal, policy } = request;
       const readSignal = request.readSignal ?? signal;
@@ -311,14 +324,19 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
         const edge = runner.pending[0];
         return { run: async () => { await runEdge(runner, edge, signal); runner.pending.shift(); changed(); } };
       }
-      const targets = await input.readSessions(readSignal);
-      readSignal.throwIfAborted(); if (stopped) return {};
-      const live = new Set(targets.filter(target => scopeFor(target) !== null).map(key));
+      const observations = await input.readSessions(readSignal);
+      const targets = observations.filter((target): target is SessionMemoryCeilingTarget => !('failure' in target));
+      const errors = observations.flatMap(target => 'failure' in target ? [target.failure] : []);
+      const withErrors = (plan: GuardPolicyWorkPlan): GuardPolicyWorkPlan => errors.length ? { ...plan, errors } : plan;
+      readSignal.throwIfAborted(); if (stopped) return withErrors({});
+      const live = new Set(observations.filter(target => scopeFor(target) !== null).map(key));
+      const ready = new Set(targets.filter(target => scopeFor(target) !== null).map(key));
+      // An unavailable metadata read keeps only its exact native scope alive.
       // Watchers only invalidate. Counter reads and every effect belong to the one Guard loop.
       // Reconcile the native birth first: a collected scope no longer has memory.events to read.
-      for (const runner of runners.values()) if (live.has(key(runner.target)) && runner.dirty) {
+      for (const runner of runners.values()) if (ready.has(key(runner.target)) && runner.dirty) {
         const counters = readCounters(await native.readFile(posix.join(runner.scope.path, 'memory.events'), 'utf8'));
-        readSignal.throwIfAborted(); if (stopped) return {};
+        readSignal.throwIfAborted(); if (stopped) return withErrors({});
         runner.dirty = false;
         const at = now();
         runner.throttles = runner.throttles.filter(edge => edge.at > at - THROTTLE_WINDOW_MS);
@@ -339,27 +357,27 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
         if (bytes === null && runner) {
           const selected = runner;
           const selectedBytes = selected.ceilingBytes;
-          return { run: async () => {
+          return withErrors({ run: async () => {
             const fresh = await current(target, signal);
             if (!fresh || runners.get(identity) !== selected || selected.ceilingBytes !== selectedBytes
               || resolveSessionMemoryCeilingBytes(fresh.metadata, input.readPolicy()) !== null) return;
             await applyNative(scope, null, signal); selected.watcher.close(); runners.delete(identity); changed();
-          } };
+          } });
         }
         if (!runner) {
           runner = await attachRunner(target, scope, bytes!, readSignal);
         }
-        readSignal.throwIfAborted(); if (stopped) return {};
+        readSignal.throwIfAborted(); if (stopped) return withErrors({});
         runner.target = target; runner.ceilingBytes = bytes;
         if (runner.error) throw runner.error;
         if (runner.appliedBytes !== bytes) {
           const selected = runner;
-          return { run: async () => {
+          return withErrors({ run: async () => {
             const fresh = await current(target, signal);
             if (!fresh || runners.get(identity) !== selected || selected.ceilingBytes !== bytes
               || resolveSessionMemoryCeilingBytes(fresh.metadata, input.readPolicy()) !== bytes) return;
             await applyNative(scope, bytes, signal); selected.appliedBytes = bytes; changed();
-          } };
+          } });
         }
       }
       for (const [identity, runner] of runners) if (!live.has(identity)) {
@@ -367,11 +385,11 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
         if (!runner.pending.length) runners.delete(identity);
       }
       if (tick) {
-        for (const runner of runners.values()) if (live.has(key(runner.target)) && runner.ceilingBytes !== null) {
+        for (const runner of runners.values()) if (ready.has(key(runner.target)) && runner.ceilingBytes !== null) {
           // Failed current observations withdraw usage; the applied native limit remains known.
           runner.usage = undefined;
           const raw = await native.readFile(posix.join(runner.scope.path, 'memory.current'), 'utf8');
-          readSignal.throwIfAborted(); if (stopped) return {};
+          readSignal.throwIfAborted(); if (stopped) return withErrors({});
           const used = /^[0-9]+$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
           if (!Number.isSafeInteger(used) || used < 0) throw new Error('Session memory usage unavailable');
           runner.usage = { usedBytes: used, observedAtMs: now() };
@@ -382,17 +400,18 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
         }
         tick = false;
       }
-      for (const runner of runners.values()) if (runner.pending.length) {
+      for (const runner of runners.values()) if (runner.pending.length && (!live.has(key(runner.target)) || ready.has(key(runner.target)))) {
         const edge = runner.pending[0]!;
-        return { run: async () => { await runEdge(runner, edge, signal); runner.pending.shift(); changed(); } };
+        return withErrors({ run: async () => { await runEdge(runner, edge, signal); runner.pending.shift(); changed(); } });
       }
-      return {};
+      return withErrors({});
     },
     async apply(request: Readonly<{ sessionId: string; bytes: number | null }>, signal?: AbortSignal) {
       if (input.capability.status === 'unavailable') return { status: 'unavailable' as const,
         appliesAt: 'next_start' as const, reason: input.capability.reason };
       const target = (await input.readSessions(signal)).find(item => item.tracked.happySessionId === request.sessionId);
       signal?.throwIfAborted();
+      if (target && 'failure' in target) throw target.failure;
       if (!target) return { status: 'applied' as const, appliesAt: 'next_start' as const };
       const scope = scopeFor(target);
       if (!scope) throw new Error('Current Session memory scope unavailable');

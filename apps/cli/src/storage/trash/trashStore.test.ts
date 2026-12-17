@@ -1,5 +1,6 @@
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
+import * as childProcesses from 'node:child_process';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,11 @@ import { sessionFolders } from '../categories/sessionFolders';
 import { agentSessions } from '../categories/agentSessions';
 import { readStoragePathIdentity } from './removeStoragePath';
 import { MachineGuardActivityStoredReadV1Schema } from '@happier-dev/protocol/machines/guard/activityV1';
+
+vi.mock('node:child_process', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:child_process')>();
+    return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 let disposeNative: (() => Promise<void>) | undefined;
 let scratch: string;
@@ -293,7 +299,7 @@ describe('Trash with the real filesystem and native measurement', () => {
             const result = operation === 'restore'
                 ? await f.store.restore({}, { actorAccountId: 'alice' })
                 : await f.store.empty({}, { actorAccountId: 'alice', custodianAccountId: 'owner' });
-            expect(result.outcomes).toMatchObject([{ status: 'failed', reason: { code: 'operation_failed' } }]);
+            expect(result.outcomes).toMatchObject([{ status: operation === 'restore' ? 'restored' : 'deleted', reason: { code: 'operation_failed' } }]);
             expect(publications).toBe(1);
             await expect(lstat(prepared.payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(await f.store.list()).toEqual([]);
@@ -376,13 +382,87 @@ describe('Trash with the real filesystem and native measurement', () => {
         const log = join(f.home, 'machine-guard'); const retained = `${log}-retained`;
         const wrong = join(f.base, 'wrong-log'); await mkdir(wrong);
         await rename(log, retained); await symlink(wrong, log, process.platform === 'win32' ? 'junction' : 'dir');
-        await expect(prepared.commit()).rejects.toThrow();
+        await expect(prepared.commit()).resolves.toMatchObject({ entryId: prepared.entry.entryId, reason: { code: 'operation_failed' } });
         expect(publications).toBe(1);
         expect(await readFile(join(prepared.payloadPath, 'bytes'))).toEqual(Buffer.alloc(8192, 9));
         await unlink(log); await rename(retained, log);
         await f.store.reconcile(); await f.store.reconcile();
         expect(publications).toBe(2); off();
         expect((await f.activityLog.list({ range: 'today' })).entries.filter(row => row.kind === 'trash_moved')).toHaveLength(1);
+    });
+    it.each(['measurement', 'manifest'] as const)('returns the moved entry and preserves Undo after a post-move %s failure', async boundary => {
+        const f = await fixture(`move-${boundary}-failure`);
+        const prepared = await f.prepare();
+        const cause = Object.assign(new Error('Boundary unavailable'), { code: 'EACCES' });
+        let release: (() => void) | undefined;
+        try {
+            await expect(prepared.commit(async ({ sourcePath, payloadPath, beforeEffect }) => {
+                await beforeEffect?.(); await rename(sourcePath, payloadPath);
+                // Fail only after the real filesystem move has completed.
+                if (boundary === 'measurement') {
+                    const spawnMock = vi.mocked(childProcesses.spawn);
+                    const prev = spawnMock.getMockImplementation();
+                    spawnMock.mockImplementation(() => { throw cause; });
+                    release = () => { if (prev) spawnMock.mockImplementation(prev); else spawnMock.mockReset(); };
+                } else {
+                    const actual = filesystem.open;
+                    const observed = vi.spyOn(filesystem, 'open').mockImplementation((...args) => {
+                        if (String(args[0]).includes('entry.json')) throw cause;
+                        return actual(...args);
+                    });
+                    release = () => observed.mockRestore();
+                }
+            })).resolves.toMatchObject({ entryId: prepared.entry.entryId,
+                reason: { code: 'operation_failed', detail: { cause: 'EACCES' } } });
+        } finally { release?.(); }
+        await expect(lstat(f.source)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await readFile(join(prepared.payloadPath, 'bytes'))).toEqual(Buffer.alloc(8192, 9));
+        const reopened = createTrashStore(f.deps);
+        await reopened.reconcile();
+        expect((await reopened.list()).map(entry => entry.entryId)).toEqual([prepared.entry.entryId]);
+        expect(await reopened.restore({ entryIds: [prepared.entry.entryId] }, { actorAccountId: 'alice' }))
+            .toMatchObject({ outcomes: [{ status: 'restored', path: f.source }] });
+        expect(await readFile(join(f.source, 'bytes'))).toEqual(Buffer.alloc(8192, 9));
+    });
+    it.each(['restore', 'empty'] as const)('preserves the completed %s result and receipt recovery after Activity becomes unavailable', async operation => {
+        const f = await fixture(`${operation}-activity-failure`);
+        const prepared = await f.prepare(); await prepared.commit();
+        const bytes = (await measureNativeDisk({ paths: [prepared.payloadPath] })).totalExclusiveBytes;
+        const log = join(f.home, 'machine-guard'); const retained = `${log}-retained`;
+        await rename(log, retained); await writeFile(log, 'blocked');
+        try {
+            if (operation === 'restore') {
+                expect(await f.store.restore({}, { actorAccountId: 'alice' }))
+                    .toMatchObject({ outcomes: [{ status: 'restored', path: f.source, reason: { code: 'operation_failed' } }] });
+                expect(await readFile(join(f.source, 'bytes'))).toEqual(Buffer.alloc(8192, 9));
+            } else {
+                expect(await f.store.empty({}, { actorAccountId: 'alice', custodianAccountId: 'owner' }))
+                    .toMatchObject({ freedBytes: bytes, outcomes: [{ status: 'deleted', reason: { code: 'operation_failed' } }] });
+                await expect(lstat(prepared.payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            }
+        } finally { await unlink(log); await rename(retained, log); }
+        await createTrashStore(f.deps).reconcile();
+        const rows = (await f.activityLog.list({ range: 'today' })).entries;
+        if (operation === 'restore') expect(rows.find(row => row.kind === 'trash_moved')).toHaveProperty('undoneAt');
+        else expect(rows.find(row => row.kind === 'trash_emptied')).toMatchObject({ freedBytes: bytes });
+        expect(await f.store.list()).toEqual([]);
+    });
+    it.each(['restore', 'empty'] as const)('reports a cleanup failure beside the completed %s filesystem result', async operation => {
+        const f = await fixture(`${operation}-cleanup-failure`);
+        const prepared = await f.prepare(); await prepared.commit();
+        const bytes = (await measureNativeDisk({ paths: [prepared.payloadPath] })).totalExclusiveBytes;
+        await writeFile(join(prepared.payloadPath, '..', 'retain-directory'), 'forces ENOTEMPTY');
+        if (operation === 'restore') {
+            expect(await f.store.restore({}, { actorAccountId: 'alice' }))
+                .toMatchObject({ outcomes: [{ status: 'restored', path: f.source,
+                    reason: { code: 'operation_failed', detail: { cause: 'ENOTEMPTY' } } }] });
+            expect(await readFile(join(f.source, 'bytes'))).toEqual(Buffer.alloc(8192, 9));
+        } else {
+            expect(await f.store.empty({}, { actorAccountId: 'alice', custodianAccountId: 'owner' }))
+                .toMatchObject({ freedBytes: bytes, outcomes: [{ status: 'deleted',
+                    reason: { code: 'operation_failed', detail: { cause: 'ENOTEMPTY' } } }] });
+            await expect(lstat(prepared.payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        }
     });
     it('does not reconcile away a preparation still owned by the current store', async () => {
         const f = await fixture('live-preparation'); const prepared = await f.prepare();
@@ -648,7 +728,7 @@ describe('Trash with the real filesystem and native measurement', () => {
         const wrong = join(f.base, 'wrong-log'); await mkdir(wrong);
         await rename(log, retained); await symlink(wrong, log, process.platform === 'win32' ? 'junction' : 'dir');
         expect(await f.store.restore({}, { actorAccountId: 'owner', custodianAccountId: 'owner' }))
-            .toMatchObject({ outcomes: [{ status: 'failed' }] });
+            .toMatchObject({ outcomes: [{ status: 'restored', reason: { code: 'operation_failed' } }] });
         expect(await readFile(join(f.source, 'bytes'))).toEqual(Buffer.alloc(8192, 9));
         if (historical) {
             const path = join(prepared.payloadPath, '..', 'entry.json'); const manifest = JSON.parse(await readFile(path, 'utf8'));

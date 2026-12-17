@@ -728,7 +728,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
     // Fail the real Activity filesystem boundary after retirement commits, so
     // reconciliation has a genuine receipt change to publish during its pass.
     const activity = join(f.home, 'machine-guard'); await fs.rename(activity, `${activity}-saved`); await fs.writeFile(activity, 'blocked');
-    await expect(prepared.commit()).rejects.toThrow();
+    await expect(prepared.commit()).resolves.toMatchObject({ entryId: prepared.entry.entryId, reason: { code: 'operation_failed' } });
     await fs.unlink(activity); await fs.rename(`${activity}-saved`, activity);
     let changed = false;
     const release = f.store.subscribe(() => {

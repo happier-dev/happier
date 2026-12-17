@@ -22,7 +22,8 @@ import { guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, project
 export const GUARD_SCARCE_AVAILABLE_PERCENT = MACHINE_MEMORY_SCARCE_AVAILABLE_PERCENT;
 export const isGuardMemoryScarce = isMachineMemoryScarceV1;
 
-export type GuardPolicyWorkPlan = Readonly<{ nextAt?: number; run?: () => Promise<void> }>;
+export type GuardPolicyWorkPlan = Readonly<{ nextAt?: number;
+  run?: () => Promise<void | Readonly<{ errors: readonly unknown[] }>>; errors?: readonly unknown[] }>;
 /** Root composition adapts the incumbent left-behind, terminal and ceiling owners. */
 export type GuardPolicyWork = Readonly<{
   enabled(policy: MachineGuardPolicyV1): boolean;
@@ -292,22 +293,33 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
           if (idle.acted) { changed(); continue; }
           nextAt = idle.nextAt;
           if (needsPolicyWork) {
-            let work: GuardPolicyWorkPlan | undefined;
-            await waitForChangeOrDeadline({ signal, waitForChange: waitingSignal => Promise.race([
-              // Retire only this observer; a shared native read may still finish.
-              // The plan's actuator keeps the loop signal, not the temporary observer signal.
-              input.policyWork!.readPlan({ policy, now: now(), signal, readSignal: waitingSignal }).then(value => {
-                if (!waitingSignal.aborted) work = value;
-              }),
-              waitForChange(observed, waitingSignal),
-            ]) });
-            if (signal.aborted) break;
-            // Retire obsolete auxiliary work without vetoing a due memory intent.
-            // Its fresh target/policy/pressure admission remains below.
-            if (observed === revision) {
-              if (!work) throw new Error('Policy work read completed without a plan');
-              if (work.nextAt !== undefined) nextAt = nextAt === undefined ? work.nextAt : Math.min(nextAt, work.nextAt);
-              if (work.run) { await work.run(); changed(); continue; }
+            try {
+              let work: GuardPolicyWorkPlan | undefined;
+              await waitForChangeOrDeadline({ signal, waitForChange: waitingSignal => Promise.race([
+                // Retire only this observer; a shared native read may still finish.
+                // The plan's actuator keeps the loop signal, not the temporary observer signal.
+                input.policyWork!.readPlan({ policy, now: now(), signal, readSignal: waitingSignal }).then(value => {
+                  if (!waitingSignal.aborted) work = value;
+                }),
+                waitForChange(observed, waitingSignal),
+              ]) });
+              if (signal.aborted) break;
+              // Retire obsolete auxiliary work without vetoing a due memory intent.
+              // Its fresh target/policy/pressure admission remains below.
+              if (observed === revision) {
+                if (!work) throw new Error('Policy work read completed without a plan');
+                for (const error of work.errors ?? []) input.onError(error);
+                if (work.nextAt !== undefined) nextAt = nextAt === undefined ? work.nextAt : Math.min(nextAt, work.nextAt);
+                if (work.run) {
+                  const result = await work.run();
+                  for (const error of result?.errors ?? []) input.onError(error);
+                  if (!result?.errors.length && !work.errors?.length) { changed(); continue; }
+                }
+              }
+            } catch (error) {
+              if (signal.aborted && error === signal.reason) throw error;
+              // Auxiliary failure belongs to its owner; memory admission continues.
+              input.onError(error);
             }
             if (JSON.stringify(input.readPolicy()) !== JSON.stringify(policy)) continue;
           }

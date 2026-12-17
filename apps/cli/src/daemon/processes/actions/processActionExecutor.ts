@@ -14,6 +14,7 @@ import type { createProcessOwnershipRuntime } from '../ownership/processOwnershi
 import { equalProcessStart, processOwnerKey, resolveRawProcessControlRefusal, type HappierProcessRoot, type ProcessOwnerRef, type ResolvedProcessOwnership } from '../ownership/types';
 import type { LeftBehindItem } from '../leftBehind/leftBehindTracker';
 import { decodeProcessRef } from '../view/processRef';
+import { StopSessionResultSchema, isTerminalHostPhysicallyRetiredStopResult } from '../../sessions/stopSessionContract';
 
 export type ProcessActionRequester = Readonly<{ accountId: string; isCustodian: boolean }>;
 export type ProcessActionExecution = Readonly<{
@@ -72,9 +73,19 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
     };
     const allowedOwner = (owner: ProcessOwnerRef | null, requester: ProcessActionRequester, roots: readonly HappierProcessRoot[]) => requester.isCustodian
         || owner !== null && input.requesterForOwner(owner, roots)?.accountId === requester.accountId;
-    const lifecycleFailed = (value: unknown) => value === false || value !== null && typeof value === 'object'
-        && ('ok' in value && value.ok === false || 'success' in value && value.success === false
-            || 'status' in value && ['failed', 'denied', 'refused'].includes(String(value.status)));
+    const lifecycleOutcome = (value: unknown): Readonly<{ failed: boolean; reasonCode?: string }> => {
+        // Lifecycle ports also accept plugin/native responses; narrow the Session contract here.
+        const session = StopSessionResultSchema.safeParse(value);
+        if (session.success && session.data.status === 'incomplete') return {
+            failed: !isTerminalHostPhysicallyRetiredStopResult(session.data), reasonCode: session.data.reason,
+        };
+        const failed = value === false || value !== null && typeof value === 'object'
+            && ('ok' in value && value.ok === false || 'success' in value && value.success === false
+                || 'status' in value && ['failed', 'denied', 'refused'].includes(String(value.status)));
+        const reasonCode = failed && value !== null && typeof value === 'object'
+            && 'reasonCode' in value && typeof value.reasonCode === 'string' ? value.reasonCode : undefined;
+        return { failed, ...(failed ? { reasonCode: reasonCode ?? 'termination_failed' } : {}) };
+    };
     const expectEqual = (target: MachineProcessTargetV1, row: ResolvedProcessOwnership) => target.expect.level === row.level
         && (target.expect.owner ? row.owner !== null && processOwnerKey(target.expect.owner) === processOwnerKey(row.owner) : row.owner === null);
     const refused = (ref: string, reasonCode: string): Outcome => ({ ref, outcome: 'refused', reasonCode });
@@ -262,6 +273,7 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                     }
                 }
                 let lifecycleEnded = new Map<number, number>();
+                let lifecycleReasonCode: string | undefined;
                 if (!policy && (root?.stop && (root.owner.kind !== 'session' || request.tree)
                     || root && root.owner.kind === 'session' && request.tree && input.stopOwner
                     || root?.owner.kind === 'terminal' && input.closeTerminal)) {
@@ -276,7 +288,9 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                     if (autorestarting && !activeRoot.stop) { outcomes.push(refused(target.ref, 'lifecycle_unavailable')); continue; }
                     const lifecycle = activeRoot.owner.kind === 'terminal' && input.closeTerminal ? await input.closeTerminal(activeRoot.owner, execution)
                         : input.stopOwner ? await input.stopOwner(activeRoot, execution) : await activeRoot.stop?.();
-                    if (lifecycleFailed(lifecycle)) { outcomes.push(refused(target.ref, 'termination_failed')); continue; }
+                    const settled = lifecycleOutcome(lifecycle);
+                    if (settled.failed) { outcomes.push(refused(target.ref, settled.reasonCode!)); continue; }
+                    lifecycleReasonCode = settled.reasonCode;
                     const after = await input.ownership.readOwners({ freshness: 'fresh' });
                     if (after.status !== 'ok') { outcomes.push(refused(target.ref, 'termination_unverified')); continue; }
                     lifecycleEnded = endedMemberMemory([...authorized.values()].map(member => member.native), after);
@@ -295,6 +309,7 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                 else {
                     const outcome = lifecycleEnded.has(current.native.pid) && nativeOutcome.outcome === 'gone_before' ? 'ended' : nativeOutcome.outcome;
                     outcomes.push({ ref: target.ref, outcome,
+                        ...(lifecycleReasonCode ? { reasonCode: lifecycleReasonCode } : {}),
                         ...(outcome === 'ended' ? { freedBytes: stopped.outcomes.reduce((sum, row) => sum + (row.outcome === 'ended' ? row.freedBytes ?? 0
                             : row.outcome === 'gone_before' ? lifecycleEnded.get(row.pid) ?? 0 : 0), 0) } : {}) });
                 }
@@ -339,7 +354,8 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                         return owned && equalProcessStart(owned.start, row.start);
                     });
                     const lifecycle = input.stopOwner ? await input.stopOwner(activeRoot, execution) : await activeRoot.stop?.();
-                    if (lifecycleFailed(lifecycle)) { outcomes.push(refused(target.ref, 'termination_failed')); continue; }
+                    const settled = lifecycleOutcome(lifecycle);
+                    if (settled.failed) { outcomes.push(refused(target.ref, settled.reasonCode!)); continue; }
                     const after = await input.ownership.readOwners({ freshness: 'fresh' });
                     if (after.status !== 'ok') { outcomes.push(refused(target.ref, 'termination_unverified')); continue; }
                     const survivor = nativeRow(after, fresh.native.pid);
@@ -351,7 +367,8 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                     } else {
                         retainEndedRoot(activeRoot, execution);
                         const ended = endedMemberMemory(members, after);
-                        outcomes.push({ ref: target.ref, outcome: 'ended', freedBytes: [...ended.values()].reduce((sum, bytes) => sum + bytes, 0) });
+                        outcomes.push({ ref: target.ref, outcome: 'ended', freedBytes: [...ended.values()].reduce((sum, bytes) => sum + bytes, 0),
+                            ...(settled.reasonCode ? { reasonCode: settled.reasonCode } : {}) });
                     }
                 } catch { outcomes.push(refused(target.ref, 'termination_failed')); }
             }

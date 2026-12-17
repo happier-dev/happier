@@ -33,6 +33,8 @@ import { listHappierProcessRoots } from '../processes/roots/listHappierProcessRo
 import { parseProcessOwnerTag } from '@/processes/ownerTag';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createSessionMemoryCeiling } from '../platform/linux/sessionMemoryCeiling';
+import { createHappierLinuxScopeName } from '../platform/linux/systemdUserResourceGovernor';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -223,10 +225,44 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       takeOverBrowser: () => { browserOwners.takeOver(browserView); },
       setPolicy: (patch: Partial<typeof policy.memoryGuard>) => { policy = { ...policy, memoryGuard: { ...policy.memoryGuard, ...patch } }; changed(); },
       setIdlePolicy: (patch: Partial<typeof policy.idleSessions>) => { policy = { ...policy, idleSessions: { ...policy.idleSessions, ...patch } }; changed(); },
+      setCeilingPolicy: (bytes: number) => { policy = { ...policy, sessionMemoryCeiling: { ...policy.sessionMemoryCeiling, bytes } }; changed(); },
+      takeErrors: () => errors.splice(0),
       setLeftBehindPolicy: (patch: Partial<typeof policy.leftBehind>) => { policy = { ...policy, leftBehind: { ...policy.leftBehind, ...patch } }; changed(); },
       close: async () => { signal.abort(); await running; await sampler.stop(); inventory.dispose(); summary.stop(); expect(errors).toEqual([]); } };
   }
 
+  it.each(['read', 'effect'] as const)('continues memory recovery when a real ceiling owner fails its native %s boundary', async failureAt => {
+    const failure = Object.assign(new Error('Native ceiling unavailable'), { code: 'EACCES' });
+    const unit = createHappierLinuxScopeName('v1.0123456789ab.session.ceiling')!;
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'ceiling', startedBy: 'daemon', processStartTimeMs: 20 };
+    const policy = MachineGuardPolicyV1Schema.parse({ sessionMemoryCeiling: { bytes: 1000 } });
+    const activity = await createActivityLog({ activeServerDir: directory, nowMs: Date.now });
+    const ceiling = createSessionMemoryCeiling({ capability: { status: 'available' }, activeServerDir: directory, activityLog: activity,
+      readPolicy: () => policy,
+      readSessions: async () => [{ tracked, root: { owner: { kind: 'session', sessionId: 'ceiling' }, pid: 42,
+        start: { startTimeMs: 20 }, live: true, ownerCreatedAtMs: 0,
+        containment: { kind: 'linux_unit', prefix: `/user.slice/happier-jobs.slice/${unit}` } },
+        label: 'Ceiling Session', metadata: {}, attribution: { kind: 'unknown' } }],
+      readEligibility: async () => { throw new Error('No memory event admitted'); },
+      stopSession: async () => { throw new Error('No memory event admitted'); },
+      notice: async () => true, notify: async () => {},
+      native: {
+        readFile: async () => { if (failureAt === 'read') throw failure; return 'high 0\noom_kill 0\n'; },
+        setProperty: async () => { throw failure; },
+        watch: () => ({ close() {} }),
+      },
+    });
+    const fixture = await setup('browser', true, undefined, 1, ceiling);
+    try {
+      fixture.setCeilingPolicy(1000); await fixture.drain();
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
+      expect(fixture.stops).toBe(1);
+      expect(fixture.runtime.readEpisode()).toMatchObject({ state: 'verifying' });
+      const errors = fixture.takeErrors();
+      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.every(error => error === failure)).toBe(true);
+    } finally { await fixture.close(); ceiling.stop(); }
+  });
   it('keeps automatic observations on minutes and owner changes while Overview samples every two seconds', async () => {
     const fixture = await setup('service', true, undefined, 1, undefined, 2_000);
     const release = fixture.sampler.demandOverview();

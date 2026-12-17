@@ -66,7 +66,7 @@ import { WARM_SESSION_HOST_IDLE_RSS_BYTES } from '@happier-dev/protocol/machines
 import { createLeftBehindActuator, readLeftBehindRestoration } from './guard/actuators/leftBehind';
 import { createIdleTerminalPolicy } from './guard/idleTerminalPolicy';
 import { createGuardNotifications } from './guard/notifications';
-import { createSessionMemoryCeiling, type SessionMemoryCeilingTarget } from './platform/linux/sessionMemoryCeiling';
+import { createSessionMemoryCeiling, type SessionMemoryCeilingReadTarget } from './platform/linux/sessionMemoryCeiling';
 import { waitForChangeOrDeadline } from './lifecycle/waitForChangeOrDeadline';
 import { processRef } from './processes/view/processRef';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -3260,13 +3260,11 @@ export async function startDaemon(
       },
       stopOwner: async (root, execution) => {
         if (root.owner.kind === 'session') {
-          const result = await processActionLifecycle.stopExactSession({ sessionId: root.owner.sessionId,
+          return await processActionLifecycle.stopExactSession({ sessionId: root.owner.sessionId,
             pid: root.pid, start: root.start, signal: execution.signal,
             ...(execution.actionContext ? { actionContext: execution.actionContext } : {}),
             ...(execution.rpcContext ? { rpcContext: execution.rpcContext } : {}),
             ...(execution.physicalStopEffect ? { physicalStopEffect: execution.physicalStopEffect } : {}) });
-          if (!isTerminalHostPhysicallyRetiredStopResult(result)) return false;
-          return result;
         }
         return await processActionOwnerAdapters.stopOwner(root, execution);
       },
@@ -3401,7 +3399,7 @@ export async function startDaemon(
             typeof readSessionMemoryCeilingOverride(tracked.happySessionMetadataFromLocalWebhook) === 'number'),
           readSessions: async callerSignal => {
             const signal = callerSignal ?? homeTransportCancellation.signal;
-            const targets: SessionMemoryCeilingTarget[] = [];
+            const targets: SessionMemoryCeilingReadTarget[] = [];
             await waitForChangeOrDeadline({ signal, waitForChange: async () => {
               signal.throwIfAborted();
               const trackedPids = [...new Set([...trackedSessionsByKey.values()].flatMap(item =>
@@ -3428,10 +3426,11 @@ export async function startDaemon(
                   if (!metadata) return null;
                   return { tracked, root, label: readGuardSessionTitle(metadata),
                     attribution: root.requesterWorkAttributionV1!, metadata };
-                }), signal);
+                }), signal).catch((cause: unknown): SessionMemoryCeilingReadTarget => ({ tracked, root,
+                  failure: { code: 'guard_ceiling_session_metadata_unavailable', cause } }));
                 signal.throwIfAborted();
                 if (!target && isCurrentTrackedSession(trackedSessionsByKey, tracked))
-                  throw new Error('guard_ceiling_session_metadata_unavailable');
+                  targets.push({ tracked, root, failure: { code: 'guard_ceiling_session_metadata_unavailable' } });
                 if (target) targets.push(target);
               }
             } });
@@ -3478,20 +3477,42 @@ export async function startDaemon(
             readSignal.throwIfAborted();
             const policyIdentity = JSON.stringify(request.policy);
             if (policyIdentity !== lastAuxPolicy) { leftBehind.invalidateFailures(); lastAuxPolicy = policyIdentity; }
-            let leftPlan: GuardPolicyWorkPlan = {};
-            if (request.policy.leftBehind.mode !== 'off') {
-              await sessionControlLeftBehindPass.readConfirmed();
-              readSignal.throwIfAborted();
-              const plan = leftBehind.plan();
-              const due = plan.due[0];
-              leftPlan = { nextAt: plan.nextAt, ...(due ? { run: async () => { await leftBehind.execute(due, request.signal); } } : {}) };
-            }
-            const plans: readonly GuardPolicyWorkPlan[] = [ceiling.enabled(request.policy) ? await ceiling.readPlan(request) : {},
-              await terminals.readPlan(request), leftPlan];
+            const reads: readonly Promise<GuardPolicyWorkPlan>[] = [
+              ceiling.enabled(request.policy) ? ceiling.readPlan(request) : Promise.resolve({}),
+              terminals.readPlan(request),
+              (async (): Promise<GuardPolicyWorkPlan> => {
+                if (request.policy.leftBehind.mode === 'off') return {};
+                await sessionControlLeftBehindPass.readConfirmed();
+                readSignal.throwIfAborted();
+                const plan = leftBehind.plan();
+                const due = plan.due[0];
+                return { nextAt: plan.nextAt, ...(due ? { run: async () => { await leftBehind.execute(due, request.signal); } } : {}) };
+              })(),
+            ];
+            const results = await Promise.allSettled(reads);
             readSignal.throwIfAborted();
+            const plans = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+            const errors: unknown[] = results.flatMap(result => result.status === 'rejected' ? [result.reason] : result.value.errors ?? []);
             const deadlines = plans.flatMap(plan => plan.nextAt === undefined ? [] : [plan.nextAt]);
-            const due = plans.find(plan => plan.run);
-            return { ...(deadlines.length ? { nextAt: Math.min(...deadlines) } : {}), ...(due?.run ? { run: due.run } : {}) };
+            return { ...(deadlines.length ? { nextAt: Math.min(...deadlines) } : {}), ...(plans.some(plan => plan.run) ? {
+              run: async () => {
+                const errors: unknown[] = [];
+                // Keep one successful auxiliary effect per turn; a failed owner
+                // cannot monopolize the turn ahead of a healthy sibling.
+                for (const plan of plans) {
+                  if (!plan.run) continue;
+                  try {
+                    const result = await plan.run();
+                    if (result) errors.push(...result.errors);
+                    return errors.length ? { errors } : undefined;
+                  } catch (error) {
+                    request.signal.throwIfAborted();
+                    errors.push(error);
+                  }
+                }
+                return { errors };
+              },
+            } : {}), ...(errors.length ? { errors } : {}) };
           },
           refreshOnTick: () => { leftBehind.invalidateFailures(); ceiling.refreshOnTick(); terminals.refreshOnTick(); for (const listener of [...changed]) listener(); },
           deactivate: () => { terminals.deactivate(); ceiling.deactivate(); },

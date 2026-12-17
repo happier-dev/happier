@@ -193,6 +193,27 @@ describe.skipIf(process.platform === 'win32' && process.arch !== 'x64')('canonic
         return { candidates, deps, trash, adapter, fingerprints, verdicts, activityLog };
     }
 
+    it('keeps moved bytes and Undo when the Activity receipt fails after the approved move', async () => {
+        const f = await fixtures('moved-receipt-failure');
+        const path = join(f.candidates, 'cache'); await writeFile(path, Buffer.alloc(8192, 7));
+        const checked = await reviewPile([await ref(path)], f.deps);
+        const log = join(scratch, 'moved-receipt-failure-home', 'machine-guard');
+        await rename(log, `${log}-retained`); await writeFile(log, 'blocked');
+        let result;
+        try {
+            result = PileApplyResultV1Schema.parse(await applyPile({ items: checked.items, mode: 'trash', actor,
+                custodianAccountId: 'owner', assertCurrentAuthority: async () => {} },
+            { ...f.deps, trashStore: f.trash, resolveAdapter: f.adapter }));
+        } finally { await filesystem.unlink(log); await rename(`${log}-retained`, log); }
+        expect(result.outcomes).toMatchObject([{ itemId: path, status: 'moved', reason: { code: 'operation_failed' } }]);
+        expect(result.inTrashBytes).toBeGreaterThan(0);
+        expect(result.trashEntryIds).toHaveLength(1);
+        await f.trash.reconcile();
+        expect(await f.trash.restore({ batchId: result.batchId }, { actorAccountId: actor.accountId }))
+            .toMatchObject({ outcomes: [{ status: 'restored', path }] });
+        expect(await readFile(path)).toEqual(Buffer.alloc(8192, 7));
+    });
+
     it.each(['active', 'teardown', 'untyped'] as const)('retains completed items and the typed %s removal outcome', async kind => {
         const f = await fixtures(`typed-removal-${kind}`);
         const completed = join(f.candidates, 'completed'); const refused = join(f.candidates, 'refused');

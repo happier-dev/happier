@@ -320,9 +320,13 @@ export function createTrashStore(deps: TrashStoreDeps) {
                 if (retire) await retire({ sourcePath, payloadPath: record.payloadPath, beforeEffect });
                 else { await beforeEffect(); await renameStoragePathNoReplace(sourcePath, record.payloadPath, undefined, identity); }
                 await assertStoragePathIdentity(payloadIdentityPath(record), identity);
+                record.manifest.phase = 'moved';
                 try {
-                    await measure(record); record.manifest.phase = 'moved'; await save(record);
+                    await measure(record); await save(record);
                     await receipt(record, 'trash_moved', 0); return record.manifest.entry;
+                } catch (error) {
+                    // The payload already moved; its prepared manifest remains recoverable.
+                    return { ...record.manifest.entry, reason: failure(error).reason };
                 } finally { notify(); }
             }).finally(() => { activePreparations.delete(entry.entryId); }) };
         },
@@ -380,8 +384,14 @@ export function createTrashStore(deps: TrashStoreDeps) {
                         await assertStoragePathIdentity(physical, record.manifest.identity);
                         if (await present(record.payloadPath)) throw new Error('Trash reinstate left its payload behind');
                         changed = true;
-                        await restoredReceipt(record);
-                        await cleanup(record); outcomes.push({ entryId: entry.entryId, status: 'restored', path: physical });
+                        try {
+                            await restoredReceipt(record);
+                            await cleanup(record);
+                            outcomes.push({ entryId: entry.entryId, status: 'restored', path: physical });
+                        } catch (error) {
+                            // Retain a failed receipt's manifest for reconciliation.
+                            outcomes.push({ entryId: entry.entryId, status: 'restored', path: physical, reason: failure(error).reason });
+                        }
                     } catch (error) { outcomes.push({ entryId: entry.entryId, ...failure(error) }); }
                 }
                 if (changed) notify(); return { outcomes };
@@ -430,9 +440,13 @@ export function createTrashStore(deps: TrashStoreDeps) {
                         if (adapter) await adapter.discard({ payloadPath: record.payloadPath, beforeEffect });
                         else await removeStoragePath(record.payloadPath, { allowedRoot: record.directory, expectedIdentity: record.manifest.identity, beforeEffect });
                         if (await present(record.payloadPath)) throw new Error('Trash discard left its payload behind');
-                        changed = true;
-                        await receipt(record, 'trash_emptied', bytes); await cleanup(record);
-                        freedBytes += bytes; outcomes.push({ entryId: entry.entryId, status: 'deleted' });
+                        changed = true; freedBytes += bytes;
+                        try {
+                            await receipt(record, 'trash_emptied', bytes); await cleanup(record);
+                            outcomes.push({ entryId: entry.entryId, status: 'deleted' });
+                        } catch (error) {
+                            outcomes.push({ entryId: entry.entryId, status: 'deleted', reason: failure(error).reason });
+                        }
                     } catch (error) { outcomes.push({ entryId: entry.entryId, ...failure(error) }); }
                 }
                 if (changed) notify(); return { outcomes, freedBytes };

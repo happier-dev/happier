@@ -15,7 +15,7 @@ import type { ProcessCensusRow } from '@/processes/census/processCensus';
 import { listHappierProcessRoots } from '../../processes/roots/listHappierProcessRoots';
 import { buildCgroupProcessLaunchSpec } from './linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from './systemdUserResourceGovernor';
-import { createSessionMemoryCeiling, type SessionMemoryCeilingTarget } from './sessionMemoryCeiling';
+import { createSessionMemoryCeiling, type SessionMemoryCeilingTarget, type SessionMemoryCeilingReadTarget } from './sessionMemoryCeiling';
 import { createProcessOwnershipRuntime } from '../../processes/ownership/processOwnershipRuntime';
 import { buildActivityNotificationContent } from '@/notifications/activity/buildActivityNotificationContent';
 import { GuardAttentionNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
@@ -53,6 +53,7 @@ async function fixture() {
     start: { startTimeMs: 20 }, live: true, ownerCreatedAtMs: 0,
     containment: { kind: 'linux_unit', prefix: `/user.slice/happier-jobs.slice/${unit}` } },
     label: 'Session', metadata: {}, attribution: { kind: 'unknown' } };
+  let targets: readonly SessionMemoryCeilingReadTarget[] | undefined;
   let active = false;
   let events = 'high 0\noom_kill 0\n';
   let usage = 0;
@@ -105,7 +106,7 @@ async function fixture() {
       if (cancelAfterNotice && notices.at(-1)?.kind === 'stopped') {
         controller.abort(new Error('Policy changed')); controller.signal.throwIfAborted();
       }
-      return [target];
+      return targets ?? [target];
     },
     hasSessionOverrides: () => readSessionMemoryCeilingOverride(target.metadata) != null,
     readEligibility: async runner => {
@@ -177,10 +178,72 @@ async function fixture() {
     stopSucceeds: (value: boolean) => { stopSucceeds = value; },
     usage: (value: number) => { usage = value; }, active: (value: boolean) => { active = value; },
     usageReadFails: (value: boolean) => { usageReadFails = value; },
+    targets: (value: readonly SessionMemoryCeilingReadTarget[]) => { targets = value; },
     target: (value: SessionMemoryCeilingTarget) => { target = value; }, readTarget: () => target };
 }
 
 describe('per-Session soft memory ceiling owner', () => {
+  it('retains only the unavailable runner scope and its applied limit while a healthy sibling applies current policy', async () => {
+    const f = await fixture(); await f.run();
+    const first = f.readTarget();
+    const siblingUnit = createHappierLinuxScopeName('v1.0123456789ab.session.sibling')!;
+    const sibling: SessionMemoryCeilingTarget = { ...first,
+      tracked: { ...first.tracked, trackingKey: legacyPidSessionTrackingKey(43), pid: 43, happySessionId: 'sibling', linuxLaunchUnit: siblingUnit },
+      root: { ...first.root, owner: { kind: 'session', sessionId: 'sibling' }, pid: 43,
+        containment: { kind: 'linux_unit', prefix: `/user.slice/happier-jobs.slice/${siblingUnit}` } } };
+    const cause = Object.assign(new Error('Session metadata transport unavailable'), { code: 'ECONNRESET' });
+    const failure = { code: 'guard_ceiling_session_metadata_unavailable' as const, cause };
+    f.setPolicyBytes(2000);
+    f.targets([{ tracked: first.tracked, root: first.root, failure }, sibling]);
+    const plan = await f.plan();
+    expect(plan.errors).toEqual([failure]);
+    expect(plan.errors?.[0]).toBe(failure);
+    await plan.run?.(); await f.run();
+    expect(f.properties).toEqual([{ unit: f.unit, bytes: 1000 }, { unit: siblingUnit, bytes: 2000 }]);
+    expect(f.owner.readObservation(first.root)).toEqual({ limitBytes: 1000 });
+    expect(f.owner.readObservation(sibling.root)).toEqual({ limitBytes: 2000 });
+    expect(f.watchers.size).toBe(2);
+    await expect(f.owner.apply({ sessionId: 'session', bytes: null })).rejects.toBe(failure);
+    // Unavailable metadata for a replacement birth cannot retain its predecessor's scope.
+    f.targets([{ tracked: { ...first.tracked, processStartTimeMs: 21 },
+      root: { ...first.root, start: { startTimeMs: 21 } }, failure }, sibling]);
+    await f.run();
+    expect(f.owner.readObservation(first.root)).toBeUndefined();
+    expect(f.watchers.size).toBe(1);
+    // The sibling still consumes fresh policy after the unavailable replacement.
+    f.setPolicyBytes(3000); await f.run();
+    expect(f.properties.at(-1)).toEqual({ unit: siblingUnit, bytes: 3000 });
+  });
+  it.each(['apply', 'stop'] as const)('refuses a previously planned ceiling %s when that exact runner metadata becomes unavailable', async effect => {
+    const f = await fixture();
+    if (effect === 'stop') { await f.run(); f.edge(1); }
+    const applied = [...f.properties];
+    const plan = await f.plan();
+    const target = f.readTarget();
+    const failure = { code: 'guard_ceiling_session_metadata_unavailable' as const };
+    f.targets([{ tracked: target.tracked, root: target.root, failure }]);
+    await expect(plan.run?.()).rejects.toBe(failure);
+    expect(f.properties).toEqual(applied);
+    const unavailable = await f.plan();
+    expect(unavailable.errors).toEqual([failure]);
+    expect(unavailable.run).toBeUndefined();
+    expect(f.stops).toEqual([]);
+  });
+  it('preserves a metadata failure at final stop admission and withdraws its acknowledged marker', async () => {
+    const f = await fixture(); await f.run();
+    const held = f.holdNotification(); f.edge(1);
+    const plan = await f.plan(); const running = plan.run!();
+    await held.entered;
+    const target = f.readTarget();
+    const failure = { code: 'guard_ceiling_session_metadata_unavailable' as const,
+      cause: Object.assign(new Error('Metadata access withdrawn'), { code: 'EACCES' }) };
+    f.targets([{ tracked: target.tracked, root: target.root, failure }]);
+    held.release();
+    await expect(running).rejects.toBe(failure);
+    expect(f.stops).toEqual([]);
+    expect(f.notices.at(-1)).toEqual({ kind: 'clear' });
+    expect((await f.log.list({ range: 'today' })).entries).toEqual([]);
+  });
   it('preserves the observed usage and applied ceiling through a retried notice and its receipt', async () => {
     const f = await fixture(); await f.run();
     f.usage(950); f.owner.refreshOnTick(); f.notifyFails(true);

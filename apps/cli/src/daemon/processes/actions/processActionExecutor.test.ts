@@ -32,6 +32,9 @@ import { MachineProcessesStartAgainInputV1Schema } from '@happier-dev/protocol/m
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
+import { incompleteStopSession } from '@/daemon/sessions/stopSessionContract';
+import { MachineProcessesActionResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+
 const scope = '123456789abc';
 const principal = { kind: 'uid', value: '501' } as const;
 const guest = { accountId: 'guest', isCustodian: false };
@@ -339,6 +342,32 @@ describe('process Actions through the canonical ownership and tree owners', () =
         expect(stopped).toBe(false);
         expect(f.rows.has(20)).toBe(true);
         expect(f.rows.has(21)).toBe(true);
+    });
+
+    it.each(['stop', 'kill'] as const)('carries the real Session Stop refusal through the Process %s result', async action => {
+        const stop = createStopSession({ trackedSessionsByKey: new Map(),
+            // Host attachment I/O is the failing system boundary; the Session owner stays real.
+            readHostAttachmentState: async () => { throw Object.assign(new Error('Private attachment path'), { code: 'EACCES' }); } });
+        const f = fixture({ stopOwner: root => stop(root.owner.kind === 'session' ? root.owner.sessionId : '') });
+        const request = { machineId: 'machine', targets: [f.target(30)] };
+        const response = action === 'stop' ? await f.executor.executeStop(request, guest)
+            : await f.executor.executeKill({ ...request, tree: true }, guest);
+        expect(MachineProcessesActionResultV1Schema.parse(response)).toMatchObject({ status: 'refused',
+            outcomes: [{ outcome: 'refused', reasonCode: 'missing_topology_proof' }] });
+        expect(f.rows.has(30)).toBe(true);
+        expect(f.signals).toEqual([]);
+    });
+
+    it.each(['stop', 'kill'] as const)('keeps the ended Process %s result beside the Session cleanup cause', async action => {
+        const f = fixture({ stopOwner: async () => {
+            f.rows.delete(30); f.rows.delete(20); f.rows.delete(21);
+            return incompleteStopSession('terminal_control_serviceability_retirement_failed');
+        } });
+        const request = { machineId: 'machine', targets: [f.target(30)] };
+        const response = action === 'stop' ? await f.executor.executeStop(request, guest)
+            : await f.executor.executeKill({ ...request, tree: true }, guest);
+        expect(MachineProcessesActionResultV1Schema.parse(response)).toMatchObject({ status: 'ended',
+            outcomes: [{ outcome: 'ended', freedBytes: 7100, reasonCode: 'terminal_control_serviceability_retirement_failed' }] });
     });
 
     it('rechecks exact Stop facts immediately before the lifecycle port and does not report failed lifecycle stops as ended', async () => {
