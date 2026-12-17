@@ -1,5 +1,6 @@
 import type * as React from 'react';
 
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { ViewToken } from 'react-native';
 
 import type { VirtualizedListProps, VirtualizedListRenderItemInfo } from './virtualizedListTypes';
@@ -14,9 +15,6 @@ const COLUMN_HEAD_ITEM = Symbol('columnHeadItem');
 export const COLUMN_HEAD_ITEM_COUNT = 2;
 /** Pins the column's title row (the first item). */
 export const COLUMN_HEAD_STICKY_INDICES: number[] = [0];
-/** The title row's first estimate: the column's title row (`HappierCollectionList`); Legend measures it after. */
-const COLUMN_HEAD_ESTIMATE_PX = 36;
-
 export type ColumnHeadItem = Readonly<{
   [COLUMN_HEAD_ITEM]: 'head' | 'below';
   node: React.ReactNode;
@@ -107,7 +105,7 @@ export function shiftColumnHeadIndexFunctions<T>(
     getEstimatedItemSize: (item, index, type) =>
       isColumnHeadItem(item)
         ? item[COLUMN_HEAD_ITEM] === 'head'
-          ? COLUMN_HEAD_ESTIMATE_PX
+          ? HAPPIER_COLLECTION_LIST_METRICS.titleRowHeight
           : 1
         : (getEstimatedItemSize?.(item, index - n, type) ??
           input.estimatedItemSize),
