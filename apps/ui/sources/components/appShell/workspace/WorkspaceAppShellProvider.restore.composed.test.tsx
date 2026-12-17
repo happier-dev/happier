@@ -428,6 +428,9 @@ it.each(['/', '/settings', '/session/held-session'])(
         const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
         const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1 } =
+            await import('@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1');
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
         const { router: expoRouter } = await import('expo-router');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -437,7 +440,12 @@ it.each(['/', '/settings', '/session/held-session'])(
         const { createWorkspaceState, reduceWorkspaceState } = await import('./workspaceState');
         const isHome = pathname === '/';
         const isSession = pathname.startsWith('/session/');
-        if (isSession) await prepareSessionDraftPersistenceStorage();
+        if (isSession) {
+            await prepareSessionDraftPersistenceStorage();
+            // Load the Session graph first: on a cold worker its transform alone outlasts the wait for the composer.
+            await import('@/components/sessions/shell/SessionDestinationBody');
+            await import('@/components/sessions/shell/SessionView');
+        }
         // ExpoRoot supplies the module context in production. Keep the real
         // destination modules, including the Settings layout wrapping its leaf.
         const routes: Readonly<Record<string, () => Promise<unknown>>> = {
@@ -460,17 +468,29 @@ it.each(['/', '/settings', '/session/held-session'])(
         const metadata = { path: '/fixture', host: 'fixture' };
         const owner = createSessionOwnerMetadataV1({ metadata });
         if (!cipher || !owner.ok) throw new Error('Expected an encrypted Session fixture');
+        const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+        const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata });
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+        const material = { type: 'legacy' as const, secret };
+        const randomBytes = (length: number) => new Uint8Array(length).fill(31);
+        if (!display.owner) throw new Error('Expected the Session owner display fixture');
+        const sharedDisplay = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee',
+            display: display.shared, encryptPayload: payload => cipher.encryptRaw(payload) });
+        const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee',
+            display: display.owner, material, writePolicy, randomBytes });
+        if (!sharedDisplay.ok || !ownerDisplay.ok) throw new Error('Expected encrypted Session display fixtures');
         const existingSession = {
-            ...plainSession, encryptionMode: 'e2ee',
-            metadata: await cipher.encryptRaw(projectSessionSharedMetadataV1({ metadata })),
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
-                randomBytes: length => new Uint8Array(length).fill(31) }),
+            ...plainSession, encryptionMode: 'e2ee' as const,
+            metadata: await cipher.encryptRaw(sharedMetadata),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy, material, ownerMetadata: owner.ownerMetadata, randomBytes }),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
+            displayProjectionV1: { v: 1 as const, metadataLayoutVersion: 1 as const, sourceMetadataVersion: plainSession.metadataVersion,
+                shared: sharedDisplay.envelope, owner: ownerDisplay.envelope },
         };
         const accountId = 'held-verification';
         const credentials = {
             secret: encodeBase64(secret, 'base64url'),
-            token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+            token: createAccountTokenForTests(accountId),
         };
         const serverIdentityId = 'srv_held_verification';
         const entered = createDeferred<void>();
