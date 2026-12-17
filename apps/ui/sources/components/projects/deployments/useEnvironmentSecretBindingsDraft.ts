@@ -8,11 +8,11 @@ import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/dep
 import { HappyError } from '@/utils/errors/errors';
 import { randomUUID } from '@/platform/randomUUID';
 import { useEnvironmentSecretBindingsEditor } from './useEnvironmentSecretBindingsEditor';
-import type { createDeploymentActions } from './deploymentActions';
+import type { createDeploymentActions, DeploymentUiBindingsInput } from './deploymentActions';
 
 type BindingsAction = ReturnType<typeof createDeploymentActions>['setBindings'];
 export type EnvironmentBindingsCommit = (
-    input: Parameters<BindingsAction>[0],
+    input: DeploymentUiBindingsInput,
     operation: Parameters<BindingsAction>[1],
     base: DeploymentEnvironmentDetailV1,
 ) => ReturnType<BindingsAction>;
