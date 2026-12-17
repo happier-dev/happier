@@ -7,8 +7,9 @@ import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken'
 import { expectColdHomeLaunch } from './coldHomeLaunchTestHarness';
 
 it.each([
+    // A saved Account key keeps this sign-in after a 401: the person is asked to sign in again, not signed out.
     { title: 'unauthorized', respond: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
-        code: 'unauthorized', action: 'restore', signsOut: true },
+        code: 'unauthorized', action: 'restore', keepsSignIn: true },
     { title: 'forbidden', respond: () => Response.json({ error: 'forbidden' }, { status: 403 }),
         code: 'forbidden', action: 'restore' },
     { title: 'account-readiness', respond: () => Response.json({ error: 'migration-required',
@@ -25,16 +26,17 @@ it.each([
         code: 'update_required', action: 'update',
         guidanceUrl: 'https://docs.happier.dev/releases/updates#server--self-host-updates' },
     { title: 'credential-retired', respond: () => Response.json({ error: 'credential_scope_retired' }, { status: 401 }),
-        code: 'credential_scope_retired', action: 'restore', signsOut: true },
+        code: 'credential_scope_retired', action: 'restore', keepsSignIn: true },
     { title: 'cleared-credential', retire: 'clear', code: 'credential_scope_retired', action: 'restore', signsOut: true },
-    { title: 'replaced-credential', retire: 'replace', code: 'credential_scope_retired', action: 'restore' },
+    { title: 'replaced-credential', retire: 'replace', respond: () => Response.json({ error: 'forbidden' }, { status: 403 }),
+        code: 'forbidden', action: 'restore' },
     { title: 'known-outage', retryPending: true, code: 'server_unreachable', action: 'retry' },
     { title: 'rate-limited-currentness', respond: () => Response.json({ error: 'retry_later' }, { status: 429, headers: { 'Retry-After': '30' } }),
         code: 'account-encryption-currentness-unavailable', status: 429, action: 'retry' },
     // The key was replaced on another device: the Home answers, and this device cannot open the Account.
     { title: 'replaced-account-key', respond: () => Response.json(createAccountEncryptionCurrentnessFixtureForCredentials({
         token: createAccountTokenForTests('cold-replaced-account-key-home'), secret: Buffer.alloc(32, 8).toString('base64url') })),
-        code: 'restore_failed', action: 'retry' },
+        code: 'encryption-material-unavailable', action: 'none' },
 ] as const)('shows the owner’s $title verdict and permitted action', async fixture => {
     await expectColdHomeLaunch('home', fixture);
 });

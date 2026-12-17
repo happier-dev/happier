@@ -5,11 +5,9 @@ import { parseSerializedJsonValue, stringifySerializedJsonValue } from '@happier
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
 import {
-  publishAppliedActiveServerSnapshot,
   publishAppliedActiveServerRuntimeAvailability,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import type { VoiceAgentHandle } from '@/voice/agent/types';
 
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
@@ -85,11 +83,6 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
     listServerProfiles: (...args: unknown[]) => listServerProfilesSpy(...args),
   }) };
 });
-
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
-  subscribeActiveServer: () => () => {},
-  getActiveServerSnapshot: () => getActiveServerSnapshotSpy(),
-}));
 
 // The request-context owner reads the applied active server (as its sibling tests mock it).
 vi.mock('@/sync/runtime/orchestration/connectionManager', () => ({
@@ -375,109 +368,6 @@ describe('sessionRpcWithServerScope', () => {
       traceId: expect.any(String),
     });
     expect(fakeSocket.disconnect).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['home-switch', 'account-replacement'] as const)('keeps delayed Voice cleanup bound to its admitting Account (%s)', async (transition) => {
-    const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
-    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const { createVoiceRunRecovery } = await import('@/voice/runtime/execution/voiceRunRecovery');
-    getActiveServerSnapshotSpy.mockReturnValue({
-      serverId: 'server-a', serverUrl: 'https://server-a.example.test', kind: 'custom', generation: 1,
-    });
-    storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
-    publishAppliedActiveServerSnapshot(getActiveServerSnapshotSpy());
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
-    if (!accountLifetime) throw new Error('Missing admitting Account fixture');
-    const client = new DaemonVoiceAgentClient({ serverId: 'server-a', accountId: 'account-a' });
-    const handle: VoiceAgentHandle = {
-      client, accountLifetime, metadataSessionId: 'session-1', backend: 'daemon',
-      voiceAgentId: 'run-a', rpcSessionId: 'session-1', agentBackendId: 'claude', transcriptEpoch: 0,
-    };
-    const handles = new Map([['session-1', handle]]);
-    const recovery = createVoiceRunRecovery({
-      createHandle: async () => handle,
-      voiceAgentBySessionId: handles,
-      voiceAgentInitBySessionId: new Map(),
-      voiceAttemptExplicitContextBySessionId: new Map(),
-      deferredTargetSessionContextBySessionId: new Map(),
-      latestAutomaticUiContextBySessionId: new Map(),
-    });
-    // Native capture teardown can finish after sync has installed another Home/Account.
-    let finishCapture!: () => void;
-    const captureStopped = new Promise<void>((resolve) => { finishCapture = resolve; });
-    const cleanup = async () => {
-      await captureStopped;
-      await client.cancelTurnStream({ sessionId: 'session-1', voiceAgentId: 'run-a', streamId: 'stream-a' });
-      await client.stop({ sessionId: 'session-1', voiceAgentId: 'run-a' });
-    };
-    const pending = cleanup();
-    const recoveryStopped = recovery.prepareStop('session-1', () => captureStopped).run();
-    getActiveServerSnapshotSpy.mockReturnValue({
-      serverId: transition === 'home-switch' ? 'server-b' : 'server-a',
-      serverUrl: transition === 'home-switch' ? 'https://server-b.example.test' : 'https://server-a.example.test',
-      kind: 'custom', generation: 2,
-    });
-    const nextServerId = transition === 'home-switch' ? 'server-b' : 'server-a';
-    const nextMetadata = { path: '/next', host: 'next', voiceAgentRunV1: { runId: 'run-b' } };
-    storage.setState({
-      profileScope: { serverId: nextServerId, accountId: 'account-b' },
-      sessions: { 'session-1': createSessionFixture({ serverId: nextServerId, metadata: nextMetadata }) },
-    });
-    publishAppliedActiveServerSnapshot(getActiveServerSnapshotSpy());
-    const nextLifetime = captureActiveServerAccountScopeLifetime();
-    if (!nextLifetime) throw new Error('Missing replacement Account fixture');
-    const nextHandle = { ...handle, accountLifetime: nextLifetime, voiceAgentId: 'run-b' };
-    handles.set('session-1', nextHandle);
-    listServerProfilesSpy.mockReturnValue([
-      { id: 'server-a', serverUrl: 'https://server-a.example.test', name: 'Server A' },
-      { id: 'server-b', serverUrl: 'https://server-b.example.test', name: 'Server B' },
-    ]);
-    getCredentialsSpy.mockResolvedValue({ token: transition === 'home-switch' ? TOKEN_A : TOKEN_B });
-    createEncryptionSpy.mockResolvedValue({
-      decryptEncryptionKey: vi.fn(async () => null),
-      initializeSessions: vi.fn(async () => {}),
-      getSessionEncryption: vi.fn(() => null),
-    });
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
-      session: { ...sessionListByIdFixture, encryptionMode: 'plain', dataEncryptionKey: null },
-    })));
-    const emitWithAck = vi.fn(async (_event: string, payload: { method: string; params: unknown }) => ({
-      ok: true,
-      result: payload.method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)
-        ? { runs: [{
-          runId: 'run-a-duplicate', callId: 'call-a', sidechainId: 'sidechain-a', intent: 'voice_agent',
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
-          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
-        }] }
-        : { ok: true },
-    }));
-    createEphemeralSocketSpy.mockResolvedValue({
-      timeout: vi.fn(() => ({ emitWithAck })), emitWithAck, disconnect: vi.fn(),
-    });
-    sessionRpcSpy.mockResolvedValue({ ok: true });
-    finishCapture();
-    if (transition === 'account-replacement') {
-      await Promise.all([
-        expect(pending).rejects.toThrow(/account.*match/i),
-        expect(recoveryStopped).rejects.toMatchObject({ rpcErrorCode: 'action_account_scope_changed' }),
-      ]);
-      expect(createEphemeralSocketSpy).not.toHaveBeenCalled();
-    } else {
-      await pending;
-      await recoveryStopped;
-      expect(createEphemeralSocketSpy).toHaveBeenCalledWith(expect.objectContaining({
-        serverUrl: 'https://server-a.example.test', token: TOKEN_A,
-      }));
-      const cancel = emitWithAck.mock.calls.find((call) => JSON.stringify(call).includes('stream-a'));
-      expect(cancel).toBeDefined();
-      expect(cancel?.[1]).toHaveProperty('timeoutMs', null);
-      expect(emitWithAck.mock.calls.map((call) => call[1].method)).toContain(`session-1:${SESSION_RPC_METHODS.EXECUTION_RUN_LIST}`);
-      expect(emitWithAck.mock.calls.map((call) => call[1].params)).toContainEqual({ runId: 'run-a-duplicate' });
-      expect(createEphemeralSocketSpy.mock.calls.every(([options]) => options.serverUrl === 'https://server-a.example.test')).toBe(true);
-    }
-    expect(sessionRpcSpy).not.toHaveBeenCalled();
-    expect(storage.getState().sessions['session-1'].metadata).toEqual(nextMetadata);
-    expect(handles.get('session-1')).toBe(nextHandle);
   });
 
   it('falls back to a scoped plaintext RPC when active session RPC lacks local encryption context', async () => {

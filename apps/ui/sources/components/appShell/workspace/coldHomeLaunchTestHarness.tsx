@@ -5,6 +5,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { createDeferred, findAllHostTestInstances, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { BrowserIrohHomeCarrier, BrowserIrohHomeCarrierRequest } from '@/sync/runtime/browserIroh/homeCarrier/browserHomeCarrier';
@@ -43,6 +44,8 @@ type RefusalFixture = Readonly<{
     respond?: () => Response;
     retire?: 'clear' | 'replace';
     signsOut?: true;
+    /** A saved Account key whose renewal fails: the sign-in and its stored credential stay. */
+    keepsSignIn?: true;
     signOutDuringRecovery?: true;
     retryPending?: true;
     carrier?: Readonly<{
@@ -93,11 +96,11 @@ export async function expectColdHomeLaunch(
     // Every dual-carrier case saves the same Home at this document's origin.
     const descriptorIdentity = dualCarrier ? 'srv_cold_dual_carrier' : 'srv_cold_' + scenario.replaceAll('-', '_');
     const accountId = `cold-${scenario}-${destination}`;
-    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`,
-        secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
+    const token = createAccountTokenForTests(accountId);
+    const credentials = { token, secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
         : { kind: 'session' as const, params: { id: 'uncached-session' } };
-    const identityReadFailed = createDeferred<void>();
+    let identityReadStarted = false;
     const carrierAcquisitionStarted = createDeferred<void>();
     const carrierVerification = createDeferred<void>();
     const carrierRetryStarted = createDeferred<void>();
@@ -220,16 +223,22 @@ export async function expectColdHomeLaunch(
             const path = new URL(String(input)).pathname;
             if (new Headers(init?.headers).has('Authorization')) authenticatedRequests.push(String(input));
             const identityRead = path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption';
+            if (typeof connection === 'object' && connection.keepsSignIn && path === '/v1/auth/challenge') {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
             if (connection === 'blocked') {
                 if (identityRead) {
-                    identityReadFailed.resolve();
+                    identityReadStarted = true;
                     await releaseBlockedRead.promise;
                 }
                 throw new TypeError('Failed to fetch');
             }
             if (typeof connection === 'object' && identityRead && (connection.respond || connection.retire || connection.retryPending)) {
-                identityReadFailed.resolve();
-                if (connection.retire) await releaseRetiredRead.promise;
+                identityReadStarted = true;
+                if (connection.retire && new Headers(init?.headers).get('Authorization') === `Bearer ${credentials.token}`) {
+                    await releaseRetiredRead.promise;
+                    throw new TypeError('Failed to fetch');
+                }
                 if (keepNextReadPending) {
                     accountReadStarted.resolve();
                     await accountRead.promise;
@@ -312,7 +321,7 @@ export async function expectColdHomeLaunch(
                     return;
                 }
             } else {
-                await identityReadFailed.promise;
+                await vi.waitFor(() => expect(identityReadStarted).toBe(true));
                 if (connection === 'blocked') {
                     expect(authenticatedRequests.map(url => new URL(url).pathname))
                         .toEqual(['/v1/account/encryption/currentness']);
@@ -326,16 +335,19 @@ export async function expectColdHomeLaunch(
                         if (connection.retire === 'clear') {
                             expect(await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: restore.serverId })).toBe(true);
                         } else {
-                            const replacementToken = credentials.token.replace(/\.sig$/, '.replacement');
+                            const replacementToken = createAccountTokenForTests(accountId, {
+                                expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS - 1,
+                            });
                             expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: restore.serverId },
                                 { ...credentials, token: replacementToken })).toBe(true);
                         }
-                        // The selected replacement starts its own admission after this restore settles.
-                        // See the retired attempt's verdict while its deferred read is still in flight.
+                        // A replacement starts its own admission at once, while the retired attempt's read is still held.
                         if (connection.retire === 'clear') releaseRetiredRead.resolve();
                     });
                 }
             }
+            // Both the detailed recovery card and the outage pane use this host.
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-unreachable')).not.toBeNull());
             await paint();
             if (coldDocument) expect(curtain()).toBe('leaving');
             if (connection === 'blocked') {
@@ -347,17 +359,41 @@ export async function expectColdHomeLaunch(
                 }
                 const code = connection.code;
                 expect(Boolean(retry())).toBe(connection.action === 'retry');
-                const { t } = await import('@/text');
-                const detailsName = t('approvals.technicalDetails');
-                const details = await vi.waitFor(() => {
-                    const [toggle] = findAllHostTestInstances(screen.root, node =>
+                const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+                const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+                const readVerdict = () => readHomeAdmission(getActiveServerSnapshot())?.verdict;
+                const verdict = readVerdict();
+                const usesOutagePane = verdict?.kind === 'offline' || verdict?.kind === 'unavailable' || verdict?.kind === 'transient';
+                if (usesOutagePane) {
+                    // The shared outage pane exposes Retry and the Home chooser. The
+                    // admission record retains the specific connectivity failure.
+                    expect(verdict).toMatchObject({ code, ...(connection.status === undefined ? {} : { status: connection.status }) });
+                    expect(screen.findHostByTestId('home-unreachable-use-another')).not.toBeNull();
+                } else {
+                    const { t } = await import('@/text');
+                    const detailsName = t('approvals.technicalDetails');
+                    const [details] = findAllHostTestInstances(screen.root, node =>
                         (node.props.role ?? node.props.accessibilityRole) === 'button'
                         && (node.props['aria-label'] ?? node.props.accessibilityLabel) === detailsName);
-                    expect(toggle, 'Recovery card must expose its Technical details button').toBeDefined();
-                    return toggle!;
-                });
-                await pressTestInstanceAsync(details, detailsName);
-                expect(screen.getTextContent()).toContain(code);
+                    expect(details, 'Recovery card must expose its Technical details button').toBeDefined();
+                    await pressTestInstanceAsync(details, detailsName);
+                    expect(screen.getTextContent()).toContain(code);
+                    if (connection.status) expect(screen.getTextContent()).toContain(`HTTP ${connection.status}`);
+                }
+                if (connection.keepsSignIn) {
+                    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+                    expect(getCurrentAuth()?.isAuthenticated).toBe(true);
+                    expect((await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: restore.serverId }))?.token)
+                        .toBe(credentials.token);
+                    expect(screen.findHostByTestId('home-admission-restore')).not.toBeNull();
+                }
+                if (connection.retire === 'replace') {
+                    // The retired attempt's late failure must not replace the new attempt's answer.
+                    await act(async () => { releaseRetiredRead.resolve(); });
+                    await paint();
+                    expect(screen.getTextContent()).toContain(code);
+                    expect(retry()).toBeNull();
+                }
                 for (const action of ['restore', 'update'] as const) {
                     expect(Boolean(screen.findHostByTestId(`home-admission-${action}`))).toBe(connection.action === action);
                 }
@@ -383,14 +419,18 @@ export async function expectColdHomeLaunch(
                         await act(async () => { storage.setState({ settings }); });
                     }
                 }
-                if (connection.status) expect(screen.getTextContent()).toContain(`HTTP ${connection.status}`);
                 if (connection.retryPending) {
                     keepNextReadPending = true;
                     void retry()?.props.onPress();
                     await (carrierFailure ? carrierRetryStarted.promise : accountReadStarted.promise);
                     await paint();
                     expect(retry()).not.toBeNull();
-                    expect(screen.getTextContent()).toContain(code);
+                    if (usesOutagePane) {
+                        expect(readVerdict()).toMatchObject({ code });
+                        expect(screen.findHostByTestId('home-unreachable-use-another')).not.toBeNull();
+                    } else {
+                        expect(screen.getTextContent()).toContain(code);
+                    }
                     expect(screen.findHostByTestId('workspace-account-restoring')).toBeNull();
                     if (carrierFailure) expect(authenticatedRequests).toEqual([]);
                     carrierVerification.resolve();
@@ -399,7 +439,7 @@ export async function expectColdHomeLaunch(
                 if (connection.signOutDuringRecovery) {
                     const reachability = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
                     await vi.waitFor(() => expect(peekServerReachabilityState(serverUrl, credentials.token)?.phase).toBe('offline'));
-                    await act(async () => { expect(await getCurrentAuth()?.logout()).toEqual({ kind: 'completed' }); });
+                    await act(async () => { expect(await getCurrentAuth()?.logout()).toEqual({ kind: 'completed', homeSignOut: 'unconfirmed' }); });
                     expect(getCurrentAuth()?.isAuthenticated).toBe(false);
                     expect(isAppliedActiveServerRuntimeAvailable()).toBe(true);
                     expect(peekServerReachabilityState(serverUrl, credentials.token)).toBeNull();
@@ -414,7 +454,7 @@ export async function expectColdHomeLaunch(
             expect(admit()).toBe(0);
             const signsOut = typeof connection === 'object' && connection.signsOut;
             if (signsOut) {
-                await vi.waitFor(() => expect(getCurrentAuth()?.isAuthenticated).toBe(false));
+                expect(getCurrentAuth()?.isAuthenticated).toBe(false);
             } else {
                 expect(isAppliedActiveServerRuntimeAvailable()).toBe(false);
             }
