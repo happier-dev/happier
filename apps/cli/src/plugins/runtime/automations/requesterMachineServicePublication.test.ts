@@ -1,9 +1,9 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { afterAll, expect, it, vi } from 'vitest';
+import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import fastify from 'fastify';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1,
@@ -39,6 +39,13 @@ import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, MACHINE_WORKTREE_REMOVED_HOST_E
 import { getHostWorktreePortsOwner, resolvePhysicalWorktreeRootIdentity } from '@/workspaces/execution/worktreePorts';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createApiMachineSocketFixture } from '@/testkit/apiMachineTransport';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { createPluginInvocationHostEventsService, type StablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createRunnerDaemonPluginServicesHost } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
+import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import { decodeRunnerDaemonPluginServiceWireValueV1, RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import type { publishRequesterMachineServiceObservation as PublishRequesterMachineServiceObservation } from './requesterMachineServicePublication';
 
 // Keep the receiver's optional native publisher cold: its first demand import
@@ -80,6 +87,83 @@ afterAll(async () => {
     if (isolated.previousServerId === undefined) delete process.env.HAPPIER_ACTIVE_SERVER_ID;
     else process.env.HAPPIER_ACTIVE_SERVER_ID = isolated.previousServerId;
 });
+
+async function subscribeToRetainedRunnerCheckoutRemoval(broker: StablePluginEventsBroker) {
+    const unavailable = createUnavailablePluginServices();
+    const lifetime = new AbortController();
+    const opened = createDeferred();
+    const observed = createDeferred<unknown>();
+    const invocationId = 'checkout-removal-listener';
+    const retainedAgent = createAgentSessionRunnerFactoryBinding({
+        v: 1,
+        pluginId: 'fixture.plugin',
+        pluginVersion: '1.0.0',
+        agentId: 'fixture.agent',
+        localAgentId: 'agent',
+        sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'localPath' },
+        locator: { module: './agent.js', export: 'createRuntime', runtimeApiVersion: 1 },
+        normalizedModulePath: '/plugins/fixture/agent.js',
+        loadMode: 'immutable-js',
+    });
+    const host = createRunnerDaemonPluginServicesHost({
+        async createInvocation({ signal }) {
+            const services: PluginServices = {
+                ...unavailable,
+                availability: id => id === 'events' ? { status: 'available' } : unavailable.availability(id),
+                events: { ...unavailable.events, host: createPluginInvocationHostEventsService({ broker, seed: {
+                    plugin: { id: retainedAgent.pluginId, version: retainedAgent.pluginVersion },
+                    contribution: { id: 'agent', qualifiedId: 'fixture.plugin/agents/agent' },
+                    occurrenceId: invocationId,
+                    correlationId: invocationId,
+                    surface: 'agent',
+                    signal,
+                    isOccurrenceCurrent: () => !signal.aborted,
+                } }) },
+            };
+            return {
+                services,
+                resourceDescriptors: {},
+                subscriptionCapabilities: {
+                    settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false,
+                },
+                dispose() {},
+                authorizeOperation: () => true,
+                executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp,
+                currentGlobalExternalSessions: services.sessions.external,
+            };
+        },
+    });
+    const close = async () => {
+        if (lifetime.signal.aborted) return;
+        lifetime.abort();
+        await host.dispose();
+    };
+    onTestFinished(close);
+    const services = await prepareRunnerDaemonPluginServices({
+        invocationId,
+        signal: lifetime.signal,
+        local: unavailable,
+        isAuthorityTransitionError(error) {
+            observed.resolve(error);
+            return false;
+        },
+        async dispatch(operation, options) {
+            const response = await host.dispatch({
+                sessionId: 'checkout-removal-session',
+                runner: { pid: 123, processStartTimeMs: 1, processCommandHash: '4'.repeat(64), snapshotIdentity: 'snapshot-1' },
+                retainedAgent,
+                operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation),
+                signal: options?.signal,
+            });
+            if (operation.kind === 'plugin_events.host.subscribe.open_v1') opened.resolve();
+            return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+        },
+    });
+    services.events.host.subscribe({ eventId: MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, scope: { kind: 'machine' } }, observed.resolve);
+    expect(await Promise.race([opened.promise.then(() => 'opened'), observed.promise])).toBe('opened');
+    return { delivery: observed.promise, close };
+}
 
 it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Project removal through action.invoke'] as const)('publishes %s through the installed inactive writer for the admitted requester', async kind => {
     const backup = kind === 'backup' || kind === 'backup receiver';
@@ -238,11 +322,7 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
                     const portsStatePath = join(configuration.happyHomeDir, 'worktree-ports.json');
                     const before = JSON.parse(await readFile(portsStatePath, 'utf8'));
                     const custodianFacts: unknown[] = [];
-                    const localRemovals: unknown[] = [];
-                    const localSubscription = fixture.registry.stableEventsBroker!.subscribeHost({
-                        target: { eventId: MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, scope: { kind: 'machine' } },
-                        isCurrent: () => true, listener(event) { localRemovals.push(event.payload); },
-                    });
+                    const runner = await subscribeToRetainedRunnerCheckoutRemoval(fixture.registry.stableEventsBroker!);
                     const subscription = fixture.registry.stableEventsBroker!.subscribeHost({
                         target: { eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } },
                         isCurrent: () => true, listener(event) { custodianFacts.push(event.payload); },
@@ -259,14 +339,19 @@ it.each(['backup', 'backup receiver', 'Project setup', 'Project removal', 'Proje
                     expect(result).toMatchObject({ ok: true });
                     await vi.waitFor(() => expect(published).toHaveLength(1));
                     expect(custodianFacts).toEqual([]);
-                    await vi.waitFor(() => expect(localRemovals).toEqual([{ physicalRoot: capturedRoot }]));
+                    const delivered = await runner.delivery;
+                    await runner.close();
+                    expect(delivered).toEqual({
+                        eventId: MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1,
+                        scope: { kind: 'machine' },
+                        payload: { physicalRoot: capturedRoot },
+                    });
                     await vi.waitFor(async () => {
                         const after = JSON.parse(await readFile(portsStatePath, 'utf8'));
                         expect(after.assignments[capturedRoot]).toBeUndefined();
                         expect(after.assignments[siblingRoot]).toEqual(before.assignments[siblingRoot]);
                     });
                     await subscription.dispose();
-                    await localSubscription.dispose();
                 } else {
                 expect(runtime.publishSetupSettlement).toBeTypeOf('function');
                 const settle = (operationId: string) => runtime.publishSetupSettlement!({ workspace,

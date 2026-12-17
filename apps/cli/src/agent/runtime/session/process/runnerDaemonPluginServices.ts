@@ -134,12 +134,13 @@ type RunnerPluginEventRef = Parameters<
 
 function hostEventDeliveryMatchesTarget(
     target: HostEventTarget,
-    deliveryScope:
-        | Readonly<{ kind: 'account' }>
-        | Readonly<{ kind: 'session'; sessionId: string }>,
+    deliveryScope: Extract<
+        RunnerDaemonPluginServiceSubscriptionEventV1,
+        { kind: 'plugin_events.host.subscribe.event_v1' }
+    >['event']['scope'],
 ): boolean {
-    if (target.scope.kind === 'account') {
-        return deliveryScope.kind === 'account';
+    if (target.scope.kind === 'account' || target.scope.kind === 'machine') {
+        return deliveryScope.kind === target.scope.kind;
     }
     if (deliveryScope.kind !== 'session') {
         return false;

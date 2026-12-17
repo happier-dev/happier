@@ -92,6 +92,7 @@ const RunnerDaemonHostEventDeliveryScopeV1Schema = lazyZodSchema(() => z.union([
         sessionId: HostSessionIdSchema,
     }),
     z.strictObject({ kind: z.literal('account') }),
+    z.strictObject({ kind: z.literal('machine') }),
 ]));
 
 const RunnerDaemonExternalSessionRemediationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
