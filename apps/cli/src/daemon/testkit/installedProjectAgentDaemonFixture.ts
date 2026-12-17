@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { expect, onTestFinished } from 'vitest';
 import { readStoredCredentialsForServerId, writeCredentialsTokenOnly, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema, type AgentRuntimeDaemonServiceRequestV1, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { closeDaemonControlHttpDispatcher } from '@/daemon/controlHttp';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import type { MachineRpcLifecycleRegistration } from '@/api/machine/rpcHandlers';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
@@ -197,7 +198,11 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
     onHappySessionWebhook: createOnHappySessionWebhook({ trackedSessionsByKey, spawnAwaiterByKey, deviceLocalSecretStorage }),
     requestShutdown() {}, processEnv: { NODE_ENV: 'test', ...requesterOptions?.processEnv } });
-  onTestFinished(() => daemon.stopControlServer());
+  onTestFinished(async () => {
+    // The test process owns both ends of the loopback transport.
+    await closeDaemonControlHttpDispatcher();
+    await daemon.stopControlServer();
+  });
   // Full daemon startup binds its produced Account ingress to the Machine.
   // The launch-only fixture predates that owner and cannot publish its routes.
   const machineRpcLifecycle = machine.setRPCHandlers({ spawnSession: daemon.spawnSession, stopSession: daemon.stopSession, requestShutdown() {} }, {

@@ -1,7 +1,8 @@
 import { CONNECTED_SERVICE_BINDING_UNSUPPORTED, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { ConnectedServicesDefaultUnavailableDetailsV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import {
     releaseExecutionRunConnectedServices,
@@ -13,9 +14,13 @@ import {
 } from '@/daemon/controlClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import {
+    ConnectedServicesDefaultUnavailableError,
     createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
+    readSpawnConnectedAccountServiceIds,
+    readTeamModelPurposeCatalogWarning,
     resolveSessionSpawnConnectedServicesDefaultsPayload,
 } from '@/session/services/spawnConnectedServicesDefaults';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { AgentSpawnPurposeContributions } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -77,6 +82,9 @@ type ResolveSessionSpawnDefaults = (params: Readonly<{
     catalogEntry: AgentCatalogEntry | null;
     contributions?: AgentSpawnPurposeContributions;
     credentials: StoredCredentials;
+    operationContext?: SavedSecretOperationContextV1;
+    teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     signal?: AbortSignal;
 }>) => Promise<Readonly<{ connectedServices: ConnectedServiceBindingsV2 }> | null>;
 
@@ -151,11 +159,14 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
     contributions?: AgentSpawnPurposeContributions;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     connectedServicesDefaultServiceIds?: readonly string[];
+    teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    operationContext?: SavedSecretOperationContextV1;
+    onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     signal?: AbortSignal;
     deps?: Pick<MaterializationDeps, 'readCredentials' | 'resolveSessionSpawnDefaults'>;
 }>): Promise<ResolvedExecutionRunConnectedServicesSelection | null> {
     const backendId = params.backendId.trim();
-    const declaredServiceIds = readDeclaredCatalogConnectedAccountServiceIds(params.agentCatalogEntry);
+    const declaredServiceIds = readSpawnConnectedAccountServiceIds(backendId, params.agentCatalogEntry, params.contributions);
     const supportsCatalogConnectedServices = declaredServiceIds.length > 0;
     const deps = params.deps ?? defaultDeps();
 
@@ -185,71 +196,69 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
         (serviceId) => !Object.prototype.hasOwnProperty.call(explicitBindingsByServiceId, serviceId),
     );
 
-    if (defaultServiceIdsToResolve.length > 0) {
-        if (
-            !supportsCatalogConnectedServices
-            || defaultServiceIdsToResolve.some((serviceId) =>
-                !declaredServiceIds.includes(serviceId))
-        ) {
-            throw new ExecutionRunConnectedServicesError(
-                `Connected services selection is not supported for backend '${backendId}'`,
-            );
-        }
-        const credentials = await deps.readCredentials();
-        const resolvedDefaults = credentials
-            ? await deps.resolveSessionSpawnDefaults({ agentId: backendId, catalogEntry: params.agentCatalogEntry,
-                contributions: params.contributions, credentials, signal: params.signal })
-            : null;
-        const merged: Record<string, ConnectedServiceBindingSelectionV2> = {
-            ...explicitBindingsByServiceId,
-        };
-        for (const serviceId of defaultServiceIdsToResolve) {
-            const binding = resolvedDefaults?.connectedServices.bindingsByServiceId[serviceId];
-            if (!binding || binding.source === 'native') {
-                throw new ExecutionRunConnectedServicesError(
-                    `No stored connected-service default for '${serviceId}' on backend '${backendId}'`,
-                );
-            }
-            merged[serviceId] = binding;
-        }
-        const bindings = ConnectedServiceBindingsV2Schema.parse({
-            v: 2,
-            bindingsByServiceId: merged,
-        });
-        return {
-            bindings,
-            source: hadExplicit ? 'explicit' : 'session_default',
-            hadCredentials: credentials !== null,
-        };
+    if (defaultServiceIdsToResolve.some(serviceId => !declaredServiceIds.includes(serviceId))) {
+        throw new ExecutionRunConnectedServicesError(
+            `Connected services selection is not supported for backend '${backendId}'`,
+        );
     }
-
-    if (params.connectedServices !== undefined) {
+    const namedDefaults = defaultServiceIdsToResolve.length > 0;
+    if (!namedDefaults && params.connectedServices !== undefined) {
         return hasConnectedExecutionRunBinding(params.connectedServices)
-            ? {
-                bindings: params.connectedServices,
-                source: 'explicit',
-                hadCredentials: null,
-            }
+            ? { bindings: params.connectedServices, source: 'explicit', hadCredentials: null }
             : null;
     }
     if (!supportsCatalogConnectedServices) return null;
 
-    const credentials = await deps.readCredentials();
-    if (!credentials) return null;
-    const resolved = await deps.resolveSessionSpawnDefaults({
-        agentId: backendId,
-        catalogEntry: params.agentCatalogEntry,
-        contributions: params.contributions,
-        credentials,
-        signal: params.signal,
-    });
-    return resolved && hasConnectedExecutionRunBinding(resolved.connectedServices)
-        ? {
-            bindings: resolved.connectedServices,
-            source: 'session_default',
-            hadCredentials: true,
+    // Exact Team admission carries the requester separately from installed
+    // credentials. Neither an omitted nor a named default can borrow them.
+    const credentials = params.operationContext?.credentials
+        ?? (params.teamCredentialModel ? null : await deps.readCredentials());
+    let resolvedDefaults: Awaited<ReturnType<ResolveSessionSpawnDefaults>> = null;
+    try {
+        if (credentials) {
+            resolvedDefaults = await deps.resolveSessionSpawnDefaults({
+                agentId: backendId,
+                catalogEntry: params.agentCatalogEntry,
+                contributions: params.contributions,
+                credentials,
+                ...(params.operationContext ? { operationContext: params.operationContext } : {}),
+                ...(!namedDefaults && params.teamCredentialModel ? {
+                    teamCredentialModel: params.teamCredentialModel,
+                    onConnectedServicesDefaultWarning: params.onConnectedServicesDefaultWarning,
+                } : {}),
+                signal: params.signal,
+            });
+        } else if (params.teamCredentialModel) {
+            throw new ConnectedServicesDefaultUnavailableError(
+                'connected_account_purpose_catalog_unavailable', 'purpose_binding', 'authority-not-confirmed',
+            );
         }
-        : null;
+    } catch (error) {
+        if (namedDefaults) throw error;
+        const catalogWarning = readTeamModelPurposeCatalogWarning(error, params.teamCredentialModel, params.signal);
+        if (!catalogWarning) throw error;
+        params.onConnectedServicesDefaultWarning?.(catalogWarning);
+    }
+
+    if (!namedDefaults) {
+        return resolvedDefaults && hasConnectedExecutionRunBinding(resolvedDefaults.connectedServices)
+            ? { bindings: resolvedDefaults.connectedServices, source: 'session_default', hadCredentials: true }
+            : null;
+    }
+    const merged = { ...explicitBindingsByServiceId };
+    for (const serviceId of defaultServiceIdsToResolve) {
+        const binding = resolvedDefaults?.connectedServices.bindingsByServiceId[serviceId];
+        if (!binding || binding.source === 'native') {
+            throw new ExecutionRunConnectedServicesError(
+                `No stored connected-service default for '${serviceId}' on backend '${backendId}'`,
+            );
+        }
+        merged[serviceId] = binding;
+    }
+    const bindings = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: merged });
+    return {
+        bindings, source: hadExplicit ? 'explicit' : 'session_default', hadCredentials: credentials !== null,
+    };
 }
 
 export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{

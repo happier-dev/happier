@@ -976,6 +976,21 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         // SessionMessageDetailsView intentionally defers its body; inspect the mounted result.
         await vi.waitFor(() => expect(screen.getTextContent().split('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth')).toHaveLength(2));
     });
+    it('shows the default-account catalog warning while the Run stays usable', async () => {
+        runState = liveRun({ intent: 'agent', turnInFlight: false });
+        getReply = async () => ({ ...wireResult(), run: {
+            ...runState,
+            connectedServicesDefaultWarning: {
+                v: 1, source: 'account_default', reason: 'connected_account_purpose_catalog_unavailable',
+                phase: 'purpose_binding', catalogReason: 'unreachable',
+            },
+        } });
+        await mount(); await loaded();
+        expect(screen.findByTestId('session-run-connected-accounts-warning')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('session.startFailure.defaultAccountsUnavailable'));
+        expect(screen.getTextContent()).toContain('unreachable');
+        await vi.waitFor(() => expect(composer()[0]?.props.canSendMessages).toBe(true));
+    });
     it.each(['session', 'machine'] as const)('presents the failed native turn cause and recovery through its %s scope', async scope => {
         runState = createRun({ status: 'running', turnInFlight: false, inputTurns: { occurrenceId: 'quota-occurrence', last: {
             turnId: 'quota-turn', inputIds: ['quota-input'], state: 'failed', error: { code: 'usage_limit', runtimeIssueV1: {

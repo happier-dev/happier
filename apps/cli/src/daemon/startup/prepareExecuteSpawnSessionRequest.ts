@@ -1,3 +1,4 @@
+import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { isAbsolute } from 'node:path';
 import { resolveAgentNativeTranscriptPathFromSessionMetadata } from '@happier-dev/agents';
@@ -41,7 +42,7 @@ import {
     createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
     resolveSessionSpawnConnectedServicesDefaultsPayload,
 } from '@/session/services/spawnConnectedServicesDefaults';
-import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { mergeSessionTeamCredentialBindingIntents, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 /**
@@ -64,6 +65,7 @@ type BackendIdentitySuccess = Extract<
 
 export type PreparedExecuteSpawnSessionRequest = Readonly<{
     memoryHighBytes: number | null;
+    connectedServicesDefaultWarning?: ConnectedServicesDefaultUnavailableDetailsV1;
     normalizedExistingSessionId: string;
     effectiveResume: string;
     candidatePersistedSessionFile?: string | null;
@@ -343,8 +345,9 @@ export async function prepareExecuteSpawnSessionRequest(
             acceptedTeamCredentialBinding: attachSnapshot?.acceptedTeamCredentialBinding,
         }).spawnOptions
         : options;
+    const authoredModelChoice = readSessionSpawnModelChoice(runtimeOptions, effectiveBackendTargetV2);
     const accountDefaultModelSelection = !normalizedExistingSessionId && !effectiveResume
-        && readSessionSpawnModelChoice(runtimeOptions, effectiveBackendTargetV2) === undefined
+        && authoredModelChoice === undefined
         ? readAgentDefaultModelSelectionV1(
             params.request.accountSettings?.providerDefaultModelSelectionsByAgentTargetKeyV1,
             effectiveBackendTargetV2,
@@ -353,12 +356,15 @@ export async function prepareExecuteSpawnSessionRequest(
     // Omitted fresh-launch intent consumes the same Account default owner as
     // CLI/Workflow creators. An explicit native/empty object is still a choice;
     // resumed Sessions retain their admitted identity rather than today's default.
+    let connectedServicesDefaultWarning: ConnectedServicesDefaultUnavailableDetailsV1 | undefined;
     let connectedServicesDefaults: Awaited<ReturnType<typeof resolveSessionSpawnConnectedServicesDefaultsPayload>> = null;
     if (!normalizedExistingSessionId && !effectiveResume && catalogAgentId
         && !params.request.omitConnectedServiceDefaults && runtimeOptions.connectedServices === undefined) {
         try {
             connectedServicesDefaults = await resolveSessionSpawnConnectedServicesDefaultsPayload({
                 agentId: catalogAgentId,
+                teamCredentialModel: readTeamCredentialProviderModelSelection({ modelSelection: authoredModelChoice }),
+                onConnectedServicesDefaultWarning: warning => { connectedServicesDefaultWarning = warning; },
                 credentials: params.request.credentials,
                 ...(params.request.operationContext ? { operationContext: params.request.operationContext } : {}),
                 resolveTeamCredentialResourceCatalog: async request =>
@@ -382,6 +388,7 @@ export async function prepareExecuteSpawnSessionRequest(
     });
     const resources = params.request.readMachineResourcesPolicy?.();
     return {
+        ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
         memoryHighBytes: resolveSessionMemoryCeilingBytes(effectiveSessionAttachPayload?.snapshot?.metadata,
             resources?.status === 'ready' ? resources.policy.guard : undefined),
         directory,

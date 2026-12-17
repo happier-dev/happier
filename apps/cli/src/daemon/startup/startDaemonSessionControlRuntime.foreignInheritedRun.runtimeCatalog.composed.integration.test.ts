@@ -12,7 +12,7 @@ import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREA
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { writeDaemonState } from '@/persistence';
+import { readStoredCredentials, writeDaemonState } from '@/persistence';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -69,6 +69,8 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } }, capabilities: {} }) };
   const runAuthority: unknown[] = [];
   const opens: unknown[] = [];
+  const foreignAuthority: unknown[] = [];
+  const installedAccountToken = 'installed-account-token';
   let brokerResourceAvailable = true;
   const daemonFailures: unknown[] = [];
   const authorityDiagnostics = vi.spyOn(logger, 'infoFile');
@@ -86,6 +88,10 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
         },
       });
       runAuthority.push(authority);
+      foreignAuthority.push(await fixture.daemon.resolveExecutionRunLiveBrokerAuthority({
+        sessionId: fixture.sessionId, requestingAccountId: 'another-account',
+        executionRunId: input.consumer.executionRunId, expectedOccurrenceId: null,
+      }));
       if (authority.status !== 'current') throw Object.assign(new Error('execution_run_authority_unavailable'), { code: 'execution_run_authority_unavailable' });
       expect(authority).toMatchObject({ requestingAccountId: 'requester', parentSessionId: fixture.sessionId,
         teamCredentialProviderModel: { resourceId: teamSelection.resourceId, deliveryMode: 'brokered' } });
@@ -101,12 +107,18 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
       additionalRedactionValues: [], cleanup: async () => {} };
   };
   fixture = await createInstalledProjectAgentDaemonFixture(() => boundary.control as Parameters<typeof startDaemonControlServer>[0],
-    undefined, true, { manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: { agents: [{
+    undefined, true, { manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: {
+      connectedAccountDescriptors: [{ id: 'subscription', title: 'Native Account', authentication: {
+        defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+          fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }] }],
+      } }],
+      agents: [{
       id: 'agent', title: 'Foreign Team native Agent', runtime: { kind: 'custom' }, primary: 'sessions',
       capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+      connectedAccounts: [{ purpose: 'native-subscription', service: 'subscription', materializationKinds: ['httpHeaders'] }],
       providerRequirements: { acceptsProtocols: ['openai-responses'], required: { streaming: true },
         credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
-        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['FOREIGN_TEAM_MODEL'] },
+        authIsolation: { suppressConnectedServiceIds: ['acme.project-launch/subscription'], ownedEnvKeys: ['FOREIGN_TEAM_MODEL'] },
         materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true },
     }] } }), files: {
       'agent.mjs': `import { appendFile } from 'node:fs/promises'; import { join } from 'node:path';
@@ -125,12 +137,21 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
             watch(listener) { emit = listener; return { dispose() {} }; }, async dispose() {} };
         } } }; }`,
       'daemon.mjs': `import { factory } from './agent.mjs'; export function activate(api) {
+        const unused = async () => { throw new Error('No native credential may be opened'); };
+        api.connectedAccounts.register('subscription', {
+          authentication: { modes: { token: { kind: 'manual', complete: unused } } },
+          refresh: unused, revoke: unused, status: unused, materialize: unused,
+        });
         api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 },
           providerBinding: { v: 1, adapterVersion: 1, prepare() { return { v: 1, materialization: 'spawnEnv' }; },
             materialize(input) { return { v: 1, kind: 'spawnEnv', env: [{ name: 'FOREIGN_TEAM_MODEL', value: input.binding.selection.model.id, source: 'provider' }] }; } } }); }`,
-    } }, undefined, { openTeamCredentialProviderBinding, machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+    } }, undefined, { credentials: { token: installedAccountToken, encryption: null }, openTeamCredentialProviderBinding, machineAccess: { custodianAccountId: 'custodian', role: 'use' },
       resolveServerFeaturesSnapshot: () => features });
   const { f, daemon, sessionId, requester, tracked, retainedAgent, cwd } = fixture;
+  expect(requester.bootstrap.credentials.token === installedAccountToken).toBe(false);
+  expect(Boolean(await readStoredCredentials())).toBe(true);
+  let ambientPurposeUnavailable = false;
+  const ambientPurposeReads: string[] = [];
   const homeGet = vi.mocked(axios.get).getMockImplementation();
   if (!homeGet) throw new Error('Missing installed Home HTTP boundary');
   const providerModelSelection = { agentTargetKey: teamSelection.agentTargetKey, modelId: teamSelection.modelId };
@@ -139,6 +160,10 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     deliveryMode: teamSelection.deliveryMode, teamId: teamSelection.teamId, providerModelSelection };
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
+    if (ambientPurposeUnavailable && path === '/v1/account/entity-rows/connected-accounts/purposes') {
+      ambientPurposeReads.push(path);
+      return { status: 503, data: { error: 'unavailable' } };
+    }
     if (path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences) return { status: 200,
       data: SessionAutoFollowPreferencesResponseSchema.parse({
         ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1,
@@ -289,9 +314,16 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   expect(await readFile(join(cwd, 'foreign-native-opens.jsonl'), 'utf8')).toBe(nativeOpensBeforeRefusal);
   parentUsesConnectedAccount = false;
 
+  ambientPurposeUnavailable = true;
   const explicit = ExecutionRunStartResponseSchema.parse(await start('Answer using the explicit Team model.', teamSelection));
   await vi.waitFor(() => expect(manager?.getPublic(explicit.runId), JSON.stringify(manager?.getPublic(explicit.runId)))
     .toMatchObject({ status: 'succeeded' }), { timeout: 10_000 });
+  expect(manager?.get(explicit.runId)).toMatchObject({ summary: 'FOREIGN_TEAM_NATIVE_CHILD_ANSWER',
+    launch: { selectionSource: 'explicit', teamCredentialModel: teamSelection } });
+  expect(manager?.getPublic(explicit.runId)?.connectedServicesDefaultWarning).toMatchObject({
+    reason: 'connected_account_purpose_catalog_unavailable',
+  });
+  expect(ambientPurposeReads.length).toBeLessThanOrEqual(1);
 
   const started = await start('Answer using the inherited Team model.');
   expect(started, JSON.stringify({ started, daemonFailures })).toMatchObject({ runId: expect.any(String) });
@@ -301,6 +333,9 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     launch: { selectionSource: 'inherited', teamCredentialModel: teamSelection } });
   expect(runAuthority).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
     status: 'current', requestingAccountId: 'requester',
+  })));
+  expect(foreignAuthority).toEqual(Array.from({ length: 2 }, () => ({
+    status: 'not_current', reason: 'identity_mismatch',
   })));
   const expectedOpen = { resourceId: teamSelection.resourceId, teamId: teamSelection.teamId,
     expectedResourceRevision: teamSelection.expectedResourceRevision, deliveryMode: teamSelection.deliveryMode,

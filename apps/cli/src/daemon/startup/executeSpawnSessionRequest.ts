@@ -512,6 +512,9 @@ export async function executeSpawnSessionRequest(
             return prepared;
         }
 
+        if (prepared.connectedServicesDefaultWarning) {
+            logger.warn('[DAEMON] Default Connected Accounts unavailable for Team launch', prepared.connectedServicesDefaultWarning);
+        }
         options = { ...options, profileId: prepared.profileId,
             ...(prepared.managedTargetPlacement ? { managedTargetPlacement: prepared.managedTargetPlacement } : {}) };
         let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;

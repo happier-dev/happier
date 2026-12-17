@@ -24,8 +24,8 @@ import { tryNormalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/act
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionPlacementSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { ConnectedServiceBindingsV2, SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol';
-import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { ConnectedServicesDefaultUnavailableError, materializeSessionSpawnConnectedServicesDefaults, readAgentPurposeDefaults, type ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
+import { mergeSessionTeamCredentialBindingIntents, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { ConnectedServicesDefaultUnavailableError, materializeSessionSpawnConnectedServicesDefaults, readAgentPurposeDefaults, readOptionalAgentSpawnPurposeKeys, readTeamModelPurposeCatalogWarning, type ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
 import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
 
@@ -118,6 +118,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   accountSettings: unknown;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
   readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
+  teamCredentialModel?: import('@happier-dev/protocol').TeamCredentialProviderModelSelectionV1;
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
@@ -130,6 +131,13 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   signal?: AbortSignal;
 }>) {
   const targetKey = buildBackendTargetKeyV2(input.agentTarget);
+  const explicitModel = readSessionSpawnModelChoice(input, input.agentTarget);
+  const policy = getOrganizationPolicySessionDefaults(params.organizationPolicy);
+  // A locked model remains in the managed admission path, independently of
+  // a Team model the requester authored but the organization may override.
+  const hasLockedModel = policy?.locked === true && policy.values.modelByAgentTargetKey?.[targetKey] !== undefined;
+  const teamCredentialModel = hasLockedModel ? null
+    : params.teamCredentialModel ?? readTeamCredentialProviderModelSelection({ modelSelection: explicitModel });
   const declarations = readAgentPurposeDefaults({ agentId: params.agentId });
   const indexedDeclarations = declarations.map((entry) => ({
     entry,
@@ -168,22 +176,26 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     explicitPurposes.push({ purpose: entry.purpose, service: entry.service, target, teamResource: null });
     explicitPurposeKeys.add(purposeKey);
   }
-  if (explicitPurposes.length > 0) {
-    // An explicit authentication source leaves unchosen optional sources native,
-    // rather than adding saved alternatives. Required additive purposes still default.
-    // Submit that intent to the shared precedence owner so policy locks still apply.
-    const requiredPurposes = new Set(resolveAgentSpawnPurposeDeclarations({
+  if (explicitPurposes.length > 0 || teamCredentialModel) {
+    // An exact Team model settles the optional Agent authentication purposes.
+    // Other explicit authentication retains the existing no-default disposition.
+    // Submit both through managed precedence so purpose locks still apply.
+    const optionalAgentPurposes = teamCredentialModel
+      ? readOptionalAgentSpawnPurposeKeys({ agentId: params.agentId })
+      : undefined;
+    const requiredAgentPurposes = teamCredentialModel ? undefined : new Set(resolveAgentSpawnPurposeDeclarations({
       agentId: params.agentId, contributions: readCurrentContributionRegistry(),
     })?.declarations.filter(entry => entry.required).map(entry => entry.purpose));
     for (let i = 0; i < indexedDeclarations.length; i += 1) {
       const { entry, purposeKey } = indexedDeclarations[i]!;
-      if (explicitPurposeKeys.has(purposeKey) || requiredPurposes.has(entry.purpose.purpose)) continue;
+      const allowDefaults = optionalAgentPurposes ? !optionalAgentPurposes.has(purposeKey)
+        : requiredAgentPurposes?.has(entry.purpose.purpose);
+      if (explicitPurposeKeys.has(purposeKey) || allowDefaults) continue;
       explicitPurposes.push({ ...entry, target: null, teamResource: null });
       explicitPurposeKeys.add(purposeKey);
     }
   }
   const sharedTeamIds = new Set(input.initialAccess?.grants.flatMap(({ subject }) => subject.kind === 'account' ? [] : [subject.teamId]));
-  const policy = getOrganizationPolicySessionDefaults(params.organizationPolicy);
   // Explicit choices (including the native disposition for other optional
   // sources) outrank saved member values. A policy lock also settles its
   // purpose without consulting the member catalog.
@@ -220,9 +232,12 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
           unavailableDefaults: params.unavailableDefaults,
         }),
   ]);
-  if (purposeCatalogResult.status === 'rejected') throw purposeCatalogResult.reason;
+  const connectedServicesDefaultWarning = purposeCatalogResult.status === 'rejected'
+    ? readTeamModelPurposeCatalogWarning(purposeCatalogResult.reason, teamCredentialModel, params.signal)
+    : undefined;
+  if (purposeCatalogResult.status === 'rejected' && !connectedServicesDefaultWarning) throw purposeCatalogResult.reason;
   if (capturedResult.status === 'rejected') throw capturedResult.reason;
-  const purposeCatalog = purposeCatalogResult.value;
+  const purposeCatalog = purposeCatalogResult.status === 'fulfilled' ? purposeCatalogResult.value : undefined;
   const captured = capturedResult.value;
   const accountSettings = params.accountSettings;
   const settings = accountSettings && typeof accountSettings === 'object' && !Array.isArray(accountSettings)
@@ -233,11 +248,14 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   });
   const creationMachineApprovalProfileId = tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
     ?.machineApprovalProfiles?.[input.executionTarget.machineId];
-  const capturedContext = captured.context;
+  const capturedContext = connectedServicesDefaultWarning && captured.context.memberDefaults
+    ? { ...captured.context, memberDefaults: {
+        ...captured.context.memberDefaults, connectedServicesByAgentTargetKey: undefined,
+      } }
+    : captured.context;
   const completedContext = buildManagedSessionDefaultsContext({ context: capturedContext, memberDefaults, policy,
     creationMachineApprovalProfileId });
   const explicitPermission = input.permissionMode ?? input.configuration?.permissionIntent.value ?? undefined;
-  const explicitModel = readSessionSpawnModelChoice(input, input.agentTarget);
   const authoredPlacement = params.authoredChoices?.sessionPlacement
     ?? (params.authoredChoices ? undefined : input.sessionPlacement);
   const explicitPlacement = authoredPlacement && authoredPlacement.kind !== 'managed' ? authoredPlacement
@@ -313,6 +331,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   return {
     resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
     placement: resolved.placement,
+    ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
     ...(captured.unavailableDefaults ? { unavailableDefaults: captured.unavailableDefaults } : {}),
     primaryTeamId: capturedContext.primaryTeamId,
     approvalProfileId: approvalProfile.value ?? null,

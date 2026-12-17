@@ -1,3 +1,4 @@
+import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
@@ -187,6 +188,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** Matching attached Session metadata, retained only for this runtime construction. */
     sessionConfigurationMetadata?: import('@/api/types').Metadata;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     /** Already materialized first-launch values; never persisted or used on resume. */
@@ -305,6 +307,11 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     backendId: credentialResolution.backendId,
                     agentCatalogEntry: credentialResolution.agent.catalogEntry ?? null,
                     contributions: opts.engineRegistry?.contributions,
+                    teamCredentialModel: opts.teamCredentialModel,
+                    operationContext: opts.teamCredentialModel
+                        ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined
+                        : undefined,
+                    onConnectedServicesDefaultWarning: opts.onConnectedServicesDefaultWarning,
                     signal,
                     backendSourceKind:
                         opts.backendSourceKind ?? 'built_in',
@@ -788,6 +795,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     /** Matching attached Session metadata, retained only for this runtime construction. */
     sessionConfigurationMetadata?: import('@/api/types').Metadata;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
@@ -873,6 +881,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(runtimeBackendTarget ? { backendTarget: runtimeBackendTarget } : {}),
             backendSourceKind: resolvedBackendTarget?.canonical.sourceKind ?? 'built_in',
             modelId: opts.modelId,
+            onConnectedServicesDefaultWarning: opts.onConnectedServicesDefaultWarning,
             modelSelectionSource: opts.modelSelectionSource,
             ...(opts.onEffectiveEngine ? { onEffectiveEngine: opts.onEffectiveEngine } : {}),
             ...(opts.modelSelection

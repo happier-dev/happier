@@ -58,7 +58,7 @@ import { ActionInputIssueSchema } from '../../actions/executor/actionInputValida
 import { ActionErrorClassV1Schema, type ActionErrorClassV1 } from '../../actions/actionErrorClassV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from '../../workflows/workflowTargetUnavailableReasonV1.js';
 import { ExecutionRunPreflightFailureV1Schema } from './preflight.js';
-import { ConnectedServiceUxDiagnosticV1Schema, readConnectedServiceUxDiagnosticFromError } from '../../connect/connectedServiceUxDiagnostics.js';
+import { ConnectedServicesDefaultUnavailableDetailsV1Schema, ConnectedServiceUxDiagnosticV1Schema, readConnectedServiceUxDiagnosticFromError } from '../../connect/connectedServiceUxDiagnostics.js';
 import { AgentStartRefusalV1Schema } from '../../account/settings/admitAgentStartV1.js';
 import { AccountRoleOverridesUnavailableReasonV1Schema } from '../../prompts/roles/roleOverrideRecordV1.js';
 
@@ -298,6 +298,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     startedAtMs: z.ZodMiniNumber<number>;
     finishedAtMs: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
     error: z.ZodMiniOptional<typeof ExecutionRunErrorSchema>;
+    connectedServicesDefaultWarning: z.ZodMiniOptional<typeof ConnectedServicesDefaultUnavailableDetailsV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   /** Retained host launch provenance, never authored execution input. */
@@ -346,6 +347,8 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   startedAtMs: z.number().check(z.int(), z.nonnegative()),
   finishedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   error: z.optional(ExecutionRunErrorSchema),
+  // Warning details carry a bounded catalog reason, never an identity, selection, or credential.
+  connectedServicesDefaultWarning: z.optional(ConnectedServicesDefaultUnavailableDetailsV1Schema),
 }));
 export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSchema>;
 

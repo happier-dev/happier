@@ -217,6 +217,7 @@ export type ExecutionRunRuntimeSettings = Readonly<{
 }>;
 
 export type ExecutionRunState = Readonly<{
+  connectedServicesDefaultWarning?: ExecutionRunPublicState['connectedServicesDefaultWarning'];
   promoted?: boolean;
   /** Live original admission; public state excludes it and private retention stores only its token. */
   executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;

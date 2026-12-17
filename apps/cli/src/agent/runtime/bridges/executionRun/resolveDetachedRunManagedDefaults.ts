@@ -9,7 +9,7 @@ import { readRequesterAccountActionContext, readRunRequesterAuthorization } from
 import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { resolveSessionSpawnManagedDefaults } from '@/session/creation/resolveSessionSpawnManagedDefaults';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
-import { agentSupportsSpawnConnectedServicesDefaults, createSpawnConnectedServicesTeamResourceCatalogResolver,
+import { createSpawnConnectedServicesTeamResourceCatalogResolver,
   requireSessionSpawnConnectedServicesPurposeCatalog, withSessionSpawnConnectedServicesDefaultContext } from '@/session/services/spawnConnectedServicesDefaults';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { ExecutionRunManagerStartParams } from './executionRunTypes';
@@ -59,16 +59,6 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: params.modelId,
     } } : undefined;
   return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
-    let purposeCatalog = accountSettingsContext?.connectedPurposeCatalog;
-    if (params.connectedServices !== null
-      && Object.keys(params.connectedServices?.bindingsByServiceId ?? {}).length === 0
-      && !(params.modelSelection && 'source' in params.modelSelection)
-      && !params.teamCredentialModel
-      && agentSupportsSpawnConnectedServicesDefaults(agentId)) {
-      purposeCatalog = operationContext
-        ? await requireSessionSpawnConnectedServicesPurposeCatalog({ credentials, operationContext, signal: params.signal })
-        : await withSessionSpawnConnectedServicesDefaultContext({ credentials, signal: params.signal }, context => context.purposeCatalog);
-    }
     const resolved = await resolveSessionSpawnManagedDefaults({
       executionTarget: { serverId, machineId }, agentTarget,
       ...(params.projectContext ? { projectContext: params.projectContext } : {}),
@@ -83,7 +73,12 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
     }, {
       agentId,
       accountSettings: accountSettingsContext?.rawSettings ?? accountSettingsContext?.settings ?? params.accountSettings,
-      purposeCatalog,
+      purposeCatalog: accountSettingsContext?.connectedPurposeCatalog,
+      ...(params.teamCredentialModel ? { teamCredentialModel: params.teamCredentialModel } : {}),
+      ...(!(params.modelSelection && 'source' in params.modelSelection) ? { readPurposeCatalog: () => operationContext
+        ? requireSessionSpawnConnectedServicesPurposeCatalog({ credentials, operationContext, signal: params.signal })
+        : withSessionSpawnConnectedServicesDefaultContext({ credentials, signal: params.signal }, context => context.purposeCatalog),
+      } : {}),
       organizationPolicy: configuration.organizationPolicy,
       ...host.agentSandbox,
       readPersonalDefaults: loader.readPersonalDefaults, readSource: loader.readSource,

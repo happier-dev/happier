@@ -1823,6 +1823,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           : null;
         return sessionOwnedRunScope ? { sessionOwnedRunScope } : {};
       })(),
+      ...(opts.runId ? { onConnectedServicesDefaultWarning: warning => {
+        const current = this.runs.get(opts.runId!);
+        if (!current || current.status !== 'running') return;
+        this.runs.set(current.runId, { ...current, connectedServicesDefaultWarning: warning });
+        this.emitPublicStateUpdated(current.runId);
+      } } : {}),
       ...(opts.onConnectedServicesSelection
         ? { onConnectedServicesSelection: opts.onConnectedServicesSelection }
         : opts.runId
@@ -2877,6 +2883,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(projectLaunchContext ? { projectLaunchContext } : {}) });
     });
     try {
+      let connectedServicesDefaultWarning: ExecutionRunState['connectedServicesDefaultWarning'];
       if (params.intent === 'voice_agent') params.signal?.throwIfAborted();
       const roleSessionMetadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
       if (!retained && !params.resumeHandle) {
@@ -2901,6 +2908,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           }).catch((error: unknown) => {
             throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
           });
+          connectedServicesDefaultWarning = defaults?.connectedServicesDefaultWarning;
           if (defaults) params = { ...params,
             childSelection: defaults.childSelection,
             approvalProfileId: defaults.approvalProfileId,
@@ -3259,6 +3267,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return this.registerRunOccurrence(occurrenceParams);
         },
       });
+      const startedRun = connectedServicesDefaultWarning ? this.runs.get(started.runId) : undefined;
+      if (startedRun) this.runs.set(startedRun.runId, { ...startedRun, connectedServicesDefaultWarning });
       this.readRunTranscriptSecrets(started.runId, secrets);
       const startedController = this.controllers.get(started.runId);
       if (startedController) {

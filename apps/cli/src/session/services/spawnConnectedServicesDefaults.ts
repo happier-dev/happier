@@ -3,7 +3,7 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import type { ConnectedAccountCatalogSnapshotV1, ConnectedAccountCatalogUnavailableReasonV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { resolveTeamResourceConnectedServiceSelectionV1, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ActionExecutorDeps, AgentConnectedAccountPurposeDefault, QualifiedConnectedAccountPurposeV1, ConnectedServiceBindingSelectionV1, ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol';
@@ -22,7 +22,8 @@ import { readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConne
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import type { AgentSpawnPurposeContributions } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { resolveLaunchPurposeDeclarations, resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { resolveAgentSpawnPurposeDeclarations, resolveLaunchPurposeDeclarations, resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { projectTeamCredentialLaunchReadinessRefusal, type readTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -42,7 +43,7 @@ function readDefaultPurposeDeclarations(agentId: string, contributions: AgentSpa
         buildQualifiedPluginContributionKey(consumer) === agentId);
 }
 
-function readSpawnConnectedAccountServiceIds(agentId: string, catalogEntry: AgentCatalogEntry | null | undefined,
+export function readSpawnConnectedAccountServiceIds(agentId: string, catalogEntry: AgentCatalogEntry | null | undefined,
   contributions: AgentSpawnPurposeContributions = readCurrentContributionRegistry(), bindings?: ConnectedServiceBindingsV2) {
   const agentServices = catalogEntry === undefined
     ? resolveCatalogAgentConnectedAccountServiceIds(agentId)
@@ -56,6 +57,35 @@ export function agentSupportsSpawnConnectedServicesDefaults(agentId: string, cat
   contributions?: AgentSpawnPurposeContributions): boolean {
   return readSpawnConnectedAccountServiceIds(agentId, catalogEntry, contributions).length > 0;
 }
+
+/** Only the Agent's unchosen optional purposes compete with a selected model credential. */
+export function readOptionalAgentSpawnPurposeKeys(params: Readonly<{
+  agentId: string;
+  catalogEntry?: AgentCatalogEntry | null;
+  contributions?: AgentSpawnPurposeContributions;
+}>): ReadonlySet<string> {
+  const agent = resolveAgentSpawnPurposeDeclarations({
+    ...params, contributions: params.contributions ?? readCurrentContributionRegistry(),
+  });
+  return new Set(agent?.declarations.filter(declaration => !declaration.required).map(declaration =>
+    qualifiedPurposeKey({ consumer: agent.consumer, purpose: declaration.purpose })));
+}
+
+/** A Team model has its own admission. A failed additive catalog read cannot replace it. */
+export function readTeamModelPurposeCatalogWarning(
+  error: unknown,
+  teamCredentialModel: TeamCredentialProviderModelSelectionV1 | null | undefined,
+  signal?: AbortSignal,
+): ConnectedServicesDefaultUnavailableDetailsV1 | undefined {
+  signal?.throwIfAborted();
+  return teamCredentialModel && error instanceof ConnectedServicesDefaultUnavailableError
+    && error.details.source === 'account_default'
+    && error.details.reason === 'connected_account_purpose_catalog_unavailable'
+    && error.details.catalogReason !== 'scope-retired'
+    ? error.details
+    : undefined;
+}
+
 
 export type SpawnConnectedServicesDefaultDisposition =
   | Readonly<{ kind: 'connected'; bindings: ConnectedServiceBindingsV2 }>
@@ -173,12 +203,14 @@ type SessionSpawnConnectedServicesDefaultContext = Readonly<{
 export async function withSessionSpawnConnectedServicesDefaultContext<T>(
   params: SessionSpawnConnectedServicesDefaultAccount,
   use: (context: SessionSpawnConnectedServicesDefaultContext) => T | Promise<T>,
+  onUnavailable?: (error: ConnectedServicesDefaultUnavailableError) => T | Promise<T>,
 ): Promise<T> {
   const scope = params.credentials.requesterSessionCredentialScope;
   const requesterHome = scope?.requesterSession ? scope.serverHttpBaseUrl : undefined;
   const admittedHome = params.operationContext?.serverHttpBaseUrl ?? requesterHome;
   const resolve = async () => {
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    let context: SessionSpawnConnectedServicesDefaultContext;
     try {
       const accountSettingsContext = await bootstrapAccountSettingsContext({
         credentials: params.credentials,
@@ -194,8 +226,8 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
         isCurrent: async () => resolveServerHttpBaseUrl() === serverHttpBaseUrl
           && (requesterHome !== undefined || sameAccountSignIn((await readStoredCredentials())?.token ?? '', params.credentials.token)),
       });
-      if (params.operationContext && !await operationContext.replaceAccountSettings(accountSettingsContext)) {
-        throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
+      if (params.operationContext && !await operationContext.replaceAccountSettings(accountSettingsContext, params.signal)) {
+        throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired');
       }
       const purposeCatalog = await requireSessionSpawnConnectedServicesPurposeCatalog({
         credentials: params.credentials, operationContext, signal: params.signal,
@@ -204,15 +236,18 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
       if (!admittedSnapshot || !await operationContext.isCurrent(params.signal)) {
         throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired');
       }
-      return await use({ settings: admittedSnapshot.settings, purposeCatalog, operationContext });
+      context = { settings: admittedSnapshot.settings, purposeCatalog, operationContext };
     } catch (error) {
-      if (isAccountSettingsContentInvalidError(error)) {
-        throw new ConnectedServicesDefaultUnavailableError('connected_services_default_settings_invalid');
-      }
-      if (error instanceof ConnectedServicesDefaultUnavailableError) throw error;
-      throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
-        readConnectedAccountCatalogUnavailableReason(error, params.signal));
+      const unavailable = error instanceof ConnectedServicesDefaultUnavailableError
+        ? error
+        : isAccountSettingsContentInvalidError(error)
+          ? new ConnectedServicesDefaultUnavailableError('connected_services_default_settings_invalid')
+          : new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
+              readConnectedAccountCatalogUnavailableReason(error, params.signal));
+      if (!onUnavailable) throw unavailable;
+      return await onUnavailable(unavailable);
     }
+    return await use(context);
   };
   return runWithAccountEncryptionCurrentnessAttempt(() => (admittedHome ? runWithServerHttpBaseUrl(admittedHome, resolve) : resolve()));
 }
@@ -222,6 +257,8 @@ type SessionSpawnConnectedServicesDefaultTarget = Readonly<{
   contributions?: AgentSpawnPurposeContributions;
   catalogEntry?: AgentCatalogEntry | null;
   explicitBindings?: ConnectedServiceBindingsV2;
+  teamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
+  onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
   resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
 }>;
 
@@ -229,12 +266,17 @@ function prepareDefaultingTarget(params: SessionSpawnConnectedServicesDefaultTar
   const agentId = params.agentId.trim();
   const explicitEntries = Object.entries(params.explicitBindings?.bindingsByServiceId ?? {});
   if (!explicitEntries.length && !agentSupportsSpawnConnectedServicesDefaults(agentId, params.catalogEntry, params.contributions)) return null;
-  return { ...params, agentId, explicitEntries };
+  const optionalAgentPurposeKeys = params.teamCredentialModel
+    ? readOptionalAgentSpawnPurposeKeys({ ...params, agentId })
+    : undefined;
+  if (optionalAgentPurposeKeys && !explicitEntries.length && !readAgentPurposeDefaults({ ...params, agentId })
+    .some(entry => !optionalAgentPurposeKeys.has(qualifiedPurposeKey(entry.purpose)))) return null;
+  return { ...params, agentId, explicitEntries, optionalAgentPurposeKeys };
 }
 
 async function applyAdmittedSpawnConnectedServicesDefaults(
   target: NonNullable<ReturnType<typeof prepareDefaultingTarget>>,
-  purposeCatalog: SessionSpawnConnectedServicesDefaultContext['purposeCatalog'],
+  purposeCatalog: SessionSpawnConnectedServicesDefaultContext['purposeCatalog'] | undefined,
   signal?: AbortSignal,
 ) {
   const purposeDefaults = readAgentPurposeDefaults({ agentId: target.agentId, purposeCatalog,
@@ -249,7 +291,8 @@ async function applyAdmittedSpawnConnectedServicesDefaults(
     agentId: target.agentId,
     catalogEntry: target.catalogEntry,
     purposeDefaults: purposeDefaults.filter(entry =>
-      !Object.hasOwn(target.explicitBindings?.bindingsByServiceId ?? {}, buildQualifiedPluginContributionKey(entry.service))),
+      !target.optionalAgentPurposeKeys?.has(qualifiedPurposeKey(entry.purpose))
+      && !Object.hasOwn(target.explicitBindings?.bindingsByServiceId ?? {}, buildQualifiedPluginContributionKey(entry.service))),
     explicitBindings: target.explicitBindings,
     ...(target.resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog: target.resolveTeamCredentialResourceCatalog } : {}),
     ...(signal ? { signal } : {}),
@@ -288,11 +331,15 @@ export async function resolveSessionSpawnConnectedServicesDefaultsPayload(
   if (!target) return null;
   return await withSessionSpawnConnectedServicesDefaultContext(params, async ({ purposeCatalog, operationContext }) => {
     const payload = await applyAdmittedSpawnConnectedServicesDefaults(target, purposeCatalog, params.signal);
-    if (!payload) return null;
-    if (!await operationContext.isCurrent()) {
+    if (payload && !await operationContext.isCurrent(params.signal)) {
       throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired');
     }
     return payload;
+  }, async error => {
+    const warning = readTeamModelPurposeCatalogWarning(error, params.teamCredentialModel, params.signal);
+    if (!warning) throw error;
+    params.onConnectedServicesDefaultWarning?.(warning);
+    return await applyAdmittedSpawnConnectedServicesDefaults(target, undefined, params.signal);
   });
 }
 

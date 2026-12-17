@@ -1,3 +1,4 @@
+import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -66,6 +67,57 @@ const initialPolicy = configuration.organizationPolicy;
 afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: initialPolicy, configurable: true }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Session spawn defaults at admission', () => {
+  it('keeps the saved GitHub CLI purpose beside an exact Team model at Session admission', async () => {
+    const modelSelection = { v: 2 as const, updatedAt: 1, ref: {
+      source: 'team_resource' as const, agentTargetKey: targetKey, modelId: 'team-model',
+      teamId: 'team', resourceId: 'model-resource', expectedResourceRevision: 3, deliveryMode: 'brokered' as const,
+    } };
+    const github = { pluginId: 'happier.scm.forge.github', localId: 'github-account' };
+    const catalog = ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [{
+      purpose: { consumer: { pluginId: github.pluginId, localId: 'gh' }, purpose: 'github.cli' },
+      target: { kind: 'account', account: { service: github, accountId: 'requester-github' } },
+    }] });
+    const result = await resolveSessionSpawnManagedDefaults({
+      executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target, modelSelection,
+    }, {
+      agentId: 'codex', accountSettings: {}, organizationPolicy: { status: 'absent' },
+      capturedContext: buildManagedSessionDefaultsContext({}),
+      readPurposeCatalog: async () => ({ status: 'ready', revision: 1, record: { key: 'purposes', value: catalog } }),
+    });
+    expect(result.modelSelection).toEqual(modelSelection);
+    expect(result.connectedServices.bindingsByServiceId['happier.scm.forge.github/github-account']).toEqual({
+      source: 'connected', selection: 'profile', profileId: 'requester-github',
+    });
+  });
+
+  it.each([false, true])('uses an exact Team model without optional member defaults unless the model is locked (%s)', async locked => {
+    const modelSelection = { v: 2 as const, updatedAt: 1, ref: {
+      source: 'team_resource' as const, agentTargetKey: targetKey, modelId: 'team-model',
+      teamId: 'team', resourceId: 'model-resource', expectedResourceRevision: 3, deliveryMode: 'brokered' as const,
+    } };
+    const catalogUnavailable = new ConnectedServicesDefaultUnavailableError(
+      'connected_account_purpose_catalog_unavailable', 'purpose_binding', 'unreachable');
+    const readPurposeCatalog = vi.fn(async () => { throw catalogUnavailable; });
+    const result = resolveSessionSpawnManagedDefaults({
+      executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target, modelSelection,
+    }, {
+      agentId: 'codex', accountSettings: {}, organizationPolicy: locked
+        ? { status: 'loaded', policy: { schemaVersion: 2, organization: 'Example', sessionDefaults: {
+            locked: true, values: { modelByAgentTargetKey: { [targetKey]: model('organization-model') } },
+          } } }
+        : { status: 'absent' },
+      capturedContext: buildManagedSessionDefaultsContext({}), readPurposeCatalog,
+    });
+    if (locked) {
+      await expect(result).rejects.toBe(catalogUnavailable);
+    } else {
+      await expect(result).resolves.toMatchObject({ modelSelection, connectedServices: { v: 2, bindingsByServiceId: {} } });
+      await expect(result).resolves.toMatchObject({ connectedServicesDefaultWarning: {
+        reason: 'connected_account_purpose_catalog_unavailable', catalogReason: 'unreachable',
+      } });
+    }
+  });
+
   it.each([false, true])('prepares a signed spawn without querying a Team credential default outside its admission (locked=%s)', async locked => {
     const executionTarget = { serverId: 'home', machineId: 'machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-proof', binding: {

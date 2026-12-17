@@ -1506,7 +1506,12 @@ reset is distinct from omission.
 A same-Agent child that inherits a brokered Team model uses the parent's
 applied resource, delivery route and model. A fresh broker open uses the
 current catalog revision, and Home checks the requester's current grant. To use
-a different model, the caller supplies an explicit credential route.
+a different model, the caller supplies an explicit credential route. An exact Team
+model replaces the Agent's competing optional model credentials. Saved additive
+purposes, including GitHub CLI, still use the requester's own Account choices.
+If the purpose catalog cannot be read, the exact Team route still launches and
+reports the catalog warning. Explicit Connected Service selections and required
+purposes keep their own admission.
 
 Attached omissions, structured model references and explicit native resets use
 the existing Provider-safe ensure/start method with no retained run id. The host

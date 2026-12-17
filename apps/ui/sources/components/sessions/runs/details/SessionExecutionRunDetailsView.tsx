@@ -1292,6 +1292,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         </View>
     );
 
+    const catalogWarning = modelRun?.connectedServicesDefaultWarning;
+    const connectedAccountsNotice = catalogWarning ? (
+        <SurfaceStateCard testID="session-run-connected-accounts-warning" size="line" kind="warning"
+            title={t('session.startFailure.defaultAccountsUnavailable')}
+            reason={catalogWarning.catalogReason ?? catalogWarning.reason} />
+    ) : null;
     const reviewNotice = props.reviewersNotStarted?.length || props.narrationError ? (
         // A reviewer that didn't start failed (rose, lab flRun `partial`); the started ones keep running below.
         <SurfaceStateCard testID="session-run-details-review-partial" size="line" kind="error"
@@ -1305,12 +1311,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     ) : null;
     if (props.presentation === 'panel') {
         // A settled gone state is a short message: the panel (a dialog) takes its height, not the full card.
-        return <View style={state.status === 'gone' ? undefined : { flex: 1 }}>{reviewNotice}{content}</View>;
+        return <View style={state.status === 'gone' ? undefined : { flex: 1 }}>{reviewNotice}{connectedAccountsNotice}{content}</View>;
     }
 
     return (
         <ConstrainedScreenContent style={{ flex: 1 }}>
             {reviewNotice}
+            {connectedAccountsNotice}
             {content}
         </ConstrainedScreenContent>
     );

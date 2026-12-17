@@ -1125,6 +1125,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (!launchRoute) return poolRefusal('multi_provider_pool_no_eligible_leg');
       const { pool, resolvedAgentTarget, agentTarget, defaults, defaultsSettings, poolLaunchAccountAdmission, selectedRuntimeSource } = launchRoute;
       const { backendTarget } = resolvedAgentTarget;
+      if (defaults.connectedServicesDefaultWarning) {
+        logger.warn('[Session creation] Default Connected Accounts unavailable for Team launch', defaults.connectedServicesDefaultWarning);
+      }
       const { permissionMode, modelSelection, connectedServices } = defaults;
       configurationSnapshot = launchRoute.configuration;
       const runtimeDescriptorV1 = selectedRuntimeSource?.descriptor ?? birthContext?.runtimeDescriptorV1;
