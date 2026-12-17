@@ -51,6 +51,30 @@ afterEach(() => {
 });
 
 describe('SessionChooserModal', () => {
+    it('keeps an unindexed visible target selectable without rebuilding the chooser for hidden Session work', async () => {
+        const indexed = namedSession('indexed', 'Indexed Session', { serverId: 'server-a' });
+        const unindexed = namedSession('unindexed', 'Recently opened Session', { serverId: 'server-a' });
+        const hidden = namedSession('hidden', 'Hidden system session', { serverId: 'server-a',
+            metadata: { path: '/internal', host: 'local', systemSessionV1: { v: 1, key: 'voice', hidden: true } },
+        });
+        seedPicker({ 'server-a': [indexed] }, [unindexed, hidden]);
+        const onSelectSession = vi.fn();
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="snapshot-chooser" onRender={() => { commits += 1; }}>
+            <SessionChooserModal title="Sessions" searchPlaceholder="Search" emptyStateLabel="Empty" testID="snapshot-chooser"
+                onSelectSession={onSelectSession} onClose={vi.fn()} onDismiss={vi.fn()} />
+        </React.Profiler>);
+        expect(screen.getTextContent()).toContain('Indexed Session');
+        expect(screen.getTextContent()).toContain('Recently opened Session');
+        expect(screen.getTextContent()).not.toContain('Hidden system session');
+        const before = commits;
+        await act(async () => storage.setState(state => ({ sessions: { ...state.sessions, hidden: { ...hidden, thinking: true } } })));
+        expect(commits - before).toBe(0);
+        const row = screen.tree.root.findAll(node => node.props.title === 'Recently opened Session' && typeof node.props.onPress === 'function')[0];
+        await pressTestInstanceAsync(row, 'recently opened session');
+        expect(onSelectSession).toHaveBeenCalledWith({ sessionId: 'unindexed', serverId: 'server-a' });
+    });
+
     it('hides chosen tags for deliberate screen sharing on web and restores mounted rows when it ends', async () => {
         seedPicker({ 'server-a': [namedSession('private', 'Private sharing session'), namedSession('ordinary', 'Ordinary session')] });
         storage.setState({

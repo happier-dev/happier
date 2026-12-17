@@ -4,21 +4,26 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     createSessionFixture,
-    createResolveServerIdForSessionIdFromLocalCacheModuleMock,
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { storage } from '@/sync/domains/state/storage';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { t } from '@/text';
 
 import { TranscriptSendToSessionModal } from './TranscriptSendToSessionModal';
 
-const sessionsRef = vi.hoisted((): { current: Session[] } => ({ current: [] }));
-const sessionListIndexByServerIdRef = vi.hoisted((): { current: Record<string, SessionListIndexItem[] | null> } => ({ current: {} }));
-const sessionListRowRenderablesByKeyRef = vi.hoisted((): { current: ReadonlyMap<string, SessionListRenderableSession> } => ({ current: new Map() }));
+const initialStorage = storage.getState();
+function seedSessions(sessions: readonly Session[], membership: Readonly<Record<string, readonly string[]>> = {}) {
+    storage.setState({
+        isDataReady: true,
+        sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+        ordinarySessionListMembershipByServerId: membership,
+    });
+}
+
 const keyboardLayoutState = vi.hoisted(() => ({
     keyboardHeight: 0,
     windowHeight: 800,
@@ -45,26 +50,6 @@ vi.mock('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon', ()
     SessionAgentCatalogIdentityIcon: 'SessionAgentCatalogIdentityIcon',
 }));
 
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({
-        useSessions: () => sessionsRef.current,
-        useSessionListIndexByServerId: () => sessionListIndexByServerIdRef.current,
-        useSessionListRowRenderablesForItems: () => sessionListRowRenderablesByKeyRef.current,
-    });
-});
-
-vi.mock(
-    '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache',
-    async (importOriginal) => createResolveServerIdForSessionIdFromLocalCacheModuleMock({
-        importOriginal,
-        overrides: {
-            resolveServerIdForSessionIdFromLocalCache: (sessionId: string) => (
-                sessionId === 'cached-same-server' ? 'server-a' : null
-            ),
-        },
-    }),
-);
 
 function createNamedMetadata(name: string): Session['metadata'] {
     return {
@@ -82,13 +67,6 @@ function createSessionListIndexItem(session: Session, serverId: string): Session
     };
 }
 
-function createSessionListRowRenderableMap(sessions: ReadonlyArray<Session>, serverId: string): ReadonlyMap<string, SessionListRenderableSession> {
-    return new Map(sessions.map((session) => [
-        sessionAddressKey({ serverId, sessionId: session.id }),
-        session as SessionListRenderableSession,
-    ]));
-}
-
 function flattenStyle(style: unknown): Record<string, unknown> {
     if (Array.isArray(style)) {
         return Object.assign({}, ...style.filter(Boolean).map(flattenStyle));
@@ -98,20 +76,18 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 
 describe('TranscriptSendToSessionModal', () => {
     afterEach(() => {
-        sessionsRef.current = [];
-        sessionListIndexByServerIdRef.current = {};
-        sessionListRowRenderablesByKeyRef.current = new Map();
         keyboardLayoutState.keyboardHeight = 0;
         keyboardLayoutState.windowHeight = 800;
         keyboardLayoutState.windowWidth = 390;
         standardCleanup();
+        storage.setState(initialStorage, true);
     });
 
     it('selects readable existing Sessions only in reference mode without offering creation or sending', async () => {
-        sessionsRef.current = [
+        seedSessions([
             createSessionFixture({ id: 'readable', serverId: 'server-a', accessLevel: 'view', metadata: createNamedMetadata('Readable') }),
             createSessionFixture({ id: 'other-home', serverId: 'server-b', metadata: createNamedMetadata('Other home') }),
-        ];
+        ]);
         const onResolve = vi.fn();
         const setChrome = vi.fn();
         const screen = await renderScreen(<TranscriptSendToSessionModal selectionOnly sourceServerId="server-a"
@@ -125,13 +101,13 @@ describe('TranscriptSendToSessionModal', () => {
     });
 
     it('lists the new-session action first, hides the preview, and lists only destinations with a concrete same-server scope', async () => {
-        sessionsRef.current = [
+        seedSessions([
             createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') }),
             createSessionFixture({ id: 'same-server', serverId: 'server-a', accessLevel: 'edit', metadata: createNamedMetadata('Same server') }),
             createSessionFixture({ id: 'cached-same-server', accessLevel: 'edit', metadata: createNamedMetadata('Cached same server') }),
             createSessionFixture({ id: 'unknown-server', accessLevel: 'edit', metadata: createNamedMetadata('Unknown server') }),
             createSessionFixture({ id: 'other-server', serverId: 'server-b', accessLevel: 'edit', metadata: createNamedMetadata('Other server') }),
-        ];
+        ], { 'server-a': ['cached-same-server'] });
 
         const screen = await renderScreen(
             <TranscriptSendToSessionModal
@@ -155,11 +131,11 @@ describe('TranscriptSendToSessionModal', () => {
     });
 
     it('Select switches to checkbox rows, and Compose resolves with every chosen Session for the bulk composer', async () => {
-        sessionsRef.current = [
+        seedSessions([
             createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') }),
             createSessionFixture({ id: 'first', serverId: 'server-a', accessLevel: 'edit', metadata: createNamedMetadata('First') }),
             createSessionFixture({ id: 'second', serverId: 'server-a', accessLevel: 'edit', metadata: createNamedMetadata('Second') }),
-        ];
+        ]);
         const onResolve = vi.fn();
         const onClose = vi.fn();
         const setChrome = vi.fn();
@@ -184,10 +160,10 @@ describe('TranscriptSendToSessionModal', () => {
     });
 
     it('Cancel in the selection bar returns to tap-to-choose', async () => {
-        sessionsRef.current = [
+        seedSessions([
             createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') }),
             createSessionFixture({ id: 'first', serverId: 'server-a', accessLevel: 'edit', metadata: createNamedMetadata('First') }),
-        ];
+        ]);
         const onResolve = vi.fn();
         const setChrome = vi.fn();
         const screen = await renderScreen(<TranscriptSendToSessionModal sourceSessionId="source" sourceServerId="server-a"
@@ -200,7 +176,7 @@ describe('TranscriptSendToSessionModal', () => {
     });
 
     it('names the card in the shared title band instead of a line inside the body', async () => {
-        sessionsRef.current = [createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') })];
+        seedSessions([createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') })]);
         const setChrome = vi.fn();
 
         const screen = await renderScreen(
@@ -229,14 +205,17 @@ describe('TranscriptSendToSessionModal', () => {
             accessLevel: 'edit',
             metadata: createNamedMetadata('List only destination'),
         });
-        sessionsRef.current = [source];
-        sessionListIndexByServerIdRef.current = {
-            'server-a': [
+        seedSessions([source]);
+        storage.setState({
+            sessionListIndexByServerId: { 'server-a': [
                 createSessionListIndexItem(source, 'server-a'),
                 createSessionListIndexItem(cachedDestination, 'server-a'),
-            ],
-        };
-        sessionListRowRenderablesByKeyRef.current = createSessionListRowRenderableMap([source, cachedDestination], 'server-a');
+            ] },
+            sessionListRowsByServerId: { 'server-a': {
+                [source.id]: buildSessionListRenderableFromSession(source),
+                [cachedDestination.id]: buildSessionListRenderableFromSession(cachedDestination),
+            } },
+        });
 
         const screen = await renderScreen(
             <TranscriptSendToSessionModal
@@ -252,10 +231,10 @@ describe('TranscriptSendToSessionModal', () => {
     });
 
     it('resolves the new-session action from the top option', async () => {
-        sessionsRef.current = [
+        seedSessions([
             createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') }),
             createSessionFixture({ id: 'same-server', serverId: 'server-a', accessLevel: 'edit', metadata: createNamedMetadata('Same server') }),
-        ];
+        ]);
         const onResolve = vi.fn();
         const onClose = vi.fn();
 
@@ -280,7 +259,7 @@ describe('TranscriptSendToSessionModal', () => {
         const activityAt = nowMs - 2 * 60 * 60 * 1000;
         const sameServerMetadata = createNamedMetadata('Same server');
         if (!sameServerMetadata) throw new Error('expected session metadata fixture');
-        sessionsRef.current = [
+        seedSessions([
             createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') }),
             createSessionFixture({
                 id: 'same-server',
@@ -299,7 +278,7 @@ describe('TranscriptSendToSessionModal', () => {
                     machineId: 'machine-a',
                 },
             }),
-        ];
+        ]);
 
         const screen = await renderScreen(
             <TranscriptSendToSessionModal
@@ -325,7 +304,7 @@ describe('TranscriptSendToSessionModal', () => {
     it('uses a native-safe fixed-height scroll viewport that grows with the modal and exposes scroll affordances', async () => {
         keyboardLayoutState.windowHeight = 1000;
         keyboardLayoutState.windowWidth = 1200;
-        sessionsRef.current = [
+        seedSessions([
             createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') }),
             ...Array.from({ length: 12 }, (_, index) => createSessionFixture({
                 id: `same-server-${index}`,
@@ -333,7 +312,7 @@ describe('TranscriptSendToSessionModal', () => {
                 accessLevel: 'edit',
                 metadata: createNamedMetadata(`Same server ${index}`),
             })),
-        ];
+        ]);
 
         const screen = await renderScreen(
             <TranscriptSendToSessionModal
@@ -363,10 +342,10 @@ describe('TranscriptSendToSessionModal', () => {
     it('reduces the destination list height while the native keyboard is open', async () => {
         keyboardLayoutState.keyboardHeight = 320;
         keyboardLayoutState.windowHeight = 760;
-        sessionsRef.current = [
+        seedSessions([
             createSessionFixture({ id: 'source', serverId: 'server-a', metadata: createNamedMetadata('Source') }),
             createSessionFixture({ id: 'same-server', serverId: 'server-a', accessLevel: 'edit', metadata: createNamedMetadata('Same server') }),
-        ];
+        ]);
 
         const screen = await renderScreen(
             <TranscriptSendToSessionModal

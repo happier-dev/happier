@@ -21,13 +21,13 @@ import { projectSessionSelectionRows, type SessionSelectionCandidate } from './p
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { useSessionListIndexByServerId, useSessionListRowRenderablesForItems, useSessionOrganizationProjections, useSessions } from '@/sync/domains/state/storage';
+import { useSessionListIndexByServerId, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { buildSessionOrganizationListViewStateForServers } from '@/sync/domains/session/organization/viewState';
 import { useSessionListRecordingPrivacy } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { collectSessionSelectionCandidates, readSessionListIndexSessionItems } from './sessionSelectionCandidates';
+import { readSessionListIndexSessionItems, useSessionSelectionCandidates } from './sessionSelectionCandidates';
 import { sortSessionSelectionCandidates } from './sortSessionSelectionCandidates';
 import {
     resolveSessionSelectionModalLayout,
@@ -116,7 +116,6 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
     const { theme } = useUnistyles();
     const [selectedKeys, setSelectedKeys] = React.useState<ReadonlySet<string> | null>(null);
     const selecting = selectedKeys !== null && props.multipleSelect !== undefined;
-    const sessions = useSessions();
     const windowDimensions = useWindowDimensions();
     const keyboardHeight = useKeyboardHeight();
 
@@ -152,10 +151,7 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
         [sessionListIndexByServerId],
     );
     const sessionListRowRenderablesByKey = useSessionListRowRenderablesForItems(sessionListItems);
-    const candidates = React.useMemo(() => collectSessionSelectionCandidates({
-            sessions: sessions ?? [], sessionListItems,
-            readRow: (serverId, sessionId) => sessionListRowRenderablesByKey.get(sessionAddressKey({ serverId, sessionId })),
-        }), [sessions, sessionListItems, sessionListRowRenderablesByKey]);
+    const candidates = useSessionSelectionCandidates(sessionListItems, sessionListRowRenderablesByKey);
     const organizationServerIds = React.useMemo(() => [...new Set(candidates.map(session => session.serverId))], [candidates]);
     const projectionsByServerId = useSessionOrganizationProjections(organizationServerIds);
     const organization = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
