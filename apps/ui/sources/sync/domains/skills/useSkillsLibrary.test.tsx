@@ -552,6 +552,38 @@ it.each(['move', 'clear', 'delete'] as const)('retains admitted personal placeme
     } finally { await hook.unmount(); await home.dispose(); }
 });
 
+it('publishes the revision removal for a cold Skill after Home acknowledges its delete', async () => {
+    const skillId = 'remove-from-cold-library';
+    const siblingId = 'keep-in-cold-library';
+    const home = await createSeededSkillsHome('https://skills-cold-deletion-revision.test', {
+        skills: [{ id: skillId }, { id: siblingId }],
+    });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { decodeSkillRevisionV1 } = await import('@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1');
+    const account = await captureLazyActionAccountContext(home.home.id);
+    try {
+        const scope = storage.getState().settingsScope;
+        if (!scope) throw new Error('Expected the focused Account');
+        const read = await readSkillsLibraryItems(scope);
+        const skill = read?.find(item => item.skillId === skillId);
+        if (!skill) throw new Error('Expected the addressed Skill from the filtered Home read');
+        expect(storage.getState().artifactsLoaded).toBe(false);
+        const before = storage.getState().artifactSkillRevisions;
+        const deleted = await account.workflowArtifacts.delete(skillId, { expectedRevision: decodeSkillRevisionV1(skill.revision) });
+        expect(deleted).toEqual({ ok: true });
+        expect(home.boundary.read(skillId)).toBeNull();
+        const after = storage.getState().artifactSkillRevisions;
+        // The mounted library watches this projection to invalidate its cached Skill list.
+        expect(after).not.toBe(before);
+        expect(after[skillId]).toBeUndefined();
+        expect(after[siblingId]).toEqual(expect.any(String));
+        expect(after[siblingId]).toBe(before[siblingId]);
+    } finally {
+        account.dispose();
+        await home.dispose();
+    }
+});
+
 it('keeps a complete cold library current through unchanged partial header publication and still reads edits and removals', async () => {
     const home = await createSeededSkillsHome('https://skills-partial-publication.test', {
         skills: [{ id: 'published' }, { id: 'other' }],

@@ -832,6 +832,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const listArtifacts = async (options: ArtifactListPageOptionsV1) => {
                 // Explicit Account Actions own their capture; Session bootstrap cannot hold their reads.
                 assertCurrent();
+                const skillInventoryReadStartedWith = options.coarseKind === 'skill' && canPublish()
+                    ? storage.getState().artifacts : undefined;
                 const page = await withArtifactReadSignal(options.signal, async borrowerSignal => {
                     // This finite Action reports failure to its presenter, which owns visible Retry.
                     const readOptions = { request, readTransport, ...options, serverId, signal: borrowerSignal, retry: 'none' as const };
@@ -852,6 +854,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         || options.kinds?.includes('prompt_bundle.v2') === true
                         || options.kinds?.includes(workflowDefinitionArtifactSharingAdapterV1.kind) === true });
                 assertCurrent();
+                if (skillInventoryReadStartedWith && openedArtifacts.length > 0 && canPublish()) {
+                    throwIfAborted(options.signal);
+                    // The focused Account's partial Skill page supplies addressable rows for
+                    // later revisions and deletes, without resolving inventory membership.
+                    storage.getState().applyArtifacts(openedArtifacts, skillInventoryReadStartedWith, undefined, 'partial');
+                }
                 const items = [];
                 let coverage: 'complete' | 'partial' = 'complete';
                 let openedIndex = 0;
