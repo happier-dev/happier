@@ -304,7 +304,7 @@ export async function removeNativeComposeExitedDeploymentContainers(input: Reado
 
 async function removeWitnessedProjectResources(input: Parameters<typeof removeWitnessedContainers>[0]): Promise<boolean> {
     return await removeWitnessedContainers(input)
-        && await removeUnusedNativeComposeNetworks({ projects: [input.project], run: input.run }) === null;
+        && (await removeUnusedNativeComposeNetworks({ projects: [input.project], run: input.run })).warning === null;
 }
 
 /** Docker CLI stats --format emits humanized native units, not host RSS. */
@@ -897,8 +897,8 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                 if (current.length && !await removeWitnessedProjectResources({ ids: current.map(row => row.id), project, services: [target],
                     run: args => run(args, options?.signal, args[0] === 'container' && args[1] === 'rm' && options?.stageOutput
                         ? { stageOutput: options.stageOutput } : undefined) })) return { status: 'termination_incomplete' as const };
-                if (!current.length && await removeUnusedNativeComposeNetworks({ projects: [project],
-                    run: args => run(args, options?.signal) }) !== null) return { status: 'termination_incomplete' as const };
+                if (!current.length && (await removeUnusedNativeComposeNetworks({ projects: [project],
+                    run: args => run(args, options?.signal) })).warning !== null) return { status: 'termination_incomplete' as const };
                 if ((await readRemoval(options?.signal))?.length !== 0) {
                     return { status: 'termination_incomplete' as const };
                 }
@@ -1189,7 +1189,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 await machineNativeEffectAdmission.runStage(context, async () => {
                     signal?.throwIfAborted();
                     try {
-                        const reason = await removeUnusedNativeComposeNetworks({ projects: [projectName], retainedNetworkNames,
+                        const { warning: reason } = await removeUnusedNativeComposeNetworks({ projects: [projectName], retainedNetworkNames,
                             run: args => runNative(args, signal) });
                         if (reason) logger.warnLocalFile('[Native Compose] Obsolete network cleanup incomplete', { reason });
                     } catch (error) {
@@ -2134,7 +2134,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                                 const removed = rows.length
                                     ? await removeWitnessedProjectResources({ ids: rows.map(row => row.Id), project: projectName,
                                         services: current.services, run: cleanupRun })
-                                    : await removeUnusedNativeComposeNetworks({ projects: [projectName], run: cleanupRun }) === null;
+                                    : (await removeUnusedNativeComposeNetworks({ projects: [projectName], run: cleanupRun })).warning === null;
                                 if (!removed) nativeRefusal('native_service_control_unconfirmed', 'deployment.native.compose.cleanup',
                                     'native_service_control_unconfirmed');
                                 const volumeFailure = await settleNativeComposeVolumeRemoval({ names: freshPreviewVolumes, run: cleanupRun });

@@ -1178,7 +1178,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         async readFailures(): Promise<readonly Readonly<{ command: string; operation?: string; errorClass: string; fixtureCode?: string }>[]> {
             return (await readFile(failuresPath, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
         },
-        async setImageContainerReference(nativeId: string, stateKind: 'running' | 'exited' | null, composeProject?: string) {
+        async setImageContainerReference(nativeId: string, stateKind: 'running' | 'exited' | null, composeProject?: string, attachedNetwork?: string) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: Array<{ Id: string; Image: string;
                 State: { Status: string }; Config: { Labels: Record<string, string>; Env: string[] };
                 Mounts?: []; NetworkSettings?: { Ports: object; Networks: object } }> };
@@ -1187,7 +1187,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             state.containers = state.containers.filter(container => container.Id !== id);
             if (stateKind) state.containers.push({ Id: id, Image: nativeId, State: { Status: stateKind },
                 Config: { Labels: composeProject ? { 'com.docker.compose.project': composeProject, 'com.docker.compose.service': 'app' } : {}, Env: [] },
-                Mounts: [], NetworkSettings: { Ports: {}, Networks: {} } });
+                Mounts: [], NetworkSettings: { Ports: {}, Networks: attachedNetwork ? { [attachedNetwork]: { NetworkID: attachedNetwork } } : {} } });
             await writeState(state);
         },
         async setPruneEngineId(engineId: string) {

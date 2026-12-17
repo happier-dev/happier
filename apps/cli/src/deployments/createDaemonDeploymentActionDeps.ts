@@ -706,11 +706,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return machine ? readTelemetryCollectorPlacementForHost(machine) : { kind: 'unavailable', reason: 'collector_unavailable' };
     };
     const receiptHistoryPages = (request: Readonly<{ environmentId: string; context: ActionExecutorContext;
-        liveReferences?: DeploymentLiveReferencesForHost }>, lineage?: ReadonlySet<string>) => ({
+        liveReferences?: DeploymentLiveReferencesForHost;
+        requestedAt?: Parameters<NonNullable<OwnServerDeploymentTargetHostInput['readBuildHistory']>>[0]['requestedAt'];
+    }>, lineage?: ReadonlySet<string>) => ({
         environmentId: request.environmentId, lineage, ...(request.liveReferences ? { liveReferences: request.liveReferences } : {}),
         async readPage(cursor?: string) {
             const loaded = await storage('deployments.receipts.list', { serverId: host.serverId,
-                environmentId: request.environmentId, attemptsOnly: true, ...(cursor ? { cursor } : {}) }, request.context);
+                environmentId: request.environmentId, attemptsOnly: true, ...request.requestedAt, ...(cursor ? { cursor } : {}) }, request.context);
             if ('ok' in loaded && !loaded.ok && 'errorCode' in loaded) return refuse(loaded);
             return loaded;
         },

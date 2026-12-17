@@ -11,9 +11,9 @@ import { deploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deploymen
 /** Home's live-reference fact for archive retirement, collected across every history page.
  * `complete` becomes true only after the last page when every page carried it; a reader that
  * never fills it leaves it false, and then nothing may be retired. */
-export type DeploymentLiveReferencesForHost = { readonly ids: Set<string>; complete: boolean };
+export type DeploymentLiveReferencesForHost = { readonly ids: Set<string>; complete: boolean; readonly coveredIds?: Set<string> };
 export function createDeploymentLiveReferencesForHost(): DeploymentLiveReferencesForHost {
-    return { ids: new Set(), complete: false };
+    return { ids: new Set(), complete: false, coveredIds: new Set() };
 }
 
 type ReceiptHistoryPages = Readonly<{
@@ -32,7 +32,10 @@ async function* readDeploymentReceiptHistoryPagesForHost(input: ReceiptHistoryPa
         if (!page.ok) throw createActionExecuteFailureError({ ok: false, errorCode: page.error, error: page.error });
         if (input.liveReferences) {
             if (page.liveReferencedDeploymentIds === undefined) liveReferencesOnEveryPage = false;
-            for (const id of page.liveReferencedDeploymentIds ?? []) input.liveReferences.ids.add(id);
+            else {
+                for (const id of page.liveReferencedDeploymentIds) input.liveReferences.ids.add(id);
+                for (const deployment of page.items) input.liveReferences.coveredIds?.add(deployment.id);
+            }
             if (!page.nextCursor) input.liveReferences.complete = liveReferencesOnEveryPage;
         }
         yield lineage ? page.items.filter(deployment => lineage.has(deployment.targetLinkId)) : page.items;

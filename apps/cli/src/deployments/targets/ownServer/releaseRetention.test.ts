@@ -56,6 +56,8 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
     const originalSettingsFile = Object.getOwnPropertyDescriptor(configuration, 'settingsFile')!;
     const { environment, link, receipt: initial, approvedInputBasis } = retentionRecords();
     const history: OwnServerDeploymentReceipt[] = [];
+    let historyBodyReads = 0;
+    let steadyBodyReads: number | undefined;
     const imageIds: string[] = [];
     const departedProjects: string[] = [];
     const archivePaths: string[] = [];
@@ -85,11 +87,22 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
                 return structuredClone({ environment: environment.environment, deployment: receipt.deployment, link });
             },
             async *readBuildHistory(request) {
+                const { requestedAtFromMs, requestedAtToMs } = request.requestedAt ?? {};
+                const selected = history.filter(({ deployment: { requestedAtMs } }) =>
+                    (requestedAtFromMs === undefined || requestedAtMs >= requestedAtFromMs)
+                    && (requestedAtToMs === undefined || requestedAtMs < requestedAtToMs));
                 if (request.liveReferences) {
-                    for (const id of liveReferences) request.liveReferences.ids.add(id);
+                    for (const { deployment: { id } } of selected) {
+                        request.liveReferences.coveredIds?.add(id);
+                        if (liveReferences.includes(id)) request.liveReferences.ids.add(id);
+                    }
                     request.liveReferences.complete = true;
                 }
-                for (const row of history) yield structuredClone(row);
+                for (const row of selected) {
+                    if (request.skip?.(row.deployment)) continue;
+                    historyBodyReads++;
+                    yield structuredClone(row);
+                }
             },
             async writeTransition() { throw new Error('Terminal retention has no receipt writer'); },
             runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home',
@@ -103,7 +116,11 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
         const networksBefore = await tools.readNetworkIds();
         expect(networksBefore).toEqual([foreignNetworkId]);
         const windowSize = environment.content.retainPreviousDeployments;
-        for (let index = 0; index < windowSize + 4; index++) {
+        let retryImageId: string | undefined;
+        let networkHolderImage: string | undefined;
+        const heldNetworkId = 'd'.repeat(64);
+        for (let index = 0; index < windowSize + 6; index++) {
+            historyBodyReads = 0;
             receipt = structuredClone(initial);
             const deploymentId = `release-${index}`;
             receipt.deployment = { ...receipt.deployment, id: deploymentId, requestedAtMs: index + 1 };
@@ -126,10 +143,23 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
             imageIds.push(await tools.setImagePruneState(image.configDigest, { repoTags: [refs.ownedTag, refs.activationRef], repoDigests: [] }));
             const expiredIndex = index - windowSize - 1;
             if (expiredIndex >= 0) {
-                const project = resolveNativeComposeCandidateProjectName(identity.projectName, history[expiredIndex]!.deployment.id);
-                await tools.setImageContainerReference(imageIds[expiredIndex]!, 'exited', project);
-                await tools.seedNetwork(`${project}_default`, project);
-                departedProjects.push(project);
+                if (index === windowSize + 4) {
+                    if (networkHolderImage) await tools.setImageContainerReference(networkHolderImage, null, 'unrelated-persistent-project');
+                    retryImageId = imageIds[expiredIndex]!;
+                    await tools.setImageContainerReference(retryImageId, 'running', 'unrelated-persistent-project');
+                } else {
+                    if (retryImageId) await tools.setImageContainerReference(retryImageId, null, 'unrelated-persistent-project');
+                    const project = resolveNativeComposeCandidateProjectName(identity.projectName, history[expiredIndex]!.deployment.id);
+                    await tools.setImageContainerReference(imageIds[expiredIndex]!, 'exited', project);
+                    if (scenario === 'staging-only' && index === windowSize + 3) {
+                        networkHolderImage = imageIds.at(-1)!;
+                        await tools.seedNetwork(heldNetworkId, project);
+                        await tools.setImageContainerReference(networkHolderImage, 'exited', 'unrelated-persistent-project', heldNetworkId);
+                    } else {
+                        await tools.seedNetwork(`${project}_default`, project);
+                        departedProjects.push(project);
+                    }
+                }
             }
             const request: OwnServerDeploymentRequest = { actionId: 'deployments.deploy',
                 input: { serverId: 'home', environmentId: environment.environment.id, targetLinkId: link.id,
@@ -139,29 +169,30 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
                 receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId, deploymentRevision: receipt.deployment.revision, state: 'succeeded' },
                 context: { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
-            expect(await retention.retain({ request, machineId: 'machine-a', installationId: 'installation-a',
+            const result = await retention.retain({ request, machineId: 'machine-a', installationId: 'installation-a',
                 settledTargetLinkRevision: link.revision, settledDeploymentRevision: receipt.deployment.revision,
-                activeDeploymentId: deploymentId })).toMatchObject({ ok: true });
-            expect([...(await tools.readPruneImageIds())].sort()).toEqual(imageIds.slice(-windowSize - 1).sort());
-            if (index === windowSize + 3) {
-                const expired = history[0]!;
-                const expiredImage = await tools.registerImage('app', 'in-use-expired');
-                expired.content.images = [expiredImage];
-                const reference = resolveNativeComposeDeploymentImageReferences({ environmentInstanceId: identity.environmentInstanceId,
-                    deploymentId: expired.deployment.id, image: expiredImage }).ownedTag;
-                const nativeId = await tools.setImagePruneState(expiredImage.configDigest, { repoTags: [reference], repoDigests: [] });
-                await tools.setImageContainerReference(nativeId, 'running', 'unrelated-persistent-project');
-                expect(await retention.retain({ request, machineId: 'machine-a', installationId: 'installation-a',
-                    settledTargetLinkRevision: link.revision, settledDeploymentRevision: receipt.deployment.revision,
-                    activeDeploymentId: deploymentId })).toMatchObject({ ok: true,
-                    nativeCleanupWarnings: [{ machineId: 'machine-a', code: 'image_removal_failed' }] });
-                expect(await tools.readPruneReference(reference)).toBe(nativeId);
+                activeDeploymentId: deploymentId });
+            expect(result).toMatchObject({ ok: true });
+            const expectedImages = imageIds.slice(-windowSize - 1);
+            if (index === windowSize + 4) {
+                expect(result).toMatchObject({ nativeCleanupWarnings: [{ machineId: 'machine-a', code: 'image_removal_failed' }] });
+                expectedImages.push(retryImageId!);
+            }
+            expect([...(await tools.readPruneImageIds())].sort()).toEqual(expectedImages.sort());
+            if (scenario === 'staging-only' && index === windowSize + 1) steadyBodyReads = historyBodyReads;
+            if (scenario === 'staging-only' && index === windowSize + 3) {
+                // Both deploys retire one release. Two extra historical releases have
+                // already been cleaned, so they cannot increase receipt-body reads.
+                expect(historyBodyReads).toBe(steadyBodyReads);
             }
             for (const project of departedProjects) {
                 expect(await tools.readContainerIds(project)).toEqual([]);
                 expect(await tools.readNetworkIds(project)).toEqual([]);
             }
-            expect(await tools.readNetworkIds()).toEqual(networksBefore);
+            // Docker's all-state listing protects the stopped holder. When it
+            // disappears, the next deployment must still consider the old project.
+            expect((await tools.readNetworkIds()).sort()).toEqual(scenario === 'staging-only' && index === windowSize + 3
+                ? [...networksBefore, heldNetworkId].sort() : networksBefore);
             for (const [releaseIndex, archive] of archivePaths.entries()) {
                 if (releaseIndex <= expiredIndex && !liveReferences.includes(history[releaseIndex]!.deployment.id)) {
                     await expect.soft(readFile(archive)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -372,8 +403,12 @@ it('admits retention once across unrelated edits and refuses a changed active re
             },
             async *readBuildHistory(request) {
                 historyReads++;
-                if (request.liveReferences) request.liveReferences.complete = true;
-                for (const row of [receipt, old, older, pending, referenced]) yield structuredClone(row);
+                const selected = [receipt, old, older, pending, referenced];
+                if (request.liveReferences) {
+                    request.liveReferences.complete = true;
+                    for (const { deployment: { id } } of selected) request.liveReferences.coveredIds?.add(id);
+                }
+                for (const row of selected) yield structuredClone(row);
             },
             async writeTransition() { throw new Error('Terminal retention has no receipt writer'); },
             runtime: createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'unused-by-retention', encryption: null },
@@ -571,7 +606,7 @@ it('reuses forwarded settled environment and receipt and skips off-lineage and t
         expect(observedSkip).toBeTypeOf('function');
         expect(observedSkip!({ ...receipt.deployment, operation: 'teardown' })).toBe(true);
         expect(observedSkip!({ ...receipt.deployment, targetLinkId: 'unrelated-link' })).toBe(true);
-        expect(observedSkip!(receipt.deployment)).toBe(false);
+        expect(observedSkip!(receipt.deployment)).toBe(true);
     } finally {
         Object.defineProperty(configuration, 'happyHomeDir', originalHome);
         Object.defineProperty(configuration, 'settingsFile', originalSettingsFile);

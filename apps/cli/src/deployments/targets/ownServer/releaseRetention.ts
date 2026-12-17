@@ -22,6 +22,9 @@ import { resolveContainedWorkspaceMaterializationPath } from '@/scm/workspace/wo
 import { createDeploymentManifestInputReader, resolveDeploymentSourcePathForHost } from './exactCommitRelease';
 import { resolveRetainedDeploymentStageLogRootForHost, type OwnServerStageLogProvenance } from './stageLog';
 import { logger } from '@/ui/logger';
+import { z } from 'zod';
+import { readProtectedLocalStateFile, writeProtectedLocalStateFileAtomic } from '@/utils/fs/protectedLocalState';
+import { readDeploymentUniformTargetLinkRevisionV1 } from '@/deployments/deploymentUniformProof';
 import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentRetentionRequest } from './ownServerDeploymentTarget';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost, resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
@@ -30,6 +33,7 @@ import { createDeploymentLiveReferencesForHost, type DeploymentLiveReferencesFor
 
 function refuse(code: string): never { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); }
 const absent = (error: unknown) => error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
+const retentionProgressPath = (environmentPath: string) => join(environmentPath, '.release-retention', 'progress.json');
 const within = (root: string, path: string) => {
     const suffix = relative(resolve(root), resolve(path));
     return suffix === '' || !isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith(`..${sep}`);
@@ -114,18 +118,21 @@ export function projectOwnServerDeploymentRetention(input: Readonly<{
     // deployment in another live Environment still descends from stays its restore original.
     const live = input.liveReferences?.complete ? input.liveReferences.ids : null;
     const expiredArchives = live && [...protectedIds].every(id => receiptsById.has(id))
-        ? expired.filter(receipt => !live.has(receipt.deployment.id))
+        ? expired.filter(receipt => !live.has(receipt.deployment.id)
+                && (input.liveReferences?.coveredIds?.has(receipt.deployment.id) ?? true))
             .flatMap(receipt => receipt.content.ownServer?.imageArchives ?? [])
             .filter(archive => {
                 if (protectedArchives.has(archiveKey(archive))) return false;
                 try {
                     const origin = readOwnServerImageArchiveOriginHint(archive).deploymentId;
-                    return !protectedIds.has(origin) && !live.has(origin);
+                    return !protectedIds.has(origin) && !live.has(origin)
+                        && (input.liveReferences?.coveredIds?.has(origin) ?? true);
                 }
                 catch { return true; } // Let the native retirement owner report malformed custody.
             })
         : [];
     return { imageProtection, expiredImages, expiredArchives, expiredDeploymentIds: expired.map(receipt => receipt.deployment.id),
+        protectedIds, latestOperationId: latest?.deployment.id,
         retainedPreviousDeploymentIds: previous.map(receipt => receipt.id),
         expiredSources: input.receipts.flatMap(receipt => receipt.content.ownServer?.sources ?? [])
         .filter(source => source.role === 'build' ? !unsettledIds.has(source.deploymentId) : !protectedIds.has(source.deploymentId)),
@@ -175,6 +182,15 @@ export async function retireEmptyOwnServerDeploymentEnvironment(input: Readonly<
         const path = join(await realpath(input.deploymentRoot), input.environmentInstanceId);
         if (!(await lstat(path)).isDirectory()) return;
         const nativeBindSources = await input.readBindSources();
+        const progressPath = retentionProgressPath(path);
+        if (!nativeBindSources.some(mount => within(mount, progressPath) || within(progressPath, mount))) {
+            try {
+                const expectedIdentity = await readStoragePathIdentity(progressPath);
+                if (expectedIdentity.kind === 'file' && await readRetentionProgress(progressPath)) {
+                    await removeStoragePath(progressPath, { allowedRoot: path, expectedIdentity, beforeEffect: input.assertCurrent });
+                }
+            } catch (error) { if (!absent(error)) throw error; }
+        }
         const prune = async (directory: string): Promise<void> => {
             if (nativeBindSources.some(mount => within(mount, directory))) return;
             if (await realpath(directory) !== directory) return;
@@ -295,6 +311,25 @@ export async function pruneOwnServerDeploymentSource(input: Readonly<{
     return { removed, kept };
 }
 
+const retentionProgressSchema = z.strictObject({
+    v: z.literal(1),
+    installationId: z.string(),
+    lineage: z.array(z.string()),
+    retainPrevious: z.number().int().nonnegative(),
+    throughRequestedAtMs: z.number().int().nonnegative(),
+    outstanding: z.array(z.strictObject({ id: z.string(), requestedAtMs: z.number().int().nonnegative() })),
+});
+type RetentionProgress = z.infer<typeof retentionProgressSchema>;
+
+async function readRetentionProgress(path: string): Promise<RetentionProgress | undefined> {
+    try {
+        return retentionProgressSchema.safeParse(JSON.parse(await readProtectedLocalStateFile(path))).data;
+    } catch (error) {
+        if (absent(error) || error instanceof SyntaxError) return undefined;
+        throw error;
+    }
+}
+
 /** Terminal cleanup is a finite continuation of the original accepted deploy,
  * with no source materialization, secret delivery or stage publication. */
 export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHostInput) {
@@ -313,29 +348,92 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
     return { async retain(input: OwnServerDeploymentRetentionRequest) {
         if (input.machineId !== host.machineId || !host.runtime.acquireRetention || !host.readBuildHistory || !host.readRetentionHeaders) return refuse('unsupported_action');
         const snapshot = await read(input);
-        const { environmentInstanceId, homeServerIdentityId, projectName } = await resolveOwnServerDeploymentIdentityForHost({
+        const { deploymentRoot, environmentInstanceId, homeServerIdentityId, projectName } = await resolveOwnServerDeploymentIdentityForHost({
             happierHomeDir: configuration.happyHomeDir, serverId: host.serverId, environmentId: snapshot.environment.environment.id });
         const recheck = async () => {
             const current = await host.readRetentionHeaders!({ environmentId: input.request.input.environmentId,
                 deploymentId: input.request.receipt.deploymentId, targetLinkId: input.request.input.targetLinkId, context: input.request.context });
             if (current.link.activeDeploymentId !== input.activeDeploymentId) refuse('deployment_conflict');
         };
-        const history: DeploymentReceiptDetailV1[] = [];
-        const liveReferences = createDeploymentLiveReferencesForHost();
+        const environmentId = snapshot.environment.environment.id;
         const lineage = getDeploymentTargetLinkLineageV1(snapshot.link, snapshot.environment.targetLinks.map(value => value.targetLink));
-        for await (const receipt of host.readBuildHistory({ environmentId: input.request.input.environmentId,
-            targetLinkId: snapshot.link.id, environment: snapshot.environment, context: input.request.context, liveReferences,
-            skip: header => header.environmentId !== input.request.input.environmentId
-                || !lineage.has(header.targetLinkId) || header.operation === 'teardown' })) {
-            if (receipt.deployment.environmentId === input.request.input.environmentId && lineage.has(receipt.deployment.targetLinkId)) history.push(receipt);
+        const retainPrevious = requireOpenedDeploymentEnvironmentForHost(snapshot.environment).content.retainPreviousDeployments;
+        const historyRequest = { environmentId, targetLinkId: snapshot.link.id, environment: snapshot.environment, context: input.request.context };
+        const installedLineage = [...lineage].sort();
+        const progressPath = retentionProgressPath(join(deploymentRoot, environmentInstanceId));
+        const requestedAtMs = snapshot.receipt.deployment.requestedAtMs;
+        const uniform = readDeploymentUniformTargetLinkRevisionV1({ deploymentId: input.activeDeploymentId,
+            targetLink: snapshot.link, content: snapshot.receipt.content });
+        const previous = uniform ? await readRetentionProgress(progressPath) : undefined;
+        const progress = previous?.installationId === input.installationId && previous.retainPrevious === retainPrevious
+            && previous.lineage.length === installedLineage.length && previous.lineage.every((id, index) => id === installedLineage[index])
+            && previous.throughRequestedAtMs <= requestedAtMs ? previous : undefined;
+        const historyById = new Map<string, DeploymentReceiptDetailV1>([[snapshot.receipt.deployment.id, snapshot.receipt]]);
+        const liveReferences = createDeploymentLiveReferencesForHost();
+        const readRange = async (requestedAt?: Parameters<NonNullable<typeof host.readBuildHistory>>[0]['requestedAt'],
+            requestedIds?: ReadonlySet<string>) => {
+            const live = createDeploymentLiveReferencesForHost();
+            for await (const receipt of host.readBuildHistory!({ ...historyRequest, requestedAt, liveReferences: live,
+                skip: header => header.environmentId !== environmentId || !lineage.has(header.targetLinkId)
+                    || header.operation === 'teardown' || historyById.has(header.id)
+                    || (requestedIds !== undefined && !requestedIds.has(header.id)) })) {
+                if (receipt.deployment.environmentId === environmentId && lineage.has(receipt.deployment.targetLinkId)) {
+                    historyById.set(receipt.deployment.id, receipt);
+                }
+            }
+            for (const id of live.ids) liveReferences.ids.add(id);
+            for (const id of live.coveredIds ?? []) liveReferences.coveredIds?.add(id);
+            return live.complete;
+        };
+        // The local record names cleanup obligations. Protection and deletion still require current Home evidence.
+        liveReferences.complete = await readRange(progress && { requestedAtFromMs: progress.throughRequestedAtMs });
+        if (progress) {
+            const pendingByTime = new Map<number, Set<string>>();
+            for (const item of progress.outstanding) {
+                if (item.requestedAtMs >= progress.throughRequestedAtMs) continue;
+                const ids = pendingByTime.get(item.requestedAtMs) ?? new Set<string>();
+                ids.add(item.id);
+                pendingByTime.set(item.requestedAtMs, ids);
+            }
+            for (const [ms, ids] of pendingByTime) {
+                if (!await readRange({ requestedAtFromMs: ms, requestedAtToMs: ms + 1 }, ids)) liveReferences.complete = false;
+            }
         }
+        const localArchive = (archive: OwnServerDeploymentImageArchiveV1) => {
+            if (archive.holder.serverId !== homeServerIdentityId || archive.holder.machineId !== input.machineId
+                || archive.holder.installationId !== input.installationId) return false;
+            try { return readOwnServerImageArchiveOriginHint(archive).environmentId === environmentId; }
+            catch { return true; } // The native retirement owner reports malformed local custody.
+        };
+        // Restoration can record an archive under an older release's origin. Ask Home about
+        // that exact origin before allowing the bounded range to supply negative evidence.
+        if (progress && liveReferences.complete) {
+            const uncoveredOrigins = new Set<string>();
+            for (const { content } of historyById.values()) {
+                for (const archive of content.ownServer?.imageArchives ?? []) {
+                    if (!localArchive(archive)) continue;
+                    try {
+                        const { deploymentId } = readOwnServerImageArchiveOriginHint(archive);
+                        if (!liveReferences.coveredIds?.has(deploymentId)) uncoveredOrigins.add(deploymentId);
+                    } catch { /* malformed custody is handled during retirement */ }
+                }
+            }
+            for (const deploymentId of uncoveredOrigins) {
+                const origin = await host.readReceipt({ ...historyRequest, deploymentId });
+                const ms = origin.deployment.requestedAtMs;
+                historyById.set(origin.deployment.id, origin);
+                if (!await readRange({ requestedAtFromMs: ms, requestedAtToMs: ms + 1 }, new Set([deploymentId]))) {
+                    liveReferences.complete = false;
+                }
+            }
+        }
+        const history = [...historyById.values()];
         const expired = projectOwnServerDeploymentRetention({ ...snapshot, serverId: homeServerIdentityId, receipts: history, liveReferences });
         const sources = expired.expiredSources
             .filter(source => source.machineId === input.machineId && source.installationId === input.installationId);
         const logs = expired.expiredLogs.filter(({ log }) => log.machineId === input.machineId && log.installationId === input.installationId);
-        const archives = expired.expiredArchives.filter(({ holder }) => holder.serverId === homeServerIdentityId
-            && holder.machineId === input.machineId && holder.installationId === input.installationId);
-        const retiredProjects = new Set(expired.expiredDeploymentIds.map(id => resolveNativeComposeCandidateProjectName(projectName, id)));
+        const archives = expired.expiredArchives.filter(localArchive);
+        const retiredProjects = new Map(expired.expiredDeploymentIds.map(id => [resolveNativeComposeCandidateProjectName(projectName, id), id]));
         const retiredImageReferences = new Set(expired.expiredImages.flatMap(({ ownedTag, activationRef }) => [ownedTag, activationRef]));
         if (expired.imageProtection.status === 'complete') {
             for (const { ownedTag, activationRef } of expired.imageProtection.images) {
@@ -372,11 +470,18 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                 await machineNativeEffectAdmission.run({ operation: { operationId: snapshot.receipt.deployment.actionOperationId,
                     kind: input.request.actionId, ...(input.request.context.signal ? { signal: input.request.context.signal } : {}) },
                     keys: [{ kind: 'dockerEngine', dockerEndpoint: engine.id }], settleNative: runtime.settleNative }, async () => {
+                    let networkWarning: string | null = null;
+                    const keptDeploymentIds = new Set<string>();
                     if (retiredProjects.size) {
-                        const containerWarning = await removeNativeComposeExitedDeploymentContainers({ projects: retiredProjects, run });
+                        const projects = new Set(retiredProjects.keys());
+                        const containerWarning = await removeNativeComposeExitedDeploymentContainers({ projects, run });
                         if (containerWarning) warnings.add(containerWarning);
-                        const networkWarning = await removeUnusedNativeComposeNetworks({ projects: [...retiredProjects], run });
+                        const removal = await removeUnusedNativeComposeNetworks({ projects: [...projects], run });
+                        networkWarning = removal.warning;
                         if (networkWarning) logger.warnLocalFile('[Deployment] Retired release network cleanup incomplete', { reason: networkWarning });
+                        for (const [project, deploymentId] of retiredProjects) {
+                            if (removal.heldProjects.has(project)) keptDeploymentIds.add(deploymentId);
+                        }
                     }
                     if (retiredImageReferences.size) {
                         const present = await readNativeComposeDeploymentImageReferences(environmentInstanceId, run);
@@ -394,12 +499,16 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                     }, { signal: input.request.context.signal });
                     const nativeBindSources = sources.length || logs.length
                         ? await createNativeComposeIncumbentBindReader({ projectName: '', run }).bindSources() : [];
+                    const keptSources = new Set<OwnServerDeploymentSourceV1>();
                     for (const source of sources) {
                         const result = await pruneOwnServerDeploymentSource({ deploymentRoot: runtime.deploymentRoot,
                             environmentInstanceId, source, nativeBindSources,
                             assertCurrent: runtime.assertCurrent, signal: input.request.context.signal });
-                        if (result.kept.length) logger.infoFile('[Deployment] Runtime data was kept during source retention', {
-                            code: 'deployment_source_data_kept', entries: result.kept.length, remedy: 'use_named_volume' });
+                        if (result.kept.length) {
+                            keptSources.add(source);
+                            logger.infoFile('[Deployment] Runtime data was kept during source retention', {
+                                code: 'deployment_source_data_kept', entries: result.kept.length, remedy: 'use_named_volume' });
+                        }
                     }
                     for (const { deploymentId, log } of logs) {
                         const placement = { deploymentRoot: runtime.deploymentRoot, environmentInstanceId, deploymentId };
@@ -409,10 +518,27 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                                 await runtime.assertCurrent();
                                 if (await resolveRetainedDeploymentStageLogRootForHost(placement) !== physicalRoot) refuse('deployment_source_unavailable');
                             };
-                            if (await pruneOperationLog({ physicalRoot, log, nativeBindSources, assertRoot }) === 'removed') {
-                                await pruneEmptySourceDirectory(physicalRoot, nativeBindSources, runtime.assertCurrent);
-                            }
+                            const result = await pruneOperationLog({ physicalRoot, log, nativeBindSources, assertRoot });
+                            if (result === 'removed') await pruneEmptySourceDirectory(physicalRoot, nativeBindSources, runtime.assertCurrent);
+                            if (result === 'kept') keptDeploymentIds.add(deploymentId);
                         } catch (error) { if (!absent(error)) throw error; }
+                    }
+                    if (uniform && !warnings.size && !networkWarning && liveReferences.complete) {
+                        const retiredArchives = new Set(archives);
+                        const pending = history.filter(({ deployment, content }) =>
+                            expired.protectedIds.has(deployment.id) || expired.latestOperationId === deployment.id
+                            || keptDeploymentIds.has(deployment.id)
+                            || (expired.imageProtection.status !== 'complete' && content.images.length > 0)
+                            || content.ownServer?.imageArchives?.some(archive => localArchive(archive) && !retiredArchives.has(archive))
+                            || content.ownServer?.sources?.some(source => keptSources.has(source)
+                                || (source.machineId === input.machineId && source.installationId === input.installationId
+                                    && source.role === 'runtime' && expired.protectedIds.has(source.deploymentId))));
+                        await runtime.assertCurrent();
+                        await writeProtectedLocalStateFileAtomic(progressPath, JSON.stringify({
+                            v: 1, installationId: input.installationId, lineage: installedLineage, retainPrevious,
+                            throughRequestedAtMs: requestedAtMs,
+                            outstanding: pending.map(({ deployment: { id, requestedAtMs } }) => ({ id, requestedAtMs })),
+                        } satisfies RetentionProgress));
                     }
                 });
             } finally { await runtime.release(); }

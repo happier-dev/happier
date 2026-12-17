@@ -3527,9 +3527,14 @@ Receipt includes this diagnostic.
 File and symlink removal cannot recurse
 if an application replaces a leaf with a directory.
 
-Retention reads its initial content snapshot and receipt history, then rechecks
-signed Environment, link and receipt headers before deletion; it does not reopen
-private bodies for every file.
+Retention rechecks signed Environment, link and receipt headers before deletion.
+In 0.3 development, the first successful cleanup on an installation reconciles
+its existing receipt history. Later deploys read the new attempts and reopen older
+receipts with unfinished cleanup. An installation or retention-policy change
+starts a fresh reconciliation. Home still supplies current archive references
+for the receipts selected for cleanup. An older receipt remains eligible while
+a network has a holder or native source cleanup kept entries. If a native cleanup
+fails, the next admitted deploy retries from the last successful reconciliation.
 Native mount inspection and cleanup share the existing Docker-engine admission.
 The same receipt-retention projection exposes protected image CONFIG/platform
 identities and their canonical owned tags and activation references. Missing

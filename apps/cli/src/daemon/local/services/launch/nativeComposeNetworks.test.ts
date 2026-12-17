@@ -12,7 +12,7 @@ it.each([
             if (args[0] === 'container' && args[1] === 'ls' || args[0] === 'ps') return { exitCode: 0, stdout: '' };
             if (args[0] === 'network' && args[1] === 'rm') return { exitCode, stdout: '' };
             throw new Error(`Unexpected Docker command: ${args.join(' ')}`);
-        } })).toBe(reason);
+        } })).toMatchObject({ warning: reason });
 });
 
 it('lists networks across multiple projects in one label-filtered query and isolates exact project labels', async () => {
@@ -36,7 +36,7 @@ it('lists networks across multiple projects in one label-filtered query and isol
             throw new Error(`Unexpected Docker command: ${args.join(' ')}`);
         },
     });
-    expect(result).toBeNull();
+    expect(result).toEqual({ warning: null, heldProjects: new Set() });
     expect(networkLsCalls).toBe(1);
     expect(removed.sort()).toEqual(['net-a', 'net-b']);
 });
@@ -53,7 +53,7 @@ it('is idempotent when the project network is already absent', async () => {
             throw new Error(`Unexpected Docker command: ${args.join(' ')}`);
         },
     });
-    expect(result).toBeNull();
+    expect(result).toEqual({ warning: null, heldProjects: new Set() });
     expect(commands).toHaveLength(1);
     expect(commands[0]?.slice(0, 2)).toEqual(['network', 'ls']);
 });

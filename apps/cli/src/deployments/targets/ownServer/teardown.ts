@@ -313,7 +313,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                                 });
                             }
                             // Retained forwards can hold the native network after the last workload leaves.
-                            const networkFailure = await removeUnusedNativeComposeNetworks({ projects: [...projects], run });
+                            const { warning: networkFailure } = await removeUnusedNativeComposeNetworks({ projects: [...projects], run });
                             if (networkFailure) return { kind: networkFailure === 'network_removal_failed' ? 'failed' as const : 'unknown' as const,
                                 reason: networkFailure };
                             const volumeFailure = await settleOwnServerTeardownVolumes({ resources: operation.resources, run });

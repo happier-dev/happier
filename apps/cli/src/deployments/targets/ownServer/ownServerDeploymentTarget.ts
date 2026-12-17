@@ -1,5 +1,5 @@
 import type { DeploymentBackupRestoreInputV1, DeploymentBackupRestoreResultV1,
-    DeploymentRestoreActivationReferenceV1, DeploymentTransitionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    DeploymentReceiptListInputV1, DeploymentRestoreActivationReferenceV1, DeploymentTransitionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentRestoreDestinationV1, DeploymentRestoreResultV1 } from '@happier-dev/deployments';
 import type { DeploymentBackupManifestV1 as BackupManifestV1, DeploymentPreMigrationBackupV1, DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -240,6 +240,8 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
         targetLinkId?: string; environment?: DeploymentEnvironmentDetailV1;
         /** Limit server-side history queries to unsettled (`queued`/`running`/`outcome_unknown`) receipts. */
         unsettledOnly?: true;
+        /** Range of operation admission times, applied by Home before paging older receipts. */
+        requestedAt?: Pick<DeploymentReceiptListInputV1, 'requestedAtFromMs' | 'requestedAtToMs'>;
         /** Archive retirement collects Home's live references from the same pages. */
         liveReferences?: import('../../readReceiptForHost').DeploymentLiveReferencesForHost;
     }>): AsyncIterable<OwnServerDeploymentReceipt>;
