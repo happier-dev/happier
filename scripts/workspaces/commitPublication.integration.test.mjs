@@ -2472,6 +2472,14 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
 protectedRenderTest('renders outside the ref lock and publishes on the newest parent', false);
 protectedRenderTest('returns its renderer refusal for the newest parent', true);
 
+test('a dry publication reports low disk without waiting or moving the ref', async t => {
+  const { repo, git, base, candidate, ref } = protectedRenderFixture(t, false, () => 1);
+  const { gate } = await finalizeFrozenCommit({ repo, candidate, ref, dry: true });
+  assert.equal(gate.check, 'runtime generated outputs');
+  assert.match(gate.findings.join(' '), /COMMIT_GATE_DISK_LOW/u);
+  assert.equal(git('rev-parse', ref), base);
+});
+
 test('a publisher keeps its preparation seat through low disk and resumes on the newer parent outside the ref lock', async t => {
   let low = true;
   const { repo, git, base, candidate, ref, dto, expected } = protectedRenderFixture(t, false, () => low ? 1 : 67108864);
@@ -2501,50 +2509,75 @@ test('a publisher keeps its preparation seat through low disk and resumes on the
   }
 });
 
-test('v0.3 preparation waits for dependency refresh outside the ref lock', async t => {
-  const { repo, git, candidate, ref, dto, expected } = protectedRenderFixture(t);
-  const { withDependencyRefreshLock } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
-  const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers();
-  const { promise: release, resolve: releaseWriter } = Promise.withResolvers();
-  const invocationId = '1234567890abcdef1234567890abcdef';
-  const writer = withDependencyRefreshLock({ installDir: repo, env: { ...process.env, INVOCATION_ID: invocationId } }, async () => {
-    reportAcquired();
-    await release;
-  });
-  const publication = {};
-  const notice = process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
-  let refLockHeld = false;
-  const waits = [];
-  const write = process.stderr.write.bind(process.stderr);
-  const stderr = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
-    if (String(chunk).includes('waiting for dependency refresh lock')) {
-      waits.push({ line: String(chunk), refLockHeld });
-      releaseWriter();
+function dependencyRefreshPublicationTest(title, phase) {
+  test(title, async t => {
+    const { repo, git, candidate, ref, dto, expected } = protectedRenderFixture(t);
+    const { markDependencyMutation, withDependencyRefreshLock } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+    const options = { installDir: repo };
+    const markPrisma = () => markDependencyMutation({ ...options, output: 'server-generated-client:prisma' });
+    if (phase === 'repair' || phase === 'abandoned') {
+      await assert.rejects(withDependencyRefreshLock(options, async () => {
+        await markPrisma();
+        throw new Error('fixture Prisma publication was interrupted');
+      }), /fixture Prisma publication was interrupted/u);
     }
-    return write(chunk, ...args);
+    const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers();
+    const { promise: release, resolve: releaseWriter } = Promise.withResolvers();
+    const invocationId = '1234567890abcdef1234567890abcdef';
+    const writer = phase === 'abandoned' ? undefined
+      : withDependencyRefreshLock({ ...options, admitReaders: phase !== 'exclusive', env: { ...process.env, INVOCATION_ID: invocationId } }, async () => {
+        reportAcquired();
+        await release;
+        if (phase === 'repair') await markPrisma();
+      });
+    const publication = {};
+    const notice = process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
+    let refLockHeld = false;
+    const waits = [];
+    const write = process.stderr.write.bind(process.stderr);
+    const stderr = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+      if (String(chunk).includes('waiting for dependency refresh lock')) {
+        waits.push({ line: String(chunk), refLockHeld });
+        releaseWriter();
+      }
+      return write(chunk, ...args);
+    });
+    process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = '0';
+    try {
+      if (writer) await Promise.race([acquired, writer]);
+      const result = await finalizeFrozenCommit({ repo, candidate, ref, publication }, undefined,
+        (options, run) => withCommitLock(options, async () => {
+          refLockHeld = true;
+          try {
+            return await run();
+          } finally {
+            refLockHeld = false;
+          }
+        }));
+      if (!writer) {
+        assert.equal(result.gate?.check, 'runtime generated outputs');
+        assert.match(result.gate.findings.join(' '), /unfinished-installation/u);
+        assert.equal(git('rev-parse', ref), git('rev-parse', candidate + '^'));
+        assert.deepEqual(waits, []);
+        return;
+      }
+      assert.ok(result.commit, JSON.stringify(result));
+      if (phase === 'staging') assert.deepEqual(waits, []);
+      else assert.ok(waits.some(({ line }) => line.includes('invocation=' + invocationId)));
+      assert.ok(waits.every(wait => !wait.refLockHeld));
+      assert.equal(git('show', ref + ':' + dto), expected);
+    } finally {
+      releaseWriter();
+      await writer;
+      publication.releasePreparation?.();
+      stderr.mock.restore();
+      if (notice === undefined) delete process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
+      else process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = notice;
+    }
   });
-  process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = '0';
-  try {
-    await Promise.race([acquired, writer]);
-    const result = await finalizeFrozenCommit({ repo, candidate, ref, publication }, undefined,
-      (options, run) => withCommitLock(options, async () => {
-        refLockHeld = true;
-        try {
-          return await run();
-        } finally {
-          refLockHeld = false;
-        }
-      }));
-    assert.ok(result.commit, JSON.stringify(result));
-    assert.ok(waits.some(({ line }) => line.includes('invocation=' + invocationId)));
-    assert.ok(waits.every(wait => !wait.refLockHeld));
-    assert.equal(git('show', ref + ':' + dto), expected);
-  } finally {
-    releaseWriter();
-    await writer;
-    publication.releasePreparation?.();
-    stderr.mock.restore();
-    if (notice === undefined) delete process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
-    else process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = notice;
-  }
-});
+}
+
+dependencyRefreshPublicationTest('v0.3 preparation waits for dependency refresh outside the ref lock', 'exclusive');
+dependencyRefreshPublicationTest('v0.3 preparation reads a healthy generation while its replacement stages', 'staging');
+dependencyRefreshPublicationTest('v0.3 preparation waits for an active Prisma-only repair outside the ref lock', 'repair');
+dependencyRefreshPublicationTest('v0.3 preparation refuses an interrupted Prisma-only publication without a writer', 'abandoned');

@@ -489,7 +489,7 @@ async function finalizeAdmittedCommit({
         } catch (error) {
           const staleTooling = currentTooling('runtime-generated');
           if (staleTooling) return staleTooling;
-          if (dependencyRefreshWriterBusy(error) || error?.code === COMMIT_GATE_DISK_LOW) throw error;
+          if (dependencyRefreshWriterBusy(error) || (!dry && error?.code === COMMIT_GATE_DISK_LOW)) throw error;
           return { gate: refusal('runtime generated outputs', [
             error.message, ...suppliedProducts.map(path => `${path}: not verified`),
           ]) };

@@ -102,7 +102,7 @@ function dependencyWriterIdentity(env) {
  * immediately before changing installed paths (`markDependencyMutation`). */
 export async function withDependencyRefreshLock({ installDir, env = process.env, signal, wait = true, isRequired, admitReaders: admitRequested = false, waitForTemporaryView = false, replacesBorrowedView = false, checkoutLock = false }, action) {
   signal?.throwIfAborted();
-  const admitReaders = admitRequested || isDependencyGenerationManaged(installDir);
+  const admitReaders = !replacesBorrowedView && (admitRequested || isDependencyGenerationManaged(installDir));
   // A temporary capture owns the same gate until its borrowed mounts are
   // gone. Its successor must check writability inside that gate.
   if (!waitForTemporaryView && !replacesBorrowedView) await assertDependencyTreeWritable(installDir, { allowTemporaryView: true });
@@ -160,12 +160,16 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
     // once more at this writer's turn, before draining every consumer for
     // nothing (2026-11-16: ~20 writers drained readers and mutated nothing).
     if (isRequired && !judgedThisTurn && !await isRequired()) return undefined;
-    if (admitReaders && !replacesBorrowedView) admitDependencyReaders(lockPath, context.owner);
-    else await waitForDependencyReaders({ lockPath, env, signal, wait, reportBlockingReader });
+    if (!admitReaders) {
+      await waitForDependencyReaders({ lockPath, env, signal, wait, reportBlockingReader });
+    }
     const generationPath = `${lockPath}.generation`;
     const initialGeneration = await readJsonIfExists(generationPath);
     const beforeGeneration = initialGeneration?.generation ?? null;
     const unfinishedAtEntry = beforeGeneration !== null && beforeGeneration !== initialGeneration.completedGeneration;
+    // Only a published generation can be consumed while its replacement stages.
+    // During repair, readers wait on this writer instead of failing admission.
+    if (admitReaders && !unfinishedAtEntry) admitDependencyReaders(lockPath, context.owner);
     const writer = { active: true, context, signal, wait, beforeGeneration, unfinishedAtEntry,
       installationPublished: false, reportBlockingReader };
     let result;
