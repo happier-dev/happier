@@ -378,6 +378,37 @@ describe('ShareSheet full presentation', () => {
         await screen.pressByTestIdAsync('secret-share:document-share-remove:account:bob');
         expect(requestRemove).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' });
     });
+    it('offers Retry on a failed row at rest, in place of its level, with the reason in the error tone', async () => {
+        const reason = 'That did not go through. Nothing was changed.';
+        const failedRoster: ShareSheetModel = { ...model, grants: [{
+            grant: { kind: 'account', accountId: 'bob' },
+            principal: { ref: { kind: 'account', accountId: 'bob' }, key: 'account:bob', displayName: 'Bob', accessibilityLabel: 'Bob' },
+            level: { kind: 'locked', value: 'view', reason: { code: 'held', message: 'Held' } },
+            removal: { kind: 'allowed' }, operation: { kind: 'error', error: { code: 'offer_failed', message: reason, retryable: true } },
+        }] };
+        const oneLevel = { ...adapter, levels: { view: { label: 'Give them the value' } } };
+        // Both trailing slots: a row with a level, and a one-level sheet's row whose control is Remove.
+        for (const rowAdapter of [adapter, oneLevel]) {
+            const retryMutation = vi.fn();
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={failedRoster} actions={{ ...actions, retryMutation }}
+                adapter={rowAdapter} presentation="full" testID="share" />);
+            const retries = () => screen.findAll(node => node.props?.testID === 'share:document-share-retry:account:bob').length;
+            // At rest, without opening the row: the failure is not shown as a held level, and its reason reads as an error.
+            expect(screen.findByTestId('share:document-share-level:account:bob')).toBeNull();
+            expect(screen.findByTestId('share:document-share-remove:account:bob')).toBeNull();
+            expect(screen.findAll(node => node.props?.tone === 'destructive' && node.props.children === reason)).not.toHaveLength(0);
+            const atRest = retries();
+            expect(atRest).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync('share:document-share-retry:account:bob');
+            expect(retryMutation).toHaveBeenCalledWith({ kind: 'account', accountId: 'bob' });
+            if (rowAdapter === adapter) {
+                // Opening the row does not offer the same Retry a second time.
+                await screen.pressByTestIdAsync('share:document-share-grant-account:bob');
+                expect(retries()).toBe(atRest);
+            }
+            await screen.unmount();
+        }
+    });
     it('keeps the level explanation outside the selectable roster and offers a direct completion action', async () => {
         const close = vi.fn();
         const sendCopy = vi.fn();

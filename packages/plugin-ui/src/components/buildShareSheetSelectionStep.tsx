@@ -76,6 +76,12 @@ export type ShareSheetStepInput<TRow extends ShareGrantRowModel> = Readonly<{
     headerHosted?: boolean;
 }>;
 
+/** What a grant's row usually says, then why its last change failed in the error tone, as one line of text. */
+function ShareRowFailure(props: Readonly<{ host: ShareSheetHost; described: string; message: string }>) {
+    const { Text } = props.host.useSharePresentation();
+    return <Text tone="secondary">{props.described ? `${props.described} · ` : ''}<Text tone="destructive">{props.message}</Text></Text>;
+}
+
 export function shareSheetStepId(namespace: string, directoryKind?: ShareDirectoryKind): string {
     return directoryKind ? `${namespace}-directory:${directoryKind}` : namespace;
 }
@@ -123,10 +129,16 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     for (const row of model.grants) {
     const removeOnRow = singleLevel && model.editable && row.removal.kind === 'allowed' && !adapter.renderGrantDetails;
     const removeLabel = adapter.removalLabels?.(row)?.request ?? host.text('shareSheet.remove');
+    const failure = row.operation.kind === 'error' ? row.operation.error : undefined;
+    // A change that failed is not a held level: at rest the row offers its way back where the level would be.
+    const retryOnRow = model.editable && failure?.retryable === true;
+    const retryLabel = host.text('common.retry');
+    const described = subtitle(row.principal, row);
     current.push({
         id: row.principal.key, testID: `${idPrefix}${ns}-grant-${row.principal.key}`,
         label: row.principal.displayName, ...viewerMark(row.principal),
-        subtitle: subtitle(row.principal, row, [row.operation.kind === 'error' ? row.operation.error.message : undefined]),
+        subtitle: subtitle(row.principal, row, [failure?.message]),
+        ...(failure ? { subtitleContent: () => <ShareRowFailure host={host} described={described} message={failure.message} /> } : {}),
         // A domain tag or failure on a grant is the reason it behaves differently; it wraps rather than truncates on a phone.
         subtitleLines: 2,
         accessibilityLabel: accessiblePrincipal(row.principal, row),
@@ -134,7 +146,12 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         loading: row.operation.kind === 'saving' || row.operation.kind === 'removing',
         onSelect: () => input.onExpand(row.principal.key),
         rightAccessoryOutsidePressable: true,
-        rightAccessory: removeOnRow
+        rightAccessory: retryOnRow
+            ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={retryLabel} endsRow
+                testID={`${idPrefix}${ns}-retry:${row.principal.key}`}
+                accessibilityLabel={`${row.principal.accessibilityLabel}, ${retryLabel}`}
+                onPress={() => actions.retryMutation(row.grant)} />
+            : removeOnRow
             ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={removeLabel} tone="destructive" endsRow
                 testID={`${idPrefix}${ns}-remove:${row.principal.key}`}
                 accessibilityLabel={`${row.principal.accessibilityLabel}, ${removeLabel}`}
@@ -144,7 +161,8 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             : () => <ShareLevelControl useHost={host.useGrantRowPresentation} row={row} adapter={adapter} actions={actions} editable={model.editable}
                 onExpand={() => input.onExpand(row.principal.key)} testID={`${idPrefix}${ns}-level:${row.principal.key}`} />,
         expandedContentInset: 'text',
-        ...(removeOnRow ? {} : { expandedContent: () => <ShareGrantRow useHost={host.useGrantRowPresentation} row={row} adapter={adapter} actions={actions} context={context} /> }),
+        ...(removeOnRow ? {} : { expandedContent: () => <ShareGrantRow useHost={host.useGrantRowPresentation} row={row} adapter={adapter} actions={actions} context={context}
+            retryAtRest={retryOnRow} /> }),
     });
     }
 

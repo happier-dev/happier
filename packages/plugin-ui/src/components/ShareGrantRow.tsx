@@ -59,6 +59,8 @@ export function ShareLevelControl<TRow extends ShareGrantRowModel>(props: Readon
 /** Qualify capabilities and bind exact grant callbacks; shared presentation draws every control. */
 export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
     row: TRow; adapter: ShareGrantRowAdapter<TRow>; actions: ShareSheetActions<TRow['level']['value']>; context: ShareSheetSectionContext;
+    /** The row this opens under already offers Retry at rest, so it is not offered a second time here. */
+    retryAtRest?: boolean;
 }> & ShareGrantRowHostProps): React.ReactElement {
     const { row, actions, adapter, context } = props;
     const presentation = useGrantPresentation(props.useHost);
@@ -89,7 +91,7 @@ export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
         lockedReason={row.level.kind === 'locked' ? row.level.reason.message : undefined}
         details={adapter.renderGrantDetails?.(row, context)}
         error={row.operation.kind === 'error' ? row.operation.error.message : undefined}
-        retry={editable && row.operation.kind === 'error' && row.operation.error.retryable ? {
+        retry={editable && !props.retryAtRest && row.operation.kind === 'error' && row.operation.error.retryable ? {
             testID: id('retry'), label: presentation.retry, accessibilityLabel: `${row.principal.accessibilityLabel}, ${presentation.retry}`,
             onPress: () => actions.retryMutation(row.grant),
         } : undefined} />;

@@ -7,6 +7,7 @@ import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HappierShareChoiceProps, HappierShareHost, HappierShareTextProps, HappierShareSheetButtonProps } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
+import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 
@@ -19,7 +20,9 @@ const styles = StyleSheet.create(theme => ({
 }));
 
 function ShareText({ tone = 'primary', ...props }: HappierShareTextProps) {
-    return <Text {...props} style={styles[tone]} />;
+    // Inside a row's description the words take that line's own size; everywhere else this is null.
+    const rowLine = useItemSubtitleTextStyle();
+    return <Text {...props} style={[rowLine, styles[tone]]} />;
 }
 
 /** A grant's levels on the app's one segmented value control, with its sliding thumb. */
