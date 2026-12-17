@@ -14,6 +14,7 @@ import {
   isOpenCodeServerUnsupportedOperation,
   OpenCodeServerHttpError,
 } from './openCodeServerClient.js';
+import { buildOpenCodeModelCatalogFromProviders } from '../../preflight/models.js';
 import type { OpenCodeServerDialect } from './dialect.js';
 import { createOpenCodeServerTransport } from './transport.js';
 import { createOpenCodeServerRuntime } from './runtime.js';
@@ -648,6 +649,27 @@ describe('createOpenCodeServerClient', () => {
       method: 'GET',
       pathAndQuery: '/provider',
     }));
+  });
+
+  it.each([
+    { mode: 'catalog only', connected: [] },
+    { mode: 'credential present', connected: ['opencode'] },
+  ])('keeps beta and omits raw alpha and deprecated models from the v1 catalog ($mode)', async ({ connected }) => {
+    const client = createClient({ request: async () => createJsonResponse({
+      all: [{ id: 'opencode', models: {
+        'subq-savant-1.4-free': { status: 'beta', capabilities: { input: { text: true } } },
+        'catalog-alpha': { status: 'alpha', capabilities: { input: { text: true } } },
+        'catalog-deprecated': { status: 'deprecated', capabilities: { input: { text: true } } },
+        'catalog-active': { status: 'active', capabilities: { input: { text: true } } },
+      } }],
+      connected,
+    }) });
+
+    const catalog = buildOpenCodeModelCatalogFromProviders(await client.providersList(), Date.now());
+
+    expect(catalog.models?.map(model => model.id)).toEqual([
+      'opencode/subq-savant-1.4-free', 'opencode/catalog-active',
+    ]);
   });
 
   it('filters providers when connected entries are provider specs', async () => {

@@ -92,7 +92,8 @@ export function isOpenCodeModelSelectable(input: Readonly<{
   const record = asRecord(input.modelRecord);
   if (!record) return true;
   const status = normalizeString(record.status);
-  if (status && status !== 'active') return false;
+  // The v1 inventory can include raw catalog alpha rows without native opt-in.
+  if (status === 'deprecated' || status === 'alpha') return false;
   const capabilities = asRecord(record.capabilities);
   if (Array.isArray(capabilities?.input)) return capabilities.input.includes('text');
   return asRecord(capabilities?.input)?.text !== false;
