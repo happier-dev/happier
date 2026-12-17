@@ -236,7 +236,7 @@ describe('Artifact composed view reads', () => {
         const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
         const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
-        const Wrapper = await createMountedCurrentUiContextWrapper({ withCurrentUiActionPort: false });
+        const Wrapper = await createMountedCurrentUiContextWrapper();
         let context: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
         function ReadContext() { context = useOptionalCurrentUiContextReader(); return null; }
         const tree = (edit: boolean) => <CurrentRouteLocationProvider value={{
