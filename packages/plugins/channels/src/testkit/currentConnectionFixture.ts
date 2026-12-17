@@ -80,7 +80,7 @@ export type CurrentConversationConnectionFixture<
     integrationPrincipal: Readonly<{ id: string; label?: string }>;
     authorityEpoch: number;
     enabled: boolean;
-    deletionState: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
+    deletionState: 'none' | 'finalizingDelete';
     pendingOldTransportStop: null;
     historyGap: ConversationConnectionHistoryGapV1 | null;
     providerReadiness: ConversationConnectionProviderReadinessV1;
@@ -100,7 +100,7 @@ export function createCurrentConversationConnectionFixture<TOrigin extends Conve
   pairingDeepLinkTemplate?: string;
   sharedEndpointInputModes?: readonly ConversationBindingInputModeV1[];
   enabled?: boolean;
-  deletionState?: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
+  deletionState?: 'none' | 'finalizingDelete';
   historyGap?: ConversationConnectionHistoryGapV1 | null;
   providerReadiness?: ConversationConnectionProviderReadinessV1;
   pollFailure?: ConversationConnectionPollFailureV1 | null;

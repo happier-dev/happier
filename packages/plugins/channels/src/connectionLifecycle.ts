@@ -299,7 +299,6 @@ export type ConversationConnectionOverlapSafetyV1 =
 
 export type ConversationConnectionDeletionStateV1 =
   | 'none'
-  | 'pendingStopReconciliation'
   | 'finalizingDelete';
 
 export type ConversationConnectionHistoryGapV1 = ConversationConnectionHistoryGapFactV1 & Readonly<{
@@ -485,17 +484,14 @@ export function startConversationConnectionDelete(input: Readonly<{
   if (current.deletionState === 'finalizingDelete') {
     return { kind: 'rejoined', connection: current };
   }
-  // A historical pending delete already withdrew this generation. Explicit
-  // Delete recovers cleanup without demanding an unreachable worker's proof.
-  const alreadyDeleting = current.deletionState !== 'none';
-  if (!alreadyDeleting && !hasAuthoritySteps(current.authorityEpoch, 1)) {
+  if (!hasAuthoritySteps(current.authorityEpoch, 1)) {
     return { kind: 'rejected', code: 'authorityEpochExhausted' };
   }
   return {
     kind: 'deleteFinalizing',
     connection: {
       ...current,
-      authorityEpoch: current.authorityEpoch + (alreadyDeleting ? 0 : 1),
+      authorityEpoch: current.authorityEpoch + 1,
       enabled: false,
       deletionState: 'finalizingDelete',
       providerReadiness: null,

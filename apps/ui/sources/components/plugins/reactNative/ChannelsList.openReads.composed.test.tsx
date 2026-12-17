@@ -105,7 +105,7 @@ it('budgets cold and returning Channels List reads on a 600-Machine, 1,000-Sessi
         revision: 1, authorityEpoch: 1, selectedMachineId: machines[index]!.id,
         selectedTransport: 'checkpointedPull', enabled: true, deletionState: 'none',
         attention: { historyGap: null, bestEffortBeforeDurableAdmission: false, oldTransportStopUnconfirmed: false,
-            endpointRetargetOwed: false, acceptedPossibleLoss: false, pollFailure: null,
+            acceptedPossibleLoss: false, pollFailure: null,
             outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false } },
     }));
     const bindings = linked.map((session, index) => ({

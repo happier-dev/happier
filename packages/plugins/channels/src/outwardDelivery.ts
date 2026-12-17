@@ -43,7 +43,7 @@ import {
 } from '@happier-dev/plugin-sdk';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createProtocolStoredReadSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import type { ConversationConnectionTransportOriginV1 } from './connectionLifecycle.js';
+import type { ConversationConnectionDeletionStateV1, ConversationConnectionTransportOriginV1 } from './connectionLifecycle.js';
 import {
   PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
   type PluginAccountCollectionForDefinition,
@@ -2428,7 +2428,7 @@ type ConversationOutwardDeliveryConnectionFacts = Readonly<{
   revision: number;
   authorityEpoch: number;
   enabled: boolean;
-  deletionState: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
+  deletionState: ConversationConnectionDeletionStateV1;
   credentialRef: JsonValue | null;
   transportOrigin: ConversationConnectionTransportOriginV1;
   routingIdentityKey: string;

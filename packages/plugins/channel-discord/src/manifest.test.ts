@@ -229,18 +229,18 @@ describe('Discord Channels manifest', () => {
       deletionState: 'none',
       requiresFullSharedMessageContent: false,
     });
-    const pendingWithoutCredential = ConversationProviderConnectionReconciliationSnapshotV1Schema.parse({
+    const deletingWithoutCredential = ConversationProviderConnectionReconciliationSnapshotV1Schema.parse({
       ...activeSnapshot,
       credentialRef: null,
       enabled: false,
-      deletionState: 'pendingStopReconciliation',
+      deletionState: 'finalizingDelete',
     });
 
     expect(isValidPluginJsonSchemaValue(validates, activeSnapshot)).toBe(true);
-    expect(isValidPluginJsonSchemaValue(validates, pendingWithoutCredential)).toBe(true);
+    expect(isValidPluginJsonSchemaValue(validates, deletingWithoutCredential)).toBe(true);
     expect(isValidPluginJsonSchemaValue(validates, {
       ...activeSnapshot,
-      deletionState: 'pendingStopReconciliation',
+      deletionState: 'finalizingDelete',
     })).toBe(false);
   });
 });

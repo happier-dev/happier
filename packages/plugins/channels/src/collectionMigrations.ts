@@ -484,6 +484,21 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     toSchemaVersion: 34,
     // Optional binding and admitted input profile references require no data rewrite.
     migrate: (value) => value,
+  }, {
+    id: 'channel-state-v34-to-v35',
+    fromSchemaVersion: 34,
+    toSchemaVersion: 35,
+    // These rows already withdrew authority. Schedule their remaining cleanup
+    // using the same selector as a current Delete without changing the generation.
+    migrate: (value) => {
+      const payload = value.payload;
+      if (value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection
+        || !isChannelStateJsonRecord(payload) || payload.deletionState !== 'pendingStopReconciliation') return value;
+      return withChannelStateDeleteFinalizationDueAt({
+        ...value,
+        payload: { ...payload, deletionState: 'finalizingDelete' },
+      });
+    },
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',

@@ -150,7 +150,7 @@ type ConnectionResourceRow = Readonly<{
   selectedTransport: 'checkpointedPull' | 'socket' | 'durablePush';
   integrationPrincipalLabel?: string;
   enabled: boolean;
-  deletionState: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
+  deletionState: 'none' | 'finalizingDelete';
   attention: Readonly<{
     historyGap: Readonly<{
       reportedAt: number;
@@ -158,7 +158,6 @@ type ConnectionResourceRow = Readonly<{
     }> | null;
     bestEffortBeforeDurableAdmission: boolean;
     oldTransportStopUnconfirmed: boolean;
-    endpointRetargetOwed: boolean;
     acceptedPossibleLoss: boolean;
     pollFailure:
       | Readonly<{
@@ -319,7 +318,6 @@ function connectionFixture(overrides: ConnectionResourceRowOverrides = {}): Conn
       historyGap: null,
       bestEffortBeforeDurableAdmission: false,
       oldTransportStopUnconfirmed: false,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: false,
       pollFailure: null,
       outwardDelivery: {
@@ -4093,19 +4091,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-connections-retry').length).toBeGreaterThan(0);
   });
 
-  it('keeps a retained pending deletion visible as explicit cleanup recovery', async () => {
-    const host = createChannelsHostApi({
-      readResource: async () => connectionResourceContent([
-        connectionFixture({ deletionState: 'pendingStopReconciliation' }),
-      ]),
-    });
-
-    renderer = await renderChannelsSurface(host.hostApi);
-
-    expect(findByTestId(renderer, 'channels-connection-status-connection-1').length).toBeGreaterThan(0);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Delete again to finish cleanup');
-  });
-
   it('discloses a scheduled poll retry without offering a duplicate manual retry', async () => {
     const diagnostic = 'provider action diagnostic that must not reach the Channels management surface';
     const connection = {
@@ -4223,12 +4208,11 @@ describe('Channels settings surface (real source, mounted)', () => {
           revision: 5,
           authorityEpoch: 3,
           enabled: false,
-          deletionState: 'pendingStopReconciliation',
-          attention: { oldTransportStopUnconfirmed: true },
+          deletionState: 'finalizingDelete',
         });
         digestCharacter = 'd';
         return {
-          kind: 'deletePending',
+          kind: 'deleteFinalizing',
           connectionId: 'connection-1',
           revision: 5,
           authorityEpoch: 3,
@@ -4254,9 +4238,8 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(host.executeAction).toHaveBeenCalledTimes(1);
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeDelete);
     await waitForChannelsSurface(host, () => {
-      // Pending cleanup is recovered by Delete again, never an accept-loss journey.
-      expect(JSON.stringify(renderer!.toJSON())).toContain('Delete again to finish cleanup');
-      expect(findByTestId(renderer!, 'channels-connection-delete').length).toBeGreaterThan(0);
+      expect(JSON.stringify(renderer!.toJSON())).toContain('Deletion cleanup in progress');
+      expect(findByTestId(renderer!, 'channels-connection-delete')).toHaveLength(0);
       expect(findByTestId(renderer!, 'channels-connection-accept-loss')).toHaveLength(0);
       expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(true);
     });
@@ -4297,56 +4280,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     ))).toBe(true);
     expect(JSON.stringify(renderer.toJSON())).toContain('Connection deleted');
     expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
-  });
-
-  it('recovers a retained pending deletion through explicit Delete without an accept-loss journey', async () => {
-    let pendingConnection = connectionFixture({
-      revision: 7,
-      deletionState: 'pendingStopReconciliation',
-      attention: { oldTransportStopUnconfirmed: true },
-    });
-    let digestCharacter = 'c';
-    const host = createChannelsHostApi({
-      readResource: async () => connectionResourceContent([pendingConnection], digestCharacter),
-      executeAction: async (actionId, payload) => {
-        expect(actionId).toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete);
-        expect(payload).toEqual({ connectionId: 'connection-1', expectedRevision: 7 });
-        pendingConnection = connectionFixture({
-          revision: 8,
-          authorityEpoch: 3,
-          enabled: false,
-          deletionState: 'finalizingDelete',
-          attention: {},
-        });
-        digestCharacter = 'd';
-        return {
-          kind: 'deleteFinalizing',
-          connectionId: 'connection-1',
-          revision: 8,
-          authorityEpoch: 3,
-          acceptedPossibleLoss: false,
-        };
-      },
-    });
-    renderer = await renderChannelsSurface(host.hostApi);
-
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
-    });
-    await flushHookEffects();
-
-    const deleteConnection = findPressableByTestId(renderer!, 'channels-connection-delete');
-    expect(findByTestId(renderer, 'channels-connection-accept-loss')).toHaveLength(0);
-    expect(findByTestId(renderer, 'channels-old-transport-stop-unconfirmed')).toHaveLength(0);
-
-    await act(async () => {
-      await deleteConnection.props.onPress();
-    });
-    await flushHookEffects();
-
-    expect(host.executeAction).toHaveBeenCalledTimes(1);
-    expect(findByTestId(renderer, 'channels-connection-accept-loss')).toHaveLength(0);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Deletion cleanup in progress');
   });
 
   it('keeps retained transfer attention inert and presents only real deletion cleanup', async () => {

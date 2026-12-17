@@ -32,14 +32,13 @@ const connection = ConversationConnectionManagementRowV1Schema.parse({
   enabled: true, deletionState: 'none', attention: {
     historyGap: null, providerReadiness: null, ingressConflict: null, pollFailure: null,
     bestEffortBeforeDurableAdmission: false, oldTransportStopUnconfirmed: false,
-    endpointRetargetOwed: false, acceptedPossibleLoss: false,
+    acceptedPossibleLoss: false,
     outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false, archiveRecovery: false },
   },
 });
 
 describe('Channels recovery operands use their registered Action contracts', () => {
   it.each([
-    { ...connection, deletionState: 'pendingStopReconciliation' as const },
     { ...connection, deletionState: 'finalizingDelete' as const },
     { ...connection, enabled: false },
     { ...connection, attention: { ...connection.attention, providerReadiness: { code: 'providerPermissionMissing' as const } } },

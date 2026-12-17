@@ -181,7 +181,7 @@ export function isConnectionTransport(value: unknown): value is ConnectionTransp
 }
 
 export function isConnectionDeletionState(value: unknown): value is ConnectionDeletionState {
-  return value === 'none' || value === 'pendingStopReconciliation' || value === 'finalizingDelete';
+  return value === 'none' || value === 'finalizingDelete';
 }
 
 export function isHistoryGapReason(value: unknown): value is ConnectionHistoryGapReason {
@@ -281,7 +281,6 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
   const sharedEndpointInputModes = parseSharedEndpointInputModes(value.sharedEndpointInputModes);
   const bestEffortBeforeDurableAdmission = value.attention.bestEffortBeforeDurableAdmission;
   const oldTransportStopUnconfirmed = value.attention.oldTransportStopUnconfirmed;
-  const endpointRetargetOwed = value.attention.endpointRetargetOwed;
   const acceptedPossibleLoss = value.attention.acceptedPossibleLoss;
   if (historyGap === undefined
     || providerReadiness === undefined
@@ -298,10 +297,8 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     || typeof enabled !== 'boolean'
     || typeof bestEffortBeforeDurableAdmission !== 'boolean'
     || typeof oldTransportStopUnconfirmed !== 'boolean'
-    || typeof endpointRetargetOwed !== 'boolean'
     || typeof acceptedPossibleLoss !== 'boolean'
     || (acceptedPossibleLoss && !oldTransportStopUnconfirmed)
-    || (endpointRetargetOwed && !oldTransportStopUnconfirmed)
     || sharedEndpointInputModes === 'invalid'
     || (integrationPrincipalLabel !== undefined && !isNonEmptyString(integrationPrincipalLabel))) {
     return undefined;
@@ -325,7 +322,6 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
       pollFailure,
       bestEffortBeforeDurableAdmission,
       oldTransportStopUnconfirmed,
-      endpointRetargetOwed,
       acceptedPossibleLoss,
       outwardDelivery,
     },
@@ -739,9 +735,6 @@ export function providerReadinessLabel(
  * is stated quietly (`neutral`), never as something to fix.
  */
 export function connectionStatus(connection: ChannelsConnection, t: Translate) {
-  if (connection.deletionState === 'pendingStopReconciliation') {
-    return { tone: 'attention' as const, label: t('plugins.channels.surface.deleteRecoveryRequired', 'Delete again to finish cleanup') };
-  }
   if (connection.deletionState === 'finalizingDelete') {
     return { tone: 'warning' as const, label: t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress') };
   }

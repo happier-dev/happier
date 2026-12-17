@@ -67,10 +67,8 @@ describe('Channels V1 provider connection snapshots', () => {
             connections: {
                 'connection-1': {
                     ...connections['connection-1'],
-                    // Declared deleting arm: a retained row is disabled and
-                    // `pendingStopReconciliation` (arm 2 pins enabled:false).
                     enabled: false,
-                    deletionState: 'pendingStopReconciliation',
+                    deletionState: 'finalizingDelete',
                 },
             },
             providerConnectionKey: 'provider:connection-1',

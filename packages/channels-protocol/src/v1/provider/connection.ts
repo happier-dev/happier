@@ -160,10 +160,7 @@ export const ConversationProviderConnectionReconciliationSnapshotV1ProtocolSchem
     defineProtocolObject({
         ...reconciliationSnapshotFields,
         enabled: defineProtocolLiteral(false),
-        deletionState: defineProtocolUnion([
-            defineProtocolLiteral('pendingStopReconciliation'),
-            defineProtocolLiteral('finalizingDelete'),
-        ]),
+        deletionState: defineProtocolLiteral('finalizingDelete'),
     }, { policy: 'closed' }),
 ]);
 

@@ -108,7 +108,12 @@ import { classifySupervisorFailure } from './supervisorFailure.js';
 import { conversationRetryDelayMs } from './retryBackoff.js';
 import * as commandPolicy from './commandPolicy.js';
 import { manageSessionPullRequestWatchForInvocation, readSessionPullRequestWatchForSession } from './sessionPullRequestWatch.js';
-import { migrateChannelStateV11ToV12, withChannelStateSessionIdentity } from './collectionMigrations.js';
+import { collectionMigrations } from './manifest.js';
+import {
+  CHANNEL_STATE_COLLECTION_ID,
+  migrateChannelStateV11ToV12,
+  withChannelStateSessionIdentity,
+} from './collectionMigrations.js';
 import { createIngressSupervisor } from './checkpointedPollSupervisor.js';
 import { createIngressCensusValue } from './testkit/legacyIngressCensus.js';
 import { resourceText } from './testkit/resourceContract.js';
@@ -3990,20 +3995,46 @@ describe('Conversation provider observation ingress', () => {
     )).rejects.toMatchObject({ code: 'channels_ingress_stale_authority' });
     expect(harness.send).not.toHaveBeenCalled();
   });
-  it('admits the current socket generation but refuses the retired worker after a generation change', async () => {
+  it('keeps the socket current across a history notice and refuses its late observation after Pause and Resume', async () => {
     const harness = createIngressHarness({ connection: socketChannelConnection() });
+    const connectionId = 'connection-1';
+    const readConnection = () => readConversationConnectionUpdateRow({
+      row: jsonStateRow(harness.rows.get(connectionId)), connectionId,
+    });
+    const initial = readConnection();
+    const capturedEpoch = initial.lifecycle.authorityEpoch;
+    const lateObservation = {
+      ...observation({ messageRevision: 'socket-next', transport: 'socket',
+        occurrenceId: 'socket:next', messageId: 'socket:message:next' }),
+      authorityEpoch: capturedEpoch,
+    };
+
+    await expect(reportConversationTransportFactForInvocation({
+      connectionId, authorityEpoch: capturedEpoch,
+      fact: { kind: 'historyGap', reason: 'providerHistoryUnavailable' },
+    }, harness.context)).resolves.toEqual({ kind: 'recorded' });
+    const withHistoryNotice = readConnection();
+    expect(withHistoryNotice.configurationRevision).toBeGreaterThan(initial.configurationRevision);
     await ingestConversationProviderObservationForInvocation({
-      ...observation({ messageRevision: 'socket-current', transport: 'socket' }), authorityEpoch: 4,
+      ...observation({ messageRevision: 'socket-current', transport: 'socket' }), authorityEpoch: capturedEpoch,
     }, harness.context);
     expect(harness.send).toHaveBeenCalledOnce();
-    advanceConnectionAuthorityEpoch(harness.rows);
-    const replacement = observation({ messageRevision: 'socket-next', transport: 'socket',
-      occurrenceId: 'socket:next', messageId: 'socket:message:next' });
-    await expect(ingestConversationProviderObservationForInvocation({
-      ...replacement, authorityEpoch: 4,
-    }, harness.context)).rejects.toMatchObject({ code: 'channels_ingress_stale_authority' });
+
+    const paused = await updateConversationConnectionForInvocation({
+      connectionId, expectedRevision: withHistoryNotice.configurationRevision, enabled: false,
+    }, harness.context);
+    expect(paused.kind).toBe('updated');
+    const resumed = await updateConversationConnectionForInvocation({
+      connectionId, expectedRevision: paused.revision, enabled: true,
+    }, harness.context);
+    expect(resumed.kind).toBe('updated');
+    await expect(ingestConversationProviderObservationForInvocation(lateObservation, harness.context))
+      .rejects.toMatchObject({ code: 'channels_ingress_stale_authority' });
     expect(harness.send).toHaveBeenCalledOnce();
-    await ingestConversationProviderObservationForInvocation({ ...replacement, authorityEpoch: 5 }, harness.context);
+
+    await ingestConversationProviderObservationForInvocation({
+      ...lateObservation, authorityEpoch: resumed.authorityEpoch,
+    }, harness.context);
     expect(harness.send).toHaveBeenCalledTimes(2);
   });
   it('routes one occurrence to three Sessions and resolves each native reply relation', async () => {
@@ -10890,6 +10921,37 @@ describe('Conversation checkpointed-poll ingress', () => {
     expect(harness.rows.get('connection-1')?.value.payload).toMatchObject({
       enabled: false, authorityEpoch: 5, deletionState: 'finalizingDelete', pendingOldTransportStop: null,
     });
+  });
+
+  it('promotes a V34 pending connection to scheduled cleanup before a repeated Delete', async () => {
+    const harness = createIngressHarness();
+    const retained = jsonStateRow(replaceConnectionPayload(harness.rows, {
+      enabled: false, deletionState: 'pendingStopReconciliation',
+    }));
+    const connectionId = retained.rowId;
+    const migration = collectionMigrations[CHANNEL_STATE_COLLECTION_ID]
+      ?.find(edge => edge.fromSchemaVersion === 34 && edge.toSchemaVersion === 35);
+    expect(migration).toBeDefined();
+    if (migration === undefined) throw new Error('Expected the V34 to V35 collection migration.');
+    const value = await migration.migrate(retained.value, { currentRevision: retained.revision });
+    expect(value).toEqual({
+      ...retained.value,
+      'due-at': retained.value['updated-at'],
+      payload: { ...record(retained.value.payload), deletionState: 'finalizingDelete' },
+    });
+    const promoted = stateRow(value, retained.revision);
+    harness.rows.set(connectionId, promoted);
+    const current = readConversationConnectionUpdateRow({ row: jsonStateRow(promoted), connectionId });
+
+    await expect(deleteConversationConnectionForInvocation({
+      connectionId, expectedRevision: current.configurationRevision,
+    }, harness.context)).resolves.toMatchObject({
+      kind: 'rejoined',
+      revision: current.configurationRevision,
+      authorityEpoch: record(retained.value.payload).authorityEpoch,
+    });
+    expect(harness.rows.get(connectionId)).toBe(promoted);
+    expect(harness.executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
   });
 
   it('observes disabled authority once without creating a poll stop proof', async () => {

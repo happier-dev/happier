@@ -7870,6 +7870,12 @@ V32→V33 migration also clears `pendingOldTransportStop` on retained connection
 Connection reservation, placement, authority epoch and deletion state are
 preserved.
 
+Channels `channel-state` V35 promotes disabled connection rows awaiting stop
+reconciliation to `finalizingDelete`. The migration schedules the existing
+cleanup selector while preserving the transport generation and connection
+configuration. Other rows pass through unchanged. Account Data owns candidate
+preparation and writer promotion.
+
 ### Plugin Collection tables
 
 The Account Collection query owner accepts both `asc` and `desc` keyset order.

@@ -35,17 +35,15 @@ describe('current Channels connection fixture', () => {
       authority,
     });
     const validate = compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema);
-    const pendingDeleteConnection = {
-      ...connection,
-      payload: {
-        ...connection.payload,
-        enabled: false,
-        deletionState: 'pendingStopReconciliation' as const,
-      },
-    };
+    const deletingConnection = createCurrentConversationConnectionFixture({
+      connectionId: 'connection-fixture',
+      authority,
+      enabled: false,
+      deletionState: 'finalizingDelete',
+    });
 
     expect(isValidPluginJsonSchemaValue(validate, connection)).toBe(true);
-    expect(isValidPluginJsonSchemaValue(validate, pendingDeleteConnection)).toBe(true);
+    expect(isValidPluginJsonSchemaValue(validate, deletingConnection)).toBe(true);
 
     const sourceOrigin = {
       serverIdentityId: authority.transportOrigin.serverIdentityId,

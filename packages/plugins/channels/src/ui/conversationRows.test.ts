@@ -68,7 +68,6 @@ function connection(attention: Partial<ChannelsConnection['attention']> = {}): C
       pollFailure: null,
       bestEffortBeforeDurableAdmission: false,
       oldTransportStopUnconfirmed: false,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: false,
       outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false, archiveRecovery: false },
       ...attention,
@@ -112,7 +111,7 @@ describe('connectionStatus', () => {
     expect(channelsStatusNeedsYou(status.tone)).toBe(false);
     expect(status).not.toEqual(connectionStatus(connection(), t));
     // FIN step 9 retires stop/retarget machinery, not retained rows or history notices.
-    expect(connectionStatus(connection({ historyGap, oldTransportStopUnconfirmed: true, endpointRetargetOwed: true }), t))
+    expect(connectionStatus(connection({ historyGap, oldTransportStopUnconfirmed: true }), t))
       .toEqual(status);
   });
 
@@ -152,7 +151,7 @@ describe('connectionStatus', () => {
   it('says nothing for a healthy bot, asks for you in the attention tone, and keeps rose for failure', () => {
     expect(connectionStatus(connection(), t).tone).toBe('secondary');
     expect(connectionStatus(connection({ providerReadiness: { code: 'providerCredentialInvalid' } }), t).tone).toBe('attention');
-    expect(connectionStatus(connection({ oldTransportStopUnconfirmed: true, endpointRetargetOwed: true }), t))
+    expect(connectionStatus(connection({ oldTransportStopUnconfirmed: true }), t))
       .toEqual(connectionStatus(connection(), t));
     expect(connectionStatus(connection({ outwardDelivery: { ...DELIVERY, notDelivered: true } }), t).tone).toBe('attention');
     expect(connectionStatus(connection({ outwardDelivery: { ...DELIVERY, outcomeUnknown: true } }), t).tone).toBe('danger');

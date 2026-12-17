@@ -84,7 +84,6 @@ const connection = (connectionId: string, providerPluginId: string, label: strin
         pollFailure: null,
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false },
     },

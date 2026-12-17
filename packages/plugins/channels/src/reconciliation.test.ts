@@ -248,9 +248,6 @@ describe('Conversation provider reconciliation', () => {
 
   it('retains deleting-state enabled:false correlation and rejects enabled deleting snapshots', () => {
     const assertDeletingState = (state: ConversationReconciliationConnectionStateV1): void => {
-      if (state.deletionState === 'pendingStopReconciliation') {
-        expectTypeOf(state.enabled).toEqualTypeOf<false>();
-      }
       if (state.deletionState === 'finalizingDelete') {
         expectTypeOf(state.enabled).toEqualTypeOf<false>();
       }
@@ -266,7 +263,7 @@ describe('Conversation provider reconciliation', () => {
       credentialRef: null,
       authorityEpoch: 4,
       enabled: true,
-      deletionState: 'pendingStopReconciliation',
+      deletionState: 'finalizingDelete',
       requiresFullSharedMessageContent: false,
     };
     expect(ConversationProviderConnectionsSnapshotV1Schema.safeParse({

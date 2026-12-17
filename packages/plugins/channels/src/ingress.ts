@@ -229,7 +229,7 @@ type ChannelConnectionPayload = Readonly<{
   replayContinuity: 'checkpointed' | 'sessionBound' | 'none';
   authorityEpoch: number;
   enabled: boolean;
-  deletionState: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
+  deletionState: ConversationConnectionLifecycleStateV1['deletionState'];
   historyGap: JsonValue | null;
   providerReadiness: ConversationConnectionLifecycleStateV1['providerReadiness'];
   pollFailure: ConversationConnectionPollFailureV1 | null;

@@ -166,7 +166,7 @@ export type ConversationConnectionManagementRow = Readonly<{
   sharedEndpointInputModes?: readonly ConversationBindingInputModeV1[];
   authorityEpoch: number;
   enabled: boolean;
-  deletionState: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
+  deletionState: ConversationConnectionLifecycleStateV1['deletionState'];
   attention: Readonly<{
     historyGap: Readonly<{
       reportedAt: number;
@@ -177,13 +177,6 @@ export type ConversationConnectionManagementRow = Readonly<{
     pollFailure: ConversationConnectionPollFailureAttentionV1 | null;
     bestEffortBeforeDurableAdmission: boolean;
     oldTransportStopUnconfirmed: boolean;
-    /**
-     * Whether the unconfirmed custody is only the durable-push endpoint move
-     * this connection still owes. That obligation is repairable through the
-     * same Account endpoint Happier owns, so the surface must offer repair
-     * rather than a loss the endpoint cannot actually suffer.
-     */
-    endpointRetargetOwed: boolean;
     acceptedPossibleLoss: boolean;
     outwardDelivery?: Readonly<{ retryDue: boolean; notDelivered: boolean; partial: boolean; outcomeUnknown: boolean; archiveRecovery: boolean }>;
   }>;
@@ -364,9 +357,7 @@ export function readConversationConnectionUpdateRow(input: Readonly<{
     || !Number.isSafeInteger(authorityEpoch)
     || authorityEpoch < 1
     || typeof enabled !== 'boolean'
-    || (deletionState !== 'none'
-      && deletionState !== 'pendingStopReconciliation'
-      && deletionState !== 'finalizingDelete')
+    || (deletionState !== 'none' && deletionState !== 'finalizingDelete')
     || (overlapSafety !== 'safe'
       && overlapSafety !== 'providerExclusive'
       && overlapSafety !== 'destructive')
@@ -630,7 +621,6 @@ export function projectConversationConnectionManagementRow(
         && replayContinuity === 'sessionBound',
       // Historical stop fields stay readable but have no lifecycle authority.
       oldTransportStopUnconfirmed: false,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: false,
     },
   };

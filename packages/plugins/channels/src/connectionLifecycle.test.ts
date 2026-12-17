@@ -35,14 +35,6 @@ describe('Conversation connection lifecycle', () => {
       authorityEpoch: 8, enabled: false, deletionState: 'finalizingDelete',
     } });
   });
-  it('lets explicit Delete recover a retained legacy pending row without another generation', () => {
-    const started = startConversationConnectionDelete({ current: connection({
-      authorityEpoch: 8, enabled: false, deletionState: 'pendingStopReconciliation',
-    }) });
-    expect(started).toMatchObject({ kind: 'deleteFinalizing', connection: {
-      authorityEpoch: 8, enabled: false, deletionState: 'finalizingDelete',
-    } });
-  });
   it('transfers with one new generation and no old-worker stop custody', () => {
     const started = startConversationConnectionTransfer({
       current: connection(),

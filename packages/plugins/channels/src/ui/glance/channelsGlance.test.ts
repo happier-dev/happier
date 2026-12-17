@@ -54,7 +54,6 @@ function connection(input: Readonly<{ id: string; provider: string; label: strin
         : null,
       bestEffortBeforeDurableAdmission: false,
       oldTransportStopUnconfirmed: false,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: false,
       outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false },
     },

@@ -1602,15 +1602,16 @@ describe('Channels core manifest', () => {
         enabled: false,
         deletionState: 'pendingStopReconciliation',
       },
-    })).toBe(true);
+    })).toBe(false);
     expect(isValidPluginJsonSchemaValue(validate, {
       ...connection,
+      [CHANNEL_STATE_FIELD.dueAt]: connection[CHANNEL_STATE_FIELD.updatedAt],
       payload: {
         ...connection.payload,
         overlapSafety: 'safe',
         replayContinuity: 'none',
         enabled: false,
-        deletionState: 'pendingStopReconciliation',
+        deletionState: 'finalizingDelete',
         historyGap: {
           reportedAt: 1,
           reason: 'providerHistoryUnavailable',

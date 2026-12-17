@@ -65,7 +65,7 @@ export const ConversationConnectionManagementRowV1Schema = defineProtocolObject(
     connectionId: ConversationConnectionIdV1Schema, revision, providerPluginId: text, selectedMachineId: text,
     selectedTransport: values(['checkpointedPull', 'socket', 'durablePush']), integrationPrincipalLabel: defineProtocolString().optional(),
     sharedEndpointInputModes: defineProtocolArray(values(['directMentionsOnly', 'addressedMessages', 'allAllowedMessages'])).optional(),
-    authorityEpoch: integer, enabled: boolean, deletionState: values(['none', 'pendingStopReconciliation', 'finalizingDelete']),
+    authorityEpoch: integer, enabled: boolean, deletionState: values(['none', 'finalizingDelete']),
     recommendedRecovery,
     attention: defineProtocolObject({
         historyGap: defineProtocolObject({ reportedAt: integer, reason: values(['providerHistoryUnavailable', 'applicationAdmissionLost']) }, closed).nullable(),
@@ -73,7 +73,7 @@ export const ConversationConnectionManagementRowV1Schema = defineProtocolObject(
             diagnostic: ConversationProviderDiagnosticV1Schema.optional() }, closed).nullable(),
         ingressConflict: defineProtocolObject({ kind: defineProtocolLiteral('occurrenceEvidenceMismatch') }, closed).nullable(),
         pollFailure, bestEffortBeforeDurableAdmission: boolean, oldTransportStopUnconfirmed: boolean,
-        endpointRetargetOwed: boolean, acceptedPossibleLoss: boolean, outwardDelivery,
+        acceptedPossibleLoss: boolean, outwardDelivery,
     }, closed),
 }, closed);
 export const ConversationConnectionListResultV1Schema = defineProtocolObject({

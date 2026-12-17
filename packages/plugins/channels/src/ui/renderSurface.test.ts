@@ -276,7 +276,6 @@ function connectionsResourceForTransport(selectedTransport: 'checkpointedPull' |
         pollFailure: null,
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: {
           retryDue: false,
@@ -313,7 +312,6 @@ const connectionsResourceWithoutSharedAllMessages: ResourceContent = jsonResourc
       pollFailure: null,
       bestEffortBeforeDurableAdmission: false,
       oldTransportStopUnconfirmed: false,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: false,
       outwardDelivery: {
         retryDue: false,
@@ -349,7 +347,6 @@ function connectionsResourceWithProviderReadiness(input: Readonly<{
         pollFailure: null,
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: {
           retryDue: false,
@@ -386,7 +383,6 @@ function connectionsResourceWithIngressConflict(): ResourceContent {
         },
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: {
           retryDue: false,
@@ -425,7 +421,6 @@ function connectionsResourceWithHistoryGap(input: Readonly<{
         pollFailure: null,
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: {
           retryDue: false,
@@ -467,7 +462,6 @@ const pausedAndPollBlockedConnectionsResource = jsonResource({
       },
       bestEffortBeforeDurableAdmission: false,
       oldTransportStopUnconfirmed: false,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: false,
       outwardDelivery: {
         retryDue: false,
@@ -498,7 +492,6 @@ const pausedHealthyConnectionsResource = jsonResource({
       pollFailure: null,
       bestEffortBeforeDurableAdmission: false,
       oldTransportStopUnconfirmed: false,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: false,
       outwardDelivery: {
         retryDue: false,
@@ -526,7 +519,6 @@ const oldTransportStopUnconfirmedConnectionsResource = jsonResource({
       pollFailure: null,
       bestEffortBeforeDurableAdmission: false,
       oldTransportStopUnconfirmed: true,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: false,
       outwardDelivery: {
         retryDue: false,
@@ -537,34 +529,6 @@ const oldTransportStopUnconfirmedConnectionsResource = jsonResource({
     },
   }],
 }, 'c');
-
-const endpointRetargetOwedConnectionsResource = jsonResource({
-  connections: [{
-    connectionId: 'connection-1',
-    revision: 1,
-    authorityEpoch: 1,
-    providerPluginId: providerSetupOperation.contributor.pluginId,
-    selectedMachineId: 'machine-1',
-    selectedTransport: 'durablePush',
-    integrationPrincipalLabel: 'Example conversation',
-    enabled: true,
-    deletionState: 'none',
-    attention: {
-      historyGap: null,
-      pollFailure: null,
-      bestEffortBeforeDurableAdmission: false,
-      oldTransportStopUnconfirmed: true,
-      endpointRetargetOwed: true,
-      acceptedPossibleLoss: false,
-      outwardDelivery: {
-        retryDue: false,
-        notDelivered: false,
-        partial: false,
-        outcomeUnknown: false,
-      },
-    },
-  }],
-}, 'f');
 
 const acceptedPossibleLossConnectionsResource = jsonResource({
   connections: [{
@@ -582,7 +546,6 @@ const acceptedPossibleLossConnectionsResource = jsonResource({
       pollFailure: null,
       bestEffortBeforeDurableAdmission: false,
       oldTransportStopUnconfirmed: true,
-      endpointRetargetOwed: false,
       acceptedPossibleLoss: true,
       outwardDelivery: {
         retryDue: false,
@@ -4753,7 +4716,6 @@ describe('Channels mounted binding creation', () => {
         pollFailure: null,
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false },
       },
@@ -4879,7 +4841,6 @@ describe('Channels mounted binding creation', () => {
         pollFailure: null,
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: { retryDue: false, notDelivered, partial: false, outcomeUnknown: false },
       },
@@ -6035,7 +5996,6 @@ describe('Channels mounted binding editor', () => {
           pollFailure: null,
           bestEffortBeforeDurableAdmission: false,
           oldTransportStopUnconfirmed: false,
-          endpointRetargetOwed: false,
           acceptedPossibleLoss: false,
           outwardDelivery: {
             retryDue: false,
@@ -7877,7 +7837,6 @@ describe('Channels connection policy editing across a source change', () => {
           pollFailure: null,
           bestEffortBeforeDurableAdmission: false,
           oldTransportStopUnconfirmed: false,
-          endpointRetargetOwed: false,
           acceptedPossibleLoss: false,
           outwardDelivery: {
             retryDue: false,
@@ -8251,7 +8210,6 @@ describe('Channels connection lifecycle actions', () => {
           pollFailure: null,
           bestEffortBeforeDurableAdmission: false,
           oldTransportStopUnconfirmed: false,
-          endpointRetargetOwed: false,
           acceptedPossibleLoss: false,
           outwardDelivery: {
             retryDue: false,
@@ -8927,7 +8885,7 @@ describe('Channels connection lifecycle actions', () => {
     const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput) => {
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete) {
         return {
-          kind: 'deletePending',
+          kind: 'deleteFinalizing',
           connectionId: 'connection-1',
           revision: 2,
           authorityEpoch: 2,
@@ -9176,7 +9134,6 @@ describe('Channels connection lifecycle actions', () => {
 
   it.each([
     [oldTransportStopUnconfirmedConnectionsResource, 1],
-    [endpointRetargetOwedConnectionsResource, 1],
     [acceptedPossibleLossConnectionsResource, 2],
   ])('allows direct deletion without a stop-custody or accept-loss journey (%#)', async (connections, expectedRevision) => {
     const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput) => {
@@ -10956,7 +10913,6 @@ describe('Channels collapsed row identity', () => {
         pollFailure: null,
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: {
           retryDue: false,
@@ -10979,7 +10935,6 @@ describe('Channels collapsed row identity', () => {
         pollFailure: null,
         bestEffortBeforeDurableAdmission: false,
         oldTransportStopUnconfirmed: false,
-        endpointRetargetOwed: false,
         acceptedPossibleLoss: false,
         outwardDelivery: {
           retryDue: false,
@@ -11560,7 +11515,6 @@ describe('Channels first connection continuation', () => {
           pollFailure: null,
           bestEffortBeforeDurableAdmission: false,
           oldTransportStopUnconfirmed: false,
-          endpointRetargetOwed: false,
           acceptedPossibleLoss: false,
           outwardDelivery: {
             retryDue: false,

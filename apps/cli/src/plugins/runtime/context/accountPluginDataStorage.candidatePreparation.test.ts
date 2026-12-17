@@ -558,11 +558,30 @@ describe.each([
         const finalizingConnection = { ...connection, id: 'connection-finalizing', 'connection-id': 'connection-finalizing',
             payload: { ...payload, enabled: false, deletionState: 'finalizingDelete' },
         };
+        const pendingConnectionId = 'connection-pending';
+        const pendingConnection = { ...connection, id: pendingConnectionId, 'connection-id': pendingConnectionId,
+            payload: { ...payload, enabled: false, deletionState: 'pendingStopReconciliation',
+                pendingOldTransportStop: {
+                    predecessorCheckpointedPollInvocation: {
+                        connectionRevision: 21, authorityEpoch: 7, transportOrigin: payload.transportOrigin,
+                    },
+                    transportOrigin: payload.transportOrigin,
+                    providerContributionSelection: payload.providerContributionSelection,
+                    stopRequest: {
+                        v: 1, connectionId: pendingConnectionId, providerConnectionKey: payload.providerConnectionKey,
+                        providerConfigVersion: payload.providerConfigVersion, providerConfig: payload.providerConfig,
+                        credentialRef: payload.credentialRef, authorityEpoch: 7, reason: 'delete',
+                    },
+                    predecessorTransportKind: 'checkpointedPull', endpointRetarget: 'notRequired',
+                    overlapSafety: 'safe', acceptedPossibleLoss: false,
+                },
+            },
+        };
         const finalizingBinding = { ...binding, id: 'binding-finalizing', 'binding-id': 'binding-finalizing',
             payload: { ...binding.payload, enabled: false, deletionState: 'finalizingDelete' },
         };
         const rows: readonly Readonly<Record<string, JsonValue>>[] = id === 'channel-state'
-            ? [connection, binding, finalizingConnection, finalizingBinding, retained.checkpoint]
+            ? [connection, binding, pendingConnection, finalizingConnection, finalizingBinding, retained.checkpoint]
             : [{ id: 'a'.repeat(43), 'record-kind': 'outward-delivery', v: 1, 'connection-id': 'connection-1', 'binding-id': 'binding-1',
                 terminal: true, attention: false, 'created-at': 100, 'updated-at': 100,
                 payload: { source: { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: 'semantic-1' },
@@ -593,6 +612,13 @@ describe.each([
                 expect(decoded).toMatchObject({ status: 'decoded', value });
             }
         }
+        const sourceRows = rows.map(value => {
+            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), contract: source,
+                isValidLogicalValue: value => isValidPluginJsonSchemaValue(sourceValidator, value),
+                value, encryptionMode: mode, material, randomBytes: length => new Uint8Array(length).fill(4) });
+            if (encoded.status !== 'encoded') throw new Error(`Retained source row ${value.id} invalid: ${encoded.reason}`);
+            return { rowId: encoded.rowId, revision: 22, content: encoded.content, projection: encoded.projection, alreadyStaged: false };
+        });
         const staged: JsonValue[] = [];
         const host = createAccountPluginDataStorageHost({
             contracts: [target], readCredentials: async () => selectedCredentials,
@@ -606,13 +632,7 @@ describe.each([
             http: { get: async () => ({ status: 200, data: { mode, updatedAt: 1 } }),
                 post: async (url, body) => {
                     if (url.endsWith(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1)) {
-                        return { status: 200, data: { rows: rows.map(value => {
-                            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), contract: source,
-                                isValidLogicalValue: value => isValidPluginJsonSchemaValue(sourceValidator, value),
-                                value, encryptionMode: mode, material, randomBytes: length => new Uint8Array(length).fill(4) });
-                            if (encoded.status !== 'encoded') throw new Error(`Retained source invalid: ${encoded.reason}`);
-                            return { rowId: encoded.rowId, revision: 22, content: encoded.content, projection: encoded.projection, alreadyStaged: false };
-                        }) } };
+                        return { status: 200, data: { rows: sourceRows } };
                     }
                     const request = PluginCollectionCandidatePreparationStageRequestV1Schema.parse(JSON.parse(body));
                     for (const item of request.items) {
@@ -634,6 +654,10 @@ describe.each([
         });
         await expect(candidate.prepare()).resolves.toBeUndefined();
         expect(staged).toEqual(rows.map(row => {
+            if (row === pendingConnection) {
+                return { ...row, 'due-at': row['updated-at'],
+                    payload: { ...pendingConnection.payload, pendingOldTransportStop: null, deletionState: 'finalizingDelete' } };
+            }
             if (version === 14 && (row === finalizingConnection || row === finalizingBinding)) return { ...row, 'due-at': row['updated-at'] };
             return row;
         }));
