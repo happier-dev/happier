@@ -126,7 +126,7 @@ import {
 } from '../spawn/prepareDaemonConnectedServices';
 import { prepareDaemonSpawnChildEnvironment } from '../spawn/prepareDaemonSpawnChildEnvironment';
 import { validateSpawnAgentCliLaunch, type AdmittedSpawnAgentCliLaunch } from '../spawn/resolveSpawnChildEnvironment';
-import { reportRequesterMaterialCleanupFailure } from '../connectedServices/purposeBindings/requesterOperationMaterial';
+import { closeFilesystemEffectAfterResult } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { resolveBackendDisabledSpawnRefusal } from '@/settings/backendEnabled';
 import { prepareDaemonSpawnLifecycle } from '../spawn/prepareDaemonSpawnLifecycle';
 import {
@@ -1044,8 +1044,7 @@ export async function executeSpawnSessionRequest(
                     options = { ...options, directory, checkoutCreationDraft: undefined,
                         ...(target.checkoutCreated ? { attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const } : {}) };
                 } finally {
-                    // A failed retire is reported beside the folder result; it never replaces the Session's outcome.
-                    try { await channel.dispose(); } catch { reportRequesterMaterialCleanupFailure(options.spawnNonce); }
+                    await closeFilesystemEffectAfterResult(channel.dispose, options.spawnNonce);
                 }
             } else {
                 // This branch runs filesystem preparation locally. The native

@@ -2,7 +2,7 @@ import { z } from 'zod/mini';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { NativeTransferSessionOwner, TransferSessionStore } from '@happier-dev/transfers/node';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
-import type { FilesystemEffectFailure } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { closeFilesystemEffectAfterResult, type FilesystemEffectFailure } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 export type PrepareNativeFilesystemTransfer = (context?: RpcHandlerContext) => Promise<NativeTransferSessionOwner | null>;
@@ -58,7 +58,9 @@ export function createNativeFilesystemTransferRpcRegistrar(registrar: RpcHandler
                 retained = true;
               }
               return response;
-            } finally { if (!retained) await native.dispose(); }
+            } finally {
+              if (!retained) await closeFilesystemEffectAfterResult(() => native.dispose(), context?.transportRequestId);
+            }
           }
         } else {
           const rawId: unknown = input && typeof input === 'object' ? Reflect.get(input, idKey) : undefined;
@@ -71,7 +73,9 @@ export function createNativeFilesystemTransferRpcRegistrar(registrar: RpcHandler
               const parsed = resultSchema.parse(response);
               const completed = parsed.success && method === methods.finalize ? retained.owner.readCompletedUpload?.() : null;
               if (completed) params.store.retainCompletedUpload(completed, retained.owner);
-              else if (parsed.success && (method === methods.finalize || method === methods.abort)) await close(sessionId);
+              else if (parsed.success && method === methods.finalize) {
+                await closeFilesystemEffectAfterResult(() => close(sessionId), context?.transportRequestId);
+              } else if (parsed.success && method === methods.abort) await close(sessionId);
               else refresh(sessionId);
               return response;
             } finally { retained.release(); }

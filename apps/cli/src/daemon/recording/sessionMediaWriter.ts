@@ -16,7 +16,7 @@ import { configuration } from '@/configuration';
 import { prepareSource } from '@/session/media/source';
 import { SessionMediaItemV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { persistFilesystemEffectSessionMedia } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
-import { logger } from '@/ui/logger';
+import { closeFilesystemEffectAfterResult } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { FilesystemMutationActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { RecordingMemberMedia, RecordingOperationContext, RecordingSaveAdmission } from './sessionMediaHost';
 import { RecordingSaveError } from './service';
@@ -72,11 +72,7 @@ function convertPersistedItemToMediaRef(
 async function withMemberOperation<T>(member: RecordingMemberMedia, effect: (channel: Awaited<ReturnType<RecordingMemberMedia['open']>>) => Promise<T>): Promise<T> {
   const channel = await member.open();
   try { return await effect(channel); }
-  finally {
-    await channel.dispose().catch(error => {
-      logger.debug('[Recording] Member media operation cleanup is unconfirmed', { error: error instanceof Error ? error.name : 'unknown' });
-    });
-  }
+  finally { await closeFilesystemEffectAfterResult(channel.dispose); }
 }
 
 /** A separated requester's media file is written by that requester's own OS user, from bytes this daemon captured. */

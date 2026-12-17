@@ -14,7 +14,7 @@ import { recordDirectoryPreflightRefusal } from '@/session/creation/directoryPre
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
 import { readMemberAgentSharedManagedToolsRoot } from '@/capabilities/installJobs/memberResolveEffect';
 import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
-import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
+import { closeFilesystemEffectAfterResult } from './accessPolicy/filesystemEffectAdmission';
 
 const cleanupUnconfirmed = (cause?: unknown) => new PluginError({
   code: 'indeterminate', message: 'Native filesystem cleanup is unconfirmed',
@@ -33,6 +33,7 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
   ingress?: RpcHandlerContext;
   allowMemberPreparation?: false;
   releaseRequester?: () => Promise<void>;
+  releaseAccount?: () => Promise<void>;
 }>): Promise<FilesystemEffectChannel> {
   // Trace-only RPCs have no cancellation operation id. Their admitted requester
   // still needs a private native material directory for this invocation.
@@ -74,8 +75,12 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
     }
     // Never release selected material while the physical child is unconfirmed.
     material = undefined;
-    const released = await Promise.allSettled([Promise.resolve().then(() => releaseLaunch?.()),
-      Promise.resolve().then(() => native?.dispose()), Promise.resolve().then(() => input.releaseRequester?.())]);
+    const released = await Promise.allSettled([
+      Promise.resolve().then(() => releaseLaunch?.()),
+      Promise.resolve().then(() => native?.dispose()),
+      Promise.resolve().then(input.releaseRequester),
+      Promise.resolve().then(input.releaseAccount),
+    ]);
     const failure = released.find(result => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;
   })();
@@ -128,8 +133,7 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
   } catch (error) {
     // One cleanup settles a refused preparation: an open channel's disposal also closes its pipes.
     // Its failure is reported beside the refusal and never replaces it.
-    try { await (channel ? channel.dispose() : dispose()); }
-    catch { reportRequesterMaterialCleanupFailure(input.ingress?.transportRequestId); }
+    await closeFilesystemEffectAfterResult(channel?.dispose ?? dispose, input.ingress?.transportRequestId);
     throw error;
   }
 }

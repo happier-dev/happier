@@ -142,7 +142,7 @@ describe('retained native filesystem RPC transfer', () => {
     });
   });
 
-  it('keeps one process in the existing directional record through encrypted phases, checks original custody, and closes on finalization or expiry', async () => {
+  it('keeps one process in the existing directional record through encrypted phases, checks original custody, and preserves finalize when close is refused', async () => {
     await withTempDir('happier-native-rpc-transfer-', async root => {
       const member = join(root, 'member');
       await mkdir(member);
@@ -151,6 +151,7 @@ describe('retained native filesystem RPC transfer', () => {
       const handlers = new Map<string, RpcHandler<unknown, unknown>>();
       let preparations = 0;
       let disposals = 0;
+      let refuseClose = false;
       const registration = registerFileSystemHandlers({ registerHandler(method, handler) {
         handlers.set(method, handler as RpcHandler<unknown, unknown>);
       } }, root, { accessPolicy: { kind: 'osUser' }, prepareNativeTransfer: async original => {
@@ -163,7 +164,12 @@ describe('retained native filesystem RPC transfer', () => {
         const stdout = new PassThrough();
         const running = runFilesystemEffectInternal(stdin, stdout, operationController.signal);
         const channel = createFilesystemEffectChannel({ input: stdin, output: stdout, signal: operationController.signal,
-          dispose: async () => { original?.signal.removeEventListener('abort', cancelInitialization); await running; disposals++; } });
+          dispose: async () => {
+            original?.signal.removeEventListener('abort', cancelInitialization);
+            await running;
+            disposals++;
+            if (refuseClose) throw Object.assign(new Error('Constructed native retirement refusal'), { code: 'EACCES' });
+          } });
         await initializeFilesystemEffectChannel(channel, { workingDirectory: member,
           accessPolicy: { kind: 'restrictedRoots', roots: [member] } });
         return createFilesystemEffectRpcOwner(channel, async incoming => {
@@ -213,8 +219,12 @@ describe('retained native filesystem RPC transfer', () => {
           payloadBase64: received.payloadBase64, encryptedDataKeyEnvelopeBase64: received.encryptedDataKeyEnvelopeBase64,
           recipientSecretKeySeed: recipient.recipientSecretKeySeed })).toEqual(bytes);
         expect(preparations).toBe(2);
-        await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId: download.downloadId })).resolves.toEqual({ success: true });
+        refuseClose = true;
+        const finalized = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId: download.downloadId });
         expect(disposals).toBe(2);
+        expect(registration.transferSessionStore.listDownloadSessionIds()).not.toContain(download.downloadId);
+        expect(finalized).toEqual({ success: true });
+        refuseClose = false;
 
         const incomplete = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
           { t: 'session_file_upload_v1', path: 'incomplete.dat', sizeBytes: 4, overwrite: false });

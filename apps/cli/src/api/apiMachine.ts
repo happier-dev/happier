@@ -265,7 +265,6 @@ import { createFilesystemEffectRpcOwner, createFilesystemEffectTransferAdapter,
     openFilesystemEffectWorktreeCheckout } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import type { OpenWorktreeCheckout } from '@/plugins/runtime/invocation/services/worktreeCheckout';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
-import type { FilesystemEffectRequester } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { NativeTransferSessionOwner } from '@happier-dev/transfers/node';
 import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveServerRoutedTransferMaxBytes } from '@/transfers/policy/serverRoutedTransferPolicy';
@@ -423,7 +422,7 @@ import {
     resolveFilesystemAccessPolicy,
     type FilesystemAccessPolicy,
 } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import { addressesManagedBrowseDirectory, isAgentInventoryRead, assertFilesystemEffectCurrent, createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar, readFilesystemEffectRequesterAccountId } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { addressesManagedBrowseDirectory, isAgentInventoryRead, assertFilesystemEffectCurrent, closeFilesystemEffectAfterResult, createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar, readFilesystemEffectRequesterAccountId } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createActiveDaemonComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
 import type { Socket } from 'socket.io-client';
 import {
@@ -907,7 +906,7 @@ export class ApiMachineClient {
                 || signal?.aborted) { await owner.release(runtime); return null; }
             return { bootstrap: birth, dispose: () => owner.release(runtime) };
         },
-        executeNativeRpc: async ({ method, input, context, requester, identity }) => {
+        executeNativeRpc: async ({ method, input, context, takeRequesterRelease, identity }) => {
             // Parse explicit launch intent before native preparation can mutate.
             // The same folder RPC without intent remains a background read.
             const preparation = method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
@@ -916,14 +915,14 @@ export class ApiMachineClient {
             // Agent inventory consumes an existing member binding; other native
             // capabilities retain their established preparation behavior.
             const agentInventoryRead = isAgentInventoryRead(method, input);
-            const channel = await this.openNativeFilesystemChannel({ requester, identity,
+            const channel = await this.openNativeFilesystemChannel({ releaseRequester: takeRequesterRelease(), identity,
                 operationKey: context.localActionContext?.operationAcceptance?.operationId
                     ?? context.localActionContext?.actionRequestId ?? context.transportRequestId ?? '',
                 signal: context.signal, ingress: context,
                 ...(agentInventoryRead || preparation && preparation.prepareAgentIsolationMember !== true
                     ? { allowMemberPreparation: false as const } : {}) });
             try { return await channel.request({ kind: 'filesystem.rpc', method, input }); }
-            finally { await channel.dispose(); }
+            finally { await closeFilesystemEffectAfterResult(channel.dispose, context.transportRequestId); }
         },
     });
     private readonly machineRuntimeInstallationId = readInstallationIdentityIfExistsSync()?.installationId ?? null;
@@ -1274,7 +1273,7 @@ export class ApiMachineClient {
         const requester = await this.filesystemEffectAdmission.resolveActionRequester(context);
         try {
             return { ...requester.identity, canExecuteWorkspaceOnDaemon: requester.canExecuteWorkspaceOnDaemon };
-        } finally { await requester.dispose(); }
+        } finally { await closeFilesystemEffectAfterResult(requester.dispose, context.actionRequestId); }
     }
 
     /** Session preparation retains the exact requester/native fact selected at
@@ -3198,54 +3197,70 @@ export class ApiMachineClient {
             return await openLocalWorktreeCheckout({ rootPath, accessPolicy: this.filesystemAccessPolicy, signal });
         }
         if (placement?.kind === 'native' && retainCleanup) {
-            const channel = await this.openNativeFilesystemChannel({ requester: placement.requester, identity: placement.identity,
+            const channel = await this.openNativeFilesystemChannel({ releaseRequester: placement.requester.dispose, identity: placement.identity,
                 operationKey: context.operationAcceptance?.operationId ?? context.actionRequestId ?? '', signal,
                 ingress: { ...context, signal, callerAuthority: context.authority,
                     callerInputAuthorization: context.externalActionExecutionAuthorization },
             });
-            retainCleanup({ dispose: channel.dispose });
-            return await openFilesystemEffectWorktreeCheckout(channel, rootPath);
+            let retained = false;
+            try {
+                const checkout = await openFilesystemEffectWorktreeCheckout(channel, rootPath);
+                if (checkout) {
+                    retainCleanup({ dispose: channel.dispose });
+                    retained = true;
+                }
+                return checkout;
+            } finally {
+                if (!retained) await closeFilesystemEffectAfterResult(channel.dispose, context.actionRequestId);
+            }
         }
-        if (placement?.kind === 'native') await placement.requester.dispose();
+        if (placement?.kind === 'native') await closeFilesystemEffectAfterResult(placement.requester.dispose, context.actionRequestId);
         throw new PluginError({ code: 'filesystem_identity_custody_unavailable', message: 'Requester-bound checkout access is unavailable' });
     }
 
     /** File effects keep the already admitted Action's local cancellation signal. */
-    private openNativeFilesystemChannel(input: Readonly<{ requester: FilesystemEffectRequester;
+    private async openNativeFilesystemChannel(input: Readonly<{ releaseRequester: () => Promise<void>;
         identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>; operationKey: string;
         signal: AbortSignal; ingress?: RpcHandlerContext; allowMemberPreparation?: false }>) {
-        const account = readRequesterAccountActionContext(input.ingress?.callerInputAuthorization
-            ?? input.ingress?.localActionContext?.externalActionExecutionAuthorization);
-        const releaseAccount = account?.retain();
-        return prepareNativeFilesystemEffect({ prepareNativeOperation: args => this.prepareNativeOperation(args),
-            identity: input.identity, operationKey: input.operationKey, signal: input.signal,
-            ...(input.allowMemberPreparation === false ? { allowMemberPreparation: false as const } : {}),
-            ...(input.ingress ? { ingress: input.ingress } : {}),
-            configuration: { ...this.filesystemEffectConfiguration(input.identity.requester.accountId),
+        try {
+            const configuration = { ...this.filesystemEffectConfiguration(input.identity.requester.accountId),
                 ...(input.ingress?.capabilitySessionFactories ? { capabilitySessionFactories: input.ingress.capabilitySessionFactories } : {}),
-                ...(input.ingress?.callerAuthority ? { callerAuthority: input.ingress.callerAuthority } : {}) },
-            releaseRequester: async () => { await input.requester.dispose(); await releaseAccount?.(); } });
+                ...(input.ingress?.callerAuthority ? { callerAuthority: input.ingress.callerAuthority } : {}) };
+            const releaseAccount = readRequesterAccountActionContext(input.ingress?.callerInputAuthorization
+                ?? input.ingress?.localActionContext?.externalActionExecutionAuthorization)?.retain();
+            // Return the owner's promise directly. It owns both releases once preparation begins.
+            return prepareNativeFilesystemEffect({ prepareNativeOperation: args => this.prepareNativeOperation(args),
+                identity: input.identity, operationKey: input.operationKey, signal: input.signal,
+                ...(input.allowMemberPreparation === false ? { allowMemberPreparation: false as const } : {}),
+                ...(input.ingress ? { ingress: input.ingress } : {}), configuration,
+                releaseRequester: input.releaseRequester, releaseAccount });
+        } catch (error) {
+            await closeFilesystemEffectAfterResult(input.releaseRequester, input.ingress?.transportRequestId);
+            throw error;
+        }
     }
 
     private async prepareNativeFilesystemTransfer(context?: RpcHandlerContext): Promise<NativeTransferSessionOwner | null> {
         const requester = await this.filesystemEffectAdmission.resolveRpcRequester?.(context);
         if (!requester || requester.identity.kind === 'unknown' || !context) {
-            await requester?.dispose();
+            await closeFilesystemEffectAfterResult(requester?.dispose, context?.transportRequestId);
             throw Object.assign(new Error('Filesystem requester is unavailable'), { code: 'filesystem_identity_custody_unavailable' });
         }
         const identity = requester.identity;
         if (isHostRequesterUnrestrictedOwner(identity) || identity.kind === 'isolated'
             && resolveHostRequesterAgentPlacementForHost({ identity,
                 snapshot: this.lifecycleDependencies.agentIsolation?.read() }) === 'daemon') {
-            await requester.dispose(); return null;
+            await closeFilesystemEffectAfterResult(requester.dispose, context.transportRequestId); return null;
         }
-        if (identity.kind !== 'isolated') { await requester.dispose(); return null; }
+        if (identity.kind !== 'isolated') {
+            await closeFilesystemEffectAfterResult(requester.dispose, context.transportRequestId); return null;
+        }
         const controller = new AbortController();
         const cancelInitialization = () => { controller.abort(context.signal.reason); };
         context.signal.addEventListener('abort', cancelInitialization, { once: true });
         if (context.signal.aborted) cancelInitialization();
         try {
-            const channel = await this.openNativeFilesystemChannel({ requester, identity, signal: controller.signal, ingress: context,
+            const channel = await this.openNativeFilesystemChannel({ releaseRequester: requester.dispose, identity, signal: controller.signal, ingress: context,
                 operationKey: context.localActionContext?.operationAcceptance?.operationId
                     ?? context.localActionContext?.actionRequestId ?? context.transportRequestId ?? '' });
             return createFilesystemEffectRpcOwner({ request: request => channel.request(request), dispose: async () => {
@@ -3263,7 +3278,6 @@ export class ApiMachineClient {
             }, () => { context.signal.throwIfAborted(); context.signal.removeEventListener('abort', cancelInitialization); });
         } catch (error) {
             context.signal.removeEventListener('abort', cancelInitialization);
-            await requester.dispose();
             throw error;
         }
     }
@@ -3502,6 +3516,7 @@ export class ApiMachineClient {
                 && resolveHostRequesterAgentPlacementForHost({ identity: requester.identity,
                     snapshot: this.lifecycleDependencies.agentIsolation?.read() }) !== 'daemon') {
                 let channel: Awaited<ReturnType<typeof prepareNativeFilesystemEffect>> | undefined;
+                let releaseRequester: (() => Promise<void>) | undefined = requester.dispose;
                 try {
                     const target = request.context.externalActionTarget;
                     const owner = this.externalActionIngressOwner;
@@ -3518,13 +3533,15 @@ export class ApiMachineClient {
                         || request.actionId === 'daemon.filesystem.transfer.cancel' || request.actionId === 'daemon.filesystem.copy'
                         && request.input && typeof request.input === 'object' && 'kind' in request.input && request.input.kind === 'prepared_transfer';
                     if (isTransfer && !transfer) return { ok: false, errorCode: 'machine_carrier_unavailable', error: 'Prepared filesystem transfer owner is unavailable' };
-                    if (request.actionId !== 'daemon.filesystem.transfer.cancel') channel = await this.openNativeFilesystemChannel({
-                        requester, identity: requester.identity,
-                        operationKey: request.context.operationAcceptance?.operationId ?? request.context.actionRequestId ?? '',
-                        signal: request.context.signal ?? new AbortController().signal,
-                        ingress: { ...request.context, signal: request.context.signal ?? new AbortController().signal,
-                            callerAuthority: request.context.authority, callerInputAuthorization: request.context.externalActionExecutionAuthorization },
-                    });
+                    if (request.actionId !== 'daemon.filesystem.transfer.cancel') {
+                        releaseRequester = undefined;
+                        const signal = request.context.signal ?? new AbortController().signal;
+                        channel = await this.openNativeFilesystemChannel({ releaseRequester: requester.dispose, identity: requester.identity,
+                            operationKey: request.context.operationAcceptance?.operationId ?? request.context.actionRequestId ?? '', signal,
+                            ingress: { ...request.context, signal, transportRequestId: request.context.actionRequestId,
+                                callerAuthority: request.context.authority, callerInputAuthorization: request.context.externalActionExecutionAuthorization },
+                        });
+                    }
                     if (request.actionId === 'daemon.filesystem.upload' || request.actionId === 'daemon.filesystem.download'
                         || request.actionId === 'daemon.filesystem.transfer.cancel' || request.actionId === 'daemon.filesystem.copy' && isTransfer) {
                         if (!transfer) return { ok: false, errorCode: 'machine_carrier_unavailable', error: 'Prepared filesystem transfer owner is unavailable' };
@@ -3535,9 +3552,11 @@ export class ApiMachineClient {
                     }
                     if (!channel) throw new Error('Native filesystem channel is unavailable');
                     return await channel.request({ kind: 'action', actionId: request.actionId, input: request.input });
-                } finally { await channel?.dispose(); await requester.dispose(); }
+                } finally {
+                    await closeFilesystemEffectAfterResult(channel?.dispose ?? releaseRequester, request.context.actionRequestId);
+                }
             }
-            await requester?.dispose();
+            await closeFilesystemEffectAfterResult(requester?.dispose, request.context.actionRequestId);
             const custodyFailure = await this.filesystemEffectAdmission.action(request.context, requester?.identity, currentWorkspaceSource());
             const admittedOwner = this.externalActionIngressOwner;
             if (!admittedOwner || this.projectionSchedulingClosed) {
