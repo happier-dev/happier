@@ -363,7 +363,7 @@ export function admissionArrival(env) {
  */
 export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
-  cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, readJobPeakKiB,
+  cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
   exactAdmission, capacityWatchId, capacityHeadId,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal,
@@ -562,7 +562,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) } : {}),
       pid: process.pid, arrivedAt,
       repoDir, cacheBaseDir, noWait, locks, projects, judgment, acceptsInheritedGrant: true,
-      ...(typeof entry === 'string' && typeof component === 'string' ? { component, entry } : {}),
+      ...(typeof entry === 'string' && typeof component === 'string' ? { component, entry, exactPreparationScope } : {}),
       // The routed run this preparation step belongs to; the broker ranks a preparation class by it.
       ...(env.HAPPIER_ADMISSION_PREPARES_CLASS ? { preparesClass: env.HAPPIER_ADMISSION_PREPARES_CLASS } : {}) };
     if (locks.length) {
@@ -715,6 +715,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               // A successor can use this identity's local duration and peak history.
               if (request.entry !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
                 resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
+                exactPreparationScope: request.exactPreparationScope,
                 ...(settleStalledPayload && !deferStallSettlement ? { canSettleStall: true } : {}),
                 ...(measurementKiB ? { compilerMemoryMeasurement: true } : {}),
                 ...(managedCompilerBudget ? { compilerBudget: true } : {}),
@@ -835,7 +836,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               const peakKiB = await (readJobPeakKiB ?? readProcessJobScopeWorkingSetKiB)();
               if (!Number.isSafeInteger(peakKiB) || peakKiB <= 0) return;
               await report({ kind: 'slot-working-set', peakKiB, className: request.className,
-                resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry });
+                resourceClass: request.resourceClass, projects: request.projects, component: request.component,
+                entry: request.entry, exactPreparationScope: request.exactPreparationScope });
             });
             payload.then(() => control?.destroy(), () => control?.destroy());
           }
@@ -1029,6 +1031,7 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
   const judgment = await admissionJudgment({ repoDir, component, commandArgs: command,
     selectedFiles: tests.map(file => join(component, file)), treeIds: [tree], projects });
   return { ...identity, className, projects, judgment, requiredTools,
+    exactPreparationScope: request.cliTestPreparations?.[tree]?.scope,
     cpuCost: resolveAdmissionCpuCost(className, command),
     measureCompilerMemory: measureCliCompilerMemory === true,
     explicitVitestArg: hasExplicitVitestWorkerFlag(command),
@@ -1037,10 +1040,12 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
 
 function readExactAdmission(encoded, { className, requiredTools }) {
   const facts = JSON.parse(encoded);
-  const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest } = facts ?? {};
+  const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
+    exactPreparationScope } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
     || typeof component !== 'string' || !component || isAbsolute(component) || component.split('/').includes('..')
     || typeof entry !== 'string' || (entry && !entry.split(' ').every(isSafeIdentityToken))
+    || (exactPreparationScope !== undefined && exactPreparationScope !== 'host-native')
     || !Array.isArray(projects) || projects.length !== 1 || projects[0] !== '.'
     || !Number.isSafeInteger(cpuCost) || cpuCost < 1
     || !Array.isArray(judgment?.treeIds) || judgment.treeIds.length !== 1 || !GIT_TREE_ID.test(judgment.treeIds[0] ?? '')
@@ -1048,7 +1053,7 @@ function readExactAdmission(encoded, { className, requiredTools }) {
     || typeof measureCompilerMemory !== 'boolean' || typeof explicitVitestArg !== 'boolean' || typeof finiteDirectVitest !== 'boolean') {
     throw new Error('Invalid exact admission envelope');
   }
-  return { component, entry, projects, cpuCost, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
+  return { component, entry, projects, cpuCost, measureCompilerMemory, explicitVitestArg, finiteDirectVitest, exactPreparationScope,
     judgment: { treeIds: judgment.treeIds, commandDigest: judgment.commandDigest } };
 }
 
@@ -1267,6 +1272,8 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
   // command's own argv and cwd so the identity is the command's, not the wrapper's.
   const identityArgs = options.filter(item => item.startsWith('--identity-arg=')).map(item => item.slice('--identity-arg='.length));
   const repoDir = value('repo') ?? process.cwd();
+  const exactPreparationScope = options.includes('--sample') ? process.env.HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE
+    : value('judged-trees') ? value('preparation-scope') : undefined;
   const identity = identityArgs.length ? admissionCommandIdentity({ repoDir,
     cwd: resolve(repoDir, value('identity-cwd') ?? '.'), command: identityArgs[0], args: identityArgs.slice(1) }) : {};
   const projects = value('projects')?.split('\n').filter(Boolean);
@@ -1287,7 +1294,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
           arrivedAt: admissionArrival(process.env),
           queueFirst: process.env.HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST === '1',
           identity: { component: '.', entry: '', ...identity, ...workerMemoryPolicy,
-            resourceClass, floorKiB: Number(value('floor-kib')), projects: projects ?? [] },
+            resourceClass, floorKiB: Number(value('floor-kib')), projects: projects ?? [], exactPreparationScope },
         } : {}) });
     if (options.includes('--check')) process.exitCode = sample.kind === 'admitted' ? 0 : 1;
     else {
@@ -1337,7 +1344,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     exactAdmission = readExactAdmission(exactEnvelope, { className: value('class'), requiredTools: value('required-tools') });
   }
   process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation,
-    exactAdmission, capacityWatchId, capacityHeadId,
+    exactAdmission, capacityWatchId, capacityHeadId, exactPreparationScope,
     floorKiB: Number(value('floor-kib')), machine: value('machine'),
     projects, treeIds: exactAdmission?.judgment.treeIds ?? value('judged-trees')?.split(','),
     selectedFiles,

@@ -2155,7 +2155,8 @@ function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log
   const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
   const selected = spawnSync(launcher, ['--select-git-worker', ...(queueFirst ? ['--queue-first'] : []), ...argv], {
     cwd: primary, env: { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: blocked,
-      HSTACK_EXEC_GIT_WORKER_LOCK_SCOPE: lockScope ?? '' }, encoding: 'utf8',
+      HSTACK_EXEC_GIT_WORKER_LOCK_SCOPE: lockScope ?? '',
+      HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE: exact?.preparationScope ?? '' }, encoding: 'utf8',
   });
   const worker = selected.stdout?.trim();
   if (selected.status === 0 && candidates.includes(worker)) return worker;
@@ -2480,7 +2481,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       const [command, ...args] = request.command;
       const { entry } = admissionCommandIdentity({ command, args, forPlacement: true });
       const requester = diagnosticRequester(request.component, entry);
-      exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [] };
+      exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [],
+        preparationScope: request.cliTestPreparations?.[request.red ?? request.green]?.scope };
     }
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
       selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, placement.resourceClass, lockScope, exact,

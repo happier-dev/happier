@@ -1,8 +1,18 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { basename, isAbsolute, join, posix, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './testFileNames.mjs';
+
+const CLI_PREPARATION_POLICY = 'apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
+const CLI_UNIT_SETUP = 'src/test-setup.unit.ts';
+export const CLI_UNIT_VITEST_CONFIG = 'vitest.config.ts';
+export const CLI_SOURCE_INTEGRATION_VITEST_CONFIG = 'vitest.source.integration.config.ts';
+const toolingRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
 const options = {
   base: { type: 'string' },
@@ -38,6 +48,49 @@ function assertServerUnitTestSelection(git, tree, tests) {
     throw Object.assign(new Error(`Server unit config excludes ${excluded} in ${tree}. Select its Vitest config with -- command args.`),
       { code: 'exact-tree-test-file-excluded' });
   }
+}
+
+export function exactTestFilesAreRegular(git, { tree, component, tests }) {
+  const paths = tests.map(file => posix.join(component, file));
+  const rows = git(['--literal-pathspecs', 'ls-tree', '-r', '-z', tree, '--', ...paths]).split('\0');
+  const files = new Set(rows.filter(row => /^\d+ blob /u.test(row)).map(row => row.slice(row.indexOf('\t') + 1)));
+  const missing = paths.find(path => !files.has(path));
+  if (missing) throw new Error(`Test file ${missing} is absent from ${tree}`);
+  // Git also stores symlinks as blobs. Their names need not identify the test Vitest loads.
+  return rows.every(row => !row || row.startsWith('100')) && paths.every(path => TEST_FILE_RE.test(path));
+}
+
+function cliHostPreparationInputs(git, tests) {
+  const configs = [CLI_UNIT_VITEST_CONFIG];
+  if (tests.some(file => CLI_INTEGRATION_RE.test(file))) configs.push(CLI_SOURCE_INTEGRATION_VITEST_CONFIG);
+  const paths = [CLI_PREPARATION_POLICY, ...configs.map(file => `apps/cli/${file}`),
+    `apps/cli/${CLI_UNIT_SETUP}`, 'apps/cli/src/test-setup.ts'];
+  if (configs.length > 1) paths.push('apps/cli/vitest.integration.config.ts');
+  try {
+    // Keep this proof tied to the source setups the coordinating runner owns.
+    // A changed or unavailable setup keeps the ordinary worker reservation.
+    const readCli = path => readFileSync(join(toolingRoot, 'apps/cli', path), 'utf8');
+    if (!configs.every(file => /(?:^|\n)\s*globalSetup: \['\.\/src\/test-setup\.unit\.ts'\],/u.test(readCli(file)))
+        || !/^import \{ setup \} from '\.\/test-setup'\s+export default async function globalSetup\(\) \{\s+await setup\(\{ buildMode: 'none' \}\)\s+\}\s*$/u.test(readCli(CLI_UNIT_SETUP))) {
+      return undefined;
+    }
+    const files = paths.map(path => join(toolingRoot, path));
+    const hashes = git(['hash-object', '--no-filters', '--', ...files]).split('\n');
+    return new Map(paths.map((path, index) => [path, hashes[index]]));
+  } catch (error) {
+    if (error.code !== 'ENOENT' && typeof error.status !== 'number') throw error;
+    return undefined;
+  }
+}
+
+function hasCliHostPreparation(git, tree, inputs) {
+  if (!inputs) return false;
+  const entries = git(['ls-tree', '-r', '-z', tree, '--', ...inputs.keys()]).split('\0').filter(Boolean);
+  return entries.length === inputs.size && entries.every(entry => {
+    const [metadata, path] = entry.split('\t');
+    const [mode, type, hash] = metadata.split(' ');
+    return mode.startsWith('100') && type === 'blob' && inputs.get(path) === hash;
+  });
 }
 
 // The raw source recipe uses env assignments ahead of the Vitest runner.
@@ -104,6 +157,9 @@ export function prepareExactTreeInput(cwd, argv) {
   } finally {
     if (scratch) removeRegisteredScratch(scratch);
   }
+  const namedCliTests = component === 'apps/cli' && tests.length > 0;
+  const cliTestPreparations = namedCliTests ? {} : undefined;
+  const cliPreparationInputs = namedCliTests ? cliHostPreparationInputs(git, tests) : undefined;
   if (component !== '.') {
     for (const tree of new Set([red, green].filter(Boolean))) {
       let componentType;
@@ -116,6 +172,14 @@ export function prepareExactTreeInput(cwd, argv) {
         throw Object.assign(new Error(`Component ${component} is missing from tree ${tree}`), { code: 'exact-tree-invalid-component' });
       }
       if (component === 'apps/server' && tests.length) assertServerUnitTestSelection(git, tree, tests);
+      if (cliTestPreparations) {
+        const regularFiles = exactTestFilesAreRegular(git, { tree, component, tests });
+        const packageRoot = `/${component}`;
+        const scope = regularFiles && hasCliHostPreparation(git, tree, cliPreparationInputs)
+          ? sourceTestNativeScope(component, tests.map(file => posix.join(packageRoot, file)), packageRoot)
+          : undefined;
+        cliTestPreparations[tree] = { regularFiles, scope };
+      }
     }
   }
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
@@ -125,6 +189,7 @@ export function prepareExactTreeInput(cwd, argv) {
   for (const tool of declaredTools) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
   return { repo, base, red, green, component, preparationComponent, resourceClass: placement.resourceClass, requiredTools, tests,
+    ...(cliTestPreparations ? { cliTestPreparations } : {}),
     ...(placement.validationKind ? { validationKind: placement.validationKind } : {}),
     ...(placement.prepareUiCompilerBundles ? { prepareUiCompilerBundles: true } : {}),
     ...(placement.preparationScope ? { preparationScope: placement.preparationScope } : {}),

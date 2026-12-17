@@ -112,6 +112,7 @@ const IDENTITY_FLOOR_ROUNDING_KIB = 512 * 1024;
 // cold or cap-censored identity can grow past its catalog reservation.
 const COMPILER_PEAK_HEADROOM = 1.2;
 const IDENTITY_PEAKS_FILENAME = 'identity-kernel-peaks.json';
+const EXACT_CLI_HOST_NATIVE_VITEST_ENTRY = 'vitest host-native';
 // P03 ORCH 2026-11-18 (P03-BROKER-W2): a request without its run's duration (a
 // preparation step or a producer inside a run) is projected by its own identity's
 // successful admitted run times, with the same window and nearest-rank p99 as the
@@ -224,9 +225,17 @@ function normalizeIdentityTuple(className, component, entry, projects) {
   return [className, normalizeIdentityPath(component), normalizeIdentityEntry(entry), normalizeIdentityProjects(projects)];
 }
 
+function identityEntry(item) {
+  // The wire entry is unchanged for retained brokers. This broker owns the
+  // preparation history key used for offers, grants, and completion samples.
+  const scoped = item.exactPreparationScope === 'host-native' && item.entry === 'vitest'
+    && typeof item.component === 'string' && item.component.replaceAll('\\', '/') === 'apps/cli';
+  return scoped ? EXACT_CLI_HOST_NATIVE_VITEST_ENTRY : item.entry;
+}
+
 // Systemic 20:31Z: class + component + script/entry + sorted projects, never argv.
 const identityKey = item => typeof item.entry === 'string' && item.entry && typeof item.component === 'string'
-  ? JSON.stringify(normalizeIdentityTuple(item.resourceClass ?? item.className, item.component, item.entry, identityProjects(item))) : null;
+  ? JSON.stringify(normalizeIdentityTuple(item.resourceClass ?? item.className, item.component, identityEntry(item), identityProjects(item))) : null;
 
 const safeDiagnosticPath = value => /^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*$/.test(value)
   && !value.split('/').includes('..');
@@ -512,8 +521,11 @@ export function createAdmissionBroker({ root,
     if (own) return nearestRank(own, 0.95);
 
     const resourceClass = item.resourceClass ?? item.className;
-    if (HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass]?.coldMemoryRequiresExactIdentity) return undefined;
-    const normalizedEntry = normalizeIdentityEntry(item.entry);
+    const normalizedEntry = normalizeIdentityEntry(identityEntry(item));
+    // A proven host-only preparation and an unproven CLI command must never
+    // size each other's cold runs through the class-level fallback.
+    if (normalizedEntry === EXACT_CLI_HOST_NATIVE_VITEST_ENTRY
+      || HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass]?.coldMemoryRequiresExactIdentity) return undefined;
     const projects = normalizeIdentityProjects(identityProjects(item));
     const projectSet = JSON.stringify(projects);
     const supersets = [];
@@ -524,7 +536,7 @@ export function createAdmissionBroker({ root,
     // dominate the estimate for a newly seen command.
     for (const [recordedKey, peaks] of recordedIdentityPeaks()) {
       const [recordedClass, , entry, recordedProjects] = JSON.parse(recordedKey);
-      if (recordedClass !== resourceClass) continue;
+      if (recordedClass !== resourceClass || entry === EXACT_CLI_HOST_NATIVE_VITEST_ENTRY) continue;
       const typical = nearestRank(peaks, 0.5);
       sameClass.push(typical);
       if (key === null) continue;
@@ -2543,6 +2555,7 @@ export function createAdmissionBroker({ root,
         const snapshot = observedStatus(!valid);
         const named = valid ? { resourceClass: identity.resourceClass, className: identity.resourceClass,
           component: identity.component, entry: identity.entry, projects: identity.projects, floorKiB: identity.floorKiB,
+          exactPreparationScope: identity.exactPreparationScope,
           compilerBudget: identity.compilerBudget, autoHostMemoryFloorKiB: identity.autoHostMemoryFloorKiB } : undefined;
         let placement;
         if (named) {

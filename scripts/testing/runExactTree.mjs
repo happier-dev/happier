@@ -12,9 +12,12 @@ import { isDirectVitestCommand, resolveDirectVitestConfig } from '../../apps/sta
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
-import { exactTreePhases, prepareExactTreeInput, readExactTreeCommand } from './lib/exactTreeInput.mjs';
+import {
+  CLI_SOURCE_INTEGRATION_VITEST_CONFIG, CLI_UNIT_VITEST_CONFIG,
+  exactTestFilesAreRegular, exactTreePhases, prepareExactTreeInput, readExactTreeCommand,
+} from './lib/exactTreeInput.mjs';
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
-import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './lib/testFileNames.mjs';
+import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const toolingRoot = resolve(dirname(entry), '../..');
@@ -34,17 +37,18 @@ function testVerdictError(phase, verdict, detail) {
   });
 }
 
-function vitestCommands(component, tests, command) {
+function vitestCommands(component, tests, command, explicitCliUnitConfig) {
   // Named CLI files share the admission and checkout. The unit config excludes
   // integration files, and either group may contain the intended RED assertion.
   const groups = component === 'apps/cli' && tests.length
     ? Map.groupBy(tests, file => CLI_INTEGRATION_RE.test(file))
     : new Map([[false, tests]]);
-  return Array.from(groups, ([integration, files]) => ({
-    integration, files,
-    args: files === tests ? command : [...command.slice(0, -tests.length),
-      ...(integration ? ['--config', 'vitest.source.integration.config.ts'] : []), ...files],
-  }));
+  return Array.from(groups, ([integration, files]) => {
+    const config = integration ? CLI_SOURCE_INTEGRATION_VITEST_CONFIG
+      : explicitCliUnitConfig ? CLI_UNIT_VITEST_CONFIG : undefined;
+    return { integration, files, args: files === tests ? command : [...command.slice(0, -tests.length),
+      ...(config ? ['--config', config] : []), ...files] };
+  });
 }
 
 async function runVitest({ phase, cwd, scratch, groups, env, signal }) {
@@ -162,7 +166,8 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
   delete process.env.HAPPIER_EXACT_WAIT;
   request ??= await readWorkerRequest();
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, validationKind,
-    prepareUiCompilerBundles, serverSource, command, tests } = request;
+    prepareUiCompilerBundles, serverSource, command, tests, cliTestPreparations } = request;
+  const admittedPreparationScope = cliTestPreparations?.[tree]?.scope;
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
   const source = join(scratch, name);
@@ -179,7 +184,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
       serverSource, retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
-      const groups = vitestCommands(component, tests, command);
+      const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native');
       if (validationKind === 'typecheck') {
         // A raw UI compiler still needs the generated TypeScript browser modules.
         const browserBundles = join(source, 'apps/ui/scripts/prepareUiBrowserBundles.mjs');
@@ -191,7 +196,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
         const { prepareRemoteValidationWorkspace, sourceTestNativeScope } = await import(pathToFileURL(
           join(source, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs'),
         ).href);
-        let preparationScope = requestedPreparationScope;
+        let preparationScope = admittedPreparationScope ?? requestedPreparationScope;
         if (cli && !tests.length) {
           const { argv, environment } = readExactTreeCommand(command);
           const commandPolicy = join(source, 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
@@ -203,7 +208,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, ..
             });
             preparationScope = policy.preparationScope || requestedPreparationScope;
           }
-        } else if (cli && flags.includes('--regular-tests')) {
+        } else if (cli && !admittedPreparationScope && flags.includes('--regular-tests')) {
           // Only the submitted tree knows its target consumers. Older trees prepare all targets.
           preparationScope = sourceTestNativeScope?.(preparationComponent,
             tests.map(file => join(cwd, file)), join(source, preparationComponent));
@@ -250,7 +255,7 @@ async function runWorker(request, { ref, phase, repository, scratch }, signal) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
   }
   const { component, resourceClass, requiredTools, red, green, command, tests, queueFirst, validationKind,
-    measureCliCompilerMemory } = request;
+    measureCliCompilerMemory, cliTestPreparations } = request;
   const phases = exactTreePhases(request);
   const selectedPhases = phase === undefined ? phases : phases.filter(({ name }) => name === phase);
   if (!selectedPhases.length) throw new Error(`Unknown exact phase ${phase}`);
@@ -266,17 +271,8 @@ async function runWorker(request, { ref, phase, repository, scratch }, signal) {
   for (const tree of new Set(selectedPhases.map(({ tree }) => tree))) {
     signal.throwIfAborted();
     if (!commits.has(tree)) throw new Error(`Tree ${tree} is absent from the transferred Git ref`);
-    if (tests.length) {
-      const paths = tests.map(file => join(component, file));
-      const rows = git(repository, ['--literal-pathspecs', 'ls-tree', '-r', '-z', tree, '--', ...paths]).split('\0');
-      const files = new Set(rows.filter(row => /^\d+ blob /u.test(row)).map(row => row.slice(row.indexOf('\t') + 1)));
-      const missing = paths.find(path => !files.has(path));
-      if (missing) throw new Error(`Test file ${missing} is absent from ${tree}`);
-      // Git also stores symlinks as blobs. Their names need not identify the test Vitest loads.
-      if (rows.every(row => !row || row.startsWith('100')) && paths.every(path => TEST_FILE_RE.test(path))) {
-        regularTestTrees.add(tree);
-      }
-    }
+    if (tests.length && (cliTestPreparations?.[tree]?.regularFiles
+      ?? exactTestFilesAreRegular(args => git(repository, args), { tree, component, tests }))) regularTestTrees.add(tree);
     if (!checkedDependencyTree || git(repository, ['diff', '--name-only', '--no-renames', '-z', checkedDependencyTree, tree])
       .split('\0').some(file => DEPENDENCY_INPUT.test(file))) {
       const { findings } = commitLockfile({ repo: repository, tree, scratchRoot: scratch });
@@ -299,11 +295,13 @@ async function runWorker(request, { ref, phase, repository, scratch }, signal) {
       return;
     }
     if (waitingPhase) await writeFile(waitingPhase, name + '\n');
+    const preparationScope = cliTestPreparations?.[tree]?.scope;
     const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [
       '--heavyweight-admission', `--class=${resourceClass}`, '--machine=worker', '--exec-admitted',
       ...(requiredTools ? [`--required-tools=${requiredTools}`] : []),
       ...(queueFirst ? ['--queue-first'] : []),
       ...(measureCliCompilerMemory ? ['--measure-cli-compiler-memory'] : []),
+      ...(preparationScope ? [`--preparation-scope=${preparationScope}`] : []),
       `--identity-cwd=${component}`, '--projects=.', ...command.map(arg => `--identity-arg=${arg}`),
       `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
       process.execPath, entry, '--admitted', name, tree, commits.get(tree), String(expected), String(Date.now()),

@@ -1574,7 +1574,7 @@ if [ "$heavyweight_admission_required" -eq 1 ] && [ "$heavyweight_remote_class" 
 fi
 # A cached probe answers the identity floor only for the identity it was asked for.
 placement_identity_key=
-[ -z "$placement_identity_sample_options" ] || placement_identity_key=$(printf '%s\n' "$placement_identity_sample_options" | cksum | awk '{print $1}')
+[ -z "$placement_identity_sample_options" ] || placement_identity_key=$(printf '%s\n' "$placement_identity_sample_options${HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE:+ exact-preparation=$HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE}" | cksum | awk '{print $1}')
 typecheck_affinity_key=
 case "$policy_heavyClass" in compilation|compilation-*)
   # Advisory locality only, never a compiler-currentness or result-cache key.
@@ -1833,7 +1833,7 @@ placement_fit=unknown"
   if [ "$heavyweight_placement_required" -eq 1 ]; then
     probe="$probe
 if [ \"\$platform\" = linux ]; then
-  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=$(quote_remote "$sample_host_reserve") HAPPIER_COMMIT_GATE_ARRIVED_AT=$(quote_remote "$admission_arrived_at") HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=${queue_first_option:+1} $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
+  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=$(quote_remote "$sample_host_reserve") HAPPIER_COMMIT_GATE_ARRIVED_AT=$(quote_remote "$admission_arrived_at") HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=${queue_first_option:+1} HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE=$(quote_remote "${HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE-}") $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
   achievable_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"achievableMemoryKiB\":\([0-9][0-9]*\).*/\1/p')
   [ -n \"\$achievable_memory\" ] || achievable_memory=unknown
   unreserved_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"unreservedMemoryKiB\":\(-\{0,1\}[0-9][0-9]*\).*/\1/p')

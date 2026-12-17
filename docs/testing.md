@@ -2471,6 +2471,14 @@ Paired UI source runs keep RED and GREEN together on the existing worker
 path. That worker compares the two tree layouts and can reuse UI preparation
 in one command scratch directory when the layouts allow it.
 
+For named CLI tests, the runner inspects each judged tree before placement.
+A regular-file selection that matches the runner's source Vitest setup and
+that the tree's preparation policy recognizes as host-native uses its own
+admission memory history and still requires Go. Symlinks, changed preparation
+inputs, placed Session helpers, and raw commands keep the existing reservation
+history and resolve preparation on the worker. Brokers that predate the separate
+history keep the original Vitest reservation and recording key.
+
 Other Linux exact invocations, including these UI pairs, can recover once from SSH loss while
 waiting for admission. It spreads reconnects over one minute, keeping the
 original arrival, priority, worker and transferred trees. Recovery needs the

@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { resolveHeavyweightMemoryFloorKiB } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { createAdmissionBroker } from '../../apps/stack/scripts/utils/proc/admission_broker.mjs';
+import { projectExactAdmission, requestAdmissionSample, runAdmittedTask } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { runExactTreeValidation, runGitTypecheckWorker, stageExactTreePhase } from '../workspaces/commitPackageTypecheck.mjs';
 import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
@@ -60,6 +64,101 @@ function fixture(t, { component = 'component', setupSource, changeLayout = true 
 }
 
 const command = ['--', 'node', '-e', 'process.exitCode = 0'];
+
+test('named CLI exact phases separate proven host preparation from legacy Vitest memory history', async t => {
+  const component = 'apps/cli';
+  const candidate = 'src/focused.test.ts';
+  const integration = 'src/focused.integration.test.ts';
+  const placed = 'src/subprocess/supervision/sessionHolder.target.test.ts';
+  const classifier = 'apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
+  const sourceIntegrationConfig = 'vitest.source.integration.config.ts';
+  const { repo, git, baseTree } = fixture(t, { component, setupSource(root) {
+    mkdirSync(join(root, classifier, '..'), { recursive: true });
+    writeFileSync(join(root, classifier), readFileSync(new URL(`../../${classifier}`, import.meta.url)));
+    for (const file of [candidate, integration, placed]) {
+      mkdirSync(join(root, component, file, '..'), { recursive: true });
+      writeFileSync(join(root, component, file), '');
+    }
+    for (const file of ['vitest.config.ts', sourceIntegrationConfig, 'vitest.integration.config.ts',
+      'src/test-setup.unit.ts', 'src/test-setup.ts']) {
+      copyFileSync(new URL(`../../${component}/${file}`, import.meta.url), join(root, component, file));
+    }
+  } });
+  const selection = ['--component', component, '--base', baseTree];
+  const placedRequest = prepareExactTreeInput(repo, [...selection, '--test', placed]);
+  const opaqueRequest = prepareExactTreeInput(repo, [...selection, '--', 'pnpm', 'exec', 'vitest', 'run',
+    '--config=vitest.integration.config.ts', candidate]);
+  const aliasPatch = join(repo, 'alias.patch');
+  rmSync(join(repo, component, candidate));
+  symlinkSync('subprocess/supervision/sessionHolder.target.test.ts', join(repo, component, candidate));
+  writeFileSync(aliasPatch, git('diff', '--binary', 'HEAD', '--', join(component, candidate)) + '\n');
+  const pair = prepareExactTreeInput(repo, [...selection, '--red-patch', aliasPatch, '--test', candidate]);
+  const policyPatch = join(repo, 'policy.patch');
+  writeFileSync(join(repo, classifier), 'export function sourceTestNativeScope() {}\n');
+  writeFileSync(policyPatch, git('diff', '--binary', 'HEAD', '--', classifier) + '\n');
+  const changedPolicy = prepareExactTreeInput(repo, [...selection, '--patch', policyPatch, '--test', candidate]);
+  const sourceIntegration = prepareExactTreeInput(repo, [...selection, '--test', integration]);
+  const configPath = join(component, sourceIntegrationConfig);
+  const setupPatch = join(repo, 'packaged-setup.patch');
+  const sourceConfig = readFileSync(join(repo, configPath), 'utf8');
+  writeFileSync(join(repo, configPath), sourceConfig.replace("globalSetup: ['./src/test-setup.unit.ts']",
+    "globalSetup: ['./src/test-setup.integration.ts']"));
+  writeFileSync(setupPatch, git('diff', '--binary', 'HEAD', '--', configPath) + '\n');
+  const packagedSetup = prepareExactTreeInput(repo, [...selection, '--patch', setupPatch, '--test', integration]);
+  const identity = (request, phase = 'GREEN') => projectExactAdmission({ repoDir: repo, request, phase });
+  const [green, red, target, opaque, changed, sourceConfigOffer, packagedSetupOffer] = await Promise.all([
+    identity(pair), identity(pair, 'RED'), identity(placedRequest), identity(opaqueRequest), identity(changedPolicy),
+    identity(sourceIntegration), identity(packagedSetup)]);
+
+  assert.equal(red.exactPreparationScope, undefined, 'the symlink keeps the mixed history');
+  assert.equal(target.exactPreparationScope, undefined, 'placed Session preparation keeps the mixed history');
+  assert.equal(changed.exactPreparationScope, undefined, 'a changed preparation policy keeps the mixed history');
+  assert.equal(green.entry, opaque.entry, 'a retained broker must keep the original Vitest history key');
+  assert.equal(green.requiredTools, 'go', 'the source phase still prepares host-native helpers');
+
+  const root = mkdtempSync(join(tmpdir(), 'hstk-cli-'));
+  const gib = 1024 * 1024;
+  const floorKiB = resolveHeavyweightMemoryFloorKiB(green.className);
+  const key = JSON.stringify([opaque.className, opaque.component, opaque.entry, opaque.projects]);
+  writeFileSync(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [15 * gib] }));
+  const broker = createAdmissionBroker({
+    root, readCpuCapacity: () => 12, readCpuPressure: () => 0,
+    sampleResources: () => ({ availableMemoryKiB: 10 * gib, totalMemoryKiB: 10 * gib }),
+  });
+  t.after(async () => {
+    await broker.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await broker.start();
+  const sample = admission => requestAdmissionSample(root, { kind: 'sample',
+    identity: { ...admission, resourceClass: admission.className, floorKiB, autoHostMemoryFloorKiB: 0 } });
+  const [hostOffer, sourceIntegrationOffer, packagedOffer, changedSetupOffer] = await Promise.all([
+    sample(green), sample(sourceConfigOffer), sample(opaque), sample(packagedSetupOffer),
+  ]);
+  assert.equal(hostOffer.placementFit, 'ready', 'the proven source phase must not inherit packaged CLI peaks');
+  assert.equal(sourceIntegrationOffer.placementFit, 'ready', 'the source integration config uses the host-only history');
+  assert.equal(packagedOffer.placementFit, 'waiting');
+  assert.equal(packagedOffer.identityFloorKiB, 15 * gib);
+  assert.equal(changedSetupOffer.identityFloorKiB, packagedOffer.identityFloorKiB,
+    'a source config with a changed global setup inherits the packaged floor');
+
+  const client = fileURLToPath(new URL('../../apps/stack/scripts/utils/proc/admission_client.mjs', import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [client, `--root=${root}`, `--repo=${repo}`, '--sample',
+    `--class=${green.className}`, `--floor-kib=${floorKiB}`, `--identity-cwd=${component}`, '--projects=.', '--identity-arg=vitest'], {
+    env: { ...process.env, HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB: '0',
+      HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE: pair.cliTestPreparations[pair.green].scope },
+  });
+  assert.equal(JSON.parse(stdout).identityFloorKiB, hostOffer.identityFloorKiB);
+
+  const result = await runAdmittedTask({ ...green, root, floorKiB, machine: 'fixture', repoDir: repo,
+    cacheBaseDir: repo, env: {}, noWait: true, readJobPeakKiB: () => 4.25 * gib }, () => 0);
+  assert.equal(result, 0, 'the real acquire uses the same profile as the source offer');
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await sample(green)).identityFloorKiB, 4.5 * gib, 'the source acquire trains its own measured peak');
+  assert.equal((await sample(opaque)).identityFloorKiB, 15 * gib, 'the source peak leaves the packaged history intact');
+  const coldSibling = await sample({ ...opaque, entry: 'vitest sibling' });
+  assert.equal(coldSibling.identityFloorKiB, 15 * gib, 'a cold sibling uses the ordinary history without the source peak');
+});
 
 test('Playwright setup leaves the redacted shared build failure in exact-tree output after scratch removal', t => {
   const scratch = mkdtempSync(join(tmpdir(), 'happier-exact-playwright-'));
