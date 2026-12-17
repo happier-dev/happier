@@ -4652,7 +4652,7 @@ function deferActionPort<T>(create: () => T): () => T {
         throw error;
       }
     },
-    ephemeralRunnerAction: createUiEphemeralRunnerAction(accountContext),
+    ephemeralRunnerAction: createUiEphemeralRunnerAction(accountContext, readAccountSettingsSnapshot),
     pluginWebhookAction: async ({ actionId, input, signal }) => {
       if (!Object.hasOwn(PluginWebhookActionHttpPathsV1, actionId)) {
         return {

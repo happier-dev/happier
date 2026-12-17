@@ -7,13 +7,16 @@ import type { LazyActionAccountContext } from './actionAccountContext';
 import type { Settings } from '@/sync/domains/settings/settings';
 
 /** Feature policy admits new activations; existing activations keep their read and cancel transport. */
-export function createUiEphemeralRunnerAction(account: (LazyActionAccountContext & Readonly<{ settings: Settings }>) | undefined): NonNullable<ActionExecutorDeps['ephemeralRunnerAction']> {
+export function createUiEphemeralRunnerAction(
+    account: LazyActionAccountContext | undefined,
+    readAdmittedSettings: () => Settings,
+): NonNullable<ActionExecutorDeps['ephemeralRunnerAction']> {
     return async ({ actionId, input, signal }) => {
         if (!account) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
         account.assertCurrent();
         if (actionId === 'sessions.runner.activation.create') {
             const snapshot = await getServerFeaturesSnapshot({ serverId: account.serverId });
-            const settings = account.readLiveSettings() ?? account.settings;
+            const settings = readAdmittedSettings();
             if (resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'sessions.ephemeralRunner', settings, snapshot })?.state !== 'enabled') {
                 return { ok: false, errorCode: 'runner_unavailable', error: 'runner_unavailable' };
             }
