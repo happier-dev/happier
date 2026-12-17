@@ -4104,6 +4104,10 @@
 | `./sessions/external` | `AgentExternalSessionHooksContribution` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionLinkData` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionLinkDataValue` | type | daemon |
+| `./sessions/external` | `AgentExternalSessionNativeImport` | type | daemon |
+| `./sessions/external` | `AgentExternalSessionNativeImportRequest` | type | daemon |
+| `./sessions/external` | `AgentExternalSessionNativeImportResult` | type | daemon |
+| `./sessions/external` | `AgentExternalSessionNativeImportSource` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionObservationContribution` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionObservationDescribeResourceRequest` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionObservationLinkEvidenceBatchV1` | type | daemon |
