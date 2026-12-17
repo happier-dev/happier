@@ -24,6 +24,7 @@ import {
     type CloudPlanColumn,
 } from '../../data/cloudPlans';
 import { ALPHA_MODE, ZERO_TWO } from '../../engines/alpha-shim.js';
+import { FINANCES_PUBLISHED } from '../../engines/publicFinances.js';
 
 const WEB_PLAN_URL = 'https://cloud.happier.dev/settings/plan';
 const SUPPORTER_IN_APP_URL = `${WEB_PLAN_URL}?offer=supporter`;
@@ -39,6 +40,7 @@ export function renderPlans(
     analytics: CloudAnalyticsAllowances,
     copy: typeof PLANS_COPY = PLANS_COPY,
     locale: Locale = 'en',
+    financesPublished = FINANCES_PUBLISHED,
 ): string {
     const link = (path: string) => {
         const { href, hrefLang } = resolveSiteLink(path, locale, (value) => localePath(locale, value));
@@ -364,8 +366,11 @@ export function renderPlans(
   <section class="dusk" id="dusk" data-sky="ember" aria-labelledby="dusk-h">
     <div class="stage" data-stage></div>
     <div class="wrap dusk__inner" data-quiet>
-      <h2 class="h2" id="dusk-h">${esc(copy.whereTheMoneyGoesIs)} <span class="soft">${esc(copy.everyMonth)}</span></h2>
-      <p class="lede">${esc(copy.theGoalIsForHappier)}</p>
+      ${financesPublished
+        ? `<h2 class="h2" id="dusk-h">${esc(copy.whereTheMoneyGoesIs)} <span class="soft">${esc(copy.everyMonth)}</span></h2>
+      <p class="lede">${esc(copy.theGoalIsForHappier)}</p>`
+        // No published finance month yet (owner 2026-12-16): the band keeps its goal and makes no promise of figures.
+        : `<h2 class="h2" id="dusk-h">${esc(copy.theGoalIsForHappier)}</h2>`}
       <div class="actions"><a class="btn btn--solid" ${link('/open')}>${esc(copy.howHappierStaysFree)}${ARROW}</a><a class="btn btn--ghost" ${link('/supporters')}>${esc(copy.seeTheSupporters)}</a></div>
     </div>
   </section>

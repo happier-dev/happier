@@ -177,4 +177,15 @@ describe('/plans reads the Happier Cloud catalog', () => {
       expect(addOn('backup-vault')).toContain(dollars(tier.amountMinor));
     expect(plansPage.HTML).not.toMatch(/Hosted Home/i);
   });
+
+  it('promises no public monthly figures while no finance month is published', () => {
+    const dusk = page().querySelector('#dusk')!;
+    expect(dusk.textContent).not.toContain(PLANS_COPY.whereTheMoneyGoesIs);
+    expect(dusk.textContent).not.toContain(PLANS_COPY.everyMonth);
+    expect(dusk.querySelector('h2')?.textContent).toBe(PLANS_COPY.theGoalIsForHappier);
+    expect(dusk.querySelector('a[href$="/open"]')).not.toBeNull();
+
+    const published = page(plansPage.renderPlans(cloudPlans.CATALOG.analytics, PLANS_COPY, 'en', true)).querySelector('#dusk')!;
+    expect(published.textContent).toContain(PLANS_COPY.everyMonth);
+  });
 });
