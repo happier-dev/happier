@@ -3,6 +3,7 @@ import type { DaemonDatabaseTransaction, DaemonDatabaseMigration, DaemonDatabase
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import { metricSeriesKey } from '../otlp/metricSeriesKey.js';
+import { metricTimestampMs, metricWindowBoundMs } from '../otlp/metricTime.js';
 import { captureUpsert, writeCaptureRows } from './writeRows.js';
 
 function metricPointId(series: string, point: NormalizedMetricPoint): string {
@@ -20,9 +21,6 @@ export const metricRetention = [
  { table: 'metricPoints', timeColumn: 'at', changeKeyColumn: 'worktree' },
 ] as const;
 export type MetricPointsInput = Readonly<{worktree:string;since:number;until:number;name?:string | readonly string[];serviceName?:string;serviceVersion?:string}>;
-
-// Bounds use the same rounding as the retained metric index. Analysis reads exact OTLP time from each point.
-const metricIndexTime = (milliseconds: number) => (milliseconds * 1_000_000) / 1_000_000;
 
 const pointFields = ['id','worktree','at','series','name','serviceName','serviceVersion','body'];
 const freshPoint = captureUpsert('metricPoints', pointFields, 'ON CONFLICT(worktree,id) DO NOTHING');
@@ -80,7 +78,7 @@ export async function writeMetricPoints(tx: DaemonDatabaseTransaction, worktree:
  for (const point of points) {
   const series = metricSeriesKey(point);
   const id = metricPointId(series, point);
-  const at = Number(BigInt(point.timeUnixNano)) / 1_000_000;
+  const at = metricTimestampMs(point.timeUnixNano);
   const body = point.metricType === 'histogram' ? JSON.stringify({...point,bucketCounts:undefined,explicitBounds:undefined}) : JSON.stringify(point);
   // Preserve ordered corrections (including an exporter repeating a point inside one request).
   if (batch.has(id)) await flush();
@@ -118,7 +116,7 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
  return {
   async metricServices(input: Pick<MetricPointsInput, 'worktree' | 'since' | 'until'>) {
    const { worktree, since, until } = input;
-   const metricSince = metricIndexTime(since), metricUntil = metricIndexTime(until);
+   const metricSince = metricWindowBoundMs(since), metricUntil = metricWindowBoundMs(until);
    const services = new Map<string, string[]>();
    let afterService = '', afterVersion = '';
    while (true) {
@@ -155,7 +153,7 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
    }
    const dimensionFilter = dimensions.length ? `AND ${dimensions.join(' AND ')}` : '';
    const windowFilter = `worktree=? AND at<=? AND at>? ${dimensionFilter}`;
-   const since = metricIndexTime(input.since), until = metricIndexTime(input.until);
+   const since = metricWindowBoundMs(input.since), until = metricWindowBoundMs(input.until);
    const windowParams = [input.worktree,until,since,...dimensionValues];
    const result:NormalizedMetricPoint[]=[];
    let cursor:{at:number;id:string}|undefined;

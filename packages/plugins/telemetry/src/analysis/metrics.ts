@@ -1,4 +1,5 @@
 import { metricSeriesKey } from '../otlp/metricSeriesKey.js';
+import { metricDurationMs, metricTimestampMs, metricWindowBoundMs } from '../otlp/metricTime.js';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import type { DatabaseTelemetryMetricIntervalV1 } from '@happier-dev/database-protocol';
 export type MetricInterval = DatabaseTelemetryMetricIntervalV1;
@@ -12,8 +13,6 @@ export type MetricWindowAnalysis = Readonly<{
 }>;
 
 type IntervalPoint = { point: NormalizedMetricPoint; since: number; until: number };
-// Parse the normalized decimal nanoseconds at millisecond scale to round only once.
-const time = (value:string) => Number(`${value}e-6`);
 function sameNumberArray(left:readonly number[],right:readonly number[]):boolean {
  if(left===right)return true;
  if(left.length!==right.length)return false;
@@ -90,8 +89,9 @@ function summarize(intervals:readonly IntervalPoint[],statistic:MetricWindowOpti
 export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],options:MetricWindowOptions):MetricWindowAnalysis {
  const reasons=new Set<string>();
  const window={since:options.since,until:options.until};
- const selected=points.filter(point=>time(point.timeUnixNano)<=options.until);
- const inWindow=selected.filter(point=>time(point.timeUnixNano)>options.since);
+ const sinceBound=metricWindowBoundMs(window.since), untilBound=metricWindowBoundMs(window.until);
+ const selected=points.filter(point=>metricTimestampMs(point.timeUnixNano)<=untilBound);
+ const inWindow=selected.filter(point=>metricTimestampMs(point.timeUnixNano)>sinceBound);
  const first=inWindow[0];
  const unit=first?.unit??'';
  const outputUnit=options.statistic==='count'?'1':unit;
@@ -126,26 +126,26 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
   const ordered=rawGroup.map(point=>({point,ns:BigInt(point.timeUnixNano)}));
   ordered.sort((a,b)=>a.ns<b.ns?-1:a.ns>b.ns?1:0);
   const group=ordered.map(entry=>entry.point);
-  const observed=group.filter(point=>time(point.timeUnixNano)>options.since);
+  const observed=group.filter(point=>metricTimestampMs(point.timeUnixNano)>sinceBound);
   if(!observed.length)continue;
   if(observed.some(point=>point.incompleteBuckets)){reasons.add('missing_histogram_buckets');continue;}
   if(observed.some(point=>point.noRecordedValue)){reasons.add('no_recorded_value');continue;}
   if(statistic==='latest'||first.metricType==='gauge') {
    if(first.metricType==='histogram'||(first.metricType==='gauge'&&statistic!=='latest'&&statistic!=='mean')){reasons.add('unsupported_statistic');continue;}
-   for(const point of observed){const at=time(point.timeUnixNano);naturalIntervals.push({point,since:at,until:at});}
+   for(const point of observed){const at=metricTimestampMs(point.timeUnixNano);naturalIntervals.push({point,since:at,until:at});}
    const samples=statistic==='latest'?[observed.at(-1)!]:observed;
-   for(const point of samples){const at=time(point.timeUnixNano);intervals.push({point,since:at,until:at});}
+   for(const point of samples){const at=metricTimestampMs(point.timeUnixNano);intervals.push({point,since:at,until:at});}
    continue;
   }
-  let coveredSince=0;
+  let coveredSinceNs='0', coveredUntilNs='0';
   let coveredUntil:number|undefined;
   let needsBaseline=false;
   for(let index=0;index<group.length;index++) {
    const point=group[index]!;
-   const until=time(point.timeUnixNano);
-   if(until<=options.since)continue;
+   const until=metricTimestampMs(point.timeUnixNano);
+   if(until<=sinceBound)continue;
    if(point.temporality==='unspecified'){reasons.add('unspecified_temporality');continue;}
-   let since=time(point.startTimeUnixNano),delta=point;
+   let sinceNs=point.startTimeUnixNano,delta=point;
    if(point.temporality==='cumulative') {
     if(!point.serviceInstanceId){reasons.add('unknown_instance');continue;}
     const previous=group[index-1];
@@ -153,7 +153,7 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
      if(previous.incompleteBuckets){reasons.add('missing_histogram_buckets');continue;}
      if(previous.noRecordedValue){reasons.add('no_recorded_value');continue;}
      if(previous.startTimeUnixNano!==point.startTimeUnixNano){reasons.add('reset');continue;}
-     since=time(previous.timeUnixNano);
+     sinceNs=previous.timeUnixNano;
      if(point.metricType==='histogram'&&previous.metricType==='histogram') {
       if(previous.bucketCounts.length!==point.bucketCounts.length||!sameNumberArray(previous.explicitBounds,point.explicitBounds)){reasons.add('incompatible_histograms');continue;}
       const bucketCounts=point.bucketCounts.map((count,i)=>BigInt(count)-BigInt(previous.bucketCounts[i]??'0'));
@@ -174,12 +174,13 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
        delta={...point,value:current-before};
       }
      }
-    } else if(since===0||since<options.since) {needsBaseline=true;reasons.add('boundary_gap');continue;}
+    } else if(sinceNs==='0'||metricTimestampMs(sinceNs)<sinceBound) {needsBaseline=true;reasons.add('boundary_gap');continue;}
    }
-   if(since<options.since){reasons.add('boundary_gap');continue;}
+   const since=metricTimestampMs(sinceNs);
+   if(since<sinceBound){reasons.add('boundary_gap');continue;}
    if(coveredUntil===undefined) {
-    coveredSince=since;
-    if(since>options.since)reasons.add('boundary_gap');
+    coveredSinceNs=sinceNs;
+    if(since>sinceBound)reasons.add('boundary_gap');
    }
    else {
     if(since>coveredUntil)reasons.add('gap');
@@ -187,13 +188,14 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
    }
    if(until<=since){reasons.add('invalid_interval');continue;}
    coveredUntil=until;
+   coveredUntilNs=point.timeUnixNano;
    intervals.push({point:delta,since,until});
    naturalIntervals.push({point:delta,since,until});
   }
   if(coveredUntil===undefined)reasons.add(needsBaseline?'missing_baseline':'no_complete_interval');
   else {
-   if(coveredUntil<options.until)reasons.add('boundary_gap');
-   if(statistic==='sum'||statistic==='count')intervalDurations.add(coveredUntil-coveredSince);
+   if(coveredUntil<untilBound)reasons.add('boundary_gap');
+   if(statistic==='sum'||statistic==='count')intervalDurations.add(metricDurationMs(coveredSinceNs,coveredUntilNs));
   }
  }
  if(statistic==='latest'&&new Set(intervals.map(interval=>interval.until)).size>1)reasons.add('incomparable_intervals');

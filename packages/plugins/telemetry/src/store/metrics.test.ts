@@ -16,6 +16,39 @@ function event(worktree:string,metric:NormalizedMetricPoint):CaptureEvent {
  return { worktree, kind: 'metric', metric };
 }
 describe('metric retained storage contracts',()=> {
+ it('includes the retained sample at the exact metric window end in analysis', async () => {
+  const f = await fixture();
+  try {
+   const until = 1_797_459_960_000;
+   const window = { worktree: 'environment', since: until - 1000, until };
+   const boundary: NormalizedMetricPoint = {
+    metricType: 'gauge', name: 'queue.depth', unit: '1', dimensions: {},
+    timeUnixNano: '1797459960000000123', value: 7,
+   };
+   const later = { ...boundary, timeUnixNano: '1797459960001000000', value: 9 };
+   await f.store.write([event(window.worktree, boundary), event(window.worktree, later)]);
+   const retained = await f.store.metricPoints(window);
+   expect(retained).toEqual([boundary]);
+   expect(analyzeMetricWindow(retained, window)).toMatchObject({
+    status: 'complete', value: 7, reasons: [],
+   });
+  } finally { f.close(); }
+ });
+ it.each([1_797_435_880_266, 1_797_435_880_270])('keeps exact metric interval exposure at %i', async since => {
+  const f = await fixture();
+  try {
+   const window = { worktree: 'environment', since, until: since + 1001 };
+   const histogram: NormalizedMetricPoint = {
+    metricType: 'histogram', name: 'http.server.request.duration', unit: 's', temporality: 'delta', dimensions: {},
+    startTimeUnixNano: String(BigInt(window.since) * 1_000_000n), timeUnixNano: String(BigInt(window.until) * 1_000_000n),
+    count: '4', bucketCounts: ['4', '0'], explicitBounds: [1],
+   };
+   await f.store.write([event(window.worktree, histogram)]);
+   expect(analyzeMetricWindow(await f.store.metricPoints(window), { ...window, statistic: 'count' })).toMatchObject({
+    status: 'complete', count: 4, intervalDurationMs: 1001, reasons: [], window: { since, until: window.until },
+   });
+  } finally { f.close(); }
+ });
  it('negotiates the host byte envelope once across a multi-page window', async () => {
   const f = await fixture();
   try {
