@@ -40,7 +40,7 @@ export type BoardDigestValue = Readonly<{
  */
 export type BoardDigestRecord =
     | Readonly<{ kind: 'sheet'; set: WorkflowTriggerSetV1; triggerId: string; value: BoardDigestValue }>
-    | Readonly<{ kind: 'edited'; set: WorkflowTriggerSetV1; triggerId: string | null }>;
+    | Readonly<{ kind: 'edited'; set: WorkflowTriggerSetV1; triggerId: string | null; widgets: readonly string[] }>;
 
 type DigestInput = Readonly<{
     boardId: string;
@@ -76,12 +76,14 @@ export function buildBoardDigestTestInput(boardId: string, value: BoardDigestVal
     return value.project === null ? null : { ...buildDigestInput(boardId, value), machineId: value.project.machineId };
 }
 
-function readDigestBoardId(set: WorkflowTriggerSetV1): string | null {
-    if (set.target?.kind !== 'inline') return null;
-    const steps = set.target.definition.blocks;
-    const digest = steps.find(step => step.kind === 'action' && step.actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1);
-    const board = digest?.kind === 'action' ? digest.input['boardId'] : undefined;
-    return board?.kind === 'literal' && typeof board.value === 'string' ? board.value : null;
+function readDigestAction(set: WorkflowTriggerSetV1) {
+    if (set.target?.kind !== 'inline') return undefined;
+    return set.target.definition.blocks.find(step => step.kind === 'action' && step.actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1);
+}
+
+function readWidgetIds(widgets: unknown): readonly string[] {
+    return Array.isArray(widgets) ? widgets.flatMap(entry => entry && typeof entry === 'object' && 'widgetId' in entry
+        && typeof entry.widgetId === 'string' ? [entry.widgetId] : []) : [];
 }
 
 function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ triggerId: string; value: BoardDigestValue }> | null {
@@ -91,14 +93,12 @@ function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ 
     const then = readTriggerThen(set.target, set.context?.executionTarget, set.context?.inputs);
     if (when?.kind !== 'schedule' || when.schedule === null || then.kind !== 'doAction') return null;
     const input = then.input;
-    const widgets = Array.isArray(input['widgets']) ? input['widgets'] : [];
     const value: BoardDigestValue = {
         when,
         channels: Array.isArray(input['channels']) ? input['channels'].filter((entry): entry is string => typeof entry === 'string') : [],
         message: typeof input['message'] === 'string' ? input['message'] : '',
         project: set.project,
-        widgets: widgets.flatMap(entry => entry && typeof entry === 'object' && 'widgetId' in entry
-            && typeof entry.widgetId === 'string' ? [entry.widgetId] : []),
+        widgets: readWidgetIds(input['widgets']),
         discloseToHome: input['discloseSnapshotToHomeForRender'] === true,
     };
     // Exactly what the sheet writes, or it is someone's edit: compare with the sheet's own write.
@@ -111,9 +111,16 @@ function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ 
 /** This Board's digests among the Account's inline trigger sets, oldest first. */
 export function readBoardDigests(sets: readonly WorkflowTriggerSetV1[], boardId: string): readonly BoardDigestRecord[] {
     return sets.flatMap((set): BoardDigestRecord[] => {
-        if (set.health !== 'available' || readDigestBoardId(set) !== boardId) return [];
+        if (set.health !== 'available') return [];
+        const digest = readDigestAction(set);
+        if (digest?.kind !== 'action') return [];
+        const board = digest.input['boardId'];
+        if (board?.kind !== 'literal' || board.value !== boardId) return [];
         const sheet = readSheetValue(set, boardId);
-        return [sheet ? { kind: 'sheet', set, ...sheet } : { kind: 'edited', set, triggerId: set.triggers[0]?.id ?? null }];
+        if (sheet) return [{ kind: 'sheet', set, ...sheet }];
+        const widgets = digest.input['widgets'];
+        return [{ kind: 'edited', set, triggerId: set.triggers[0]?.id ?? null,
+            widgets: readWidgetIds(widgets?.kind === 'literal' ? widgets.value : undefined) }];
     });
 }
 

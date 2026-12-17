@@ -2962,7 +2962,12 @@ describe('Board digest sheet over the Account trigger owner', () => {
         resetTriggerSets();
         const screen = await openSheet(widgets);
         await waitForHomeGovernance(() => expect(screen.findByTestId(`board-digest.pick.${rows[1]!.id}`)).not.toBeNull());
-        expect(screen.findByTestId(`board-digest.pick.${rows[0]!.id}`)).not.toBeNull();
+        const first = screen.findByTestId(`board-digest.pick.${rows[0]!.id}`);
+        const second = screen.findByTestId(`board-digest.pick.${rows[1]!.id}`);
+        expect(first?.props.accessibilityLabel).toContain('MRR');
+        expect(first?.props.accessibilityLabel).not.toContain('Largest teams');
+        expect(second?.props.accessibilityLabel).toContain('Largest teams');
+        expect(screen.getTextContent()).toContain('Largest teams');
         await screen.pressByTestIdAsync(`board-digest.pick.${rows[1]!.id}`);
         await waitForHomeGovernance(() => expect(checked(screen, 'board-digest.widget.teams')).toBe(true));
         await screen.unmount();

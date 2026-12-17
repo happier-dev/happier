@@ -25,6 +25,8 @@ import { addWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workfl
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/library/workflowLibraryCollection';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import {
     buildBoardDigestTestInput,
@@ -98,9 +100,16 @@ function BoardDigestPicker(props: BoardDigestSheetProps & CustomModalInjectedPro
     if (status !== 'ready') {
         return <Text variant="meta" testID="board-digest.loading">{status === 'failed' ? t('boards.digest.loadFailed') : t('common.loading')}</Text>;
     }
+    const widgetTitles = new Map(props.widgets.map(widget => [widget.id, widget.title]));
     return <ItemGroup surface="none">
-        {props.records.map(record => <Item key={record.set.automationId} testID={`board-digest.pick.${record.set.automationId}`}
-            title={describeSchedule(record)} onPress={() => props.onChoose(record.set.automationId)} />)}
+        {props.records.map(record => {
+            const automationId = record.set.automationId;
+            const { name } = describeAccountWorkflowLibraryRecord(record.set);
+            const selected = record.kind === 'sheet' ? record.value.widgets : record.widgets;
+            const subtitle = joinHappierFacts(...selected.map(id => widgetTitles.get(id)), describeSchedule(record));
+            return <Item key={automationId} testID={`board-digest.pick.${automationId}`} title={name} subtitle={subtitle}
+                accessibilityLabel={joinHappierFacts(name, subtitle)} onPress={() => props.onChoose(automationId)} />;
+        })}
         <Item testID="board-digest.pick.new" title={t('boards.digest.newDigest')} onPress={() => props.onChoose('new')} />
     </ItemGroup>;
 }
