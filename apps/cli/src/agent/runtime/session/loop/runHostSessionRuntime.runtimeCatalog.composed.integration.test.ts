@@ -109,10 +109,9 @@ import { emptyMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serve
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
-import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { HAPPIER_ACTION_DISCOVERY_GUIDANCE_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import type {
@@ -1687,7 +1686,7 @@ describe('runHostSessionRuntime', () => {
     await pluginReloadController.shutdown({ timeoutMs: 5_000 });
   });
 
-  it.each(['create', 'resume', 'attached-empty-path', 'missing-skill', 'admitted-route', 'retired-during-skills', 'parallel-capabilities', 'parallel-capabilities-retired', 'capabilities-timing', 'parallel-startup-catalog', 'selected-role', 'selected-role-account-wake', 'selected-role-later-turn', 'selected-role-loading', 'selected-role-loading-unavailable', 'selected-role-parallel-return', 'selected-role-settings-refresh'] as const)(
+  it.each(['create', 'resume', 'attached-empty-path', 'missing-skill', 'admitted-route', 'retired-during-skills', 'parallel-capabilities', 'parallel-capabilities-retired', 'capabilities-timing', 'parallel-startup-catalog', 'selected-role', 'selected-role-account-wake', 'selected-role-later-turn', 'selected-role-loading', 'selected-role-loading-unavailable', 'selected-role-parallel-return', 'selected-role-destination-read'] as const)(
     'starts the real host runner with a skipped optional MCP server once for %s', async scenario => {
       const harness = createHarness('session-1', { managedMcpSelection: 'account-default' });
       if (!runtimeRegistryLease) throw new Error('Missing runtime fixture');
@@ -1758,7 +1757,7 @@ describe('runHostSessionRuntime', () => {
       }
       const selectedRole = scenario.startsWith('selected-role');
       const loadingRole = scenario.startsWith('selected-role-loading');
-      const settingsRefresh = scenario === 'selected-role-settings-refresh';
+      const destinationRoleRead = scenario === 'selected-role-destination-read';
       const coldMcpCatalog = scenario === 'parallel-startup-catalog';
       const parallelNativeReturn = scenario === 'selected-role-parallel-return';
       const selectedRoleId = parallelNativeReturn ? 'cold-start-role' : 'builder';
@@ -1812,7 +1811,6 @@ describe('runHostSessionRuntime', () => {
       const observesSkillRead = unreadableSkill || loadingRole || scenario.startsWith('parallel-capabilities')
         || scenario === 'admitted-route' || scenario === 'retired-during-skills' || scenario === 'capabilities-timing';
       const skillId = unreadableSkill ? 'missing-skill' : 'startup-skill';
-      const selectedSkillPath = '/v1/artifacts/' + skillId;
       const rules = observesSkillRead ? [{ id: 'everywhere', skillId,
         target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 }] : [];
       const skillRules = { key: 'skill-rules' as const, value: { v: 1 as const, rules } };
@@ -1845,6 +1843,7 @@ describe('runHostSessionRuntime', () => {
       // runner, MCP bridge/materializer, skill resolver and prompt owner compose here.
       let inventoryReads = 0;
       const parallelCapabilities = scenario.startsWith('parallel-capabilities');
+      const retiresDuringSkillRead = scenario === 'retired-during-skills';
       const mcpNoticeIssued = createDeferred<void>();
       const releaseMcpNotice = createDeferred<void>();
       const mcpCatalogIssued = createDeferred<void>();
@@ -1862,7 +1861,7 @@ describe('runHostSessionRuntime', () => {
         boundaryFinishedAt = performance.now();
       };
       const commitSessionEvent = harness.session.enqueueSessionEventCommitted.getMockImplementation()!;
-      if (parallelCapabilities || scenario === 'capabilities-timing') harness.session.enqueueSessionEventCommitted.mockImplementation(async (event: unknown) => {
+      if (parallelCapabilities || retiresDuringSkillRead || scenario === 'capabilities-timing') harness.session.enqueueSessionEventCommitted.mockImplementation(async (event: unknown) => {
         if (readSessionCapabilityNoticeV1(event)?.items.some(item => item.kind === 'mcp_server')) {
           if (scenario === 'capabilities-timing') await observeCapabilityLatency();
           else { mcpNoticeIssued.resolve(); await releaseMcpNotice.promise; }
@@ -1870,7 +1869,6 @@ describe('runHostSessionRuntime', () => {
         return commitSessionEvent(event);
       });
       let invalidatedDuringRoleInventory = false;
-      let roleOverrideWritten = false;
       const profiles = { status: 'ready' as const, authority: 'active' as const, source: 'destination' as const,
         records: [], diagnostics: [], referenceGuardRevision: 1, control: null, controlRevision: 'absent' as const };
       const roleRowsIssued = createDeferred<void>();
@@ -1913,10 +1911,6 @@ describe('runHostSessionRuntime', () => {
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
           mode: 'plain', version: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
         } };
-        if (path === '/v2/account/settings' && settingsRefresh) {
-          return { status: 200, data: AccountSettingsV2GetResponseSchema.parse({ version: 2,
-            content: { t: 'plain', v: { mcpServersStrictMode: false, preferredLanguage: 'fr' } } }) };
-        }
         if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1 && coldMcpCatalog) {
           mcpCatalogIssued.resolve();
           await releaseMcpCatalog.promise;
@@ -1939,33 +1933,22 @@ describe('runHostSessionRuntime', () => {
                 referenceGuardRevision: inventoryReads, control: null, controlRevision: 'absent' } });
             if (settledTurns === 1) await recaptureAccount?.();
           }
+          if (destinationRoleRead) {
+            // An independent Profile wake must survive the Session's Role inventory read.
+            expect(commitActiveProfileCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+              catalog: profiles })).toBe(true);
+          }
           return { status: 200, data: { status: 'listed',
-            rows: PromptLibraryCatalogKeyV1Schema.options.filter(key => !settingsRefresh || roleOverrideWritten || key !== 'role-overrides')
-              .map(key => ({ key, revision: key === 'role-overrides' && settledTurns === 1 ? 2 : 1,
+            rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: key === 'role-overrides' && settledTurns === 1 ? 2 : 1,
               content: { t: 'plain', v: key === 'role-overrides' && settledTurns === 1
                 ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: 'ROLE_SECOND_CONTEXT' } } } }
-                : key === 'role-overrides' && loadingRole
-                  ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: 'ROLE_ACCOUNT_CONTEXT' } } } }
+                : key === 'role-overrides' && (loadingRole || destinationRoleRead)
+                  ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder',
+                    instructionsOverride: destinationRoleRead ? 'ROLE_DESTINATION_CONTEXT' : 'ROLE_ACCOUNT_CONTEXT' } } } }
                 : key === 'skill-rules' ? skillRules : emptyPromptLibraryRecordV1(key) } })),
           } };
         }
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
-        if (path === selectedSkillPath) {
-          selectedSkillReadStarted = true;
-          if (scenario === 'capabilities-timing') await observeCapabilityLatency();
-          // Withdraw Role catalog custody while a selected skill is being read.
-          if (loadingRole && !invalidatedDuringRoleInventory) {
-            invalidatedDuringRoleInventory = true;
-            beginActivePromptLibraryCatalogRefresh({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() });
-          }
-          if (scenario === 'retired-during-skills') {
-            const snapshot = getActiveAccountSettingsSnapshot();
-            if (!snapshot) throw new Error('Missing captured Account');
-            resetActiveAccountSettingsSnapshotForTests();
-            setActiveAccountSettingsSnapshot(snapshot);
-          }
-          return unreadableSkill ? { status: 503, data: {} } : { status: 200, data: skillArtifact };
-        }
         if (parallelNativeReturn && path === `/v1/artifacts/${selectedRoleId}`) {
           roleArtifactsRequested = true;
           await releaseRoleArtifact.promise;
@@ -1988,21 +1971,33 @@ describe('runHostSessionRuntime', () => {
           return response;
         });
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-        if (new URL(String(url)).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+        const { pathname: path } = new URL(String(url));
+        if (path === '/v1/artifacts/read') {
+          const { artifactIds } = ArtifactReadBatchInputV1Schema.parse(body);
+          expect(artifactIds).toEqual([skillId]);
+          selectedSkillReadStarted = true;
+          if (scenario === 'capabilities-timing') await observeCapabilityLatency();
+          // Withdraw Role catalog custody while a selected skill is being read.
+          if (loadingRole && !invalidatedDuringRoleInventory) {
+            invalidatedDuringRoleInventory = true;
+            beginActivePromptLibraryCatalogRefresh({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() });
+          }
+          if (retiresDuringSkillRead) {
+            // Keep the sibling MCP notice in flight while the Skill body is being read.
+            await mcpNoticeIssued.promise;
+            const snapshot = getActiveAccountSettingsSnapshot();
+            if (!snapshot) throw new Error('Missing captured Account');
+            resetActiveAccountSettingsSnapshotForTests();
+            setActiveAccountSettingsSnapshot(snapshot);
+            releaseMcpNotice.resolve();
+          }
+          return unreadableSkill ? { status: 503, data: {} } : artifactReadResponse(body,
+            artifactId => artifactId === skillArtifact.id ? skillArtifact : null);
+        }
+        if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
           return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
         }
-        if (!settingsRefresh) throw new Error('Unexpected Project/Prompt write');
-        expect(new URL(String(url)).pathname).toBe(PROMPT_LIBRARY_ROWS_ROUTE_V1);
-        const mutation = PromptLibraryRowsInitializationV1Schema.parse(body);
-        expect(mutation).toMatchObject({ sourceSettingsVersion: 2, rows: [{ key: 'role-overrides' }] });
-        roleOverrideWritten = true;
-        // The real source reader has privately accepted Settings v2. An
-        // independent domain now publishes from the still-v1 ambient owner.
-        expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(1);
-        expect(commitActiveProfileCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
-          catalog: profiles })).toBe(true);
-        return { status: 200, data: PromptLibraryRowsInitializationResponseV1Schema.parse({ status: 'updated',
-          rows: [{ key: 'role-overrides', revision: 1, cursor: 1 }] }) };
+        throw new Error(`Unexpected optional-capability POST: ${path}`);
       });
       const catalog = vi.spyOn(daemonControl, 'readDaemonPluginCatalog').mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
       const ensure = vi.spyOn(daemonControl, 'ensureSkillSessionDirHttp').mockImplementation(input => store.ensureSkillSessionDir(input));
@@ -2016,13 +2011,14 @@ describe('runHostSessionRuntime', () => {
         expect(params.mcpServers?.['optional_linear']).toBeUndefined();
         expect(params.mcpServers?.happier).toBeDefined();
         if (parallelNativeReturn) expect(params.strictNativeResumeIdentity).toBe(true);
-        if (settingsRefresh) {
-          refreshedAccount = await params.resolveAccountSettingsSnapshot?.();
-        }
         if (!params.resolveFreshSessionSystemPrompt) throw new Error('Missing production prompt binding');
         const prompt = await params.resolveFreshSessionSystemPrompt({ baseOverride: 'Base instructions' });
         expect(prompt).toContain('Base instructions');
         if (selectedRole) expect(prompt).toContain('Builder');
+        if (destinationRoleRead) {
+          expect(prompt).toContain('ROLE_DESTINATION_CONTEXT');
+          refreshedAccount = await params.resolveAccountSettingsSnapshot?.();
+        }
         if (parallelNativeReturn) expect(prompt).toContain('CM_B3_ARTIFACT_ROLE');
         if (loadingRole) {
           expect(prompt).toContain('ROLE_ACCOUNT_CONTEXT');
@@ -2055,24 +2051,15 @@ describe('runHostSessionRuntime', () => {
             return releaseNativeReturnRead.promise;
           };
         }
-        if (scenario === 'retired-during-skills') {
-          await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
-          expect(opened).toBe(false);
-          expect(harness.session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
-            action: 'fail',
-            issue: expect.objectContaining({ code: 'preparation_pending', source: 'dependency_failure' }),
-          }));
-          const { SessionTurnMutationV1Schema } = await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
-          const mutationCalls: readonly (readonly unknown[])[] = harness.session.enqueueSessionTurnMutation.mock.calls;
-          const mutations = mutationCalls.map(([mutation]) => SessionTurnMutationV1Schema.parse(mutation));
-          expect(mutations.filter(mutation => mutation.action === 'fail')).toEqual([
-            expect.objectContaining({ issue: expect.objectContaining({ code: 'preparation_pending', source: 'dependency_failure' }) }),
-          ]);
-          return;
-        }
         const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
         capabilityRun = running;
         void running.catch(() => undefined);
+        if (retiresDuringSkillRead) {
+          await expect(running).rejects.toMatchObject({ code: 'mcp_catalog_unavailable', reason: 'scope-retired' });
+          expect(selectedSkillReadStarted).toBe(true);
+          expect(opened).toBe(false);
+          return;
+        }
         if (coldMcpCatalog) {
           await Promise.race([mcpCatalogIssued.promise, running]);
           await vi.waitFor(() => expect(selectedSkillReadStarted, 'selected skill read while the MCP catalog was pending').toBe(true));
@@ -2128,11 +2115,15 @@ describe('runHostSessionRuntime', () => {
           console.info('PERF4 host capability boundary measurement', { durationMs: Math.round(boundaryFinishedAt - boundaryStartedAt!), peak: boundaryPeak });
           expect(boundaryPeak).toBe(2);
         }
-        if (settingsRefresh) {
-          expect(roleOverrideWritten).toBe(true);
-          expect(refreshedAccount).toMatchObject({ settingsVersion: 2, rawSettings: { mcpServersStrictMode: false, preferredLanguage: 'fr' },
-            settings: { preferredLanguage: 'fr' }, profileCatalog: profiles });
-          expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(1);
+        if (destinationRoleRead) {
+          expect(inventoryReads).toBeGreaterThan(0);
+          expect(refreshedAccount).toMatchObject({ settingsVersion: 1, profileCatalog: profiles });
+          const settingsHistoryReads = get.mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname.startsWith('/v2/account/settings/history'));
+          const writes = post.mock.calls.map(([url]) => new URL(String(url)).pathname);
+          expect(settingsHistoryReads).toEqual([]);
+          expect(writes).not.toContain('/v2/account/settings');
+          expect(writes).not.toContain(PROMPT_LIBRARY_ROWS_ROUTE_V1);
         }
         if (scenario === 'selected-role-later-turn') {
           expect(preparationFailures.map(readSessionPreparationFailureDiagnostic)).toEqual([]);
@@ -2142,8 +2133,9 @@ describe('runHostSessionRuntime', () => {
         }
         if (scenario === 'admitted-route') {
           expect(get.mock.calls.length).toBeGreaterThan(0);
-          expect(get.mock.calls.some(call => new URL(String(call[0])).pathname === selectedSkillPath)).toBe(true);
-          expect(get.mock.calls.map(call => String(call[0])).filter(url => new URL(url).origin !== admittedRoute)).toEqual([]);
+          expect(selectedSkillReadStarted).toBe(true);
+          const requests = [...get.mock.calls, ...post.mock.calls].map(([url]) => new URL(String(url)));
+          expect(requests.filter(url => url.origin !== admittedRoute)).toEqual([]);
         }
         const events: readonly unknown[] = harness.session.enqueueSessionEventCommitted.mock.calls
           .map((call: readonly unknown[]) => call[0]);
@@ -2151,6 +2143,7 @@ describe('runHostSessionRuntime', () => {
         expect(notices.flatMap(notice => notice?.items ?? []).filter(item => item.kind === 'mcp_server')).toEqual([
           { kind: 'mcp_server', name: 'optional_linear', itemId: 'optional-linear', code: 'missing_value_ref', detail: 'env:HAPPIER_FIX1_MISSING_KEY' },
         ]);
+        if (observesSkillRead) expect(selectedSkillReadStarted).toBe(true);
         const skills = notices.flatMap(notice => notice?.items ?? []).filter(item => item.kind === 'skill');
         const expectedSkillDetail = unreadableSkill ? 'content_unreadable' : scenario === 'selected-role-loading' ? 'skill_rules_changed' : null;
         expect(skills).toEqual(expectedSkillDetail ? [expect.objectContaining({ detail: expectedSkillDetail })] : []);
