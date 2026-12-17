@@ -1752,6 +1752,7 @@ export const fr: TranslationStructure = {
         webSubscriptionActive: 'Gère ton abonnement actif dans la facturation web de Happier.',
         checkoutOpenFailed: 'Impossible d’ouvrir la page d’achat.',
         manageOpenFailed: 'Impossible d’ouvrir la page de facturation.',
+        manageNoBillingPage: 'Ce compte n’a pas de page de facturation ici, les factures ne sont donc pas disponibles.',
         cancelPlanTitle: ({ plan }: { plan: string }) => `Résilier Happier ${plan} ?`,
         cancelPlanBody: "Il reste actif jusqu’à la fin de la période payée, puis ne sera pas renouvelé. Les factures ne sont pas disponibles ici.",
         cancelPlan: "Résilier le forfait",

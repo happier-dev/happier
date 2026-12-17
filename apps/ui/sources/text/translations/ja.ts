@@ -1786,6 +1786,7 @@ export const ja: TranslationStructure = {
         webSubscriptionActive: '有効なサブスクリプションは Happier のウェブ決済ページで管理してください。',
         checkoutOpenFailed: '購入ページを開けませんでした。',
         manageOpenFailed: '請求ページを開けませんでした。',
+        manageNoBillingPage: 'このアカウントの請求ページはここにはないため、請求書を表示できません。',
         cancelPlanTitle: ({ plan }: { plan: string }) => `Happier ${plan} を解約しますか？`,
         cancelPlanBody: "お支払い済みの期間の終わりまで利用でき、その後は更新されません。ここでは請求書を表示できません。",
         cancelPlan: "プランを解約",

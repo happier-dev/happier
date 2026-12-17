@@ -1821,6 +1821,7 @@ export const ru: TranslationStructure = {
         webSubscriptionActive: 'Управляйте активной подпиской на странице оплаты Happier в браузере.',
         checkoutOpenFailed: 'Не удалось открыть страницу оформления.',
         manageOpenFailed: 'Не удалось открыть страницу оплаты.',
+        manageNoBillingPage: 'У этого аккаунта здесь нет страницы оплаты, поэтому счета недоступны.',
         cancelPlanTitle: ({ plan }: { plan: string }) => `Отменить Happier ${plan}?`,
         cancelPlanBody: "План работает до конца оплаченного периода, а затем не продлится. Счета здесь недоступны.",
         cancelPlan: "Отменить план",

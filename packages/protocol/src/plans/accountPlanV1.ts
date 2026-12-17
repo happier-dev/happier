@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { voicePackExpirySchema } from '../voice/hostedVoice.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
-import { SupporterKindV1Schema } from './supporterV1.js';
+import { SupporterCodeStatusV1Schema, SupporterKindV1Schema } from './supporterV1.js';
 
 /** Account change entity for the plan and supporter read model. */
 export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
@@ -113,6 +113,23 @@ export const BillingCheckoutReceiptV1Schema = lazyZodSchema(() => z.discriminate
   z.strictObject({ status: z.literal('settled'), purchasedMinutes: z.optional(z.int().check(z.positive())) }),
 ]));
 export type BillingCheckoutReceiptV1 = z.infer<typeof BillingCheckoutReceiptV1Schema>;
+
+/** What opening a checkout or a store purchase answered. */
+export const BillingCheckoutOpenResultV1Schema = lazyZodSchema(() => z.strictObject({
+  opened: z.literal(true),
+  checkoutId: z.optional(BillingCheckoutIdV1Schema),
+  storePurchaseCompleted: z.optional(z.literal(true)),
+}));
+
+export const BillingRestoreResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('restored', [
+  z.strictObject({ restored: z.literal(true) }),
+  z.strictObject({
+    restored: z.literal(false),
+    supporterCodeStatus: lazyZodSchema(() => z.enum(
+      SupporterCodeStatusV1Schema.options.filter(status => status !== 'applied'),
+    )),
+  }),
+]));
 
 export const BillingRefreshInputV1Schema = lazyZodSchema(() => z.strictObject({
   checkoutId: z.optional(BillingCheckoutIdV1Schema),

@@ -1582,6 +1582,7 @@ export const de: TranslationStructure = {
         webSubscriptionActive: 'Verwalte dein aktives Abo in der Web-Abrechnung von Happier.',
         checkoutOpenFailed: 'Die Kaufseite konnte nicht geöffnet werden.',
         manageOpenFailed: 'Die Abrechnungsseite konnte nicht geöffnet werden.',
+        manageNoBillingPage: 'Für dieses Konto gibt es hier keine Abrechnungsseite, daher sind keine Rechnungen verfügbar.',
         cancelPlanTitle: ({ plan }: { plan: string }) => `Happier ${plan} kündigen?`,
         cancelPlanBody: "Er bleibt bis zum Ende des bezahlten Zeitraums aktiv und verlängert sich danach nicht. Rechnungen sind hier nicht verfügbar.",
         cancelPlan: "Plan kündigen",

@@ -2,7 +2,7 @@ import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTIO
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { AccountPlanResponseV1Schema, BillingCheckoutIdV1Schema, BillingRefreshInputV1Schema, BillingRefreshResultV1Schema,
+import { AccountPlanResponseV1Schema, BillingCheckoutOpenResultV1Schema, BillingRefreshInputV1Schema, BillingRefreshResultV1Schema, BillingRestoreResultV1Schema,
   BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, BillingPlanCancelResultV1Schema, PLAN_INTERVALS_V1, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, CUSTOMER_REFERRAL_LINK_PATH,
@@ -397,11 +397,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false, api: false },
     bindings: { mcpToolName: 'billing_checkout_open' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'checkout', 'open'], visibility: 'canonical' }] },
-    outputSchema: z.strictObject({
-      opened: z.literal(true),
-      checkoutId: z.optional(BillingCheckoutIdV1Schema),
-      storePurchaseCompleted: z.optional(z.literal(true)),
-    }),
+    outputSchema: BillingCheckoutOpenResultV1Schema,
     inputSchema: BillingCheckoutOpenInputSchema,
     inputHints: {
       title: 'Open checkout',
@@ -493,15 +489,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'billing_restore' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'restore'], visibility: 'canonical' }] },
-    outputSchema: z.discriminatedUnion('restored', [
-      z.strictObject({ restored: z.literal(true) }),
-      z.strictObject({
-        restored: z.literal(false),
-        supporterCodeStatus: lazyZodSchema(() => z.enum(
-          SupporterCodeStatusV1Schema.options.filter(status => status !== 'applied'),
-        )),
-      }),
-    ]),
+    outputSchema: BillingRestoreResultV1Schema,
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'Restore purchases', fields: [] },
   },

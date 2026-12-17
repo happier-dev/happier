@@ -1696,6 +1696,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         webSubscriptionActive: '請在 Happier 網頁帳單頁面管理目前的訂閱。',
         checkoutOpenFailed: '無法開啟購買頁面。',
         manageOpenFailed: '無法開啟帳單頁面。',
+        manageNoBillingPage: '此帳戶在這裡沒有帳單頁面，因此無法查看發票。',
         cancelPlanTitle: ({ plan }: { plan: string }) => `取消 Happier ${plan}？`,
         cancelPlanBody: "在已付費的週期結束前仍可使用，之後不會續訂。此處無法查看發票。",
         cancelPlan: "取消方案",

@@ -8,7 +8,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
@@ -234,17 +234,18 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 if (!scope.isCurrent()) return 'unavailable';
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
                 // Paying the same plan by the other period is a setting, not a purchase to celebrate.
-                if (result.result.status === 'changed' && chosenId !== planId) showSupporterThanks({ editionLabel, profileName: firstName ?? null });
+                if (BillingPlanChangeResultV1Schema.parse(result.result).status === 'changed' && chosenId !== planId) showSupporterThanks({ editionLabel, profileName: firstName ?? null });
                 return 'changed';
             }
             const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval }, context);
             if (!scope.isCurrent()) return 'unavailable';
             if (!result.ok) return planCheckoutActionFailure(result.errorCode);
-            if (result.result.storePurchaseCompleted) {
+            const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
+            if (opened.storePurchaseCompleted) {
                 showSupporterThanks({ editionLabel, profileName: firstName ?? null });
                 return 'changed';
             }
-            setPendingCheckout({ kind: 'plan', checkoutId: result.result.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope });
+            setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope });
             return 'opened';
         } finally {
             setBusyPlanId(null);
@@ -290,8 +291,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         setInlineError(null);
         const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, {}, { surface: 'ui' });
         if (result.ok) return;
-        if (result.errorCode !== 'billing_portal_customer_not_found' || !cancellablePlan || !scope?.isCurrent()) {
-            setInlineError(t('planSurface.manageOpenFailed'));
+        const noCustomer = result.errorCode === 'billing_portal_customer_not_found';
+        if (!noCustomer || !cancellablePlan || !scope?.isCurrent()) {
+            setInlineError(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
             return;
         }
         const confirmed = await Modal.confirm(t('planSurface.cancelPlanTitle', { plan: cancellablePlan.name }), t('planSurface.cancelPlanBody'), {
@@ -322,10 +324,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             if (!scope.isCurrent()) return;
             if (!result.ok) {
                 setInlineError(formatPlanRestoreActionError(result.errorCode));
-            } else if (!result.result.restored) {
-                if (result.result.supporterCodeStatus === 'pending') {
+            } else {
+                const outcome = BillingRestoreResultV1Schema.parse(result.result);
+                if (!outcome.restored && outcome.supporterCodeStatus === 'pending') {
                     setPendingCheckout({ kind: 'restore', acceptsSupporterCode: true, scope });
-                } else {
+                } else if (!outcome.restored) {
                     setInlineError(formatPlanCheckoutActionError('checkout_failed'));
                 }
             }

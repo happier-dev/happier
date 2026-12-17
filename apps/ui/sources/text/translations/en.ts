@@ -26539,6 +26539,7 @@ const enPlanSurface = {
         webSubscriptionActive: 'Manage your active subscription in Happier web billing.',
         checkoutOpenFailed: 'Couldn’t open the checkout page.',
         manageOpenFailed: 'Couldn’t open the billing page.',
+        manageNoBillingPage: 'This account has no billing page here, so invoices aren’t available.',
         cancelPlanTitle: ({ plan }: { plan: string }) => `Cancel Happier ${plan}?`,
         cancelPlanBody: "It stays on until the end of the period you’ve paid for, then won’t renew. Invoices aren’t available here.",
         cancelPlan: "Cancel plan",

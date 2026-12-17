@@ -1681,6 +1681,12 @@ describe('PlanSupporterScreen', () => {
             await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan?.renews).toBe(false));
             expect(cancels()).toEqual([expect.objectContaining({ serverId, method: 'POST', input: {} })]);
             expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
+
+            // With nothing left to cancel, the same refusal says why instead of inviting another try.
+            await screen.pressByTestIdAsync('plan-manage');
+            expect(texts(screen.root)).toContain(t('planSurface.manageNoBillingPage'));
+            expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
+            expect(modal.confirm).toHaveBeenCalledTimes(2);
             expect(openBrowser).not.toHaveBeenCalled();
             await screen.unmount();
         } finally {

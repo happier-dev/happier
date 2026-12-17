@@ -1802,6 +1802,7 @@ export const zhHans: TranslationStructure = {
         webSubscriptionActive: '请在 Happier 网页账单页面管理当前订阅。',
         checkoutOpenFailed: '无法打开购买页面。',
         manageOpenFailed: '无法打开账单页面。',
+        manageNoBillingPage: '此账户在这里没有账单页面，因此无法查看发票。',
         cancelPlanTitle: ({ plan }: { plan: string }) => `取消 Happier ${plan}？`,
         cancelPlanBody: "在已付费的周期结束前仍可使用，之后不会续订。此处无法查看发票。",
         cancelPlan: "取消方案",
