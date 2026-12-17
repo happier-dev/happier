@@ -389,7 +389,11 @@ test('opt-in plugin allocation uses its own npm history and tag prefix', async (
   try {
     const result = await resolveRollingPublishVersion({ repoRoot: root, productId: 'plugin:asciinema', channel: 'preview', baseVersion: '0.3.0', publishSurface: 'npm', env: {
       ...process.env,
-      HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: JSON.stringify({ github: {}, npm: { '@happier-dev/plugins-asciinema': ['0.3.0-preview.7'], '@happier-dev/plugin-sdk': ['0.3.0-preview.99'] } }),
+      HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: JSON.stringify({
+        github: {},
+        npm: { '@happier-dev/plugins-asciinema': ['0.3.0-preview.7'], '@happier-dev/plugin-sdk': ['0.3.0-preview.99'] },
+        npmDistTags: { '@happier-dev/plugins-asciinema': { next: '0.3.0-preview.7' } },
+      }),
     } });
     assert.equal(result.version, '0.3.0-preview.8');
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -564,7 +568,7 @@ test('npm authentication, network, timeout, and parse failures remain unavailabl
           publishSurface: 'npm',
           env: npmLookupEnvironment(bin),
         }),
-        /unable to inspect every npm package/i,
+        /unable to inspect all npm packages and final dist-tags for plugin_sdk/i,
         `${label} must fail closed`,
       );
     }
