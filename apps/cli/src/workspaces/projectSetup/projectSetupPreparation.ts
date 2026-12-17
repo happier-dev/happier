@@ -3,7 +3,7 @@ import { readHostAdmittedReviewedRootV1 } from '@happier-dev/protocol/actions/ac
 import { readProjectServiceMoveFromAdmittedRootV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { WorkspaceRefV1Schema, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { WorkspaceRefV1Schema, type MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectCommandSourceV1, ProjectToolchainSelectionV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { ProjectManifestFileSnapshot } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import { QualifiedProjectTrustProjectV1Schema, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
@@ -34,6 +34,7 @@ import { isManagedDevcontainerChildProjectionCurrentV1 } from '@happier-dev/prot
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readProjectDefinitionFile, readProjectDefinitionFileBytes } from './nativeDefinitionFiles';
 import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import type { StoredCredentials } from '@/persistence';
 import { createProjectSetupTrustClient, type ProjectCheckoutTeardownConsent } from './projectSetupTrust';
 import { createProjectSetupSuccessStore, type ProjectSetupSuccessBasis } from './projectSetupSuccess';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
@@ -53,10 +54,13 @@ export type PreparedProjectSetupCommand = Readonly<(
 ) & { inputFiles?: readonly LiteralCommandFileFactV1[] }>;
 
 export type ProjectSetupPreparationInput = Readonly<{
-    workspace: WorkspaceRefV1;
+    /** Setup runs in a Machine checkout; the accepted-Workspace owner resolves it by its Machine address. */
+    workspace: MachineWorkspaceRefV1;
     /** Resolved by the accepted Workspace/Project row owner, never from Action input. */
-    projectAssociation: Readonly<{ workspace: WorkspaceRefV1; project: QualifiedProjectTrustProjectV1 }>;
+    projectAssociation: Readonly<{ workspace: MachineWorkspaceRefV1; project: QualifiedProjectTrustProjectV1 }>;
     requester: ProjectAccountRowsInput & Readonly<{ serverHttpBaseUrl: string }>;
+    /** Admitted requester credentials for Account content reads alongside signed row authority. */
+    requesterContentCredentials?: StoredCredentials;
     /** Already opened detail retained by the same review/preparation; never Action input. */
     acceptedSetup?: ProjectSetupReadV1;
     /** Host-selected execution identity; never inferred from credentials or Action operands. */
@@ -125,7 +129,7 @@ export type ProjectSetupReviewedEffect = Readonly<{
 }>;
 
 export type PreparedProjectSetupPlan = Readonly<{
-    workspace: WorkspaceRefV1;
+    workspace: MachineWorkspaceRefV1;
     project: QualifiedProjectTrustProjectV1;
     purpose: 'setup' | 'teardown';
     manifest: ProjectManifestV1 | null;
@@ -261,11 +265,11 @@ async function readReviewProvenance(input: ProjectSetupPreparationInput, root: s
 }
 
 /** One namespace decision for passive cold preflight and complete setup review. */
-export async function readProjectSetupNamespaceRefusal(input: Pick<ProjectSetupPreparationInput, 'workspace' | 'requester' | 'signal'>,
+export async function readProjectSetupNamespaceRefusal(input: Pick<ProjectSetupPreparationInput, 'workspace' | 'requester' | 'requesterContentCredentials' | 'signal'>,
     manifest: ProjectManifestV1 | null): Promise<ProjectSetupPreparationRefusal | null> {
     if (!manifest?.devcontainer) return null;
-    const children = await readWorkspaceSyncChildMachineFacts({ serverId: input.workspace.serverId,
-        purpose: 'child_namespace', ...input.requester, credentials: input.requester.credentials,
+    const children = await readWorkspaceSyncChildMachineFacts({ ...input.requester, serverId: input.workspace.serverId,
+        purpose: 'child_namespace', credentials: input.requesterContentCredentials ?? input.requester.credentials,
         machineIds: [input.workspace.machineId], signal: input.signal });
     const child = children[0];
     return children.length !== 1 || !child || !child.managedMachine || !isManagedDevcontainerChildProjectionCurrentV1({ homeId: input.workspace.serverId,
@@ -297,7 +301,7 @@ async function reviewProjectEffect(input: ProjectSetupPreparationInput,
     try {
         const requester = input.requester;
         const account = requester.authorization ? { authorization: requester.authorization,
-            effectActionId: requester.effectActionId ?? requester.authorization.binding.actionId }
+            effectActionId: requester.effectActionId }
             : requester.credentials ? { credentials: requester.credentials } : null;
         if (!account) return refuse('project_requester_credentials_unavailable');
         const { snapshot, effectiveDefinition } = await readProjectEffectiveDefinition({ root, account,
@@ -589,7 +593,7 @@ async function readReviewedProjectSetupReadiness(input: ProjectSetupPreparationI
 }
 
 /** Shared requester-bound settings input for Project setup and service-effect review. */
-export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPreparationInput, 'approvalContext' | 'requester' | 'secretEnvironment'>): ActionsSettingsV1 {
+export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPreparationInput, 'approvalContext' | 'requester' | 'requesterContentCredentials' | 'secretEnvironment'>): ActionsSettingsV1 {
     const admitted = input.approvalContext?.actionsSettings;
     if (admitted) return admitted;
     const requester = readRequesterAccountActionContext(input.requester.authorization);
@@ -598,10 +602,11 @@ export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPrepar
         if (!requester.accountSettingsContext) throw createRequesterSettingsUnavailableError('requester_actions_policy');
         return normalizeActionsSettingsV1(requester.accountSettingsContext.settings.actionsSettingsV1);
     }
+    const credentials = input.requesterContentCredentials ?? input.requester.credentials;
     return input.secretEnvironment
         ? normalizeActionsSettingsV1(input.secretEnvironment.accountSettings.actionsSettingsV1)
-        : input.requester.credentials
-            ? createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(input.requester.credentials) }).getActionsSettings()
+        : credentials
+            ? createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(credentials) }).getActionsSettings()
             : normalizeActionsSettingsV1(undefined);
 }
 

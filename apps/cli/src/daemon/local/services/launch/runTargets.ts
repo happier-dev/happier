@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
-import type { WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineWorkspaceRefV1, WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createProjectServiceDeclarationTargetIdV1, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
@@ -20,7 +20,7 @@ export type LocalServiceRunTargetDiscoveryOptions = Readonly<{
     /** Passive discovery uses the daemon's explicit Account, never an active requester's fallback. */
     projectDefinitionAccount?: Readonly<{ account: ProjectAccountRowsInput; serverHttpBaseUrl: string; signal?: AbortSignal }>;
     /** Active review reuses the definition already opened under its admitted requester. */
-    effectiveDefinitions?: ReadonlyMap<WorkspaceRefV1, ProjectEffectiveDefinitionV1>;
+    effectiveDefinitions?: ReadonlyMap<MachineWorkspaceRefV1, ProjectEffectiveDefinitionV1>;
 }>;
 
 export type LocalServiceRunTarget = Readonly<{
@@ -57,7 +57,7 @@ export type LocalServiceRunTargetDiscovery<T extends LocalServiceLauncherRunTarg
     worktreePortDefinitions: readonly Readonly<{ rootPath: string; slots: number }>[];
 }>;
 
-function declarationTarget(workspace: WorkspaceRefV1, selection: ProjectServiceDeclarationRefV1['selection']): LocalServiceDeclarationRunTarget {
+function declarationTarget(workspace: MachineWorkspaceRefV1, selection: ProjectServiceDeclarationRefV1['selection']): LocalServiceDeclarationRunTarget {
     const declaration = { workspaceRefId: workspace.id, selection };
     // The feed id fits its wire contract; full source identity is retained separately.
     const id = createProjectServiceDeclarationTargetIdV1(workspace, selection);
@@ -113,11 +113,12 @@ export async function resolveLocalServiceRunTargetCommand(input: Readonly<{
     const selected = await resolveNativePackageScript({ root: input.cwd, file: 'package.json', target: scriptName, inheritAncestors: true });
     return selected.kind === 'selected' ? `${selected.packageManager.manager} run ${scriptName}` : null;
 }
-export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[]; acceptedWorkspaceRefs: readonly WorkspaceRefV1[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery>;
+/** Launcher targets address a Machine checkout; the daemon's accepted census holds only Machine refs. */
+export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[]; acceptedWorkspaceRefs: readonly MachineWorkspaceRefV1[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery>;
 export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery<LocalServiceRunTarget>>;
 export async function discoverLocalServiceRunTargets(input: Readonly<{
     roots: readonly string[];
-    acceptedWorkspaceRefs?: readonly WorkspaceRefV1[];
+    acceptedWorkspaceRefs?: readonly MachineWorkspaceRefV1[];
 }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery> {
     // Accepted parents qualify scoped declarations, not traversal demand. A
     // selected child must not reopen its parent's sibling package trees.

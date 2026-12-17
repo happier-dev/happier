@@ -15,7 +15,7 @@ import { resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/exp
 import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncTransportAddress } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2, type WorkspaceAddressV1, type WorkspaceProjectFactsV1, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type ManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2, type WorkspaceAddressV1, type WorkspaceProjectFactsV1, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1, workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { StoredCredentials } from '@/persistence';
@@ -374,7 +374,12 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         if (!selected) return refused('workspace_unavailable');
         const source = resolveWorkspaceRefV1(snapshot.workspaceRefs, selected.serverId === authorityRuntime.serverId
           ? { ...selected, serverId: runtime.serverId } : selected);
-        if (source.kind === 'ambiguous') return { kind: 'ambiguous', candidates: [...source.candidates] };
+        if (source.kind === 'ambiguous') {
+          // The wire offers only Machine checkouts. Keyed rows make a duplicate unreachable here,
+          // so a managed duplicate is refused rather than published as an invalid candidate.
+          const candidates = source.candidates.filter((ref): ref is Extract<typeof ref, MachineWorkspaceRefV1> => !isManagedWorkspaceRefV2(ref));
+          return candidates.length === source.candidates.length ? { kind: 'ambiguous', candidates } : refused('workspace_unavailable');
+        }
         if (source.kind !== 'resolved') return refused('workspace_unavailable');
         if (isManagedWorkspaceRefV2(source.ref)) {
           if (input.materialization.kind !== 'sync' || input.materialization.workspaceAction.kind !== 'copy_once'
@@ -496,7 +501,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           } else if (source?.kind === 'resolved') {
             const endpoint = resolveWorkspaceSyncEndpoint({ workspace: source.ref, workspaceRefs: snapshot.workspaceRefs, childMachines, purpose: mappingPurpose });
             if (!endpoint.ok) return refused(endpoint.code);
-            syncSourceMachineId = endpoint.endpoint.machineId;
+            syncSourceMachineId = resolveWorkspaceSyncExecutionMachineIdV1(endpoint.endpoint);
             syncSourceWorkspaceRefId = endpoint.endpoint.id;
             syncSourceRootPath = endpoint.endpoint.rootPath;
           }
@@ -586,7 +591,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           return { kind: 'unconfirmed' as const, reason: `Accepted Workspace row readback was ${resolved.kind}` };
         return { kind: 'accepted' as const, ref: resolved.ref, created, projectListed: accepted.projectListed === true };
       };
-      let publishedPreDispatch: WorkspaceRefV1 | undefined;
+      let publishedPreDispatch: MachineWorkspaceRefV1 | undefined;
       context.signal.throwIfAborted();
       if (remoteSyncSource) {
         if (requester.rows.authorization && (!runtime.callWorkspaceSource || !admittedSyncSource || !sync)) {
@@ -720,12 +725,14 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         }
       }
       context.signal.throwIfAborted();
-      const reusePublishedPreDispatch = publishedPreDispatch !== undefined
-        && publishedPreDispatch.rootPath === checkout.rootPath
+      const preDispatch = publishedPreDispatch;
+      const reusablePreDispatch = preDispatch !== undefined
+        && preDispatch.rootPath === checkout.rootPath
         && !parentRootPath
-        && (!checkout.repositoryIdentity || isDeepStrictEqual(publishedPreDispatch.repositoryIdentity, checkout.repositoryIdentity));
-      const accepted = reusePublishedPreDispatch
-        ? { kind: 'accepted' as const, ref: publishedPreDispatch, projectListed: false }
+        && (!checkout.repositoryIdentity || isDeepStrictEqual(preDispatch.repositoryIdentity, checkout.repositoryIdentity))
+        ? preDispatch : undefined;
+      const accepted = reusablePreDispatch
+        ? { kind: 'accepted' as const, ref: reusablePreDispatch, projectListed: false }
         : await acceptDestination(checkout.rootPath, parentRootPath, listProject);
       if (accepted.kind === 'unconfirmed') return outcomeUnknown(accepted.reason);
       const acceptedRef = accepted.ref;
@@ -751,9 +758,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           requesterIdentity: executionIdentity,
           approvalContext: context.localActionContext,
           workspace: association.workspace, projectAssociation: association,
-          requester: { ...(credentials ? { credentials } : {}), serverHttpBaseUrl: runtime.serverHttpBaseUrl,
-            ...(requester.rows.authorization ? { authorization: requester.rows.authorization, effectActionId: 'projects.open' } : {}),
-            signal: context.signal }, purpose: 'setup',
+          requester: { ...requester.rows, serverHttpBaseUrl: runtime.serverHttpBaseUrl }, purpose: 'setup',
+          ...(requester.rows.authorization && requester.credentials ? { requesterContentCredentials: requester.credentials } : {}),
           nativeIo: runtime.setupPreparation?.nativeIo ?? projectNativeSystemIo,
           platform: runtime.setupPreparation?.platform ?? { os: process.platform === 'win32' ? 'windows' : process.platform, arch: process.arch },
           signal: context.signal,

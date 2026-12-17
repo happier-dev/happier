@@ -1,4 +1,4 @@
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineWorkspaceRefV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { configuration } from '@/configuration';
 import { prepareProjectSetup, readProjectSetupNamespaceRefusal, type ProjectSetupPreparationInput, type ProjectSetupPreparationOutcome, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
@@ -35,7 +35,7 @@ export type ProjectAgentLaunchPreparationInput = Readonly<{
     readDotenvPreparation?: (workspace: WorkspaceRefV1) => NonNullable<ProjectSetupPreparationInput['dotenvPreparation']>;
     originalEnvironment?: ProjectSetupPreparationInput['originalEnvironment'];
     /** Active native preparation supplies B's placed-worktree defaults before value validation. */
-    readRuntimeEnvironment?: (workspace: WorkspaceRefV1,
+    readRuntimeEnvironment?: (workspace: MachineWorkspaceRefV1,
         manifest: import('@happier-dev/protocol/workspaces/projectSetup/projectManifestV1').ProjectManifestV1 | null) => Promise<Readonly<Record<string, string>>>;
     approvalContext?: ProjectSetupPreparationInput['approvalContext'];
     successHomeDir?: string;

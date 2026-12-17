@@ -1,4 +1,4 @@
-import type { WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineWorkspaceRefV1, WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { normalizeWorkspaceRootPathV1, projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -7,8 +7,11 @@ import { readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspac
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 
 export type ProjectSetupWorkspaceAddress = Readonly<WorkspaceAddressV1>;
-export type ProjectSetupAcceptedAssociation = Readonly<{ workspace: WorkspaceRefV1; project: Readonly<{ serverId: string; projectId: string }> }>;
+/** Resolved from a Machine address, so the accepted checkout is a Machine checkout. */
+export type ProjectSetupAcceptedAssociation = Readonly<{ workspace: MachineWorkspaceRefV1; project: Readonly<{ serverId: string; projectId: string }> }>;
+/** A caller-retained association may name any accepted checkout, including a managed copy target. */
 export type ProjectSetupAcceptedWorkspace = Readonly<{ workspace: WorkspaceRefV1; project: ProjectSetupAcceptedAssociation['project'] | null }>;
+type MachineAcceptedWorkspace = Readonly<{ workspace: MachineWorkspaceRefV1; project: ProjectSetupAcceptedAssociation['project'] | null }>;
 
 const ACCEPTED_WORKSPACE_REQUESTER_REFUSALS = new Set(['requester_account_material_unavailable',
     'project_requester_authority_unavailable', 'credential_scope_denied']);
@@ -39,7 +42,7 @@ function matchAcceptedWorkspaceFromRefs(input: Readonly<{
     physicalRootPath?: string;
     allowUnassociated?: true;
     allowProjectless?: true;
-}>): ProjectSetupAcceptedWorkspace | null {
+}>): MachineAcceptedWorkspace | null {
     const fail = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
     const physicalRoot = normalizeWorkspaceRootPathV1(input.physicalRootPath);
     const context = {

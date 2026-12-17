@@ -1762,6 +1762,8 @@ describe('Project Open RPC', () => {
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (url.endsWith('/v1/account/encryption/currentness')) return plainMachineRead(url);
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'account' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       return { status: 200, data: { machine: { id: 'machine', active: true, installationId: 'installation',
         devcontainerChild: projection,
@@ -1801,6 +1803,29 @@ describe('Project Open RPC', () => {
       expect(post.mock.calls.some(([url]) => url.includes('/acquire') || url.includes('/admit'))).toBe(false);
       const opened = OpenProjectResultV1Schema.parse(result);
       if (opened.kind !== 'opened') throw new Error('Actual child was not admitted');
+
+      const retainedRequester = await admitRequesterAccountActionContext({
+        authorization: { v: 1, token: 'admitted-child-open', binding: { accountId: 'account', custodianAccountId: 'account',
+          serverIdentityId: homeId, machineId: 'machine', installationId: 'installation', actionId: 'projects.open',
+          accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 0 }, requestId: 'admitted-child-open',
+          requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' } } },
+        credentials: { token, encryption: null }, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.example',
+        isCurrent: async () => true, signal: context.signal,
+      });
+      if (!retainedRequester) throw new Error('Requester Account custody was not admitted');
+      onTestFinished(retainedRequester.dispose);
+      const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: retainedRequester.authorization,
+        serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.example',
+        target: retainedRequester.authorization.binding.target, installationId: 'installation',
+        privateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4)).secretKey,
+        rootAdmitted: true, isCurrent: retainedRequester.isCurrent });
+      if (!authorization) throw new Error('Requester HTTP authority was not projected');
+      const authorizedOpen = await register(RPC_METHODS.PROJECTS_OPEN, { serverId: homeId, serverHttpBaseUrl: 'https://home.example',
+        machineId: 'machine', accountId: 'account', readCredentials: async () => { throw new Error('Admitted Open borrowed installed custody'); } })({
+        serverId: homeId, machineId: 'machine', source: { kind: 'folder', path: root }, materialization: { kind: 'attach' },
+      }, { ...context, callerInputAuthorization: authorization });
+      expect(authorizedOpen).toMatchObject({ kind: 'opened', directory: root, workspace: opened.workspace, setup: 'notRequired' });
+
       const separateRoot = join(root, 'separate-guest-project');
       await mkdir(join(separateRoot, '.happier'), { recursive: true });
       await writeFile(join(separateRoot, '.happier/project.json'), JSON.stringify({ version: 1 }));

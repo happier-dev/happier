@@ -4,7 +4,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { ProjectCommandAttachmentV1 } from '@happier-dev/protocol/actions/operations/v1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineWorkspaceRefV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createHash } from 'node:crypto';
 import { composeProjectLaunchEnvironment, prepareProjectLaunchEnvironment } from './projectLaunchEnvironment';
@@ -160,7 +160,8 @@ const actionFailure = (errorCode: string, details?: unknown): ActionExecuteResul
 });
 
 export type ProjectFiniteAdmissionInput = Readonly<{
-    workspace: WorkspaceRefV1;
+    /** The process runs in this Machine checkout; its attachment names that Machine. */
+    workspace: MachineWorkspaceRefV1;
     purpose: ProjectCommandAttachmentV1['purpose'];
     requesterAccountId: string;
     terminalCustody?: TerminalPtyCustody;

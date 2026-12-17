@@ -5,11 +5,11 @@ import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol
 import { buildLocalServiceDeclarationPreviewLandingUrlV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { readProjectWorktreePortSlotsV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { getHostWorktreePortsOwner, type WorktreePortAssignment } from './worktreePorts';
 
 type RuntimeInput = Readonly<{
-    workspace: Pick<WorkspaceRefV1, 'id' | 'serverId' | 'machineId' | 'rootPath'>;
+    workspace: Pick<MachineWorkspaceRefV1, 'id' | 'serverId' | 'machineId' | 'rootPath'>;
     manifest: ProjectManifestV1 | null;
     serviceName?: string;
 }>;

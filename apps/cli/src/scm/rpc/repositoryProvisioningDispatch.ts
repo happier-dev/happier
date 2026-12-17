@@ -268,7 +268,11 @@ export async function runScmRepositoryInitRoute(input: {
 export type ScmRepositoryCloneAccountSelection = Readonly<{ account: QualifiedConnectedAccountRef; operationId?: string }>;
 
 /** One cache directory per hosted repository inside an already requester-owned root. */
-export function managedRepositoryDirectoryName(source: Pick<ScmRepositoryCloneInput, 'provider' | 'repository'>): string {
+/** Named from the canonical hosting identity alone: provider kind and base URL with the repository's owner/name. */
+export function managedRepositoryDirectoryName(source: Readonly<{
+    provider: Pick<ScmRepositoryCloneInput['provider'], 'kind' | 'baseUrl'>;
+    repository: Pick<ScmRepositoryCloneInput['repository'], 'nameWithOwner'>;
+}>): string {
     const identity = readScmHostingRepositoryIdentity({ ...source.provider,
         nameWithOwner: source.repository.nameWithOwner });
     if (!identity) throw new PluginError({ code: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED,

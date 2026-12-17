@@ -3,6 +3,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { classifyMachineWorkspaceCheckout } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1,
     type WorktreeRemovedEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -85,12 +86,15 @@ export async function prepareProjectCheckoutRemoval(input: Readonly<{
             : createProjectSetupTrustClient({
             ...projectRuntimeAccountRowsInput(runtime), serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal: operation.signal,
         }).captureCheckoutTeardownConsent(association.project);
+        // Teardown runs on a Machine checkout; a managed copy target keeps its typed refusal.
+        const teardownCheckout = classifyMachineWorkspaceCheckout(association.workspace);
+        if (teardownCheckout.kind !== 'machine') throw Object.assign(new Error(teardownCheckout.kind), { code: teardownCheckout.kind });
         const result = await createProjectFiniteAction(runtime, ingress, { operation,
-            association: { workspace: association.workspace, project: association.project },
+            association: { workspace: teardownCheckout.checkout, project: association.project },
             checkoutTeardownConsent,
             ...(admittedTeardown ? { admittedTeardown } : {}),
             ...(input.unattended ? { requireRememberedConsent: true } : {}) })({
-            actionId: 'projects.prepare', input: { workspace: workspaceAddressFromRefV1(association.workspace), phase: 'teardown' },
+            actionId: 'projects.prepare', input: { workspace: workspaceAddressFromRefV1(teardownCheckout.checkout), phase: 'teardown' },
             context: input.context,
         });
         const failure = ActionExecuteFailureSchema.safeParse(result);

@@ -8,7 +8,8 @@ import type { ProjectWorkerAdmission } from '@/workspaces/execution/projectWorke
 import type { ProjectSetupExecutionInput, ProjectSetupSettlement } from './projectSetupExecution';
 import type { ProjectSetupPreparationInput } from './projectSetupPreparation';
 import { projectRuntimeAccountRowsInput, type ProjectRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ProjectDefinitionInspectRead, ProjectDefinitionInspectOutput, ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ProjectSetupReadV1 } from '@happier-dev/protocol/projects/projectSetupV1';
@@ -93,7 +94,8 @@ export type ProjectFiniteActionRuntime = ProjectRuntimeAccountAccess & Readonly<
     environmentIo: ProjectSetupExecutionInput['environmentIo'];
     agentIsolation?: ProjectSetupExecutionInput['agentIsolation'];
     nativeOperationRuntime?: Pick<ApiMachineClient, 'prepareNativeOperation' | 'prepareConnectedAccountProcessEnvironment'>;
-    terminalSessions: ProjectSetupExecutionInput['terminalSessions'];
+    /** Service starts present an interactive terminal only where the host registry provides one. */
+    terminalSessions: ProjectSetupExecutionInput['terminalSessions'] & Partial<Pick<TerminalPtySessionManager, 'spawnManagedService'>>;
     platform?: NodeJS.Platform;
     arch?: string;
     hostEnvironment?: ProcessEnvInput;
@@ -620,7 +622,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 }
                 const targetProject = projectWorkspaceRefV1(workerBasis.target);
                 if (!await isServerProfileHomeIdentity(runtime.serverId, workerBasis.target.serverId)
-                    || workerBasis.target.machineId !== runtime.machineId
+                    || isManagedWorkspaceRefV2(workerBasis.target) || workerBasis.target.machineId !== runtime.machineId
                     || targetProject.projectKey !== sourceAssociation.project.projectId) {
                     throw coded('project_workspace_changed');
                 }
@@ -1132,7 +1134,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 } }); },
                 run: async reservation => {
                     wasQueued = reservation.waitedInQueue === true;
-                    let kind: ProjectSetupExecutionOutcome['kind'] = 'no_launch';
+                    // Assigned inside the launch callback, so the initial literal must not narrow later reads.
+                    let kind = 'no_launch' as ProjectSetupExecutionOutcome['kind'];
                     const preparationPhase = (phase: 'copying' | 'setup') => {
                         reservation.phase(phase);
                         if (phase === 'copying' && !workerBasis) return;
