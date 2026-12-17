@@ -103,9 +103,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const [activeTab, setActiveTab] = useState(initialTab);
   const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
     useSocialData(hostApi, true);
-  const plugins = useOptionalPlugins(hostApi);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
   const handoff = useComposeHandoff(hostApi, launchInput);
+  const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || handoff !== null);
   const resolvedHandoff = handoff === 'preparing' ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);

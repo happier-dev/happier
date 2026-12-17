@@ -134,7 +134,7 @@ async function readPostingAccounts(host: PluginUiHostApi, signal: AbortSignal, a
 
 /**
  * One Action from each optional plugin Social reaches; the runtime's own discovery says whether it is installed and
- * enabled here (`unknown_action` or a disabled refusal both read as unavailable). Read once per page mount.
+ * enabled here (`unknown_action` or a disabled refusal both read as unavailable).
  */
 const OPTIONAL_PLUGIN_PROBES = {
   design: 'happier.design/actions/guide',
@@ -203,8 +203,8 @@ export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
 }
 
 /** Undefined while discovery runs; the page treats that as not installed so nothing offers what may be absent. */
-export function useOptionalPlugins(host: PluginUiHostApi) {
-  const [read] = useSocialRead(host, readOptionalPlugins);
+export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
+  const [read] = useSocialRead(host, enabled ? readOptionalPlugins : null);
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 

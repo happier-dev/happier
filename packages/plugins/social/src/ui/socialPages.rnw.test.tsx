@@ -1919,14 +1919,18 @@ describe('Social surface: Send to Social', () => {
 });
 
 describe('Social surface: optional plugins', () => {
-  it('opens the connection prompt without reading scheduled history or Sites', async () => {
+  it('opens the connection prompt without reading scheduled history, Sites, or probing integrations', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const siteReads = vi.fn(() => ({ items: [], nextCursor: null }));
     let historyReads = 0;
+    let integrationProbes = 0;
     await mountNative(surface, {
       executeAction: ({ action }) => {
         const id = typeof action === 'string' ? action : action.localId;
-        if (id === 'action.spec.get') return {};
+        if (id === 'action.spec.get') {
+          integrationProbes += 1;
+          return {};
+        }
         if (id === 'sites/list') return siteReads();
         if (id === 'scheduled-list') historyReads += 1;
         if (id === 'connectedServices.accounts.list') return { accounts: [] };
@@ -1935,6 +1939,7 @@ describe('Social surface: optional plugins', () => {
     });
     expect(byTestId('social.noAccount')).not.toBeNull();
     expect(historyReads).toBe(0);
+    expect(integrationProbes).toBe(0);
     expect(siteReads).toHaveBeenCalledTimes(0);
   });
 
