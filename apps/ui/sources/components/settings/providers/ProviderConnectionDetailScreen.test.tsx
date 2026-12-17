@@ -36,6 +36,12 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSavedSecretCatalogHttpBoundary } from '@/dev/testkit/harness/savedSecretEditorHttpHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import {
+    CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1,
+    CONNECTED_PRESENTATION_ROWS_ROUTE_V1,
+    ConnectedPresentationRowReadResponseV1Schema,
+} from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
@@ -2830,7 +2836,28 @@ describe('ProviderConnectionDetailScreen', () => {
         }), 'start:acme.plugin/acme'));
     });
 
-    it('shows projected Provider and Connected Service titles for managed effects without raw implementation ids', async () => {
+    it('opens an ordinary Provider connection without reading unrelated Connected Account labels', async () => {
+        const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
+        connectedAccountProfileState.accounts = [{
+            ref: { service: { pluginId: 'external.connected-service', localId: 'account' }, accountId: 'work' },
+            status: 'connected',
+            authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_1111111111111111111111',
+            configurationReady: true,
+            configurationRevision: null,
+            displayName: 'Work account',
+            scopes: [],
+        }];
+        const reads = () => account.home.requestsFor(CONNECTED_PRESENTATION_ROWS_ROUTE_V1).length;
+        const before = reads();
+        await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        await flushHookEffects();
+        expect(reads() - before).toBe(0);
+    });
+
+    it('reads Connected Account labels for visible managed effects and stops reading when retained hidden', async () => {
+        const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         connectedServiceRegistryState.entries = [{
             serviceId: 'external-account-service',
             service: {
@@ -2892,8 +2919,30 @@ describe('ProviderConnectionDetailScreen', () => {
             },
         });
 
-        const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
-        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        const route = CONNECTED_PRESENTATION_ROWS_ROUTE_V1;
+        const respondWithLabel = (label: string, revision: number) => {
+            account.home.answer(account.serverId, route, { body: ConnectedPresentationRowReadResponseV1Schema.parse({
+                status: 'present', revision, content: {
+                    t: 'plain', v: { v: 1, entries: [{
+                        v: 1,
+                        subject: { kind: 'account', account: { service: { pluginId: 'external.connected-service', localId: 'account' }, accountId: 'work' } },
+                        label,
+                    }] },
+                },
+            }) });
+        };
+        respondWithLabel('Named work account', 1);
+        const reads = () => account.home.requestsFor(route).length;
+        const detail = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+            <ProviderConnectionDetailScreen connectionId="pc_a" />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const before = reads();
+        const screen = await renderReadyProviderDetail(detail(true));
+        const purposeLabel = () => screen.findAllByType(Item).find(
+            item => item.props.testID === 'provider-connection-managed-purpose:upstream-account',
+        )?.props.subtitle;
+        await waitForHomeGovernance(() => expect(purposeLabel()).toBe('Named work account'));
+        expect(reads() - before).toBe(1);
         const rows = screen.findAllByType(Item);
         const implementation = rows.find(
             (item) => item.props.testID === 'provider-connection-managed-implementation',
@@ -2916,7 +2965,7 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(rows.map((item) => item.props.subtitle)).toEqual(expect.arrayContaining([
             'openai-chat · openai-responses',
             'settingsProviders.local.subscriptionPolicyDescription',
-            'Work account',
+            'Named work account',
         ]));
         expect(rows.map((item) => item.props.testID)).toEqual(expect.arrayContaining([
             'provider-connection-managed-subscription-policy',
@@ -2928,6 +2977,18 @@ describe('ProviderConnectionDetailScreen', () => {
             (item) => item.props.testID === 'provider-connection-managed-dependency',
         )).toBe(false);
         expect(rows.map((item) => item.props.title)).not.toContain('cliproxyapi');
+
+        await screen.update(detail(false));
+        const beforeWake = reads();
+        respondWithLabel('Updated work account', 2);
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        await act(async () => publishHomeAccountChange(account.serverId, [CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1]));
+        await flushHookEffects();
+        expect(reads() - beforeWake).toBe(0);
+
+        await screen.update(detail(true));
+        await waitForHomeGovernance(() => expect(purposeLabel()).toBe('Updated work account'));
+        expect(reads() - beforeWake).toBe(1);
     });
 
     it('shows localized unavailable copy when the managed target machine is missing', async () => {
@@ -3090,7 +3151,7 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('refuses to store a chosen connected-account target the Account no longer offers', async () => {
+    it('keeps an unbound managed draft free of label reads and refuses a target the Account removed', async () => {
         // The draft survives a profile refresh, so a group removed after it was
         // chosen would otherwise be written to the daemon as a reference that
         // only fails later.
@@ -3124,6 +3185,9 @@ describe('ProviderConnectionDetailScreen', () => {
         });
 
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
+        const route = CONNECTED_PRESENTATION_ROWS_ROUTE_V1;
+        account.home.answer(account.serverId, route, { body: { status: 'absent' } });
+        const before = account.home.requestsFor(route).length;
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
         await pressAndFlush(screen.findAllByType(Item).find(
             (item) => item.props.testID === 'provider-connection-managed-configure',
@@ -3131,6 +3195,9 @@ describe('ProviderConnectionDetailScreen', () => {
         const { ConnectedAccountPurposeTargetChooser } = await import(
             '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser'
         );
+        expect(screen.findByType(ConnectedAccountPurposeTargetChooser).props.value).toBeNull();
+        await flushHookEffects();
+        expect(account.home.requestsFor(route).length - before).toBe(0);
         await act(async () => {
             screen.findAllByType(ConnectedAccountPurposeTargetChooser).find(
                 (item) => item.props.testID === 'provider-connection-managed-purpose-chooser:upstream',
@@ -3628,6 +3695,51 @@ describe('ProviderConnectionDetailScreen', () => {
             connectedAccountPurposes: [expect.objectContaining({ target: expect.objectContaining({ groupId: 'team' }) })],
         } });
         expect(run).not.toHaveBeenCalled();
+    });
+
+    it('loads the label of a saved Gateway slot without opening its chooser', async () => {
+        await account.restore({
+            accountId: 'account-provider-detail-gateway-labels', serverIdentityId: 'srv_provider_detail', machines,
+            features: createRootLayoutFeaturesResponse({
+                features: { providers: { enabled: true, localDiscovery: { enabled: true }, localModelManagement: { enabled: true } } },
+                capabilities: {
+                    serverIdentity: { serverIdentityId: 'srv_provider_detail' },
+                    connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+                },
+            }),
+        });
+        await account.selectMachine(account.serverId, 'machine-a');
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const upstream = { service, accountId: 'work' };
+        connectedAccountProfileState.accounts = [{
+            ref: upstream, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_2222222222222222222222', configurationReady: true,
+            configurationRevision: null, displayName: 'Work account', scopes: [],
+        }];
+        connectedServiceRegistryState.entries = [{ serviceId: 'openai-codex', service, projectedTitle: 'ChatGPT' }];
+        state.connection = connection({ revision: 3, deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null } });
+        installDetailCatalog({ saved: ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom', deployment: { kind: 'managedLocal' },
+            purposeBindingDefaults: { 'openai-upstream': { kind: 'account', account: upstream } },
+            revision: 3, createdAt: 1, updatedAt: 1,
+        }) });
+        const route = CONNECTED_PRESENTATION_ROWS_ROUTE_V1;
+        account.home.answer(account.serverId, route, { body: ConnectedPresentationRowReadResponseV1Schema.parse({
+            status: 'present', revision: 1, content: {
+                t: 'plain', v: { v: 1, entries: [{
+                    v: 1, subject: { kind: 'account', account: upstream }, label: 'Named Gateway account',
+                }] },
+            },
+        }) });
+        const before = account.home.requestsFor(route).length;
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        await waitForHomeGovernance(() => expect({
+            reads: account.home.requestsFor(route).length - before,
+            showsSavedLabel: screen.getTextContent().includes('Named Gateway account'),
+        }).toEqual({ reads: 1, showsSavedLabel: true }));
+        expect(findComposite(screen, 'provider-gateway-slot:openai-upstream', 'accessibilityExpanded')?.props.accessibilityExpanded).toBe(false);
     });
 
     it('explicitly contracts a declared managed local service back to external through the Account writer', async () => {

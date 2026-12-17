@@ -88,6 +88,7 @@ import { t } from '@/text';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SharedWithTeamsForSource } from '@/components/settings/teams/credentials/SharedWithTeamsSourceAdministration';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
@@ -109,7 +110,7 @@ import { providerConnectionDetailRoute, providerConnectionModelsRoute, readProvi
     providerConnectionEditRoute, readProviderGatewayViewDeclarations, resolveProviderConnectionIcon, isProviderGatewayOn } from './collection/providerCollectionModel';
 import { createCustomProviderDraftFromTemplate } from '@/providers/authoring/state';
 import { ConnectedServiceGatewayUsedBy } from '@/components/settings/connectedServices/ConnectedServiceGatewayUsedBy';
-import { ProviderGatewaySections, resolveProviderGatewayChosenMachine, type ProviderGatewayHubReachability,
+import { ProviderGatewaySections, providerGatewayHasSource, resolveProviderGatewayChosenMachine, type ProviderGatewayHubReachability,
     type ProviderGatewayMachine } from './gateway/ProviderGatewaySections';
 import { buildProviderGatewaySlotMutation, readProviderGatewayModelRoles, readProviderGatewayFamilyAvailability, presentProviderGatewayFamilyFacts, type ProviderGatewayConfigurationPatch } from '@/providers/connection/gatewayConfiguration';
 import { presentProviderGatewayServiceSummary } from '@/providers/connection/gatewayPresentation';
@@ -228,8 +229,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
     }), ['connectedAccountsV4', 'connectedAccountGroupsV4']);
     const { present } = useConnectedAccountIdentityPrivacy();
-    const hasConnectedEntities = profile.connectedAccountsV4.length > 0 || profile.connectedAccountGroupsV4.length > 0;
-    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, { enabled: hasConnectedEntities });
+    const layoutPresented = useLayoutPresentationActive();
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const connectedAccountUiNegotiation = resolveConnectedAccountUiNegotiation(
@@ -648,7 +648,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     selectedTarget: target,
                     accounts: profile.connectedAccountsV4 ?? [],
                     groups: profile.connectedAccountGroupsV4 ?? [],
-                    labelsByKey,
+                    labelsByKey: {},
                     serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(
                         connectedServicesRegistry, declaration.service, t, localizePluginText,
                     ),
@@ -705,7 +705,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         profile.connectedAccountGroupsV4,
         profile.connectedAccountsV4,
         props.connectionId,
-        labelsByKey,
     ]);
 
     const saveDetailDraft = React.useCallback(async () =>
@@ -837,6 +836,18 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         && (readProviderGatewayViewDeclarations(connection, query.declarationContext)?.length ?? 0) > 0;
     const accountSettingsScope = useAccountSettingsScope();
     const gatewaySaved = gateway?.saved ?? null;
+    const gatewaySlots = gatewaySaved?.purposeBindingDefaults ?? NO_GATEWAY_SLOTS;
+    const showManagedSection = !gateway && !gatewayArriving && (managedDeployment !== null || managedLocalOption !== null);
+    const showsSelectedPurpose = gateway
+        ? providerGatewayHasSource(gateway.declarations, gatewaySlots)
+        : showManagedSection && (
+            (managedDeployment?.effects?.connectedAccountPurposes.length ?? 0) > 0
+            || managedLocalOption?.connectedAccountPurposes.some(purpose => managedPurposeDraft?.targets[purpose.purpose] != null) === true
+        );
+    const hasConnectedEntities = profile.connectedAccountsV4.length > 0 || profile.connectedAccountGroupsV4.length > 0;
+    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
+        enabled: layoutPresented && connectedAccountScopeMatchesTarget && showsSelectedPurpose && hasConnectedEntities,
+    });
     const gatewayConfiguration = useProviderGatewayConfiguration({ connection: gatewaySaved, machineId, mutation });
     // The page shows the Account's saved row, so a write is followed by reading that row again.
     const refreshSavedGateway = React.useCallback(async () => {
@@ -1477,7 +1488,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     localizedTextPluginId={contributionAuthorPluginId}
                     declarations={gateway.declarations}
                     familyFacts={gatewayFamilyFacts}
-                    slots={gateway.saved.purposeBindingDefaults ?? NO_GATEWAY_SLOTS}
+                    slots={gatewaySlots}
                     onChangeSlot={changeGatewaySlot}
                     onConnectService={connectGatewayService}
                     placement={gateway.saved.gatewayPlacement}
@@ -1627,7 +1638,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     );
     const footer = (
         <>
-            {!gateway && !gatewayArriving && (managedDeployment || managedLocalOption) ? (
+            {showManagedSection ? (
                 <ItemGroup title={t('settingsProvidersCollection.managedTitle')}>
                     <Item
                         testID="provider-connection-managed-subscription-policy"
