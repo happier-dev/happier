@@ -91,22 +91,29 @@ vi.mock('@/subprocess/supervision/processCustody', async (original) => ({
 }));
 
 import type { Metadata } from '@/api/types';
+import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
+import { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 
+import { createDaemonControlApp } from '../controlServer';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
+import { createSessionStartupReadinessHandler } from '../startup/sessionStartupReadiness';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
 import { SESSION_TRACKING_KEY_ENV, type SessionTrackingKey } from '../sessions/sessionTrackingKey';
 import { createSpawnLifecycleCallbacks } from '../spawn/createSpawnLifecycleCallbacks';
 import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker';
 import { spawnRegularProcessAndWaitForWebhook } from '../spawn/spawnRegularProcessAndWaitForWebhook';
+import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '../spawn/waitForSessionWebhook';
 import type { TrackedSession } from '../types';
 import type { ChildExit } from '../sessions/onChildExited';
 
-import { bindHostedSessionLiveWork, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindHostedSessionLiveWork, readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { endLocalSessionHostSession, holdLocalSessionHost, SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -272,9 +279,10 @@ async function createHarness(startupFailure?: Error,
     return run;
   };
   const startSpawn = (extraEnv: Record<string, string> = {}, launch: LaunchFacts = {},
-    existingSessionId = '', resources?: ProviderLaunchResourceScope, launchSignal?: AbortSignal) =>
+    existingSessionId = '', resources?: ProviderLaunchResourceScope, launchSignal?: AbortSignal,
+    options: Parameters<typeof spawnRegularProcessAndWaitForWebhook>[0]['options'] = { directory: testHome }) =>
     spawnRegularProcessAndWaitForWebhook({
-      args: ['codex', '--happy-starting-mode', 'remote', '--started-by', 'daemon'], directory: testHome, options: { directory: testHome }, trackedSpawnOptions: { directory: testHome },
+      args: ['codex', '--happy-starting-mode', 'remote', '--started-by', 'daemon'], directory: testHome, options, trackedSpawnOptions: options,
       normalizedExistingSessionId: existingSessionId, effectiveResume: '', directoryCreated: false, extraEnvForChildWithMessage: extraEnv,
       processEnv: { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir },
       trackedSessionsByKey: tracked, spawnAwaiterByKey: awaiters, spawnResultResolverByKey: resolvers, spawnWebhookTimeoutByKey: timeouts,
@@ -444,6 +452,171 @@ afterAll(async () => {
 });
 
 describe('session host launch', () => {
+  it('refuses late child readiness and preserves the Resume nonce while the launcher retains custody', async () => {
+    const sessionId = 'late-child-existing-session';
+    const lateNonce = 'timed-out-resume';
+    const freshNonce = 'new-resume';
+    const cancellationRequested = Promise.withResolvers<void>();
+    const finishLateCommand = Promise.withResolvers<void>();
+    const finishOtherCommands = Promise.withResolvers<void>();
+    type Report = Readonly<{
+      trackingKey: string | undefined;
+      replay: () => ReturnType<typeof notifyDaemonSessionStarted>;
+      acknowledgement: NonNullable<ReturnType<typeof readHostedSessionScope>>['runnerDaemonReportAcknowledgedAt'];
+      failure: unknown;
+    }>;
+    const lateReport = { send: Promise.withResolvers<boolean>(), completed: Promise.withResolvers<Report>() };
+    const freshReport = { send: Promise.withResolvers<boolean>(), completed: Promise.withResolvers<Report>() };
+    const stopSibling = vi.fn(async () => {});
+    const controlToken = 'late-child-fixture';
+    let controlPort: number | undefined;
+    const harness = await createHarness(undefined, undefined, async () => {
+      const fixtureRole = sessionProcessEnvironment().HAPPIER_TEST_HOSTED_WEBHOOK_ROLE;
+      if (fixtureRole === 'sibling') {
+        bindHostedSessionStop(stopSibling);
+        await finishOtherCommands.promise;
+        return;
+      }
+      const late = fixtureRole === 'late';
+      if (late) bindHostedSessionStop(async () => { cancellationRequested.resolve(); });
+      const report = late ? lateReport : freshReport;
+      if (await report.send.promise) {
+        const scope = readHostedSessionScope();
+        if (!scope || controlPort === undefined) throw new Error('Missing fixture hosted scope or control listener');
+        // The stand-in is already inside the hosted CLI command at runner bootstrap.
+        scope.runnerBootstrapStartedAt = performance.now();
+        const target = { pid: process.pid, httpPort: controlPort, controlToken };
+        const metadata = createTestMetadata({ hostPid: process.pid, startedBy: 'daemon', happyHomeDir: testHome, path: testHome });
+        let trackingKey: string | undefined;
+        let replay: Report['replay'] | undefined;
+        const failure = await reportSessionToDaemonIfRunning({ sessionId, metadata, requireDaemonAck: true }, {
+          notifyDaemonSessionStartedFn: (id, snapshot, options) => {
+            trackingKey = options?.trackingKey;
+            const send = () => notifyDaemonSessionStarted(id, snapshot, { ...options, target });
+            replay = send;
+            return send();
+          },
+          sleepFn: async () => { throw new Error('A terminal readiness refusal should not be retried'); },
+        }).catch((error: unknown) => error);
+        if (!replay) throw new Error('Hosted runner did not send a startup report');
+        report.completed.resolve({ trackingKey, replay, acknowledgement: scope.runnerDaemonReportAcknowledgedAt, failure });
+      }
+      // V8 leaves launch resources with the exact command until it reports End.
+      await (late ? finishLateCommand : finishOtherCommands).promise;
+    });
+    const readyKeys: SessionTrackingKey[] = [];
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const app = createDaemonControlApp({
+      getChildren: () => [...harness.tracked.values()], machineId: 'late-child-machine',
+      stopSession: async () => ({ status: 'not_found' }), requestShutdown: () => {}, controlToken,
+      spawnSession: async (request) => await harness.startSpawn(
+        request.spawnNonce === lateNonce ? { HAPPIER_TEST_HOSTED_WEBHOOK_ROLE: 'late' } : {},
+        {}, request.existingSessionId ?? '', undefined, undefined, request,
+      ),
+      onHappySessionWebhook: createSessionStartupReadinessHandler({
+        onHappySessionWebhook: harness.report,
+        ...(harness.sessionHost.isCurrentHostProcess
+          ? { isCurrentSessionHostProcess: harness.sessionHost.isCurrentHostProcess } : {}),
+        reconcileCanonicalReadiness: async () => {},
+        reconcileFollowUp: async () => {
+          const tracked = [...harness.tracked.values()].find((candidate) => candidate.happySessionId === sessionId);
+          if (tracked) readyKeys.push(tracked.trackingKey);
+        },
+        onFollowUpError: (error) => { throw error; },
+      }),
+    });
+    const headers = { 'x-happier-daemon-token': controlToken };
+    const spawn = async (spawnNonce: string) => await app.inject({ method: 'POST', url: '/spawn-session', headers,
+      payload: { directory: testHome, existingSessionId: sessionId, spawnNonce } });
+    const waitForRegistered = async (spawnNonce: string, launchIndex: number) => await vi.waitFor(async () => {
+      const tracked = [...harness.tracked.values()].find((candidate) => candidate.spawnOptions?.spawnNonce === spawnNonce);
+      if (!tracked) throw new Error('Session not tracked yet');
+      await tracked.acceptedSpawnMarkerGate;
+      const reportedKey = harness.hostedEnvironments[launchIndex]?.[SESSION_TRACKING_KEY_ENV];
+      if (reportedKey !== tracked.trackingKey) throw new Error('Session host has not started the exact command');
+      return tracked;
+    });
+    try {
+      await app.listen({ host: '127.0.0.1', port: 0 });
+      const address = app.server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture control listener');
+      controlPort = address.port;
+      // Register an actual sibling under the same hosted process.
+      const sibling = await harness.spawnSession('s4-live-sibling', { HAPPIER_TEST_HOSTED_WEBHOOK_ROLE: 'sibling' });
+      expect(sibling.result).toMatchObject({ type: 'success', sessionId: 's4-live-sibling' });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let firstResponse: Awaited<ReturnType<typeof spawn>> | undefined;
+      const first = spawn(lateNonce).then((response) => { firstResponse = response; return response; });
+      const late = await waitForRegistered(lateNonce, 1);
+      await vi.advanceTimersByTimeAsync(DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS);
+      vi.useRealTimers();
+      await Promise.race([cancellationRequested.promise, first.then((response) => {
+        throw new Error(`Spawn returned before the hosted command received Stop: ${response.statusCode}`);
+      })]);
+      expect(late.sessionWebhookTimedOutAtMs).toEqual(expect.any(Number));
+      expect(harness.tracked.get(late.trackingKey)).toBe(late);
+      expect(late.pid).toBe(sibling.record.pid);
+      expect(late.hostedSession!.hasReportedCommandEnd()).toBe(false);
+
+      lateReport.send.resolve(true);
+      const refused = await lateReport.completed.promise;
+      expect(refused.trackingKey).toBe(late.trackingKey);
+      expect.soft(refused.acknowledgement).toBeUndefined();
+      expect.soft(readSessionPreparationFailureDiagnostic(refused.failure)).toMatchObject({
+        failureCause: { code: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT },
+      });
+      expect.soft(readyKeys).toEqual([]);
+      const resolution = await app.inject({ method: 'POST', url: '/spawn-session/resolve', headers,
+        payload: { spawnNonce: lateNonce } });
+      expect.soft(resolution.json()).toEqual({ success: true, status: 'pending' });
+      const replay = await spawn(lateNonce);
+      expect.soft(replay.statusCode, replay.body).toBe(202);
+      expect(firstResponse).toBeUndefined();
+
+      finishLateCommand.resolve();
+      const timedOut = await first;
+      expect(timedOut.statusCode, timedOut.body).toBe(202);
+      expect(timedOut.json()).toMatchObject({ status: 'pending', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT });
+      expect(late.hostedSession!.hasReportedCommandEnd()).toBe(true);
+      expect(harness.tracked.has(late.trackingKey)).toBe(false);
+      expect(stopSibling).not.toHaveBeenCalled();
+      expect(harness.tracked.get(sibling.record.trackingKey)).toBe(sibling.record);
+      expect(harness.hosts[0]!.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+
+      const siblingMetadata = sibling.record.happySessionMetadataFromLocalWebhook;
+      expect.soft(await refused.replay()).toMatchObject({ httpStatus: 503, errorCode: 'session_startup_reconciliation_failed' });
+      expect.soft(sibling.record.happySessionId).toBe('s4-live-sibling');
+      expect.soft(sibling.record.happySessionMetadataFromLocalWebhook).toBe(siblingMetadata);
+      expect.soft(sibling.record.spawnStartupReadinessFailure).toBeUndefined();
+
+      const next = spawn(freshNonce);
+      const fresh = await waitForRegistered(freshNonce, 2);
+      freshReport.send.resolve(true);
+      const accepted = await freshReport.completed.promise;
+      expect(accepted.trackingKey).toBe(fresh.trackingKey);
+      expect(accepted.failure).toBeUndefined();
+      expect(accepted.acknowledgement).toMatchObject({ sessionId });
+      const recovered = await next;
+      expect(recovered.statusCode, recovered.body).toBe(200);
+      expect(recovered.json()).toMatchObject({ success: true, sessionId });
+      expect(readyKeys).toContain(fresh.trackingKey);
+
+      finishOtherCommands.resolve();
+      await Promise.all([sibling.record.hostedSession!.observed, fresh.hostedSession!.observed]);
+      expect(harness.tracked.size).toBe(0);
+      expect(harness.sessionHost.isRunning?.()).toBe(true);
+      expect.soft(await refused.replay()).toMatchObject({ httpStatus: 503, errorCode: 'session_startup_reconciliation_failed' });
+      expect.soft(harness.tracked.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      lateReport.send.resolve(false);
+      freshReport.send.resolve(false);
+      finishLateCommand.resolve();
+      finishOtherCommands.resolve();
+      await app.close();
+    }
+  }, 60_000);
+
   it('ends cancelled prestart and Add waits while a second Add joins the same cold host', async () => {
     const harness = await createHarness();
     const startHost = census.startHost!;

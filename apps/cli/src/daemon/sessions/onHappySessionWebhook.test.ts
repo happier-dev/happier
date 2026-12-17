@@ -1700,7 +1700,7 @@ describe('createOnHappySessionWebhook', () => {
     expect(awaiter).toHaveBeenCalledWith(tracked);
   });
 
-  it('ignores a late webhook from a daemon spawn that already timed out', async () => {
+  it('refuses a late webhook from a daemon spawn that already timed out', async () => {
     const tracked: TrackedSession = {
       trackingKey: legacyPidSessionTrackingKey(791), pid: 791,
       startedBy: 'daemon',
@@ -1722,8 +1722,9 @@ describe('createOnHappySessionWebhook', () => {
       onTrackedSessionReported,
     });
 
-    onWebhook('session-daemon-791', createMetadata(791, 'daemon'));
-    await Promise.resolve();
+    await expect(onWebhook('session-daemon-791', createMetadata(791, 'daemon'))).rejects.toMatchObject({
+      code: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+    });
 
     expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(791))?.happySessionId).toBe('PID-791');
     expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(791))?.happySessionMetadataFromLocalWebhook).toBeUndefined();

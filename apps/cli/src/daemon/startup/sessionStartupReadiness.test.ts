@@ -12,6 +12,7 @@ import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createTerminalAttachmentId, readTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
@@ -29,7 +30,7 @@ import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
 import { probeSessionRunnerServiceability } from '../sessions/isSessionRunnerActive';
 import type { TrackedSession } from '../types';
 import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker';
-import { waitForSessionWebhook } from '../spawn/waitForSessionWebhook';
+import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS, waitForSessionWebhook } from '../spawn/waitForSessionWebhook';
 import { probeAlreadyRunningExistingSessionServiceability } from './pendingQueueNudge';
 import { publishReportedTerminalControlServiceability } from './publishReportedTerminalControlServiceability';
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
@@ -60,7 +61,7 @@ describe('session startup acknowledgement', () => {
         expect(JSON.stringify(diagnostic)).not.toMatch(/private-control-token|127\.0\.0\.1|refused-readiness-control/);
     });
 
-    it.each(['service ingress', 'service responses', 'restart reattachment', 'foreground promotion', 'committed Team Session'] as const)(
+    it.each(['service ingress', 'service responses', 'restart reattachment', 'foreground promotion', 'committed Team Session', 'late authority settlement', 'late authority rejection'] as const)(
         'settles fresh wrapper creation only after the captured child marker and runner authority are published: %s', async (phase) => {
         const home = await mkdtemp(join(tmpdir(), 'happier-fresh-wrapper-readiness-'));
         vi.stubEnv('HAPPIER_HOME_DIR', home);
@@ -97,6 +98,10 @@ describe('session startup acknowledgement', () => {
         const awaiters = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
         const resolvers = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
         const timeouts = new Map<SessionTrackingKey, NodeJS.Timeout>();
+        const authorityRead = createDeferred<void>();
+        const finishAuthorityRead = createDeferred<void>();
+        const delayAuthorityRead = phase === 'late authority settlement' || phase === 'late authority rejection';
+        if (delayAuthorityRead) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const startup = waitForSessionWebhook({ trackingKey: legacyPidSessionTrackingKey(wrapperPid), pid: wrapperPid, trackedSessionsByKey: sessions, spawnAwaiterByKey: awaiters,
             spawnResultResolverByKey: resolvers, spawnWebhookTimeoutByKey: timeouts, timeoutErrorMessage: 'Fixture startup failed' });
         const handler = createSessionStartupReadinessHandler({
@@ -108,7 +113,15 @@ describe('session startup acknowledgement', () => {
                 await refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority({ happyHomeDir: home,
                     publicReleaseRing: configuration.publicReleaseRing, httpPort: 3210, sessionId, tracked: candidate,
                     // A Plugin contribution fixture uses the canonical binding producer.
-                    resolveCurrentRetainedAgent: async () => binding, readProcessIdentityByPidFn: readIdentity });
+                    resolveCurrentRetainedAgent: async () => binding,
+                    readProcessIdentityByPidFn: async (pid) => {
+                        if (delayAuthorityRead) {
+                            authorityRead.resolve();
+                            await finishAuthorityRead.promise;
+                            if (phase === 'late authority rejection') return null;
+                        }
+                        return await readIdentity(pid);
+                    } });
             },
             reconcileFollowUp: async () => {}, onFollowUpError: (error) => { throw error; },
         });
@@ -124,6 +137,21 @@ describe('session startup acknowledgement', () => {
             } } : {}) });
         try {
             const metadata = createTestMetadata({ hostPid: runnerPid, startedBy: 'daemon', happyHomeDir: home, path: home });
+            if (delayAuthorityRead) {
+                const report = app.inject({ method: 'POST', url: '/session-started',
+                    headers: { 'x-happier-daemon-token': 'fresh-wrapper-token' },
+                    payload: { sessionId, metadata } });
+                await Promise.race([authorityRead.promise, report.then((response) => {
+                    throw new Error(`Report settled before the authority read: ${response.statusCode}`);
+                })]);
+                await vi.advanceTimersByTimeAsync(DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS);
+                await expect(startup).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT });
+                finishAuthorityRead.resolve();
+                const response = await report;
+                expect(response.statusCode).toBe(503);
+                expect(response.json()).toMatchObject({ status: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT });
+                return;
+            }
             if (phase === 'committed Team Session') {
                 await app.listen({ host: '127.0.0.1', port: 0 });
                 const address = app.server.address();
@@ -226,6 +254,10 @@ describe('session startup acknowledgement', () => {
                 expect(tracked.spawnStartupReadinessFailure).toMatchObject({ errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED });
             }
         } finally {
+            if (delayAuthorityRead) {
+                finishAuthorityRead.resolve();
+                vi.useRealTimers();
+            }
             startup.settleFailure({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'Fixture cleanup' });
             await app.close();
             await rm(home, { recursive: true, force: true });

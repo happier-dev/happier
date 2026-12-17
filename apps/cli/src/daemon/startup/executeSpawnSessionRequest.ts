@@ -779,6 +779,10 @@ export async function executeSpawnSessionRequest(
                 const incompleteRetirement = await retireLaunchResources();
                 if (!incompleteRetirement) return result;
 
+                // The launch owner already reported the timeout and its cancellation outcome.
+                if (result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT) {
+                    return result;
+                }
                 const detail = result.type === 'error' ? result.errorDetail : undefined;
                 if (detail?.kind === 'provider_error') return result;
                 if (detail?.kind === 'launch_error' && detail.failureCause?.phase === 'workspace') {

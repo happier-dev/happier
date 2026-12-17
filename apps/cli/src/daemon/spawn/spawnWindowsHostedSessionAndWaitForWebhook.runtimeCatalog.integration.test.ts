@@ -841,7 +841,7 @@ describe('spawnWindowsHostedSessionAndWaitForWebhook', () => {
     });
   });
 
-  it('reports typed incomplete cleanup after exact Agent retirement when target marker removal fails', async () => {
+  it('preserves the timeout after exact Agent retirement when target marker removal fails', async () => {
     await withPackagedWindowsCli(async () => {
       const processCommand =
         '"C:\\Program Files\\Happier\\happier.exe" codex';
@@ -917,9 +917,8 @@ describe('spawnWindowsHostedSessionAndWaitForWebhook', () => {
       await expect(pending).resolves.toEqual({
         type: 'error',
         errorCode:
-          SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-        errorMessage:
-          'startup_retirement_incomplete:exit_cleanup_incomplete',
+          SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+        errorMessage: 'Session webhook timeout for PID 8888',
       });
       expect(terminateProcessTreeFn)
         .toHaveBeenCalledOnce();

@@ -24,6 +24,7 @@ import { readSessionRunnerStartingModeFromProcessCommand } from '../sessionRunne
 import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
 import {
   armSessionWebhookStartupCustody,
+  resolveRejectedSpawnMarker,
   waitForSessionWebhook,
 } from './waitForSessionWebhook';
 import type { SpawnCommitRevalidation } from './spawnCommitRevalidation';
@@ -493,14 +494,12 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
     ) {
       const incompleteRetirement =
-        resolveSpawnErrorAfterStartupCancellation(
-          await cancelStartupLaunch(),
-        );
+        await resolveSpawnErrorAfterStartupCancellation(cancelStartupLaunch, trackedSession, params.warn);
       if (incompleteRetirement) {
         throw new Error(incompleteRetirement);
       }
     }
-    throw error;
+    return resolveRejectedSpawnMarker(trackedSession, spawnResultPromise, error);
   }
 
   markerPublished = true;
@@ -517,7 +516,16 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     );
     terminalObservationPromise = observation;
     if (observation) {
-      await observation;
+      try {
+        await observation;
+      } catch (error) {
+        if (trackedSession.sessionWebhookTimedOutAtMs === undefined) throw error;
+        // The exit owner logs its cleanup failure and retains any remaining custody.
+        resolveAcceptedSpawnMarker(false);
+        trackedSession.acceptedSpawnMarkerGate = undefined;
+        spawnRequestSettled = true;
+        return spawnResultPromise;
+      }
     }
     if (!retainsTrackedSessionOwner()) {
       if (ownsTrackedPidAfterMarker) {
@@ -527,7 +535,9 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       resolveAcceptedSpawnMarker(false);
       trackedSession.acceptedSpawnMarkerGate = undefined;
       spawnRequestSettled = true;
-      return pendingTerminalObservation.failure;
+      return trackedSession.sessionWebhookTimedOutAtMs !== undefined
+        ? spawnResultPromise
+        : pendingTerminalObservation.failure;
     }
     // A hosted Session has one exact end. Retain its evidence for heartbeat
     // cleanup retries even if the first observation leaves resources owned.
@@ -540,6 +550,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     trackedSession.acceptedSpawnMarkerGate = undefined;
     clearExactProvisionalWaiterCustody();
     spawnRequestSettled = true;
+    if (trackedSession.sessionWebhookTimedOutAtMs !== undefined) return spawnResultPromise;
     return {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
@@ -562,8 +573,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   ) {
     custodyDenied = true;
     const incompleteRetirement =
-      resolveSpawnErrorAfterStartupCancellation(
-        await cancelStartupLaunch(lateCancellation ? 'requested_stop' : undefined),
+      await resolveSpawnErrorAfterStartupCancellation(
+        cancelStartupLaunch, trackedSession, params.warn, lateCancellation ? 'requested_stop' : undefined,
       );
     if (incompleteRetirement) {
       if (lateCancellation) {

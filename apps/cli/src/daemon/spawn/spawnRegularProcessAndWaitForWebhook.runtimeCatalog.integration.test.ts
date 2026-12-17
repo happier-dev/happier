@@ -1379,43 +1379,60 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     clearTimeout(replacementTimeout);
   });
 
-  it('keeps early child-exit observation armed while accepted-spawn custody is persisted', async () => {
+  it.each([false, true])('keeps child-exit observation armed while accepted marker is held (already timed out: %s)', async (timedOut) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    process.env.HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS = '25';
     const child = createFakeChildProcess(4244);
     mocks.spawnHappyCLI.mockReturnValueOnce(child);
-    let releaseMarker!: () => void;
-    const markerPersisted = new Promise<void>((resolve) => {
-      releaseMarker = resolve;
-    });
+    const markerStarted = Promise.withResolvers<void>();
+    const heldMarker = Promise.withResolvers<void>();
     let markerPresent = false;
     const params = withCanonicalChildExitOwner(createParams(), async () => {
       markerPresent = false;
     });
     params.spawnLifecycleCallbacks.persistAcceptedSpawnMarker.mockImplementationOnce(async () => {
-      await markerPersisted;
+      markerStarted.resolve();
+      await heldMarker.promise;
       markerPresent = true;
     });
 
     const { spawnRegularProcessAndWaitForWebhook } = await import('./spawnRegularProcessAndWaitForWebhook');
     const pending = spawnRegularProcessAndWaitForWebhook(params);
 
-    await vi.waitFor(() => expect(params.spawnLifecycleCallbacks.persistAcceptedSpawnMarker).toHaveBeenCalledTimes(1));
-    child.emit('exit', 1, null);
-    expect(params.onChildExited).toHaveBeenCalledOnce();
+    try {
+      await markerStarted.promise;
+      if (timedOut) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(trackedForPid(params.trackedSessionsByKey, 4244)).toMatchObject({
+          sessionWebhookTimedOutAtMs: expect.any(Number),
+        });
+      }
+      child.emit('exit', 1, null);
+      expect(params.onChildExited).toHaveBeenCalledOnce();
+      expect(trackedForPid(params.trackedSessionsByKey, 4244)).toBeDefined();
 
-    releaseMarker();
-
-    await vi.waitFor(() => expect(Boolean(trackedForPid(params.trackedSessionsByKey, 4244))).toBe(false));
-    expect(params.onChildExited).toHaveBeenCalledOnce();
-    expect(markerPresent).toBe(false);
-    expect(params.onChildExited).toHaveBeenCalledWith(4244, expect.objectContaining({
-      reason: 'process-exited-before-webhook',
-    }));
-    await expect(pending).resolves.toEqual({
-      type: 'error',
-      errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
-      errorMessage: 'Child process exited before session webhook (pid=4244, code=1, signal=null)',
-      errorDetail: expect.objectContaining({ kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK }),
-    });
+      heldMarker.resolve();
+      const result = await pending;
+      expect(trackedForPid(params.trackedSessionsByKey, 4244)).toBeUndefined();
+      expect(params.onChildExited).toHaveBeenCalledOnce();
+      expect(markerPresent).toBe(false);
+      expect(params.onChildExited).toHaveBeenCalledWith(4244, expect.objectContaining({
+        reason: 'process-exited-before-webhook',
+      }));
+      expect(result).toEqual(timedOut ? {
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+        errorMessage: 'Session webhook timeout for PID 4244',
+      } : {
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+        errorMessage: 'Child process exited before session webhook (pid=4244, code=1, signal=null)',
+        errorDetail: expect.objectContaining({ kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK }),
+      });
+    } finally {
+      heldMarker.resolve();
+      vi.useRealTimers();
+    }
   });
 
   it('treats child error as diagnostic until a later exit authoritatively terminates the child', async () => {
@@ -1599,6 +1616,45 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     expect(child.kill).not.toHaveBeenCalled();
     expect(replacementChild.kill).not.toHaveBeenCalled();
     clearTimeout(replacementTimeout);
+  });
+
+  it('keeps the owned webhook timeout when a successful late marker finds replacement custody', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    process.env.HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS = '25';
+    const child = createFakeChildProcess(4247);
+    mocks.spawnHappyCLI.mockReturnValueOnce(child);
+    const params = createParams();
+    const markerStarted = Promise.withResolvers<void>();
+    const heldMarker = Promise.withResolvers<void>();
+    params.spawnLifecycleCallbacks.persistAcceptedSpawnMarker.mockImplementationOnce(async () => {
+      markerStarted.resolve();
+      await heldMarker.promise;
+    });
+    const pending = spawnRegularProcessAndWaitForWebhook(params);
+    try {
+      await markerStarted.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      const trackingKey = sessionKeyForPid(params, 4247);
+      expect(params.trackedSessionsByKey.get(trackingKey)).toMatchObject({
+        sessionWebhookTimedOutAtMs: expect.any(Number),
+      });
+      const replacement: TrackedSession = { trackingKey, pid: 4247, startedBy: 'daemon', happySessionId: 'replacement' };
+      params.trackedSessionsByKey.set(trackingKey, replacement);
+      heldMarker.resolve();
+
+      const result = await pending;
+      expect(params.trackedSessionsByKey.get(trackingKey)).toBe(replacement);
+      expect(params.onChildExited).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+        errorMessage: 'Session webhook timeout for PID 4247',
+      });
+    } finally {
+      heldMarker.resolve();
+      vi.useRealTimers();
+    }
   });
 
   it('settles an exiting old child after marker acceptance without delegating replacement custody by PID', async () => {
@@ -2091,7 +2147,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     }));
   });
 
-  it('cancels the exact regular launch when the webhook deadline expires', async () => {
+  it.each([false, true])('cancels the exact regular launch when the webhook deadline expires (late marker rejection %s)', async (lateRejection) => {
     const child = createFakeChildProcess(6262);
     mocks.spawnHappyCLI.mockReturnValueOnce(child);
     process.env.HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS = '10';
@@ -2104,14 +2160,16 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     let tracked: TrackedSession | undefined;
     params.spawnLifecycleCallbacks.persistAcceptedSpawnMarker.mockImplementationOnce(async (session) => {
       tracked = session;
+      if (lateRejection) {
+        await vi.waitFor(() => expect(session.sessionWebhookTimedOutAtMs).toEqual(expect.any(Number)));
+        throw new Error('marker unavailable after expiry');
+      }
     });
 
     const pending = spawnRegularProcessAndWaitForWebhook({
       ...params,
     });
-    const result = await pending;
-
-    expect(result).toEqual({
+    await expect(pending).resolves.toEqual({
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
       errorMessage: 'Session webhook timeout for PID 6262',
@@ -2128,7 +2186,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     }));
   });
 
-  it('retains regular startup custody when canonical exit cleanup is incomplete', async () => {
+  it.each([false, true])('retains regular startup custody when canonical exit cleanup is incomplete (late marker rejection %s)', async (lateRejection) => {
     const child = createFakeChildProcess(6264);
     mocks.spawnHappyCLI.mockReturnValueOnce(child);
     process.env.HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS = '10';
@@ -2136,14 +2194,17 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
       await import('./spawnRegularProcessAndWaitForWebhook');
     const params = createParams();
     params.onChildExited.mockImplementation(async () => undefined);
+    if (lateRejection) {
+      params.spawnLifecycleCallbacks.persistAcceptedSpawnMarker.mockImplementationOnce(async (session) => {
+        await vi.waitFor(() => expect(session.sessionWebhookTimedOutAtMs).toEqual(expect.any(Number)));
+        throw new Error('marker unavailable after expiry');
+      });
+    }
 
-    await expect(
-      spawnRegularProcessAndWaitForWebhook(params),
-    ).resolves.toEqual({
+    await expect(spawnRegularProcessAndWaitForWebhook(params)).resolves.toEqual({
       type: 'error',
-      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-      errorMessage:
-        'startup_retirement_incomplete:exit_cleanup_incomplete',
+      errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+      errorMessage: 'Session webhook timeout for PID 6264',
     });
     expect(params.onChildExited).toHaveBeenCalledOnce();
     expect(trackedForPid(params.trackedSessionsByKey, 6264)).toEqual(

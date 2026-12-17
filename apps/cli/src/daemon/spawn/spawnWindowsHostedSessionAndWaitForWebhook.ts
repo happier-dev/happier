@@ -21,7 +21,7 @@ import {
 } from '../platform/windows/windowsHostedSessionRuntime';
 import type { ChildExit } from '../sessions/onChildExited';
 import { waitForVisibleConsoleSessionWebhook } from '../sessions/visibleConsoleSpawnWaiter';
-import { armSessionWebhookStartupCustody, waitForSessionWebhook } from './waitForSessionWebhook';
+import { armSessionWebhookStartupCustody, resolveRejectedSpawnMarker, waitForSessionWebhook } from './waitForSessionWebhook';
 import type {
     RunnerAgentInvocationContext,
     TrackedSession,
@@ -364,9 +364,7 @@ export async function spawnWindowsHostedSessionAndWaitForWebhook(params: Readonl
                 )
             ) {
                 const incompleteRetirement =
-                    resolveSpawnErrorAfterStartupCancellation(
-                        await cancelStartupLaunch(),
-                    );
+                    await resolveSpawnErrorAfterStartupCancellation(cancelStartupLaunch, trackedSession, params.warn);
                 if (incompleteRetirement) {
                     resolved = {
                         type: 'error',
@@ -478,14 +476,12 @@ export async function spawnWindowsHostedSessionAndWaitForWebhook(params: Readonl
                 )
             ) {
                 const incompleteRetirement =
-                    resolveSpawnErrorAfterStartupCancellation(
-                        await cancelStartupLaunch(),
-                    );
+                    await resolveSpawnErrorAfterStartupCancellation(cancelStartupLaunch, trackedSession, params.warn);
                 if (incompleteRetirement) {
                     throw new Error(incompleteRetirement);
                 }
             }
-            throw error;
+            return resolveRejectedSpawnMarker(trackedSession, spawnResultPromise, error);
         }
         params.spawnLifecycleCallbacks.registerConnectedServiceSpawnTarget(trackedSession.pid, trackedSession.trackingKey);
         trackedSession.acceptedSpawnMarkerGate = undefined;

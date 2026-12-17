@@ -16,6 +16,7 @@ import { buildTerminalFallbackMessage } from '@/terminal/attachment/terminalFall
 import { logger } from '@/ui/logger';
 import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SESSION_TRACKING_KEY_ENV } from '@/daemon/sessions/sessionTrackingKey';
+import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveSessionReportRetryPolicy } from '@/daemon/spawn/sessionWebhookTimeoutPolicy';
 import type {
     HostPrivatePersistedTakeoverAdmission,
@@ -49,14 +50,16 @@ export class DaemonSessionReadinessError extends Error {
 
     readonly details: Readonly<{ failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']> }>;
 
-    constructor(message: string, diagnostic: Pick<Awaited<ReturnType<typeof notifyDaemonSessionStarted>>, 'httpStatus' | 'transportErrorCode'> = {}) {
+    constructor(message: string, diagnostic: Pick<Awaited<ReturnType<typeof notifyDaemonSessionStarted>>, 'httpStatus' | 'transportErrorCode' | 'errorCode'> = {}) {
         super(`Daemon session readiness was not acknowledged: ${message || 'unknown daemon report failure'}`);
         this.name = 'DaemonSessionReadinessError';
+        const code = diagnostic.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+            ? diagnostic.errorCode : diagnostic.transportErrorCode;
         this.details = { failureCause: {
             phase: 'client_start',
             failureReason: diagnostic.httpStatus === 401 || diagnostic.httpStatus === 403 ? 'permission_denied' : 'unknown',
             ...(diagnostic.httpStatus !== undefined ? { httpStatus: diagnostic.httpStatus } : {}),
-            ...(diagnostic.transportErrorCode ? { code: diagnostic.transportErrorCode } : {}),
+            ...(code ? { code } : {}),
         } };
     }
 }
@@ -315,7 +318,8 @@ async function runDaemonSessionReport(
         }
         const message = failure instanceof Error ? failure.message : String(failure ?? '');
         const timedOut = nowFn() - startedAt >= retryTimeoutMs;
-        if (!isTransientDaemonReportError(message) || timedOut) {
+        if (diagnostic?.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+            || !isTransientDaemonReportError(message) || timedOut) {
             logger.debug('[START] Failed to report to daemon (may not be running):', failure);
             if (state.requireDaemonAck) {
                 throw new DaemonSessionReadinessError(message, diagnostic);

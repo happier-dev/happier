@@ -7,6 +7,7 @@ import type { SessionTrackingKey } from '../sessions/sessionTrackingKey';
 /** The control acknowledgement owns custody and authority, not runner RPC follow-up. */
 export function createSessionStartupReadinessHandler(params: Readonly<{
     onHappySessionWebhook: ReturnType<typeof createOnHappySessionWebhook>;
+    isCurrentSessionHostProcess?: (pid: number) => boolean;
     reconcileCanonicalReadiness(tracked: TrackedSession): Promise<void>;
     reconcileFollowUp(sessionId: string, metadata: Metadata): Promise<void>;
     onFollowUpError(error: unknown, sessionId: string): void;
@@ -24,6 +25,7 @@ export function createSessionStartupReadinessHandler(params: Readonly<{
             params.reconcileCanonicalReadiness,
             sessionCreationOutcome,
             reportedTrackingKey,
+            params.isCurrentSessionHostProcess,
         );
         // Runner RPC availability is a follow-up fact, not canonical custody.
         // Keep its failure observable without failing accepted readiness or

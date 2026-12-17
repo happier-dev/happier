@@ -11,7 +11,7 @@ import {
   projectRetiredStartupLaunchResult,
   type CancelStartupLaunch,
 } from './startupLaunchCancellation';
-import { armSessionWebhookStartupCustody, waitForSessionWebhook } from './waitForSessionWebhook';
+import { armSessionWebhookStartupCustody, resolveRejectedSpawnMarker, waitForSessionWebhook } from './waitForSessionWebhook';
 import {
   isCurrentTrackedSession,
   mintSessionTrackingKey,
@@ -149,10 +149,10 @@ export async function waitForTerminalHostedSessionWebhook(params: Readonly<{
     params.spawnAwaiterByKey.delete(trackingKey);
     params.spawnResultResolverByKey.delete(trackingKey);
     if (isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)) {
-      const incompleteRetirement = resolveSpawnErrorAfterStartupCancellation(await cancelStartupLaunch());
+      const incompleteRetirement = await resolveSpawnErrorAfterStartupCancellation(cancelStartupLaunch, trackedSession, params.warn);
       if (incompleteRetirement) throw new Error(incompleteRetirement);
     }
-    throw error;
+    return resolveRejectedSpawnMarker(trackedSession, spawnResultPromise, error);
   }
   params.spawnLifecycleCallbacks.registerConnectedServiceSpawnTarget(trackedSession.pid, trackedSession.trackingKey);
   trackedSession.acceptedSpawnMarkerGate = undefined;
@@ -163,7 +163,7 @@ export async function waitForTerminalHostedSessionWebhook(params: Readonly<{
     trackedSession.spawnStartupReadinessFailure
     || typeof trackedSession.sessionWebhookTimedOutAtMs === 'number'
   )) {
-    const incompleteRetirement = resolveSpawnErrorAfterStartupCancellation(await cancelStartupLaunch());
+    const incompleteRetirement = await resolveSpawnErrorAfterStartupCancellation(cancelStartupLaunch, trackedSession, params.warn);
     if (incompleteRetirement) {
       spawnResult = {
         type: 'error',

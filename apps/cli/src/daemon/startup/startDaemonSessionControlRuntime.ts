@@ -13601,6 +13601,7 @@ export async function startDaemonSessionControlRuntime(
         );
       },
       onHappySessionWebhook: createSessionStartupReadinessHandler({
+        isCurrentSessionHostProcess: sessionHostPlacement.isCurrentHostProcess,
         onHappySessionWebhook: async (...args) => {
           await params.onHappySessionWebhook(...args);
           notifySessionLiveWorkChanged();

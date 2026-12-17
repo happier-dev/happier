@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import type { ChildProcess, SpawnSyncReturns } from 'node:child_process';
 
 import type { Metadata } from '@/api/types';
+import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import type { TrackedSession } from '../types';
 import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
@@ -29,6 +30,7 @@ describe('Windows Terminal exact Agent custody composition', () => {
   let testRoot = '';
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.doUnmock(
       '../platform/windows/spawnHappyCliWindowsTerminal',
     );
@@ -62,7 +64,8 @@ describe('Windows Terminal exact Agent custody composition', () => {
     }
   });
 
-  it('pretracks before dispatcher settlement, persists the exact Agent marker, transfers custody, and completes readiness', async () => {
+  it.each(['committed marker release', 'committed marker rejection', 'pre-correlated Agent revalidation'] as const)(
+    'pretracks before dispatcher settlement, transfers exact Agent custody, and preserves timeout during %s', async (lateBoundary) => {
     if (!originalPlatform) {
       throw new Error('Expected process.platform descriptor');
     }
@@ -166,6 +169,8 @@ describe('Windows Terminal exact Agent custody composition', () => {
       await import('../sessions/onHappySessionWebhook');
     const { persistAcceptedSpawnMarker } =
       await import('./persistAcceptedSpawnMarker');
+    const { resolveSessionStartupTimeoutMs } =
+      await import('./waitForSessionWebhook');
     const { listSessionMarkers, removeSessionMarkerIfOwned, writeSessionMarker } =
       await import('../sessionRegistry');
     const { parseWindowsCommandLine, serializeWindowsCommandLine } =
@@ -195,6 +200,9 @@ describe('Windows Terminal exact Agent custody composition', () => {
       Promise<void> | null = null;
     let agentCommand = '';
     let agentExecutablePath = '';
+    const revalidationStarted = Promise.withResolvers<void>();
+    const releaseRevalidation = Promise.withResolvers<void>();
+    let holdNextWebhookIdentity = false;
     const readAgentIdentity = async (pid: number) =>
       pid === 9_999
         ? {
@@ -326,7 +334,14 @@ describe('Windows Terminal exact Agent custody composition', () => {
       spawnAwaiterByKey,
       getParentPidFn: (pid) =>
         pid === 7_772 ? 7_771 : null,
-      readProcessIdentityByPidFn: readAgentIdentity,
+      readProcessIdentityByPidFn: async (pid) => {
+        if (pid === 9_999 && holdNextWebhookIdentity) {
+          holdNextWebhookIdentity = false;
+          revalidationStarted.resolve();
+          await releaseRevalidation.promise;
+        }
+        return await readAgentIdentity(pid);
+      },
       readAllWindowsProcessFactsFn: async () =>
         new Map([[9_999, {
           pid: 9_999,
@@ -497,15 +512,19 @@ describe('Windows Terminal exact Agent custody composition', () => {
     sessionAttachCleanupByKey.delete(tracked.trackingKey);
     persistedMarkerCustody = null;
 
-    let releaseMarkerPersistence!: () => void;
-    markerPersistenceAfterCommit =
-      new Promise<void>((resolve) => {
-        releaseMarkerPersistence = resolve;
-      });
+    const holdsRevalidation = lateBoundary === 'pre-correlated Agent revalidation';
+    const finishMarkerPersistence = Promise.withResolvers<void>();
+    if (!holdsRevalidation) markerPersistenceAfterCommit = finishMarkerPersistence.promise;
+    const retirementStarted = Promise.withResolvers<void>();
+    const finishRetirement = Promise.withResolvers<void>();
     let agentAlive = true;
     const terminateProcessTree = vi.fn(
       async ({ pid }: Readonly<{ pid: number }>) => {
         expect(pid).toBe(9_999);
+        if (holdsRevalidation) {
+          retirementStarted.resolve();
+          await finishRetirement.promise;
+        }
         agentAlive = false;
       },
     );
@@ -516,6 +535,7 @@ describe('Windows Terminal exact Agent custody composition', () => {
         }
       },
     );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const timeoutSpawnPromise =
       spawnWindowsHostedSessionAndWaitForWebhook({
         windowsLaunchMode: 'windows_terminal',
@@ -584,11 +604,12 @@ describe('Windows Terminal exact Agent custody composition', () => {
           sleepFn: async () => undefined,
         },
       });
+    // Observe rejection immediately while the native or marker boundary is held.
+    void timeoutSpawnPromise.catch(() => undefined);
     await vi.waitFor(() => {
       const hosted = trackedSessionForSingleSessionProcess(trackedSessionsByKey, 8_888);
       expect(hosted).toBeDefined();
-      expect(spawnResultResolverByKey.get(hosted!.trackingKey))
-        .toEqual(expect.any(Function));
+      expect(spawnWebhookTimeoutByKey.has(hosted!.trackingKey)).toBe(true);
     });
     const timeoutTracked =
       trackedSessionForSingleSessionProcess(trackedSessionsByKey, 8_888)!;
@@ -610,41 +631,70 @@ describe('Windows Terminal exact Agent custody composition', () => {
       machineId: 'machine-windows',
       terminal: timeoutTracked.hostedTerminal,
     };
-    const timeoutWebhook = onWebhook(
-      'session-wt-timeout-composed',
-      timeoutMetadata,
-    );
-    await vi.waitFor(async () => {
-      expect(persistedMarkerCustody?.ownership)
-        .toMatchObject({
-          happySessionId:
-            'session-wt-timeout-composed',
-          processStartTimeMs: 2_000,
+    try {
+      if (holdsRevalidation) {
+        await onWebhook(`PID-${timeoutMetadata.hostPid}`, timeoutMetadata);
+        expect(timeoutTracked).toMatchObject({ pid: 8_888, sessionRunnerPid: 9_999, happySessionId: 'PID-9999' });
+        holdNextWebhookIdentity = true;
+      }
+      const placeholderMetadata = timeoutTracked.happySessionMetadataFromLocalWebhook;
+      const timeoutWebhook = onWebhook(
+        'session-wt-timeout-composed',
+        holdsRevalidation ? { ...timeoutMetadata, path: 'C:\\late-report' } : timeoutMetadata,
+      );
+      void timeoutWebhook.catch(() => undefined);
+      if (holdsRevalidation) {
+        await Promise.race([revalidationStarted.promise, timeoutWebhook.then(() => {
+          throw new Error('Canonical webhook returned before native identity revalidation');
+        })]);
+      } else {
+        await vi.waitFor(async () => {
+          expect(persistedMarkerCustody?.ownership).toMatchObject({
+            happySessionId: 'session-wt-timeout-composed',
+            processStartTimeMs: 2_000,
+          });
+          expect(await listSessionMarkers()).toHaveLength(1);
         });
-      const committedMarkers =
-        await listSessionMarkers();
-      expect(committedMarkers).toHaveLength(1);
-    });
-    timeoutTracked.sessionWebhookTimedOutAtMs =
-      Date.now();
-    spawnResultResolverByKey.get(timeoutTracked.trackingKey)?.({
-      type: 'error',
-      errorCode: 'SESSION_WEBHOOK_TIMEOUT',
-      errorMessage:
-        'Session webhook timeout for PID 8888',
-    });
-    releaseMarkerPersistence();
+      }
+      await vi.advanceTimersByTimeAsync(resolveSessionStartupTimeoutMs());
+      vi.useRealTimers();
+      expect(timeoutTracked.sessionWebhookTimedOutAtMs).toEqual(expect.any(Number));
+      expect(spawnResultResolverByKey.has(timeoutTracked.trackingKey)).toBe(false);
 
-    await expect(timeoutWebhook).rejects.toThrow(
-      'spawn custody was not accepted',
-    );
-    await expect(timeoutSpawnPromise).resolves
-      .toMatchObject({
-        type: 'error',
-        errorCode: 'SESSION_WEBHOOK_TIMEOUT',
+      if (holdsRevalidation) {
+        await Promise.race([retirementStarted.promise, timeoutSpawnPromise.then(() => {
+          throw new Error('Launch returned before entering native retirement');
+        })]);
+        expect(trackedSessionsByKey.get(timeoutTracked.trackingKey)).toBe(timeoutTracked);
+        releaseRevalidation.resolve();
+      } else if (lateBoundary === 'committed marker rejection') {
+        finishMarkerPersistence.reject(new Error('Fixture marker writer rejected after commit'));
+      } else {
+        finishMarkerPersistence.resolve();
+      }
+
+      await expect.soft(timeoutWebhook).rejects.toMatchObject({
+        code: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
       });
+      if (holdsRevalidation) {
+        expect.soft(timeoutTracked.happySessionId).toBe('PID-9999');
+        expect.soft(timeoutTracked.happySessionMetadataFromLocalWebhook).toBe(placeholderMetadata);
+        expect.soft(timeoutTracked.spawnStartupCanonicalSessionId).toBeUndefined();
+        expect.soft(persistedMarkerCustody).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
+      releaseRevalidation.resolve();
+      finishMarkerPersistence.resolve();
+      finishRetirement.resolve();
+    }
+    await expect.soft(timeoutSpawnPromise).resolves.toMatchObject({
+      type: 'error',
+      errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+    });
     expect(terminateProcessTree)
       .toHaveBeenCalledOnce();
+    expect.soft(stopDispatcher).toHaveBeenCalledTimes(2);
     expect(timeoutOnChildExited)
       .toHaveBeenCalledOnce();
     expect(trackedSessionsByKey.has(timeoutTracked.trackingKey))

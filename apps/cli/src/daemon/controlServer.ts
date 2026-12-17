@@ -2306,6 +2306,7 @@ export function createDaemonControlApp({
         503: z.object({
           status: z.literal('error'),
           errorCode: z.enum([
+            SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
             'session_startup_reconciliation_failed',
             'session_startup_failure_unavailable',
             'persisted_takeover_admission_failed',
@@ -2415,7 +2416,9 @@ export function createDaemonControlApp({
       reply.code(503);
       return {
         status: 'error' as const,
-        errorCode: 'session_startup_reconciliation_failed' as const,
+        errorCode: resolveThrownSpawnSessionErrorCode(error) === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+          ? SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+          : 'session_startup_reconciliation_failed' as const,
       };
     }
     markSpawnNonceFromTrackedSession(sessionId);

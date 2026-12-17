@@ -20,10 +20,11 @@ const settleAll = (resolvers: ReadonlyMap<SessionTrackingKey, (result: SpawnSess
 };
 
 describe('terminal hosted startup custody', () => {
-  it('preserves a webhook timeout when the tracked PID now belongs to another Session', async () => {
+  it.each(['PID replacement', 'late marker rejection', 'late rejection with incomplete retirement'] as const)('preserves a webhook timeout after %s', async (outcome) => {
     vi.useFakeTimers();
     vi.stubEnv('HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS', '25');
     const pid = 4833;
+    const marker = Promise.withResolvers<void>();
     const sessions = new Map<SessionTrackingKey, TrackedSession>();
     const awaiters = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
     const resolvers = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
@@ -35,17 +36,34 @@ describe('terminal hosted startup custody', () => {
       getSpawnResourceCleanupOnExit: () => null, onSpawnResourceCleanupArmed: () => {}, spawnResourceCleanupByKey: spawnCleanups,
       getSessionAttachCleanup: () => null, setSessionAttachCleanup: () => {}, sessionAttachCleanupByKey: attachCleanups,
       // Persistent marker storage is the external boundary; startup orchestration stays real.
-      persistAcceptedSpawnMarker: async () => {},
+      persistAcceptedSpawnMarker: async () => {
+        if (outcome !== 'PID replacement') await marker.promise;
+      },
     });
     const exit = createOnChildExited({ trackedSessionsByKey: sessions, spawnResourceCleanupByKey: spawnCleanups,
       sessionAttachCleanupByKey: attachCleanups, getApiMachineForSessions: () => null });
     const started = waitForTerminalHostedSessionWebhook({ pid, label: 'herdr', normalizedExistingSessionId: '',
       trackedSpawnOptions: { directory: os.tmpdir() }, effectiveResume: '', directoryCreated: false,
       trackedSessionsByKey: sessions, spawnAwaiterByKey: awaiters, spawnResultResolverByKey: resolvers, spawnWebhookTimeoutByKey: timeouts,
-      onChildExited: exit, spawnLifecycleCallbacks: callbacks, cleanupSpawnResources: async () => {}, cancelOwnedHost: async () => true,
+      onChildExited: exit, spawnLifecycleCallbacks: callbacks, cleanupSpawnResources: async () => {}, cancelOwnedHost: async () => outcome !== 'late rejection with incomplete retirement',
       bindCanonicalSession: async () => {}, logDebug: () => {}, warn: () => {} });
     try {
       await vi.advanceTimersByTimeAsync(0);
+      if (outcome !== 'PID replacement') {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(trackedSessionForSingleSessionProcess(sessions, pid)?.sessionWebhookTimedOutAtMs).toEqual(expect.any(Number));
+        marker.reject(new Error('marker unavailable after expiry'));
+        await expect(started).resolves.toMatchObject({
+          type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+        });
+        const retained = trackedSessionForSingleSessionProcess(sessions, pid);
+        if (outcome === 'late rejection with incomplete retirement') {
+          expect(retained?.cancelStartupLaunchBeforeAck).toEqual(expect.any(Function));
+        } else {
+          expect(retained).toBeUndefined();
+        }
+        return;
+      }
       // Another Session now owns the tracked pid: the startup Session is gone.
       const original = trackedSessionForSingleSessionProcess(sessions, pid)!;
       sessions.delete(original.trackingKey);
@@ -58,6 +76,7 @@ describe('terminal hosted startup custody', () => {
       expect(trackedSessionForSingleSessionProcess(sessions, pid)).toBe(replacement);
       expect(replacement.sessionWebhookTimedOutAtMs).toBeUndefined();
     } finally {
+      marker.resolve();
       settleAll(resolvers, { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'Fixture cleanup' });
       await Promise.allSettled([started]);
       for (const timeout of timeouts.values()) clearTimeout(timeout);

@@ -51,6 +51,7 @@ import {
   mintSessionTrackingKey,
   trackSession,
   trackedSessionForSingleSessionProcess,
+  trackedSessionsForProcess,
   untrackSession,
   type SessionTrackingKey,
   type TrackedSessionMap,
@@ -109,6 +110,14 @@ function describeCanonicalStartupReadinessFailure(error: unknown): string {
 
 function didSessionWebhookTimeout(tracked: TrackedSession | null | undefined): boolean {
   return typeof tracked?.sessionWebhookTimedOutAtMs === 'number';
+}
+
+function assertSessionWebhookInTime(tracked: TrackedSession | null | undefined): void {
+  if (didSessionWebhookTimeout(tracked)) {
+    throw Object.assign(new Error('Daemon Session readiness arrived after startup timed out'), {
+      code: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+    });
+  }
 }
 
 function hasSameSessionCreationOutcome(
@@ -229,28 +238,6 @@ export async function registerExternalSessionIdentity(input: Readonly<{
   if (!existing) tracked.sessionMarkerPersistence = marker;
   custody.pending = Promise.all([custody.pending, work]).then(() => {});
   return work;
-}
-
-function didDaemonWebhookPidTimeOut(
-  input: Readonly<{
-    pid: number;
-    metadata: Metadata;
-    trackedSessionsByKey: TrackedSessionMap;
-  }>,
-): boolean {
-  if (input.metadata.startedBy !== 'daemon') return false;
-  return didSessionWebhookTimeout(trackedSessionForSingleSessionProcess(input.trackedSessionsByKey, input.pid));
-}
-
-function didDaemonWebhookParentTimeOut(
-  input: Readonly<{
-    parentPid: number | null;
-    metadata: Metadata;
-    trackedSessionsByKey: TrackedSessionMap;
-  }>,
-): boolean {
-  if (input.metadata.startedBy !== 'daemon' || typeof input.parentPid !== 'number') return false;
-  return didSessionWebhookTimeout(trackedSessionForSingleSessionProcess(input.trackedSessionsByKey, input.parentPid));
 }
 
 function createStartupReadinessGate(): Readonly<{
@@ -381,6 +368,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
   reconcileCanonicalReadiness?: (tracked: TrackedSession) => Promise<void>,
   sessionCreationOutcome?: SessionCreationOutcome,
   reportedTrackingKey?: SessionTrackingKey | null,
+  isCurrentSessionHostProcess?: (pid: number) => boolean,
 ) => Promise<void> {
   const {
     trackedSessionsByKey,
@@ -406,6 +394,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
     reconcileCanonicalReadiness?: (tracked: TrackedSession) => Promise<void>,
     sessionCreationOutcome?: SessionCreationOutcome,
     reportedTrackingKey?: SessionTrackingKey | null,
+    isCurrentSessionHostProcess?: (pid: number) => boolean,
   ) => {
     const normalizedPath = resolveSessionWebhookPath(sessionMetadata.path);
     const normalizedMetadata =
@@ -429,11 +418,6 @@ export function createOnHappySessionWebhook(params: Readonly<{
     logger.debug(`[DAEMON RUN] Session webhook: ${sessionId}, PID: ${pid}, started by: ${normalizedMetadata.startedBy || 'unknown'}`);
     logger.debug(`[DAEMON RUN] Current tracked sessions before webhook: ${Array.from(trackedSessionsByKey.values(), (tracked) => tracked.pid).join(', ')}`);
 
-    if (didDaemonWebhookPidTimeOut({ pid, metadata: normalizedMetadata, trackedSessionsByKey })) {
-      logger.debug(`[DAEMON RUN] Ignoring late session webhook for timed-out daemon PID ${pid}: ${sessionId}`);
-      return;
-    }
-
     // The OS sample is only admission evidence for a still-unmatched daemon
     // report. Re-read correlation maps after this await; acceptance can arrive
     // while the existing process-state boundary is inspecting the runner.
@@ -444,9 +428,20 @@ export function createOnHappySessionWebhook(params: Readonly<{
       const keyedSession = reportedTrackingKey
         ? trackedSessionsByKey.get(reportedTrackingKey)
         : undefined;
-      return keyedSession?.pid === pid || keyedSession?.sessionRunnerPid === pid
-        ? keyedSession
-        : trackedSessionForSingleSessionProcess(trackedSessionsByKey, pid);
+      if (keyedSession?.pid === pid || keyedSession?.sessionRunnerPid === pid) {
+        if (keyedSession.hostedSession?.hasReportedCommandEnd()) {
+          assertSessionWebhookInTime(keyedSession);
+          throw new Error('Hosted Session command already ended');
+        }
+        return keyedSession;
+      }
+      const processSessions = trackedSessionsForProcess(trackedSessionsByKey, pid);
+      if (processSessions.some(tracked => tracked.hostedSession) || isCurrentSessionHostProcess?.(pid)) {
+        // Even a warm host with no other commands can receive an in-flight report after End.
+        // Leave custody unchanged so a live command reporting before its Add is tracked can retry.
+        throw new Error('Hosted Session startup report could not be correlated by tracking key');
+      }
+      return processSessions.length === 1 ? processSessions[0] : undefined;
     };
     const untrackedDaemonRunState = normalizedMetadata.startedBy === 'daemon'
       && !resolveReportedSession()
@@ -467,10 +462,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
     let windowsTerminalHostPid: number | null = null;
 
     if (existingSession) {
-      if (didSessionWebhookTimeout(existingSession)) {
-        logger.debug(`[DAEMON RUN] Ignoring late session webhook for timed-out daemon spawn PID ${pid}: ${sessionId}`);
-        return;
-      }
+      assertSessionWebhookInTime(existingSession);
 
       trackedForPid = existingSession;
       requiresCanonicalMarkerAdoption =
@@ -511,10 +503,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
         ? reportedSession
         : findTrackedSessionByRunnerPid(trackedSessionsByKey, pid);
       if (trackedByRunnerPid) {
-        if (didSessionWebhookTimeout(trackedByRunnerPid)) {
-          logger.debug(`[DAEMON RUN] Ignoring late runner webhook for timed-out daemon spawn PID ${trackedByRunnerPid.pid}: ${sessionId}`);
-          return;
-        }
+        assertSessionWebhookInTime(trackedByRunnerPid);
 
         if (
           trackedByRunnerPid.windowsTerminalLaunchCustody
@@ -528,6 +517,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
               readProcessIdentityByPidFn,
               readAllWindowsProcessFactsFn,
             });
+          assertSessionWebhookInTime(trackedByRunnerPid);
           if (
             exactMatch.kind !== 'matched'
             || exactMatch.tracked !== trackedByRunnerPid
@@ -570,8 +560,6 @@ export function createOnHappySessionWebhook(params: Readonly<{
         });
         const ordinaryParentPid = ordinaryParent.parentPid;
         const ordinaryParentSession = ordinaryParent.tracked;
-        const ordinaryParentHasAwaiter = ordinaryParent.hasAwaiter;
-        const ordinaryParentHasChildHandle = ordinaryParent.hasChildHandle;
         const ordinaryParentEligible = ordinaryParent.eligible;
         const windowsTerminalMatch =
           !ordinaryParentEligible
@@ -586,12 +574,13 @@ export function createOnHappySessionWebhook(params: Readonly<{
         if (windowsTerminalMatch.kind === 'matched') {
           const windowsTerminalSession =
             windowsTerminalMatch.tracked;
+          assertSessionWebhookInTime(windowsTerminalSession);
           windowsTerminalHostPid =
             windowsTerminalSession.pid;
           trackedForPid = windowsTerminalSession;
           requiresCanonicalMarkerAdoption =
             !isPlaceholderSessionId;
-              windowsTerminalSession.sessionRunnerPid = pid;
+          windowsTerminalSession.sessionRunnerPid = pid;
           adoptTrackedSessionRunnerIdentity(windowsTerminalSession, windowsTerminalMatch.cancellationIdentity);
           if (
             windowsTerminalSession.hostedTerminal?.mode
@@ -624,45 +613,17 @@ export function createOnHappySessionWebhook(params: Readonly<{
           throw new Error(
             'Windows Terminal Agent launch custody could not be verified',
           );
-        // Heuristic: only attempt PPID correlation when at least one
-        // ordinary daemon spawn is in flight.
-        } else if (spawnAwaiterByKey.size === 0) {
-          const parentPid = normalizedMetadata.startedBy === 'daemon' ? await getParentPidFn(pid) : null;
-          if (didDaemonWebhookParentTimeOut({ parentPid, metadata: normalizedMetadata, trackedSessionsByKey })) {
-            logger.debug(`[DAEMON RUN] Ignoring late child webhook for timed-out daemon wrapper PID ${parentPid}: ${sessionId}`);
-            return;
-          }
-
-          if (rejectDeadExternalDaemonReport()) return;
-          const trackedSession = registerExternalTrackedSession({ trackedSessionsByKey, pid, sessionId, metadata: normalizedMetadata });
-          trackedForPid = trackedSession;
-          logger.debug(`[DAEMON RUN] Registered externally-started session ${sessionId}`);
         } else {
           const ppid = ordinaryParentPid;
           const parentSession = ordinaryParentSession;
-          const hasAwaiter = ordinaryParentHasAwaiter;
-          const hasChildHandle = ordinaryParentHasChildHandle;
-          if (didDaemonWebhookParentTimeOut({ parentPid: ppid, metadata: normalizedMetadata, trackedSessionsByKey })) {
-            logger.debug(`[DAEMON RUN] Ignoring late child webhook for timed-out daemon wrapper PID ${ppid}: ${sessionId}`);
-            return;
-          }
-          const parentEligible =
-            typeof ppid === 'number' &&
-            parentSession?.startedBy === 'daemon' &&
-            (hasAwaiter || hasChildHandle);
-
-          if (parentEligible && ppid && parentSession) {
-            if (didSessionWebhookTimeout(parentSession)) {
-              logger.debug(`[DAEMON RUN] Ignoring late child webhook for timed-out daemon wrapper PID ${ppid}: ${sessionId}`);
-              return;
-            }
-
+          assertSessionWebhookInTime(parentSession);
+          if (spawnAwaiterByKey.size > 0 && ordinaryParentEligible && ppid && parentSession) {
             trackedForPid = parentSession;
             requiresCanonicalMarkerAdoption =
               shouldRequireCanonicalRunnerMarkerAdoption(
                 parentSession,
                 isPlaceholderSessionId,
-          spawnAwaiterByKey.has(parentSession.trackingKey),
+                spawnAwaiterByKey.has(parentSession.trackingKey),
               );
             parentSession.sessionRunnerPid = pid;
             adoptReportedSessionIdentity(
@@ -773,16 +734,12 @@ export function createOnHappySessionWebhook(params: Readonly<{
       : null;
     const assertTrackedStartupCustody = (): void => {
       if (!trackedDaemonCanonicalSession) return;
+      assertSessionWebhookInTime(trackedDaemonCanonicalSession);
       if (
         !isCurrentTrackedSession(trackedSessionsByKey, trackedDaemonCanonicalSession)
       ) {
         throw new Error(
           'Daemon session startup custody changed during reconciliation',
-        );
-      }
-      if (didSessionWebhookTimeout(trackedDaemonCanonicalSession)) {
-        throw new Error(
-          'Daemon session webhook timed out during startup reconciliation',
         );
       }
     };
@@ -1094,6 +1051,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
     }
     reportStartupPhase('accepted_marker.end');
     if (windowsTerminalHostPid !== null) {
+      assertSessionWebhookInTime(trackedDaemonCanonicalSession);
       const promoted =
         await promoteTrackedSessionPidCustody({
           fromPid: windowsTerminalHostPid,
@@ -1191,6 +1149,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
         await reconcileCanonicalReadiness(
           trackedDaemonCanonicalSession,
         );
+        assertTrackedStartupCustody();
         reportStartupPhase('authority_reconciliation.end');
       }
     } catch (error) {
@@ -1224,6 +1183,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
     startupReadinessGate.resolve(true);
     reportStartupPhase('spawn_awaiter.begin');
     await completeSpawnAwaiter();
+    assertSessionWebhookInTime(trackedDaemonCanonicalSession);
     reportStartupPhase('spawn_awaiter.end');
     registerAcceptedCanonicalWorkspace();
     if (
@@ -1246,7 +1206,11 @@ export function createOnHappySessionWebhook(params: Readonly<{
       return;
     }
     const reconciliation =
-      reconcileTrackedDaemonCanonicalWebhook();
+      reconcileTrackedDaemonCanonicalWebhook().catch((error: unknown) => {
+        // A late marker or identity failure must report the same outcome as the waiting parent.
+        assertSessionWebhookInTime(trackedDaemonCanonicalSession);
+        throw error;
+      });
     trackedDaemonCanonicalSession
       .canonicalWebhookReconciliation =
         reconciliation;

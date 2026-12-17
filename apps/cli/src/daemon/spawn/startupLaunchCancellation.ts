@@ -117,12 +117,26 @@ export async function completeStartupCancellationCleanup(params: Readonly<{
   };
 }
 
-export function resolveSpawnErrorAfterStartupCancellation(
-  result: StartupLaunchCancellationResult,
-): string | null {
-  return result.status === 'stopped'
-    ? null
-    : `startup_retirement_incomplete:${result.reason}`;
+/** A failed retirement is diagnostic once the webhook deadline has already settled the launch. */
+export async function resolveSpawnErrorAfterStartupCancellation(
+  cancel: CancelStartupLaunch,
+  tracked: TrackedSession,
+  warn: (message: string) => void,
+  intent?: 'requested_stop',
+): Promise<string | null> {
+  let result: StartupLaunchCancellationResult;
+  try {
+    result = await cancel(intent);
+  } catch (error) {
+    if (tracked.sessionWebhookTimedOutAtMs === undefined) throw error;
+    warn('[DAEMON RUN] Startup retirement threw after Session webhook timeout');
+    return null;
+  }
+  if (result.status === 'stopped') return null;
+  const failure = `startup_retirement_incomplete:${result.reason}`;
+  if (tracked.sessionWebhookTimedOutAtMs === undefined) return failure;
+  warn(`[DAEMON RUN] Session webhook timed out with ${failure}`);
+  return null;
 }
 
 /** Called by launch owners only after their physical cancellation and cleanup succeeded. */

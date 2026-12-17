@@ -90,6 +90,19 @@ export function armSessionWebhookStartupCustody(
   });
 }
 
+/**
+ * A marker failure cannot replace the timeout recorded while this launch still owned startup.
+ */
+export function resolveRejectedSpawnMarker(
+  tracked: TrackedSession,
+  completion: SessionWebhookCompletion,
+  error: unknown,
+): Promise<SpawnSessionResult> {
+  if (tracked.sessionWebhookTimedOutAtMs === undefined) throw error;
+  logger.infoFile('[DAEMON RUN] Warning: Session marker failed after startup timeout', { pid: completion.getCurrentPid() });
+  return completion;
+}
+
 export function waitForSessionWebhook(
   params: WaitForSessionWebhookParams,
 ): SessionWebhookCompletion {

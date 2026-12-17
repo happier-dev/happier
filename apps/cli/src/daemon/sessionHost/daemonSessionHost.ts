@@ -72,6 +72,8 @@ export type NotifyInFlightHostLaunchCancellation = (result: Extract<SpawnSession
 export type DaemonSessionHost = Readonly<{
   /** Whether a session host process is already live and accepting Sessions without launching a new process. */
   isRunning?(): boolean;
+  /** A current host can receive late reports even when it has no tracked Sessions. */
+  isCurrentHostProcess?(pid: number): boolean;
   /**
    * Ensure the session host process exists (launched through the daemon's runner launch owner),
    * then add this Session to it. No process is started when the host already runs.
@@ -582,6 +584,10 @@ export function createDaemonSessionHost(params: Readonly<{
 
   return {
     isRunning: () => currentHost?.host?.isRunning() === true,
+    isCurrentHostProcess: (pid) => {
+      const host = currentHost?.host;
+      return host?.pid === pid && host.isRunning();
+    },
     prestart: async (signal, options) => {
       if (signal.aborted) return;
       const host = await raceWithAbort(ensureHost(), signal).catch((error: unknown) => {
@@ -762,6 +768,7 @@ export function createSessionHostPlacement(params: Readonly<{
   logDebug: (message: string, payload?: unknown) => void;
 }>): Readonly<{
   place: () => DaemonSessionHost;
+  isCurrentHostProcess: (pid: number) => boolean;
   /** New Session intent: prestart the host where Sessions are hosted (see `DaemonSessionHost.prestart`). */
   prestart: (signal: AbortSignal) => Promise<void>;
   adoptReattachedSessions: DaemonSessionHost['adoptReattachedSessions'];
@@ -774,6 +781,7 @@ export function createSessionHostPlacement(params: Readonly<{
     host ??= createDaemonSessionHost({ ...params, directory: process.cwd() });
   return {
     place,
+    isCurrentHostProcess: pid => host?.isCurrentHostProcess?.(pid) === true,
     prestart: async (signal) => { await place().prestart(signal); },
     adoptReattachedSessions: (input) => place().adoptReattachedSessions(input),
     setIdleWarmth: async (enabled, canAllocate) => {
